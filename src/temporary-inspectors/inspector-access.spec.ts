@@ -70,6 +70,27 @@ describe('inspectorDecision', () => {
   });
 });
 
+describe('the calendar in a service user’s record', () => {
+  const cal = (query: Record<string, unknown> | undefined, serviceUserIds = [A]) =>
+    inspectorDecision(req({ routePath: '/service-users/calendar/events', params: {}, query, serviceUserIds }));
+
+  it('reads the calendar of a chosen service user', () => {
+    expect(cal({ serviceUserId: A, dateFrom: '2026-11-01' })).toEqual({ allowed: true, serviceUserId: A, area: 'calendar' });
+    expect(cal({ serviceUserId: B }, [])).toMatchObject({ allowed: true, serviceUserId: B });
+  });
+
+  it('never everyone’s calendar, nor another service user’s', () => {
+    expect(cal({})).toMatchObject({ allowed: false, status: 403 });
+    expect(cal(undefined)).toMatchObject({ allowed: false, status: 403 });
+    expect(cal({ serviceUserId: [A, B] })).toMatchObject({ allowed: false, status: 403 });
+    expect(cal({ serviceUserId: B })).toMatchObject({ allowed: false, status: 404 });
+  });
+
+  it('is still read-only', () => {
+    expect(inspectorDecision(req({ method: 'POST', routePath: '/service-users/calendar/events', params: {}, query: { serviceUserId: A } }))).toMatchObject({ allowed: false });
+  });
+});
+
 describe('inspectorScopeIds', () => {
   it('keeps chosen ids, empty means all, and the old sample list means nobody', () => {
     expect(inspectorScopeIds([A, B])).toEqual([A, B]);

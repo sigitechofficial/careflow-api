@@ -92,6 +92,8 @@ export type InspectorRequest = {
   /** The matched route pattern, e.g. `/service-users/:id/allergies` (Express `req.route.path`). */
   routePath: string;
   params: Record<string, string | undefined>;
+  /** The query string (only `serviceUserId` is read, for the calendar). */
+  query?: Record<string, unknown>;
   /** The chosen service users; empty = all service users. */
   serviceUserIds: string[];
 };
@@ -147,6 +149,17 @@ export function inspectorDecision(req: InspectorRequest): InspectorDecision {
 
   // The service user list (filtered to theirs by the list itself).
   if (path === '/service-users') return { allowed: true, serviceUserId: null, area: null };
+
+  // The calendar inside a service user's record asks the all-service-users calendar for one person
+  // (?serviceUserId=…), which filters to them. Only that, for a chosen service user: never everyone's.
+  if (path === '/service-users/calendar/events') {
+    const id = req.query?.serviceUserId;
+    if (typeof id !== 'string' || !id) return { allowed: false, status: 403, message: NOT_AVAILABLE };
+    if (req.serviceUserIds.length && !req.serviceUserIds.includes(id)) {
+      return { allowed: false, status: 404, message: NOT_IN_SCOPE };
+    }
+    return { allowed: true, serviceUserId: id, area: 'calendar' };
+  }
 
   // Reference data and the display settings every screen reads.
   if (REFERENCE_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))) {
