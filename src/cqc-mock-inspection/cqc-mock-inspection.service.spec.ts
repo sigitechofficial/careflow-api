@@ -1176,3 +1176,103 @@ describe('CqcMockInspectionService: settings', () => {
     expect(prisma.cqcMockInspectionSettings.create).not.toHaveBeenCalled();
   });
 });
+
+describe('CqcMockInspectionService: policies and surveys for the PDF', () => {
+  const related = {
+    policies: {
+      S1: [
+        { id: 'lib-1', adoptedPolicyId: 'doc-1' },
+        { id: 'lib-2', adoptedPolicyId: null },
+      ],
+    },
+    surveys: {
+      S1: [
+        { id: 'sl-1', adoptedTemplateId: 'tpl-1' },
+        { id: 'sl-2', adoptedTemplateId: null },
+      ],
+    },
+  } as any;
+
+  function withData() {
+    const s = setup();
+    s.prisma.policyDocument = {
+      findMany: jest.fn().mockResolvedValue([
+        {
+          id: 'doc-1',
+          reference: 'POL-GOV-007',
+          title: 'Incident reporting',
+          status: 'PUBLISHED',
+          currentVersionId: 'v-12',
+          versions: [
+            { id: 'v-20', versionMajor: 2, versionMinor: 0, reviewDate: null },
+            { id: 'v-12', versionMajor: 1, versionMinor: 2, reviewDate: new Date('2027-03-01') },
+          ],
+        },
+      ]),
+    };
+    s.prisma.survey = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 'run-new', createdFromTemplateId: 'tpl-1', status: 'ACTIVE', opensAt: new Date('2026-11-11'), closesAt: null, publishedAt: null, createdAt: NOW },
+        { id: 'run-few', createdFromTemplateId: 'tpl-1', status: 'CLOSED', opensAt: new Date('2026-11-01'), closesAt: new Date('2026-11-05'), publishedAt: null, createdAt: NOW },
+        { id: 'run-old', createdFromTemplateId: 'tpl-1', status: 'CLOSED', opensAt: new Date('2026-10-01'), closesAt: new Date('2026-10-30'), publishedAt: null, createdAt: NOW },
+      ]),
+    };
+    s.prisma.cqcEvidence = {
+      findMany: jest.fn().mockResolvedValue([
+        { sourceId: 'run-old', metrics: { responses: 12, suppressed: false, threshold: 5, headline: { percent: 83 } } },
+        { sourceId: 'run-few', metrics: { responses: 1, suppressed: true, threshold: 5, headline: null } },
+      ]),
+    };
+    s.prisma.surveyResponse = {
+      groupBy: jest.fn().mockResolvedValue([{ surveyId: 'run-new', _count: { _all: 3 } }]),
+    };
+    return s;
+  }
+
+  it('gives the adopted policy with the version in use and its review date', async () => {
+    const { service, prisma } = withData();
+    const { policyById } = await (service as any).pdfRelated(ADMIN, related, null);
+    expect(prisma.policyDocument.findMany.mock.calls[0][0].where).toEqual({
+      id: { in: ['doc-1'] },
+      deletedAt: null,
+    });
+    expect(policyById.get('doc-1')).toEqual({
+      reference: 'POL-GOV-007',
+      title: 'Incident reporting',
+      status: 'PUBLISHED',
+      version: 'v1.2',
+      reviewDate: new Date('2027-03-01'),
+    });
+  });
+
+  it('gives each adopted survey its runs, with results only from the CQC evidence taken from them', async () => {
+    const { service, prisma } = withData();
+    const { runsByTemplate } = await (service as any).pdfRelated(ADMIN, related, 'loc-1');
+    // A branch's inspection: surveys sent to that branch or to everyone, never drafts.
+    expect(prisma.survey.findMany.mock.calls[0][0].where).toMatchObject({
+      createdFromTemplateId: { in: ['tpl-1'] },
+      isTemplate: false,
+      status: { not: 'DRAFT' },
+      OR: [{ locationIds: { isEmpty: true } }, { locationIds: { has: 'loc-1' } }],
+    });
+    expect(runsByTemplate.get('tpl-1')).toEqual([
+      { start: new Date('2026-11-11'), end: null, responses: 3, result: 'Still open' },
+      {
+        start: new Date('2026-11-01'),
+        end: new Date('2026-11-05'),
+        responses: 1,
+        result: 'Fewer than 5 responses, no result shown',
+      },
+      { start: new Date('2026-10-01'), end: new Date('2026-10-30'), responses: 12, result: '83% positive' },
+    ]);
+  });
+
+  it('asks for nothing when nothing is adopted', async () => {
+    const { service, prisma } = withData();
+    const res = await (service as any).pdfRelated(ADMIN, { policies: {}, surveys: {} }, null);
+    expect(res.policyById.size).toBe(0);
+    expect(res.runsByTemplate.size).toBe(0);
+    expect(prisma.policyDocument.findMany).not.toHaveBeenCalled();
+    expect(prisma.survey.findMany).not.toHaveBeenCalled();
+  });
+});

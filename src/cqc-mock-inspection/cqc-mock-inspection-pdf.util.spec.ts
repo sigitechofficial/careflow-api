@@ -5,9 +5,11 @@ import {
   evidenceLabel,
   gapLine,
   keyQuestionLine,
-  policyRows,
+  monthYear,
+  otherSurveysNote,
+  policyStatus,
   reportFileName,
-  surveyRows,
+  surveyPeriod,
   type MockInspectionReport,
 } from './cqc-mock-inspection-pdf.util';
 
@@ -212,88 +214,96 @@ describe('mock inspection report', () => {
 });
 
 describe('policies and surveys under each statement', () => {
-  it('gives each policy a row with its status and colour', () => {
-    expect(
-      policyRows([
-        {
-          reference: 'POL-GOV-021',
-          title: 'Whistleblowing',
-          adoptedStatus: 'PUBLISHED',
-        },
-        {
-          reference: 'POL-CD-018',
-          title: 'Record keeping',
-          adoptedStatus: 'DRAFT',
-        },
-        {
-          reference: 'POL-HR-005',
-          title: 'Supervision',
-          adoptedStatus: 'ARCHIVED',
-        },
-        { reference: 'POL-CD-001', title: 'Medicines', adoptedStatus: null },
-      ]),
-    ).toEqual([
-      {
-        label: 'POL-GOV-021 Whistleblowing',
-        status: 'Published',
-        tone: 'good',
-      },
-      {
-        label: 'POL-CD-018 Record keeping',
-        status: 'Adopted, not published',
-        tone: 'partial',
-      },
-      { label: 'POL-HR-005 Supervision', status: 'Archived', tone: 'muted' },
-      { label: 'POL-CD-001 Medicines', status: 'Not adopted', tone: 'missing' },
-    ]);
-    expect(policyRows(undefined)).toEqual([]);
-  });
+  const now = new Date('2026-11-30T12:00:00.000Z');
 
-  it('lists the adopted surveys and counts the others', () => {
+  it('shows a published policy as Review overdue once its review date has passed', () => {
     expect(
-      surveyRows([
-        {
-          reference: 'SUR-CQC-001',
-          title: 'Independent quality review',
-          adopted: true,
-        },
-        { reference: null, title: 'Family feedback', adopted: false },
-        { reference: 'SUR-2', title: 'Staff survey', adopted: false },
-      ]),
+      policyStatus(
+        { status: 'PUBLISHED', reviewDate: new Date('2027-03-01') },
+        now,
+      ),
     ).toEqual({
-      rows: [
-        {
-          label: 'SUR-CQC-001 Independent quality review',
-          status: 'Adopted',
-          tone: 'good',
-        },
-      ],
-      note: '+ 2 more ready-made surveys not adopted',
+      label: 'Published',
+      tone: 'good',
+      overdue: false,
     });
     expect(
-      surveyRows([
-        { reference: 'SUR-2', title: 'Staff survey', adopted: false },
-      ]),
+      policyStatus(
+        { status: 'PUBLISHED', reviewDate: new Date('2026-10-01') },
+        now,
+      ),
     ).toEqual({
-      rows: [],
-      note: 'None adopted yet: 1 ready-made survey available',
+      label: 'Review overdue',
+      tone: 'missing',
+      overdue: true,
     });
-    expect(surveyRows([])).toEqual({ rows: [], note: null });
+    expect(policyStatus({ status: 'DRAFT', reviewDate: null }, now).label).toBe(
+      'Adopted, not published',
+    );
+    expect(
+      policyStatus({ status: 'ARCHIVED', reviewDate: null }, now).label,
+    ).toBe('Archived');
   });
 
-  it('builds a PDF with them', async () => {
+  it('writes review months and survey periods briefly', () => {
+    expect(monthYear(new Date('2027-03-01'))).toBe('Mar 2027');
+    const d = (s: string) => new Date(`${s}T00:00:00.000Z`);
+    expect(surveyPeriod(d('2026-10-01'), d('2026-10-30'))).toBe(
+      '1 – 30 Oct 2026',
+    );
+    expect(surveyPeriod(d('2026-10-11'), d('2026-11-13'))).toBe(
+      '11 Oct – 13 Nov 2026',
+    );
+    expect(surveyPeriod(d('2025-12-20'), d('2026-01-10'))).toBe(
+      '20 Dec 2025 – 10 Jan 2026',
+    );
+    expect(surveyPeriod(d('2026-10-01'), null)).toBe('From 1 Oct 2026');
+    expect(surveyPeriod(null, null)).toBe('-');
+  });
+
+  it('notes the ready-made surveys that are not adopted', () => {
+    expect(otherSurveysNote(13, 2)).toBe(
+      '13 more ready-made surveys fit this statement but are not adopted.',
+    );
+    expect(otherSurveysNote(1, 0)).toBe(
+      'No survey adopted yet: 1 ready-made survey fits this statement.',
+    );
+    expect(otherSurveysNote(0, 2)).toBeNull();
+  });
+
+  it('builds a PDF with the policies and surveys tables', async () => {
     const r = report();
     r.keyQuestions[0].statements[0].policies = [
       {
-        reference: 'POL-1',
-        title: 'Learning from incidents',
-        adoptedStatus: 'PUBLISHED',
+        reference: 'POL-GOV-007',
+        title: 'Incident Reporting, Investigation and Learning',
+        status: 'PUBLISHED',
+        version: 'v1.2',
+        reviewDate: new Date('2027-03-01'),
       },
     ];
     r.keyQuestions[0].statements[0].surveys = [
-      { reference: 'SUR-1', title: 'Staff survey', adopted: true },
-      { reference: 'SUR-2', title: 'Family survey', adopted: false },
+      {
+        reference: 'SUR-STF-005',
+        title: 'Training feedback',
+        audience: 'staff',
+        runs: [
+          {
+            start: new Date('2026-10-01'),
+            end: new Date('2026-10-30'),
+            responses: 12,
+            result: '83% positive',
+          },
+        ],
+      },
+      {
+        reference: 'SUR-FAM-001',
+        title: 'Family survey',
+        audience: 'families',
+        runs: [],
+      },
     ];
+    r.keyQuestions[0].statements[0].otherSurveys = 13;
     const pdf = await buildMockInspectionPdf(r);
     expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
   });

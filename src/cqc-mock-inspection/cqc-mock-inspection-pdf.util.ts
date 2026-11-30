@@ -50,10 +50,12 @@ export type MockInspectionReport = {
         answer: 'MET' | 'PARTIALLY_MET' | 'NOT_MET';
         note: string | null;
       }[];
-      /** Ready-made policies behind the statement, and the organisation's own copy's status (null = not adopted). */
+      /** The organisation's adopted policies behind the statement (ready-made ones not adopted are left out). */
       policies?: ReportPolicy[];
-      /** Ready-made surveys that gather evidence for the statement, and whether each was adopted. */
+      /** The adopted surveys that gather evidence for the statement, with the times each was sent. */
       surveys?: ReportSurvey[];
+      /** How many other ready-made surveys fit the statement but are not adopted. */
+      otherSurveys?: number;
     }[];
   }[];
   actions: {
@@ -216,69 +218,99 @@ export function keyQuestionLine(
   return `${title}: ${RATING_LABELS[k.rating]} (${parts.join(', ')}${limited})`;
 }
 
+/** An adopted policy behind a statement (the organisation's own copy). */
 export type ReportPolicy = {
   reference: string;
   title: string;
-  /** The organisation's own copy's status (PolicyStatus); null when it is not adopted. */
-  adoptedStatus: string | null;
+  /** The copy's PolicyStatus. */
+  status: string;
+  /** "v1.2": the version in use (or the latest draft). */
+  version: string | null;
+  /** When the version in use is due for review. */
+  reviewDate: Date | null;
 };
 
+/** One time an adopted survey was sent, and what came back (totals only). */
+export type ReportSurveyRun = {
+  start: Date | null;
+  end: Date | null;
+  /** Null when not known (e.g. not shown to this user). */
+  responses: number | null;
+  /** "83% positive", "Fewer than 5 responses, no result shown", "Still open"... */
+  result: string;
+};
+
+/** An adopted survey behind a statement, with the times it was sent. */
 export type ReportSurvey = {
   reference: string | null;
   title: string;
-  adopted: boolean;
+  /** Who answers it ("staff", "families"). */
+  audience: string | null;
+  runs: ReportSurveyRun[];
 };
 
-const name = (reference: string | null, title: string) =>
-  reference ? `${reference} ${title}` : title;
-
-/** good = in place, partial = adopted but not in use yet, missing = not adopted, muted = archived. */
+/** good = in place, partial = adopted but not in use yet, missing = needs attention, muted = archived. */
 export type RelatedTone = 'good' | 'partial' | 'missing' | 'muted';
-export type RelatedRow = { label: string; status: string; tone: RelatedTone };
 
-function policyState(status: string | null): {
-  status: string;
-  tone: RelatedTone;
-} {
-  if (!status) return { status: 'Not adopted', tone: 'missing' };
-  if (status === 'PUBLISHED') return { status: 'Published', tone: 'good' };
-  if (status === 'SUPERSEDED' || status === 'ARCHIVED')
-    return { status: 'Archived', tone: 'muted' };
-  return { status: 'Adopted, not published', tone: 'partial' };
+/** The status shown for an adopted policy: review overdue once a published version is past its review date. */
+export function policyStatus(
+  p: Pick<ReportPolicy, 'status' | 'reviewDate'>,
+  now: Date,
+): { label: string; tone: RelatedTone; overdue: boolean } {
+  if (p.status === 'SUPERSEDED' || p.status === 'ARCHIVED')
+    return { label: 'Archived', tone: 'muted', overdue: false };
+  if (p.status !== 'PUBLISHED')
+    return { label: 'Adopted, not published', tone: 'partial', overdue: false };
+  if (p.reviewDate && p.reviewDate.getTime() < now.getTime())
+    return { label: 'Review overdue', tone: 'missing', overdue: true };
+  return { label: 'Published', tone: 'good', overdue: false };
 }
 
-/** One row per policy behind the statement, with the organisation's copy's status. */
-export function policyRows(policies: ReportPolicy[] | undefined): RelatedRow[] {
-  return (policies ?? []).map((p) => ({
-    label: name(p.reference, p.title),
-    ...policyState(p.adoptedStatus),
-  }));
+const MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+/** "Mar 2027". */
+export function monthYear(d: Date): string {
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
-/**
- * The adopted surveys, one row each, and a note on the other ready-made surveys (a statement can have a
- * dozen or more, so those are counted, not listed).
- */
-export function surveyRows(surveys: ReportSurvey[] | undefined): {
-  rows: RelatedRow[];
-  note: string | null;
-} {
-  const all = surveys ?? [];
-  const adopted = all.filter((s) => s.adopted);
-  const others = all.length - adopted.length;
-  const plural = others === 1 ? '' : 's';
-  return {
-    rows: adopted.map((s) => ({
-      label: name(s.reference, s.title),
-      status: 'Adopted',
-      tone: 'good' as const,
-    })),
-    note: !others
-      ? null
-      : adopted.length
-        ? `+ ${others} more ready-made survey${plural} not adopted`
-        : `None adopted yet: ${others} ready-made survey${plural} available`,
-  };
+/** "1 – 30 Oct 2026", "11 Oct – 13 Nov 2026", "From 1 Oct 2026", or "-". */
+export function surveyPeriod(start: Date | null, end: Date | null): string {
+  const day = (d: Date) => d.getUTCDate();
+  const full = (d: Date) => `${day(d)} ${monthYear(d)}`;
+  if (!start && !end) return '-';
+  if (!start) return `Until ${full(end!)}`;
+  if (!end) return `From ${full(start)}`;
+  const sameYear = start.getUTCFullYear() === end.getUTCFullYear();
+  if (sameYear && start.getUTCMonth() === end.getUTCMonth())
+    return `${day(start)} – ${full(end)}`;
+  if (sameYear)
+    return `${day(start)} ${MONTHS[start.getUTCMonth()]} – ${full(end)}`;
+  return `${full(start)} – ${full(end)}`;
+}
+
+/** The note under the surveys table on the other ready-made surveys, or null when there are none. */
+export function otherSurveysNote(
+  others: number,
+  adopted: number,
+): string | null {
+  if (!others) return null;
+  const s = others === 1 ? 'survey fits' : 'surveys fit';
+  return adopted
+    ? `${others} more ready-made ${s} this statement but ${others === 1 ? 'is' : 'are'} not adopted.`
+    : `No survey adopted yet: ${others} ready-made ${s} this statement.`;
 }
 
 /** Summary of statements with no evidence: named when some are missing, one line when all are. */
@@ -750,48 +782,215 @@ export function buildMockInspectionPdf(
       }
       if (inTable) questionTableHead();
     };
-    const RELATED_TONES: Record<RelatedTone, string> = {
+    const TONE_TEXT: Record<RelatedTone, string> = {
       good: '#15803d',
       partial: C.amber,
       missing: '#b91c1c',
       muted: C.muted,
     };
-    /** A small labelled list (Policies / Surveys): one row per item, its status on the right in colour. */
-    const relatedList = (
-      heading: string,
-      rows: RelatedRow[],
-      note: string | null,
+    const TONE_FILL: Record<RelatedTone, string> = {
+      good: '#dcfce7',
+      partial: '#ffedd5',
+      missing: '#fee2e2',
+      muted: '#f1f5f9',
+    };
+    type Cell = {
+      text: string;
+      colour?: string;
+      bold?: boolean;
+      /** A smaller grey second line (e.g. reference and audience). */
+      sub?: string;
+      /** Drawn as a coloured status pill. */
+      tone?: RelatedTone;
+    };
+    /** A small table: a grey header row, then rows that grow to fit their text; the header repeats after a page break. */
+    const smallTable = (
+      cols: { label: string; w: number }[],
+      rows: Cell[][],
     ) => {
-      if (!rows.length && !note) return;
-      const statusW = 110;
-      const labelW = W - statusW - 20;
-      room(14 + 14);
-      doc.y += 4;
-      font(true, 7.5, C.muted);
-      put(heading.toUpperCase(), L, doc.y, { characterSpacing: 0.6 });
-      doc.y += 11;
+      const pad = 5;
+      const xs: number[] = [];
+      let x = L;
+      for (const c of cols) {
+        xs.push(x);
+        x += c.w * W;
+      }
+      const widths = cols.map((c) => c.w * W - 2 * pad);
+      const lines = (y: number, h: number) => {
+        doc.lineWidth(0.5).strokeColor(C.line);
+        for (const lx of [...xs, R])
+          doc
+            .moveTo(lx, y)
+            .lineTo(lx, y + h)
+            .stroke();
+        doc
+          .moveTo(L, y + h)
+          .lineTo(R, y + h)
+          .stroke();
+      };
+      const head = () => {
+        const y = doc.y;
+        doc.rect(L, y, W, 18).fill(C.soft);
+        doc
+          .lineWidth(0.5)
+          .strokeColor(C.line)
+          .moveTo(L, y)
+          .lineTo(R, y)
+          .stroke();
+        font(true, 7, C.muted);
+        cols.forEach((c, i) =>
+          put(c.label.toUpperCase(), xs[i] + pad, y + 6, {
+            characterSpacing: 0.5,
+          }),
+        );
+        lines(y, 18);
+        doc.y = y + 18;
+      };
+      const cellH = (c: Cell, w: number) => {
+        if (c.tone) {
+          font(true, 7.5, C.white);
+          return doc.widthOfString(pdfText(c.text)) + 12 > w
+            ? textH(c.text, true, 7.5, w - 12) + 7
+            : 14.5;
+        }
+        return (
+          textH(c.text, !!c.bold, 8.5, w) +
+          (c.sub ? textH(c.sub, false, 7.5, w) + 2 : 0)
+        );
+      };
+      room(18 + 26);
+      head();
       for (const row of rows) {
-        const h = Math.max(textH(row.label, false, 8.5, labelW), 10);
-        room(h + 4);
+        const h =
+          Math.max(...row.map((c, i) => cellH(c, widths[i])), 10) + 2 * pad;
+        if (doc.y + h > bottom()) {
+          room(h + 18);
+          head();
+        }
         const ry = doc.y;
-        const tone = RELATED_TONES[row.tone];
-        doc.circle(L + 3, ry + 4.5, 1.6).fill(tone);
-        font(false, 8.5, C.ink);
-        put(row.label, L + 10, ry, { width: labelW, lineGap: 1 });
-        font(true, 8, tone);
-        put(row.status, R - statusW, ry + 0.5, {
-          width: statusW,
-          align: 'right',
+        row.forEach((c, i) => {
+          const cx = xs[i] + pad;
+          if (c.tone) {
+            font(true, 7.5, TONE_TEXT[c.tone]);
+            const tw = doc.widthOfString(pdfText(c.text)) + 12;
+            if (tw <= widths[i]) {
+              doc
+                .roundedRect(cx, ry + pad - 2, tw, 14.5, 7.25)
+                .fill(TONE_FILL[c.tone]);
+              font(true, 7.5, TONE_TEXT[c.tone]);
+              put(c.text, cx + 6, ry + pad + 1.6);
+            } else {
+              const th = textH(c.text, true, 7.5, widths[i] - 12) + 7;
+              doc
+                .roundedRect(cx, ry + pad - 2, widths[i], th, 6)
+                .fill(TONE_FILL[c.tone]);
+              font(true, 7.5, TONE_TEXT[c.tone]);
+              put(c.text, cx + 6, ry + pad + 1.6, { width: widths[i] - 12 });
+            }
+            return;
+          }
+          font(!!c.bold, 8.5, c.colour ?? C.ink);
+          put(c.text, cx, ry + pad, { width: widths[i], lineGap: 1 });
+          if (c.sub) {
+            const th = textH(c.text, !!c.bold, 8.5, widths[i]);
+            font(false, 7.5, C.muted);
+            put(c.sub, cx, ry + pad + th + 2, { width: widths[i] });
+          }
         });
-        doc.y = ry + h + 4;
+        lines(ry, h);
+        doc.y = ry + h;
+      }
+    };
+    /** "POLICIES BEHIND THIS STATEMENT · as at 30 Nov 2026" */
+    const relatedHeading = (title: string) => {
+      room(20 + 18 + 26);
+      doc.y += 10;
+      font(true, 8, C.brand);
+      doc.text(pdfText(title.toUpperCase()), L, doc.y, {
+        continued: true,
+        characterSpacing: 0.5,
+      });
+      font(false, 8, C.muted);
+      doc.text(pdfText(`  ·  as at ${ukDay(r.generatedAt)}`), {
+        characterSpacing: 0,
+      });
+      doc.y += 4;
+    };
+    const ukDay = (d: Date) => `${d.getUTCDate()} ${monthYear(d)}`;
+    const relatedFor = (
+      s: MockInspectionReport['keyQuestions'][number]['statements'][number],
+    ) => {
+      const policies = s.policies ?? [];
+      if (policies.length) {
+        relatedHeading('Policies behind this statement');
+        smallTable(
+          [
+            { label: 'Reference', w: 0.15 },
+            { label: 'Policy', w: 0.4 },
+            { label: 'Version', w: 0.1 },
+            { label: 'Review by', w: 0.14 },
+            { label: 'Status', w: 0.21 },
+          ],
+          policies.map((p) => {
+            const st = policyStatus(p, r.generatedAt);
+            return [
+              { text: p.reference },
+              { text: p.title },
+              { text: p.version ?? '-' },
+              {
+                text: p.reviewDate ? monthYear(p.reviewDate) : '-',
+                colour: st.overdue ? TONE_TEXT.missing : undefined,
+              },
+              { text: st.label, tone: st.tone },
+            ];
+          }),
+        );
+      }
+      const surveys = s.surveys ?? [];
+      const note = otherSurveysNote(s.otherSurveys ?? 0, surveys.length);
+      if (surveys.length) {
+        relatedHeading('Surveys behind this statement');
+        smallTable(
+          [
+            { label: 'Survey', w: 0.36 },
+            { label: 'Period', w: 0.22 },
+            { label: 'Responses', w: 0.13 },
+            { label: 'Result', w: 0.29 },
+          ],
+          surveys.flatMap((v) => {
+            const sub =
+              [v.reference, v.audience].filter(Boolean).join(' · ') ||
+              undefined;
+            if (!v.runs.length)
+              return [
+                [
+                  { text: v.title, sub },
+                  { text: 'Not sent yet', colour: C.muted },
+                  { text: '-' },
+                  { text: 'Adopted, not sent yet', colour: C.muted },
+                ],
+              ];
+            return v.runs.map((run, i) => [
+              i === 0 ? { text: v.title, sub } : { text: '' },
+              { text: surveyPeriod(run.start, run.end) },
+              { text: run.responses === null ? '-' : String(run.responses) },
+              {
+                text: run.result,
+                colour: /^\d+% /.test(run.result) ? C.ink : C.muted,
+              },
+            ]);
+          }),
+        );
+      } else if (note) {
+        relatedHeading('Surveys behind this statement');
       }
       if (note) {
-        const h = textH(note, false, 8, W - 10);
-        room(h + 4);
-        const ny = doc.y;
+        const h = textH(note, false, 8, W);
+        room(h + 6);
+        const ny = doc.y + 4;
         font(false, 8, C.muted);
-        put(note, L + 10, ny, { width: W - 10 });
-        doc.y = ny + h + 4;
+        put(note, L, ny, { width: W });
+        doc.y = ny + h + 2;
       }
     };
     const topScore = r.scale.length ? r.scale[r.scale.length - 1].score : 4;
@@ -925,9 +1124,7 @@ export function buildMockInspectionPdf(
         }
 
         // The policies and surveys behind the statement, and which have been adopted.
-        const surveys = surveyRows(s.surveys);
-        relatedList('Policies', policyRows(s.policies), null);
-        relatedList('Surveys', surveys.rows, surveys.note);
+        relatedFor(s);
         doc.y += 6;
         rule();
         doc.y += 10;

@@ -10,7 +10,9 @@ import {
   CqcMockActionStatus,
   CqcMockInspectionStatus,
   Prisma,
+  SurveyStatus,
 } from '@prisma/client';
+import type { CqcSurveyMetrics } from '../cqc-evidence/cqc-survey-metrics.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import type { OrgScope } from '../common/org-scope/org-scope.types';
@@ -28,6 +30,8 @@ import { contentDisposition } from '../policies/policy-upload.util';
 import {
   buildMockInspectionPdf,
   reportFileName,
+  type ReportPolicy,
+  type ReportSurveyRun,
 } from './cqc-mock-inspection-pdf.util';
 import {
   compareInspections,
@@ -766,6 +770,169 @@ export class CqcMockInspectionService {
   // ─── Report ───────────────────────────────────────────────────────────────
 
   /**
+   * For the PDF: the organisation's adopted policies (version in use, review date) and the last few times
+   * each adopted survey was sent, with totals only. A survey result is shown only from the CQC evidence
+   * already taken from it (which applies the 5-response rule), and only to someone allowed to see that
+   * survey's results. A branch's inspection shows surveys sent to that branch or to everyone.
+   */
+  private async pdfRelated(
+    user: RequestUser,
+    related:
+      | {
+          policies: Record<string, StatementPolicy[]>;
+          surveys: Record<string, StatementSurvey[]>;
+        }
+      | undefined,
+    locationId: string | null,
+    runsPerSurvey = 3,
+  ): Promise<{
+    policyById: Map<string, ReportPolicy>;
+    runsByTemplate: Map<string, ReportSurveyRun[]>;
+  }> {
+    const policyIds = [
+      ...new Set(
+        Object.values(related?.policies ?? {})
+          .flat()
+          .map((p) => p.adoptedPolicyId)
+          .filter((v): v is string => Boolean(v)),
+      ),
+    ];
+    const templateIds = [
+      ...new Set(
+        Object.values(related?.surveys ?? {})
+          .flat()
+          .map((s) => s.adoptedTemplateId)
+          .filter((v): v is string => Boolean(v)),
+      ),
+    ];
+
+    const docs = policyIds.length
+      ? await this.prisma.policyDocument.findMany({
+          where: { id: { in: policyIds }, deletedAt: null },
+          select: {
+            id: true,
+            reference: true,
+            title: true,
+            status: true,
+            currentVersionId: true,
+            versions: {
+              select: {
+                id: true,
+                versionMajor: true,
+                versionMinor: true,
+                reviewDate: true,
+              },
+              orderBy: [{ versionMajor: 'desc' }, { versionMinor: 'desc' }],
+            },
+          },
+        })
+      : [];
+    const policyById = new Map<string, ReportPolicy>(
+      docs.map((doc) => {
+        // The version in use, else the latest one (a draft).
+        const v =
+          doc.versions.find((x) => x.id === doc.currentVersionId) ??
+          doc.versions[0];
+        return [
+          doc.id,
+          {
+            reference: doc.reference,
+            title: doc.title,
+            status: doc.status,
+            version: v ? `v${v.versionMajor}.${v.versionMinor}` : null,
+            reviewDate: v?.reviewDate ?? null,
+          },
+        ];
+      }),
+    );
+
+    const runsByTemplate = new Map<string, ReportSurveyRun[]>();
+    if (!templateIds.length) return { policyById, runsByTemplate };
+    const runs = await this.prisma.survey.findMany({
+      where: {
+        createdFromTemplateId: { in: templateIds },
+        isTemplate: false,
+        deletedAt: null,
+        status: { not: SurveyStatus.DRAFT },
+        ...(locationId
+          ? {
+              OR: [
+                { locationIds: { isEmpty: true } },
+                { locationIds: { has: locationId } },
+              ],
+            }
+          : {}),
+      },
+      select: {
+        id: true,
+        createdFromTemplateId: true,
+        status: true,
+        opensAt: true,
+        closesAt: true,
+        publishedAt: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const kept = new Map<string, typeof runs>();
+    for (const run of runs) {
+      const list = kept.get(run.createdFromTemplateId!) ?? [];
+      if (list.length < runsPerSurvey) list.push(run);
+      kept.set(run.createdFromTemplateId!, list);
+    }
+    const runIds = [...kept.values()].flat().map((r) => r.id);
+    const [hidden, evidence, counts] = await Promise.all([
+      surveysWithoutResultsAccess(this.prisma, user, runIds),
+      this.prisma.cqcEvidence.findMany({
+        where: {
+          sourceType: CqcEvidenceSourceType.SURVEY_RESULT,
+          sourceId: { in: runIds },
+        },
+        select: { sourceId: true, metrics: true },
+        orderBy: { updatedAt: 'desc' },
+      }),
+      this.prisma.surveyResponse.groupBy({
+        by: ['surveyId'],
+        where: { surveyId: { in: runIds } },
+        _count: { _all: true },
+      }),
+    ]);
+    const metricsBySurvey = new Map<string, CqcSurveyMetrics>();
+    for (const e of evidence)
+      if (e.sourceId && !metricsBySurvey.has(e.sourceId) && e.metrics)
+        metricsBySurvey.set(
+          e.sourceId,
+          e.metrics as unknown as CqcSurveyMetrics,
+        );
+    const countBySurvey = new Map(
+      counts.map((c) => [c.surveyId, c._count._all]),
+    );
+
+    for (const [templateId, list] of kept) {
+      runsByTemplate.set(
+        templateId,
+        list.map((run) => {
+          const m = metricsBySurvey.get(run.id);
+          const start = run.opensAt ?? run.publishedAt ?? run.createdAt;
+          const responses = m?.responses ?? countBySurvey.get(run.id) ?? 0;
+          let result: string;
+          if (hidden.has(run.id))
+            result = 'Not shown: no access to the results';
+          else if (m?.suppressed)
+            result = `Fewer than ${m.threshold} responses, no result shown`;
+          else if (m?.headline?.percent != null)
+            result = `${m.headline.percent}% positive`;
+          else if (m) result = 'No overall score';
+          else if (run.status === SurveyStatus.ACTIVE) result = 'Still open';
+          else result = 'No result yet';
+          return { start, end: run.closesAt, responses, result };
+        }),
+      );
+    }
+    return { policyById, runsByTemplate };
+  }
+
+  /**
    * PDF of the inspection as the user sees it (survey evidence they cannot see stays a count). `related`
    * is the ready-made policies and surveys by statement code, shown under each statement with whether
    * the organisation has adopted them.
@@ -786,6 +953,11 @@ export class CqcMockInspectionService {
       this.userNames([user.id]),
     ]);
     const date = (iso: string | null) => (iso ? new Date(iso) : null);
+    const { policyById, runsByTemplate } = await this.pdfRelated(
+      user,
+      related,
+      d.location?.id ?? null,
+    );
     const buffer = await buildMockInspectionPdf({
       organisationName: profile?.companyName?.trim() || 'Care provider',
       generatedAt: now,
@@ -805,16 +977,24 @@ export class CqcMockInspectionService {
         ...k,
         statements: k.statements.map((s) => ({
           ...s,
-          policies: (related?.policies[s.code] ?? []).map((p) => ({
-            reference: p.reference,
-            title: p.title,
-            adoptedStatus: p.adoptedPolicyId ? p.adoptedStatus : null,
-          })),
-          surveys: (related?.surveys[s.code] ?? []).map((v) => ({
-            reference: v.reference,
-            title: v.title,
-            adopted: Boolean(v.adoptedTemplateId),
-          })),
+          // Only what the organisation adopted; ready-made policies not adopted are left out.
+          policies: (related?.policies[s.code] ?? []).flatMap((p) => {
+            const own = p.adoptedPolicyId
+              ? policyById.get(p.adoptedPolicyId)
+              : undefined;
+            return own ? [own] : [];
+          }),
+          surveys: (related?.surveys[s.code] ?? [])
+            .filter((v) => v.adoptedTemplateId)
+            .map((v) => ({
+              reference: v.reference,
+              title: v.title,
+              audience: v.audience || null,
+              runs: runsByTemplate.get(v.adoptedTemplateId!) ?? [],
+            })),
+          otherSurveys: (related?.surveys[s.code] ?? []).filter(
+            (v) => !v.adoptedTemplateId,
+          ).length,
         })),
       })),
       actions: d.actions.map((a) => ({
