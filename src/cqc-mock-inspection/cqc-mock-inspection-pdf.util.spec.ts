@@ -5,9 +5,9 @@ import {
   evidenceLabel,
   gapLine,
   keyQuestionLine,
-  policiesLine,
+  policyRows,
   reportFileName,
-  surveysLine,
+  surveyRows,
   type MockInspectionReport,
 } from './cqc-mock-inspection-pdf.util';
 
@@ -76,7 +76,12 @@ const report = (
             askStaff: ['What changed after the last incident?'],
           },
           checks: [
-            { part: 'lookAt', text: 'Incident reviews', answer: 'MET', note: null },
+            {
+              part: 'lookAt',
+              text: 'Incident reviews',
+              answer: 'MET',
+              note: null,
+            },
             {
               part: 'askStaff',
               text: 'What changed after the last incident?',
@@ -178,9 +183,13 @@ describe('mock inspection report', () => {
         ],
       },
     ]);
-    expect(answerTally(parts)).toBe('1 met, 0 partially met, 1 not met, 1 not answered');
+    expect(answerTally(parts)).toBe(
+      '1 met, 0 partially met, 1 not met, 1 not answered',
+    );
     // A statement without questions has none to show.
-    expect(questionsWithAnswers(report().keyQuestions[0].statements[1])).toEqual([]);
+    expect(
+      questionsWithAnswers(report().keyQuestions[0].statements[1]),
+    ).toEqual([]);
   });
 
   it('names the statements with no evidence, or says none has any', () => {
@@ -203,44 +212,87 @@ describe('mock inspection report', () => {
 });
 
 describe('policies and surveys under each statement', () => {
-  it('lists each policy with whether it is published, adopted or not adopted', () => {
+  it('gives each policy a row with its status and colour', () => {
     expect(
-      policiesLine([
-        { reference: 'POL-GOV-021', title: 'Whistleblowing', adoptedStatus: 'PUBLISHED' },
-        { reference: 'POL-CD-018', title: 'Record keeping', adoptedStatus: 'DRAFT' },
-        { reference: 'POL-HR-005', title: 'Supervision', adoptedStatus: 'ARCHIVED' },
+      policyRows([
+        {
+          reference: 'POL-GOV-021',
+          title: 'Whistleblowing',
+          adoptedStatus: 'PUBLISHED',
+        },
+        {
+          reference: 'POL-CD-018',
+          title: 'Record keeping',
+          adoptedStatus: 'DRAFT',
+        },
+        {
+          reference: 'POL-HR-005',
+          title: 'Supervision',
+          adoptedStatus: 'ARCHIVED',
+        },
         { reference: 'POL-CD-001', title: 'Medicines', adoptedStatus: null },
       ]),
-    ).toBe(
-      'Policies: POL-GOV-021 Whistleblowing (published); POL-CD-018 Record keeping (adopted, not published yet); POL-HR-005 Supervision (archived); POL-CD-001 Medicines (not adopted)',
-    );
-    expect(policiesLine([])).toBeNull();
-    expect(policiesLine(undefined)).toBeNull();
+    ).toEqual([
+      {
+        label: 'POL-GOV-021 Whistleblowing',
+        status: 'Published',
+        tone: 'good',
+      },
+      {
+        label: 'POL-CD-018 Record keeping',
+        status: 'Adopted, not published',
+        tone: 'partial',
+      },
+      { label: 'POL-HR-005 Supervision', status: 'Archived', tone: 'muted' },
+      { label: 'POL-CD-001 Medicines', status: 'Not adopted', tone: 'missing' },
+    ]);
+    expect(policyRows(undefined)).toEqual([]);
   });
 
-  it('names the adopted surveys and counts the others', () => {
+  it('lists the adopted surveys and counts the others', () => {
     expect(
-      surveysLine([
-        { reference: 'SUR-CQC-001', title: 'Independent quality review', adopted: true },
+      surveyRows([
+        {
+          reference: 'SUR-CQC-001',
+          title: 'Independent quality review',
+          adopted: true,
+        },
         { reference: null, title: 'Family feedback', adopted: false },
         { reference: 'SUR-2', title: 'Staff survey', adopted: false },
       ]),
-    ).toBe(
-      'Surveys: SUR-CQC-001 Independent quality review (adopted); 2 more ready-made surveys not adopted',
-    );
+    ).toEqual({
+      rows: [
+        {
+          label: 'SUR-CQC-001 Independent quality review',
+          status: 'Adopted',
+          tone: 'good',
+        },
+      ],
+      note: '+ 2 more ready-made surveys not adopted',
+    });
     expect(
-      surveysLine([{ reference: 'SUR-2', title: 'Staff survey', adopted: false }]),
-    ).toBe('Surveys: none adopted (1 ready-made survey available)');
-    expect(surveysLine([])).toBeNull();
+      surveyRows([
+        { reference: 'SUR-2', title: 'Staff survey', adopted: false },
+      ]),
+    ).toEqual({
+      rows: [],
+      note: 'None adopted yet: 1 ready-made survey available',
+    });
+    expect(surveyRows([])).toEqual({ rows: [], note: null });
   });
 
   it('builds a PDF with them', async () => {
     const r = report();
     r.keyQuestions[0].statements[0].policies = [
-      { reference: 'POL-1', title: 'Learning from incidents', adoptedStatus: 'PUBLISHED' },
+      {
+        reference: 'POL-1',
+        title: 'Learning from incidents',
+        adoptedStatus: 'PUBLISHED',
+      },
     ];
     r.keyQuestions[0].statements[0].surveys = [
       { reference: 'SUR-1', title: 'Staff survey', adopted: true },
+      { reference: 'SUR-2', title: 'Family survey', adopted: false },
     ];
     const pdf = await buildMockInspectionPdf(r);
     expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');

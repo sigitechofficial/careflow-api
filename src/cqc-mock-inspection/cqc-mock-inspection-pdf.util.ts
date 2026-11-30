@@ -232,41 +232,53 @@ export type ReportSurvey = {
 const name = (reference: string | null, title: string) =>
   reference ? `${reference} ${title}` : title;
 
-function policyState(status: string | null): string {
-  if (!status) return 'not adopted';
-  if (status === 'PUBLISHED') return 'published';
-  if (status === 'SUPERSEDED' || status === 'ARCHIVED') return 'archived';
-  return 'adopted, not published yet';
+/** good = in place, partial = adopted but not in use yet, missing = not adopted, muted = archived. */
+export type RelatedTone = 'good' | 'partial' | 'missing' | 'muted';
+export type RelatedRow = { label: string; status: string; tone: RelatedTone };
+
+function policyState(status: string | null): {
+  status: string;
+  tone: RelatedTone;
+} {
+  if (!status) return { status: 'Not adopted', tone: 'missing' };
+  if (status === 'PUBLISHED') return { status: 'Published', tone: 'good' };
+  if (status === 'SUPERSEDED' || status === 'ARCHIVED')
+    return { status: 'Archived', tone: 'muted' };
+  return { status: 'Adopted, not published', tone: 'partial' };
 }
 
-/** "Policies: POL-1 Whistleblowing (published); POL-2 Records (not adopted)", or null when there are none. */
-export function policiesLine(
-  policies: ReportPolicy[] | undefined,
-): string | null {
-  if (!policies?.length) return null;
-  return `Policies: ${policies
-    .map(
-      (p) => `${name(p.reference, p.title)} (${policyState(p.adoptedStatus)})`,
-    )
-    .join('; ')}`;
+/** One row per policy behind the statement, with the organisation's copy's status. */
+export function policyRows(policies: ReportPolicy[] | undefined): RelatedRow[] {
+  return (policies ?? []).map((p) => ({
+    label: name(p.reference, p.title),
+    ...policyState(p.adoptedStatus),
+  }));
 }
 
 /**
- * The adopted surveys by name, and how many other ready-made surveys could be adopted (a statement can
- * have a dozen or more, so those are counted, not listed). Null when the statement has none.
+ * The adopted surveys, one row each, and a note on the other ready-made surveys (a statement can have a
+ * dozen or more, so those are counted, not listed).
  */
-export function surveysLine(
-  surveys: ReportSurvey[] | undefined,
-): string | null {
-  if (!surveys?.length) return null;
-  const adopted = surveys.filter((s) => s.adopted);
-  const others = surveys.length - adopted.length;
-  const more = `${others} ready-made survey${others === 1 ? '' : 's'}`;
-  if (!adopted.length) return `Surveys: none adopted (${more} available)`;
-  const list = adopted
-    .map((s) => `${name(s.reference, s.title)} (adopted)`)
-    .join('; ');
-  return `Surveys: ${list}${others ? `; ${others} more ready-made survey${others === 1 ? '' : 's'} not adopted` : ''}`;
+export function surveyRows(surveys: ReportSurvey[] | undefined): {
+  rows: RelatedRow[];
+  note: string | null;
+} {
+  const all = surveys ?? [];
+  const adopted = all.filter((s) => s.adopted);
+  const others = all.length - adopted.length;
+  const plural = others === 1 ? '' : 's';
+  return {
+    rows: adopted.map((s) => ({
+      label: name(s.reference, s.title),
+      status: 'Adopted',
+      tone: 'good' as const,
+    })),
+    note: !others
+      ? null
+      : adopted.length
+        ? `+ ${others} more ready-made survey${plural} not adopted`
+        : `None adopted yet: ${others} ready-made survey${plural} available`,
+  };
 }
 
 /** Summary of statements with no evidence: named when some are missing, one line when all are. */
@@ -738,6 +750,50 @@ export function buildMockInspectionPdf(
       }
       if (inTable) questionTableHead();
     };
+    const RELATED_TONES: Record<RelatedTone, string> = {
+      good: '#15803d',
+      partial: C.amber,
+      missing: '#b91c1c',
+      muted: C.muted,
+    };
+    /** A small labelled list (Policies / Surveys): one row per item, its status on the right in colour. */
+    const relatedList = (
+      heading: string,
+      rows: RelatedRow[],
+      note: string | null,
+    ) => {
+      if (!rows.length && !note) return;
+      const statusW = 110;
+      const labelW = W - statusW - 20;
+      room(14 + 14);
+      doc.y += 4;
+      font(true, 7.5, C.muted);
+      put(heading.toUpperCase(), L, doc.y, { characterSpacing: 0.6 });
+      doc.y += 11;
+      for (const row of rows) {
+        const h = Math.max(textH(row.label, false, 8.5, labelW), 10);
+        room(h + 4);
+        const ry = doc.y;
+        const tone = RELATED_TONES[row.tone];
+        doc.circle(L + 3, ry + 4.5, 1.6).fill(tone);
+        font(false, 8.5, C.ink);
+        put(row.label, L + 10, ry, { width: labelW, lineGap: 1 });
+        font(true, 8, tone);
+        put(row.status, R - statusW, ry + 0.5, {
+          width: statusW,
+          align: 'right',
+        });
+        doc.y = ry + h + 4;
+      }
+      if (note) {
+        const h = textH(note, false, 8, W - 10);
+        room(h + 4);
+        const ny = doc.y;
+        font(false, 8, C.muted);
+        put(note, L + 10, ny, { width: W - 10 });
+        doc.y = ny + h + 4;
+      }
+    };
     const topScore = r.scale.length ? r.scale[r.scale.length - 1].score : 4;
 
     for (const k of r.keyQuestions) {
@@ -869,15 +925,9 @@ export function buildMockInspectionPdf(
         }
 
         // The policies and surveys behind the statement, and which have been adopted.
-        for (const line of [policiesLine(s.policies), surveysLine(s.surveys)]) {
-          if (!line) continue;
-          const h = textH(line, false, 8, W);
-          room(h + 3);
-          const ly = doc.y;
-          font(false, 8, C.muted);
-          put(line, L, ly, { width: W, lineGap: 1 });
-          doc.y = ly + h + 3;
-        }
+        const surveys = surveyRows(s.surveys);
+        relatedList('Policies', policyRows(s.policies), null);
+        relatedList('Surveys', surveys.rows, surveys.note);
         doc.y += 6;
         rule();
         doc.y += 10;
