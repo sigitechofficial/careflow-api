@@ -119,6 +119,147 @@ export function buildOfferEmail(i: OfferEmailInput): Email {
   );
 }
 
+/** Check types (CandidateCheckType) the checks email can list, in the order they are shown. */
+export type ChecksEmailItem =
+  | 'PROOF_OF_ID'
+  | 'RIGHT_TO_WORK'
+  | 'DBS'
+  | 'REFERENCES'
+  | 'HEALTH_DECLARATION'
+  | 'OVERSEAS_POLICE_CHECK'
+  | 'DRIVING'
+  | 'QUALIFICATIONS';
+
+export type ChecksEmailInput = CandidateEmailBase & {
+  startDate: Date | null;
+  /** The checks this candidate needs (QUALIFICATIONS is asked for "if you have any"). */
+  items: ChecksEmailItem[];
+  /** Names of the referees given when applying (empty: ask for two). */
+  refereeNames: string[];
+};
+
+function checksLine(item: ChecksEmailItem, refereeNames: string[]): string {
+  switch (item) {
+    case 'PROOF_OF_ID':
+      return 'Proof of identity: your passport or photo driving licence.';
+    case 'RIGHT_TO_WORK':
+      return 'Right to work in the UK: your passport, or a share code from GOV.UK if you have a digital immigration status.';
+    case 'DBS':
+      return 'Enhanced DBS check: we will help you apply. If you are on the DBS Update Service, send us your certificate number.';
+    case 'REFERENCES':
+      return refereeNames.length >= 2
+        ? `References: we will now contact the referees you gave us (${refereeNames.join(' and ')}). Please let them know to expect our request.`
+        : 'References: the names, email addresses and phone numbers of two referees, including your most recent employer.';
+    case 'HEALTH_DECLARATION':
+      return 'Health declaration: we will send you a short form to complete.';
+    case 'OVERSEAS_POLICE_CHECK':
+      return 'Overseas police check: a police certificate from each country you lived in for 6 months or more in the last 5 years.';
+    case 'DRIVING':
+      return 'Driving: your full driving licence and proof of business use car insurance.';
+    case 'QUALIFICATIONS':
+      return 'Qualifications: copies of any care qualifications or training certificates you have.';
+  }
+}
+
+/** Sent when the candidate accepts the conditional offer: what we need for the pre-employment checks. */
+export function buildChecksEmail(i: ChecksEmailInput): Email {
+  const ways = contactWays(i);
+  return render(
+    i,
+    `Next steps: your pre-employment checks — ${i.jobTitle}`,
+    [
+      `Thank you for accepting our offer for the role of ${i.jobTitle} with ${i.organisation}. We are delighted you are joining us.`,
+      'Before you can start, we need to complete your pre-employment checks. This is what we need from you:',
+    ],
+    [],
+    [
+      ...i.items.map((item, n) => `${n + 1}. ${checksLine(item, i.refereeNames)}`),
+      ...(i.startDate
+        ? [`Your proposed start date is ${formatOfferDate(i.startDate)}. You can start once all the checks are complete.`]
+        : ['We will confirm your start date once all the checks are complete.']),
+      ways
+        ? `Please send your documents or bring them in as soon as you can. If you have any questions, please ${ways}.`
+        : 'Please send your documents or bring them in as soon as you can.',
+    ],
+  );
+}
+
+export type WelcomeEmailInput = CandidateEmailBase & {
+  startDate: Date | null;
+  hoursPerWeek: string | null;
+  /** Optional message from staff, e.g. where to go on the first day. */
+  message: string | null;
+};
+
+/** Sent when the candidate is cleared to start: every pre-employment check is satisfactory. */
+export function buildWelcomeEmail(i: WelcomeEmailInput): Email {
+  const details: [string, string][] = [
+    ['Role', i.jobTitle],
+    ...(i.startDate ? ([['Start date', formatOfferDate(i.startDate)]] as [string, string][]) : []),
+    ...(i.hoursPerWeek?.trim() ? ([['Hours per week', i.hoursPerWeek.trim()]] as [string, string][]) : []),
+  ];
+  const message = (i.message ?? '')
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const ways = contactWays(i);
+  return render(
+    i,
+    `Welcome to ${i.organisation} — you are cleared to start`,
+    [
+      `Good news: your pre-employment checks are complete and you are cleared to start as ${i.jobTitle} with ${i.organisation}.`,
+      'Welcome to the team!',
+    ],
+    details,
+    [
+      ...(message.length ? message : ['We will be in touch before your first day about where to go, your induction and your training.']),
+      ...(i.startDate ? [] : ['We will be in touch to confirm your start date.']),
+      ...(ways ? [`If you have any questions before you start, please ${ways}.`] : []),
+      'We look forward to working with you.',
+    ],
+  );
+}
+
+export type RefereeRequestEmailInput =CandidateEmailBase & {
+  refereeName: string;
+  candidateFullName: string;
+  /** How the candidate said the referee knows them, e.g. "Line manager". */
+  relationship: string | null;
+};
+
+/** Asks a referee for a reference (sent by staff from the Reference 1 / 2 check). */
+export function buildRefereeRequestEmail(i: RefereeRequestEmailInput): Email {
+  const questions = [
+    'How do you know the candidate, and for how long?',
+    'If you employed them: their job title, start and end dates, and why they left.',
+    'How would you describe their reliability, attendance and timekeeping?',
+    'How would you describe their honesty, character and the way they treat other people?',
+    'Do you know of any reason, including disciplinary action, safeguarding concerns or conduct issues, why they should not work with vulnerable adults or children?',
+    'If you employed them: would you employ them again?',
+    'Is there anything else you would like to tell us?',
+  ];
+  const sendTo = i.organisationEmail ? `reply to this email or send it to ${i.organisationEmail}` : 'reply to this email';
+  return render(
+    { ...i, candidateFirstName: i.refereeName },
+    `Reference request for ${i.candidateFullName} — ${i.organisation}`,
+    [
+      `${i.candidateFullName} has been offered the role of ${i.jobTitle} with ${i.organisation}, subject to pre-employment checks, and has given your name as a referee. They have agreed to us contacting you.`,
+      'As a care provider, we must have satisfactory references before anyone starts working with the people we support. We would be grateful if you could answer the questions below.',
+    ],
+    [
+      ['Candidate', i.candidateFullName],
+      ['Role', i.jobTitle],
+      ...(i.relationship ? ([['They told us you are their', i.relationship]] as [string, string][]) : []),
+    ],
+    [
+      ...questions.map((q, n) => `${n + 1}. ${q}`),
+      `Please ${sendTo} with your answers, your name, job title and organisation. Your reference is kept confidential and used only for this recruitment.`,
+      ...(i.organisationPhone ? [`If you would rather talk to us, please call ${i.organisationPhone}.`] : []),
+      'Thank you for your help.',
+    ],
+  );
+}
+
 export function buildRejectionEmail(i: RejectionEmailInput): Email {
   const intro =
     i.point === 'OFFER'

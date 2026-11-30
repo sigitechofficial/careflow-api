@@ -160,6 +160,15 @@ export class CrmController {
     return this.service.createPreAdmissionServiceUser(user, id, getRequestAuditMeta(req));
   }
 
+  @Post(':id/activate-service-user')
+  @Permissions('crm.manage', 'service_users.create')
+  @ApiOperation({
+    summary: 'Mark the enquiry Won and make its person an active service user (created from the enquiry if needed)',
+  })
+  activateServiceUser(@CurrentUser() user: RequestUser, @Param('id') id: string, @Req() req: Request) {
+    return this.service.activateServiceUserFromEnquiry(user, id, getRequestAuditMeta(req));
+  }
+
   @Post(':id/notes')
   @Permissions('crm.manage')
   @ApiOperation({ summary: 'Add a timeline note to an enquiry' })

@@ -394,10 +394,23 @@ function world() {
         return Promise.resolve(row);
       }),
       findMany: jest.fn(
-        ({ where }: { where: { carePlanInstanceId: string } }) =>
+        ({
+          where,
+        }: {
+          where: {
+            carePlanInstanceId?: string;
+            riskRecordId?: { in: string[] };
+          };
+        }) =>
           Promise.resolve(
             state.riskLinks
-              .filter((l) => l.carePlanInstanceId === where.carePlanInstanceId)
+              .filter((l) =>
+                where.riskRecordId
+                  ? where.riskRecordId.in.includes(l.riskRecordId as string) &&
+                    state.plans.find((p) => p.id === l.carePlanInstanceId)
+                      ?.lifecycleStatus !== 'ARCHIVED'
+                  : l.carePlanInstanceId === where.carePlanInstanceId,
+              )
               .map((l) => ({
                 ...l,
                 riskRecord: state.risks.find((r) => r.id === l.riskRecordId),
@@ -507,13 +520,69 @@ describe('Reassessment review flags and risk integration', () => {
     expect(
       w.state.risks.find((r) => r.id === 'r-other')!.supersedeReviewRequired,
     ).toBe(false);
-    // The plan linked to the old risk must re-check its controls; it is also flagged for the higher risk.
-    expect(w.state.riskLinks[0]).toMatchObject({ status: 'REVIEW_REQUIRED' });
+    // The plan's link moves to the same risk in the new assessment; it changed, so it needs review.
+    expect(w.state.riskLinks).toHaveLength(1);
+    expect(w.state.riskLinks[0]).toMatchObject({
+      carePlanInstanceId: 'inst-falls',
+      riskRecordId: 'r-new-falls',
+      status: 'REVIEW_REQUIRED',
+      riskSnapshotJson: { riskLevel: 'HIGH' },
+    });
     expect(
       w.state.flags.find((f) => f.carePlanInstanceId === 'inst-falls')!
         .changeTypes,
     ).toEqual(['NEW_NEED', 'NEW_RISK']);
     expect(w.state.risks).toHaveLength(4);
+    // The old risk is not offered for linking any more; the newer one is linked instead.
+    const view = await w.riskLinks.getRisks(SU, 'meds');
+    expect(view.data!.availableRisks.map((r) => r.id).sort()).toEqual([
+      'r-new-falls',
+      'r-old-fire',
+    ]);
+  });
+
+  it('links move to the same unchanged risk without review; ambiguous matches and archived plans keep the old link', async () => {
+    const w = world();
+    const newFalls = w.state.risks.find((r) => r.id === 'r-new-falls')!;
+    Object.assign(newFalls, {
+      riskLevel: 'LOW',
+      severity: 'LOW',
+      likelihood: 'LOW',
+      controlMeasures: 'Frame',
+    });
+    // A new FIRE risk asked by two questions-less records: not a single match.
+    w.state.risks.push(
+      { ...newFalls, id: 'r-new-fire-1', riskType: 'FIRE' },
+      { ...newFalls, id: 'r-new-fire-2', riskType: 'FIRE' },
+    );
+    await w.riskLinks.linkRisk('mgr', SU, 'falls', 'r-old-falls');
+    await w.riskLinks.linkRisk('mgr', SU, 'meds', 'r-old-fire');
+    w.state.riskLinks.push({
+      id: 'rl-archived',
+      carePlanInstanceId: 'inst-old',
+      riskRecordId: 'r-old-falls',
+      status: 'LINKED',
+    });
+
+    await w.reassessment.onAssessmentCompleted('ia-2', 'mgr');
+    const byPlan = (id: string) =>
+      w.state.riskLinks.filter((l) => l.carePlanInstanceId === id);
+    expect(byPlan('inst-falls')).toEqual([
+      expect.objectContaining({ riskRecordId: 'r-new-falls', status: 'LINKED' }),
+    ]);
+    expect(byPlan('inst-meds')).toEqual([
+      expect.objectContaining({
+        riskRecordId: 'r-old-fire',
+        status: 'REVIEW_REQUIRED',
+      }),
+    ]);
+    expect(byPlan('inst-old')).toEqual([
+      expect.objectContaining({ riskRecordId: 'r-old-falls' }),
+    ]);
+
+    // Submit then review: nothing moves twice.
+    await w.reassessment.onAssessmentCompleted('ia-2', 'mgr');
+    expect(byPlan('inst-falls')).toHaveLength(1);
   });
 
   it('reassessment failures never surface to the assessment action', async () => {

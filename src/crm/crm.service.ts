@@ -1083,6 +1083,21 @@ export class CrmService {
     });
   }
 
+  /** "Mark as won" with a service user: active service user from the enquiry, starting on its requested start date. */
+  async activateServiceUserFromEnquiry(actor: RequestUser, id: string, meta?: RequestAuditMeta) {
+    const enquiry = await this.getInScope(actor, id);
+    const result = await this.activateServiceUser(
+      actor,
+      id,
+      { serviceStartDate: enquiry.requestedStartDate ?? null },
+      meta,
+    );
+    return {
+      message: result.created ? 'Active service user created' : 'Service user made active',
+      data: result,
+    };
+  }
+
   /**
    * The full initial assessment is kept on a service user. An enquiry without one gets a
    * Pre-admission service user made from its details and linked to it; the enquiry keeps its

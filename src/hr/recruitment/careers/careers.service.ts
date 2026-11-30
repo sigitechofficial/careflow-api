@@ -13,6 +13,7 @@ import {
   yesNoAnswerOfKind,
   type ScreeningQuestion,
 } from '../utils/vacancy-screening.util';
+import { parseRefereesInput } from '../utils/candidate-referees.util';
 import { ApplyForVacancyDto } from './dto/apply-for-vacancy.dto';
 
 const openVacancyInclude = {
@@ -194,6 +195,8 @@ export class CareersService {
       throw new BadRequestException('Tell us if you have the right to work in the UK');
     }
     const drivesForWork = yesNoAnswerOfKind(questions, screening.answers, 'DRIVING') ?? dto.drivesForWork ?? null;
+    const { referees, problems: refereeProblems } = parseRefereesInput(dto.referees);
+    if (refereeProblems.length) throw new BadRequestException(refereeProblems.join(' '));
 
     const created = await this.prisma.$transaction(async (tx) => {
       const candidate = await tx.candidate.create({
@@ -210,6 +213,7 @@ export class CareersService {
           cvFileUrl: fileUrl,
           hasRightToWork,
           drivesForWork,
+          referees: referees as unknown as Prisma.InputJsonValue,
           ...(questions.length
             ? {
                 screeningAnswers: screening.answers as unknown as Prisma.InputJsonValue,

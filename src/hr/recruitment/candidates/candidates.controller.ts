@@ -32,6 +32,7 @@ import {
   ConvertCandidateDto,
   CreateInterviewDto,
   OfferResponseDto,
+  RequestReferenceDto,
   SaveOfferDto,
   UpdateCandidateDto,
   UpdateCheckDto,
@@ -188,6 +189,17 @@ export class CandidatesController {
     @Body() dto: UpdateCheckDto,
   ) {
     return this.candidatesService.updateCheck(user, id, checkId, dto);
+  }
+
+  @Post(':id/checks/:checkId/reference-request')
+  @Permissions('hr.candidates.update')
+  requestReference(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Param('checkId') checkId: string,
+    @Body() dto: RequestReferenceDto,
+  ) {
+    return this.candidatesService.requestReference(user, id, checkId, dto);
   }
 
   /** Manager sign-off that the candidate is fit and proper to start (same permission as hiring). */

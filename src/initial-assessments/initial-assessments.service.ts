@@ -35,6 +35,30 @@ import { UpdateInitialAssessmentStatusDto } from './dto/update-initial-assessmen
 import { InitialAssessmentNotificationHook } from './initial-assessment-notification.hook';
 import { expandAnswersWithCrossFieldSync } from './initial-assessment-cross-field-sync.util';
 import {
+  ABOUT_ME_REF_TYPE,
+  aboutMeAnswerText,
+  aboutMeKeyForQuestion,
+  applyAboutMeAnswers,
+  isAboutMeJsonEmpty,
+  parseAboutMeJson,
+  practicalCareAboutMeChanges,
+} from './initial-assessment-about-me-sync.util';
+import { domCareChangesFromAnswers } from './initial-assessment-dom-care-sync.util';
+import {
+  LPA_CONTACT_FIELD_KEY,
+  LPA_NAME_FIELD_KEY,
+  LPA_RELATIONSHIP_CODE,
+  fieldKeyOf,
+  lpaContactWrite,
+  parseLpaContactText,
+} from './initial-assessment-lpa-contact-sync.util';
+import {
+  MED_ADMINISTERED_BY_FIELD_KEY,
+  MED_LEVEL_FIELD_KEY,
+  firstOption,
+  medicationSupportChangesFromAnswers,
+} from './initial-assessment-medication-sync.util';
+import {
   partitionSubmitValidationBlocks,
   validateInitialAssessmentSubmission,
   waterlowScoreFromMetadata,
@@ -487,11 +511,11 @@ export class InitialAssessmentsService {
     if (!EDITABLE_STATUSES.includes(existing.status)) {
       throw new ForbiddenException('Cannot update a submitted or reviewed assessment');
     }
-    return this.prisma.$transaction(async (tx) => {
-      const existingMeta =
-        existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
-          ? (existing.metadata as Record<string, unknown>)
-          : {};
+    const existingMeta =
+      existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
+        ? (existing.metadata as Record<string, unknown>)
+        : {};
+    const result = await this.prisma.$transaction(async (tx) => {
       let mergedMeta: Record<string, unknown> | undefined;
       if (dto.metadata !== undefined) {
         mergedMeta = { ...existingMeta, ...dto.metadata };
@@ -547,6 +571,18 @@ export class InitialAssessmentsService {
       });
       return { message: 'Submission updated', data: this.mapSubmission(updated) };
     });
+
+    // §12 Practical tasks (shopping, laundry, cleaning) are the About Me shopping / domestic support fields.
+    if (dto.metadata && 'practicalCare' in dto.metadata) {
+      await this.writeAboutMeProfile(
+        userId,
+        serviceUserId,
+        submissionId,
+        practicalCareAboutMeChanges(existingMeta.practicalCare, dto.metadata.practicalCare),
+        meta,
+      );
+    }
+    return result;
   }
 
   /**
@@ -833,50 +869,362 @@ export class InitialAssessmentsService {
       }
     });
 
-    const domSyncFields: Record<string, unknown> = {};
-
-    const genderPrefQuestion = questions.find(
-      (q) => q.questionText.toLowerCase().includes('gender preference'),
+    // DOM Care / Home & access fields linked to IA questions (changed answers only). The key-safe code is
+    // not copied here: the IA answer is a proposal applied to Home & access when the manager reviews it.
+    await this.syncDomCareFromAnswers(
+      userId,
+      serviceUserId,
+      submissionId,
+      questionMap,
+      expandedAnswers,
+      existingAnswerMap,
+      meta,
     );
-    if (genderPrefQuestion) {
-      const genderAnswer = expandedAnswers.find((a) => a.questionId === genderPrefQuestion.id);
-      if (genderAnswer?.selectedOptions) {
-        const opts = genderAnswer.selectedOptions as unknown;
-        const value = Array.isArray(opts) ? (opts[0] as string) ?? null : typeof opts === 'string' ? opts : null;
-        domSyncFields.staffGenderPreference = value || null;
-      }
-    }
 
-    const accommodationQuestion = questions.find(
-      (q) => q.questionText.toLowerCase().includes('living accommodation'),
+    await this.syncAboutMeProfileFromAnswers(
+      userId,
+      serviceUserId,
+      submissionId,
+      questionMap,
+      expandedAnswers,
+      existingAnswerMap,
+      meta,
     );
-    if (accommodationQuestion) {
-      const accomAnswer = expandedAnswers.find((a) => a.questionId === accommodationQuestion.id);
-      if (accomAnswer?.selectedOptions) {
-        const opts = accomAnswer.selectedOptions as unknown;
-        const value = Array.isArray(opts) && opts.length ? opts : null;
-        domSyncFields.accommodationType = value ?? Prisma.JsonNull;
-      }
-    }
 
-    // The key-safe code is no longer copied into DOM Care on every draft save: the IA answer is a
-    // proposal applied to Home & access when the manager reviews the assessment.
+    await this.syncLpaContactFromAnswers(
+      userId,
+      serviceUserId,
+      submissionId,
+      questionMap,
+      expandedAnswers,
+      existingAnswerMap,
+      meta,
+    );
 
-    if (Object.keys(domSyncFields).length) {
-      const existingDom = await this.prisma.serviceUserDomCare.findUnique({ where: { serviceUserId } });
-      if (existingDom) {
-        await this.prisma.serviceUserDomCare.update({
-          where: { id: existingDom.id },
-          data: domSyncFields,
-        });
-      } else {
-        await this.prisma.serviceUserDomCare.create({
-          data: { serviceUserId, numberOfCarers: 1, createdById: userId, ...domSyncFields },
-        });
-      }
-    }
+    await this.syncMedicationSupportFromAnswers(
+      userId,
+      serviceUserId,
+      submissionId,
+      questionMap,
+      expandedAnswers,
+      existingAnswerMap,
+      meta,
+    );
 
     return { message: 'Answers saved', data: { submissionId, savedCount: dto.answers.length } };
+  }
+
+  /**
+   * Changed answers linked to the DOM Care tab (care instructions, planned carers, gender preference,
+   * accommodation, access instructions) are copied there, so the two stay the same (DOM Care already
+   * prefills the assessment). A failure is logged and does not fail the save.
+   */
+  private async syncDomCareFromAnswers(
+    userId: string,
+    serviceUserId: string,
+    submissionId: string,
+    questionMap: Map<string, { metadata: Prisma.JsonValue; questionText?: string | null }>,
+    answers: Array<{ questionId: string; textValue?: string | null; numberValue?: number | null; selectedOptions?: unknown }>,
+    existingAnswerMap: Map<
+      string,
+      { textValue: string | null; numberValue: Prisma.Decimal | null; selectedOptions: Prisma.JsonValue }
+    >,
+    meta?: RequestAuditMeta,
+  ) {
+    const changes = domCareChangesFromAnswers(questionMap, answers, existingAnswerMap);
+    const dom = changes.domCare;
+    try {
+      if (Object.keys(dom).length) {
+        const data = {
+          ...(dom.careInstructions !== undefined ? { careInstructions: dom.careInstructions } : {}),
+          ...(dom.numberOfCarers !== undefined ? { numberOfCarers: dom.numberOfCarers } : {}),
+          ...(dom.staffGenderPreference !== undefined ? { staffGenderPreference: dom.staffGenderPreference } : {}),
+          ...(dom.accommodationType !== undefined
+            ? { accommodationType: dom.accommodationType ?? Prisma.JsonNull }
+            : {}),
+        };
+        const existingDom = await this.prisma.serviceUserDomCare.findUnique({ where: { serviceUserId } });
+        const saved = existingDom
+          ? await this.prisma.serviceUserDomCare.update({
+              where: { id: existingDom.id },
+              data: { ...data, updatedById: userId },
+            })
+          : await this.prisma.serviceUserDomCare.create({
+              data: { serviceUserId, numberOfCarers: 1, createdById: userId, ...data },
+            });
+        await this.audit.logAudit({
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_UPDATED,
+          recordType: 'ServiceUserDomCare',
+          recordId: saved.id,
+          description: 'DOM Care updated from the initial assessment',
+          metadata: { serviceUserId, submissionId, source: 'INITIAL_ASSESSMENT', fields: Object.keys(dom) },
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        });
+      }
+      if (changes.accessInstructions !== undefined) {
+        const accessInstructions = changes.accessInstructions || null;
+        const saved = await this.prisma.serviceUserAddress.upsert({
+          where: { serviceUserId },
+          create: { serviceUserId, accessInstructions, createdById: userId, updatedById: userId },
+          update: { accessInstructions, updatedById: userId },
+          select: { id: true },
+        });
+        await this.audit.logAudit({
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_ADDRESS_UPDATED,
+          recordType: 'ServiceUserAddress',
+          recordId: saved.id,
+          metadata: { serviceUserId, submissionId, field: 'accessInstructions', source: 'INITIAL_ASSESSMENT' },
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        });
+      }
+    } catch (err) {
+      this.logger.warn(
+        `DOM Care sync failed for service user ${serviceUserId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * IA "LPA name" / "LPA contact details" → the profile's Power of Attorney contact, when either answer
+   * changed. Like the GP contact, the profile is never overwritten: empty details are filled, or the
+   * contact is created. A failure is logged and does not fail the save.
+   */
+  private async syncLpaContactFromAnswers(
+    userId: string,
+    serviceUserId: string,
+    submissionId: string,
+    questionMap: Map<string, { metadata: Prisma.JsonValue }>,
+    answers: Array<{ questionId: string; textValue?: string | null }>,
+    existingAnswerMap: Map<string, { textValue: string | null }>,
+    meta?: RequestAuditMeta,
+  ) {
+    const lpaKeys = new Set([LPA_NAME_FIELD_KEY, LPA_CONTACT_FIELD_KEY]);
+    const changed = answers.some(a => {
+      const q = questionMap.get(a.questionId);
+      if (!q || a.textValue === undefined || !lpaKeys.has(fieldKeyOf(q.metadata) ?? '')) return false;
+      return aboutMeAnswerText(a.textValue) !== aboutMeAnswerText(existingAnswerMap.get(a.questionId)?.textValue);
+    });
+    if (!changed) return;
+
+    try {
+      // Both answers as saved now (either may live on more than one template question).
+      const stored = await this.prisma.initialAssessmentAnswer.findMany({
+        where: {
+          submissionId,
+          OR: [...lpaKeys].map(k => ({ question: { metadata: { path: ['fieldKey'], equals: k } } })),
+        },
+        select: { textValue: true, question: { select: { metadata: true } } },
+      });
+      const firstText = (key: string) =>
+        stored.map(r => (fieldKeyOf(r.question.metadata) === key ? r.textValue : null)).find(v => v?.trim()) ?? '';
+      const { contact, address } = parseLpaContactText(firstText(LPA_CONTACT_FIELD_KEY));
+      const lpa = { name: aboutMeAnswerText(firstText(LPA_NAME_FIELD_KEY)), contact, address };
+
+      const relationship = await this.prisma.relationshipType.findFirst({
+        where: { code: LPA_RELATIONSHIP_CODE, isActive: true },
+        select: { id: true },
+      });
+      if (!relationship) return;
+      const existing = await this.prisma.serviceUserContact.findFirst({
+        where: { serviceUserId, relationshipTypeId: relationship.id, deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+      });
+      const write = lpaContactWrite(lpa, existing);
+      if (!write) return;
+      if ('create' in write) {
+        const created = await this.prisma.serviceUserContact.create({
+          data: {
+            serviceUserId,
+            relationshipTypeId: relationship.id,
+            ...write.create,
+            createdById: userId,
+            updatedById: userId,
+          },
+          select: { id: true },
+        });
+        await this.audit.logAudit({
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_CONTACT_ADDED,
+          recordType: 'ServiceUserContact',
+          recordId: created.id,
+          description: 'Power of Attorney contact added from the initial assessment',
+          metadata: { serviceUserId, submissionId, source: 'INITIAL_ASSESSMENT' },
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        });
+      } else if (existing) {
+        await this.prisma.serviceUserContact.update({
+          where: { id: existing.id },
+          data: { ...write.update, updatedById: userId },
+        });
+        await this.audit.logAudit({
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_CONTACT_UPDATED,
+          recordType: 'ServiceUserContact',
+          recordId: existing.id,
+          description: 'Power of Attorney contact details filled from the initial assessment',
+          metadata: { serviceUserId, submissionId, source: 'INITIAL_ASSESSMENT', fields: Object.keys(write.update) },
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        });
+      }
+    } catch (err) {
+      this.logger.warn(
+        `LPA contact sync failed for service user ${serviceUserId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * IA §9 → the Meds tab medication support profile: support level / "administered by" set its support
+   * ticks, and storage details / medication safety notes its storage location and notes. Changed answers
+   * only. A failure is logged and does not fail the save.
+   */
+  private async syncMedicationSupportFromAnswers(
+    userId: string,
+    serviceUserId: string,
+    submissionId: string,
+    questionMap: Map<string, { metadata: Prisma.JsonValue }>,
+    answers: Array<{ questionId: string; textValue?: string | null; selectedOptions?: unknown }>,
+    existingAnswerMap: Map<string, { textValue: string | null; selectedOptions: Prisma.JsonValue }>,
+    meta?: RequestAuditMeta,
+  ) {
+    const linked = new Set([
+      MED_LEVEL_FIELD_KEY,
+      MED_ADMINISTERED_BY_FIELD_KEY,
+      'medicationStorageDetails',
+      'medicationSafetyNotes',
+    ]);
+    if (!answers.some(a => linked.has(fieldKeyOf(questionMap.get(a.questionId)?.metadata) ?? ''))) return;
+    try {
+      // Saved level / "administered by" (the ticks need both even when only one is in this save).
+      const selects = await this.prisma.initialAssessmentAnswer.findMany({
+        where: {
+          submissionId,
+          OR: [MED_LEVEL_FIELD_KEY, MED_ADMINISTERED_BY_FIELD_KEY].map(k => ({
+            question: { metadata: { path: ['fieldKey'], equals: k } },
+          })),
+        },
+        select: { selectedOptions: true, question: { select: { metadata: true } } },
+      });
+      const currentOption = (key: string) =>
+        selects.map(r => (fieldKeyOf(r.question.metadata) === key ? firstOption(r.selectedOptions) : null)).find(Boolean) ??
+        null;
+      const changes = medicationSupportChangesFromAnswers(questionMap, answers, existingAnswerMap, currentOption);
+      if (changes.storageLocation === undefined && changes.notes === undefined && !changes.flags) return;
+
+      let row = await this.prisma.medicationSupportProfile.findFirst({ where: { serviceUserId, deletedAt: null } });
+      const data = {
+        ...(changes.flags ?? {}),
+        ...(changes.storageLocation !== undefined ? { storageLocation: changes.storageLocation } : {}),
+        ...(changes.notes !== undefined ? { notes: changes.notes } : {}),
+        updatedById: userId,
+      };
+      const before = row;
+      row = row
+        ? await this.prisma.medicationSupportProfile.update({ where: { id: row.id }, data })
+        : await this.prisma.medicationSupportProfile.create({ data: { serviceUserId, createdById: userId, ...data } });
+      await this.audit.logAudit({
+        userId,
+        module: AuditModule.MEDICATION,
+        action: AuditAction.MEDICATION_SUPPORT_PROFILE_UPDATED,
+        recordType: 'MedicationSupportProfile',
+        recordId: row.id,
+        description: 'Medication support updated from the initial assessment',
+        oldValues: before ? auditSnapshot(before) : undefined,
+        newValues: auditSnapshot(row),
+        metadata: { serviceUserId, submissionId, source: 'INITIAL_ASSESSMENT' },
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Medication support sync failed for service user ${serviceUserId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * About Me answers changed in this save are copied to the service user's About Me profile, so the
+   * two stay the same (the profile already prefills the assessment). Answers re-sent unchanged with the
+   * rest of the tab are left alone, so a later edit on the profile is not undone. A failure is logged
+   * and does not fail the save: the answers are already stored.
+   */
+  private async syncAboutMeProfileFromAnswers(
+    userId: string,
+    serviceUserId: string,
+    submissionId: string,
+    questionMap: Map<string, { metadata: Prisma.JsonValue; questionText?: string | null }>,
+    answers: Array<{ questionId: string; textValue?: string | null }>,
+    existingAnswerMap: Map<string, { textValue: string | null }>,
+    meta?: RequestAuditMeta,
+  ) {
+    const changes: Array<{ prefillKey: string; text: string }> = [];
+    for (const item of answers) {
+      const q = questionMap.get(item.questionId);
+      if (!q || item.textValue === undefined || isSecureQuestionMetadata(q.metadata)) continue;
+      const prefillKey = aboutMeKeyForQuestion(q);
+      if (!prefillKey) continue;
+      const text = aboutMeAnswerText(item.textValue);
+      if (text === aboutMeAnswerText(existingAnswerMap.get(item.questionId)?.textValue)) continue;
+      changes.push({ prefillKey, text });
+    }
+    await this.writeAboutMeProfile(userId, serviceUserId, submissionId, changes, meta);
+  }
+
+  /** Writes About Me field changes to the service user's About Me profile (see syncAboutMeProfileFromAnswers). */
+  private async writeAboutMeProfile(
+    userId: string,
+    serviceUserId: string,
+    submissionId: string,
+    changes: Array<{ prefillKey: string; text: string }>,
+    meta?: RequestAuditMeta,
+  ) {
+    if (!changes.length) return;
+
+    try {
+      const row = await this.prisma.serviceUserReference.findFirst({
+        where: { serviceUserId, referenceType: ABOUT_ME_REF_TYPE, deletedAt: null },
+        orderBy: { updatedAt: 'desc' },
+      });
+      const about = parseAboutMeJson(row?.referenceValue);
+      if (!applyAboutMeAnswers(about, changes)) return;
+      if (!row && isAboutMeJsonEmpty(about)) return;
+      const referenceValue = JSON.stringify(about);
+      const saved = row
+        ? await this.prisma.serviceUserReference.update({ where: { id: row.id }, data: { referenceValue } })
+        : await this.prisma.serviceUserReference.create({
+            data: { serviceUserId, referenceType: ABOUT_ME_REF_TYPE, referenceValue },
+          });
+      await this.audit.logAudit({
+        userId,
+        module: AuditModule.SERVICE_USER,
+        action: AuditAction.SERVICE_USER_UPDATED,
+        recordType: 'ServiceUserReference',
+        recordId: saved.id,
+        description: 'About Me profile updated from the initial assessment',
+        metadata: {
+          serviceUserId,
+          submissionId,
+          source: 'INITIAL_ASSESSMENT',
+          fields: changes.map(c => c.prefillKey),
+        },
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `About Me profile sync failed for service user ${serviceUserId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   async getAnswers(userId: string, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {

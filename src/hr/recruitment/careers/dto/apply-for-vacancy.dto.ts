@@ -79,6 +79,13 @@ export class ApplyForVacancyDto {
   @MaxLength(40_000)
   answers?: string;
 
+  @ApiProperty({
+    description: 'Two referees, as JSON: [{ "name", "relationship", "organisation"?, "email", "phone"? }]',
+  })
+  @IsString({ message: 'Please give us two referees' })
+  @MaxLength(5000)
+  referees!: string;
+
   /** Honeypot: hidden from people, filled in by bots. Must stay empty. */
   @ApiPropertyOptional()
   @IsOptional()

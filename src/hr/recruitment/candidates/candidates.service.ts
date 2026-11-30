@@ -37,6 +37,7 @@ import {
   ConvertCandidateDto,
   CreateInterviewDto,
   OfferResponseDto,
+  RequestReferenceDto,
   SaveOfferDto,
   UpdateCandidateDto,
   UpdateCheckDto,
@@ -45,6 +46,7 @@ import {
   UpdateScreeningDto,
 } from './dto/candidate-flow.dto';
 import { formatCandidateReference, formatVacancyReference } from '../utils/recruitment-reference.util';
+import { parseReferees, refereeSummary } from '../utils/candidate-referees.util';
 import {
   candidateScopeWhere,
   resolveRecruitmentScope,
@@ -143,6 +145,7 @@ export class CandidatesService {
       // Answers to the vacancy's questions when applying, and the deal breakers missed (shown in red).
       screeningAnswers: Array.isArray(row.screeningAnswers) ? row.screeningAnswers : [],
       dealBreakersMissed: row.dealBreakersMissed ?? [],
+      referees: parseReferees(row.referees),
       screeningNotes: row.screeningNotes,
       offerStatus: row.offerStatus,
       offerStartDate: row.offerStartDate,
@@ -209,12 +212,25 @@ export class CandidatesService {
   }
 
   /** Creates any missing checks for the candidate (idempotent) and keeps the conditional ones in step. */
-  private async ensureChecks(tx: Tx, candidate: Pick<Candidate, 'id' | 'drivesForWork' | 'livedOverseas'>) {
+  private async ensureChecks(
+    tx: Tx,
+    candidate: Pick<Candidate, 'id' | 'drivesForWork' | 'livedOverseas' | 'referees'>,
+  ) {
     const wanted = checksForCandidate(candidate);
     await tx.candidateCheck.createMany({
       data: wanted.map((c) => ({ candidateId: candidate.id, type: c.type, required: c.required })),
       skipDuplicates: true,
     });
+    // The referees given when applying fill in the reference checks (never over what staff entered).
+    const referees = parseReferees(candidate.referees);
+    const referenceTypes = [CandidateCheckType.REFERENCE_1, CandidateCheckType.REFERENCE_2];
+    for (const [i, type] of referenceTypes.entries()) {
+      if (!referees[i]) continue;
+      await tx.candidateCheck.updateMany({
+        where: { candidateId: candidate.id, type, provider: null },
+        data: { provider: refereeSummary(referees[i]) },
+      });
+    }
     // Answers changed after the checks were set up: overseas / driving are only required when they apply.
     for (const type of [CandidateCheckType.OVERSEAS_POLICE_CHECK, CandidateCheckType.DRIVING]) {
       const needed = wanted.some((c) => c.type === type);
@@ -816,7 +832,16 @@ export class CandidatesService {
     });
 
     await this.notifyStage(updated, to);
-    return { message: dto.accepted ? 'Offer accepted' : 'Offer declined', data: (await this.getById(user, id)).data };
+    const emailing = dto.accepted && dto.notifyCandidate !== false && !!candidate.email;
+    if (emailing) this.candidateEmails.sendChecksInBackground(id);
+    return {
+      message: dto.accepted
+        ? emailing
+          ? 'Offer accepted — the candidate is being emailed what we need for the checks'
+          : 'Offer accepted'
+        : 'Offer declined',
+      data: (await this.getById(user, id)).data,
+    };
   }
 
   async updateCheck(user: RequestUser, id: string, checkId: string, dto: UpdateCheckDto) {
@@ -866,6 +891,43 @@ export class CandidatesService {
     return { message: 'Check saved', data: (await this.getById(user, id)).data };
   }
 
+  /** Emails a referee asking for a reference, and marks the reference check as requested. */
+  async requestReference(user: RequestUser, id: string, checkId: string, dto: RequestReferenceDto) {
+    const candidate = await this.loadScoped(user, id);
+    this.assertOpen(candidate);
+    if (candidate.stage !== CandidateStage.VETTING) {
+      throw new BadRequestException('References are requested once the candidate accepts the offer.');
+    }
+    const check = candidate.checks.find((c) => c.id === checkId);
+    if (!check) throw new NotFoundException('Check not found');
+    if (check.type !== CandidateCheckType.REFERENCE_1 && check.type !== CandidateCheckType.REFERENCE_2) {
+      throw new BadRequestException('Only a reference check can be requested from a referee.');
+    }
+    if (check.status === CandidateCheckStatus.VERIFIED || check.status === CandidateCheckStatus.NOT_REQUIRED) {
+      throw new BadRequestException('This reference is already done.');
+    }
+
+    const referee = {
+      name: dto.name.trim(),
+      email: dto.email.trim().toLowerCase(),
+      relationship: dto.relationship?.trim() || null,
+    };
+    const result = await this.candidateEmails.sendRefereeRequest(id, referee);
+    if (!result.sent) throw new BadRequestException(result.reason ?? 'The email could not be sent.');
+
+    await this.prisma.candidateCheck.update({
+      where: { id: checkId },
+      data: {
+        // Still waiting for the reply: a check already received or failed keeps its status.
+        ...(check.status === CandidateCheckStatus.NOT_STARTED ? { status: CandidateCheckStatus.REQUESTED } : {}),
+        requestedAt: new Date(),
+        provider: check.provider ?? `${referee.name}${referee.relationship ? ` (${referee.relationship})` : ''} · ${referee.email}`,
+        updatedById: user.id,
+      },
+    });
+    return { message: `Reference request emailed to ${referee.email}`, data: (await this.getById(user, id)).data };
+  }
+
   /** Manager sign-off: every check is satisfactory, so the candidate is fit and proper to start. */
   async clear(user: RequestUser, id: string, dto: ClearCandidateDto) {
     const candidate = await this.loadScoped(user, id);
@@ -890,7 +952,12 @@ export class CandidatesService {
       }),
     );
     await this.notifyStage(updated, CandidateStage.ACCEPTED);
-    return { message: 'Candidate cleared to start', data: (await this.getById(user, id)).data };
+    const emailing = dto.notifyCandidate !== false && !!candidate.email;
+    if (emailing) this.candidateEmails.sendWelcomeInBackground(id, dto.welcomeMessage?.trim() || null);
+    return {
+      message: emailing ? 'Candidate cleared to start — the welcome email is being sent' : 'Candidate cleared to start',
+      data: (await this.getById(user, id)).data,
+    };
   }
 
   async listPipeline(user: RequestUser, vacancyId?: string) {

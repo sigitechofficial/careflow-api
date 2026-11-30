@@ -20,6 +20,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
@@ -239,6 +240,33 @@ export class OfferResponseDto {
   @IsString()
   @MaxLength(2000)
   notes?: string;
+
+  @ApiPropertyOptional({
+    description: 'When accepted: email the candidate what we need for the pre-employment checks. Default: true.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  notifyCandidate?: boolean;
+}
+
+/** Email a referee asking for a reference (Reference 1 / 2 checks). */
+export class RequestReferenceDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(1, { message: "Enter the referee's name" })
+  @MaxLength(200)
+  name!: string;
+
+  @ApiProperty()
+  @IsEmail({}, { message: "Enter the referee's email address" })
+  @MaxLength(200)
+  email!: string;
+
+  @ApiPropertyOptional({ description: 'How the referee knows the candidate, e.g. "Line manager"' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  relationship?: string;
 }
 
 export class UpdateCheckDto {
@@ -286,6 +314,17 @@ export class ClearCandidateDto {
   @IsString()
   @MaxLength(4000)
   notes?: string;
+
+  @ApiPropertyOptional({ description: 'Email the candidate a welcome with their start date. Default: true.' })
+  @IsOptional()
+  @IsBoolean()
+  notifyCandidate?: boolean;
+
+  @ApiPropertyOptional({ description: 'Added to the welcome email, e.g. where to go on the first day.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  welcomeMessage?: string;
 }
 
 export class ConvertCandidateDto {

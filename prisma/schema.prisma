@@ -1516,6 +1516,9 @@ model Candidate {
   screeningNotes     String?
   /// Answers to the vacancy's questions when applying: [{ questionId, question, answer, dealBreakerMissed }].
   screeningAnswers   Json?
+  /// Referees given when applying: [{ name, relationship, organisation?, email, phone? }]
+  /// (copied into the REFERENCE_1 / REFERENCE_2 checks when the checks are set up).
+  referees           Json?
   /// The questions whose answer missed what the vacancy needs (shown in red; never rejected automatically).
   dealBreakersMissed String[]              @default([])
   /// Set once the application is in a hiring manager's daily summary email.
