@@ -784,6 +784,8 @@ export class CqcMockInspectionService {
         detail: a.detail,
         owner: a.owner?.name ?? null,
         assignedTo: a.assignedEmployees.map((e) => e.name ?? 'Staff member'),
+        completionNote: a.completionNote,
+        completedBy: a.completedBy ? (a.completedBy.name ?? null) : null,
         dueAt: date(a.dueAt),
         status: a.status,
         completedAt: date(a.completedAt),

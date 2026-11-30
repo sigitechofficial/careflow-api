@@ -59,6 +59,9 @@ export type MockInspectionReport = {
     owner: string | null;
     /** Names of the staff members the action is assigned to ("Assign to"). */
     assignedTo?: string[];
+    /** What the staff member wrote when they marked it done on My CQC actions, and who they are. */
+    completionNote?: string | null;
+    completedBy?: string | null;
     dueAt: Date | null;
     status: 'OPEN' | 'DONE';
     completedAt: Date | null;
@@ -861,8 +864,16 @@ export function buildMockInspectionPdf(
         const assigned = a.assignedTo?.length
           ? `Assigned to: ${a.assignedTo.join(', ')}`
           : '';
-        // The staff it is assigned to go on their own line, so they are easy to find.
-        const sub = [[a.detail, owner].filter(Boolean).join('  ·  '), assigned]
+        const done =
+          a.status === 'DONE' && a.completionNote?.trim()
+            ? `Done by ${a.completedBy ?? 'the assigned staff member'}: ${a.completionNote.trim()}`
+            : '';
+        // Assigned staff and what was done go on their own lines, so they are easy to find.
+        const sub = [
+          [a.detail, owner].filter(Boolean).join('  ·  '),
+          assigned,
+          done,
+        ]
           .filter(Boolean)
           .join('\n');
         font(true, 9, C.ink);
