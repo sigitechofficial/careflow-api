@@ -27,6 +27,7 @@ import { UpdateSafeguardingDto } from './dto/update-safeguarding.dto';
 import { TransitionSafeguardingDto } from './dto/transition-safeguarding.dto';
 import { SafeguardingNoteDto } from './dto/note-safeguarding.dto';
 import { ListSafeguardingQueryDto } from './dto/list-safeguarding-query.dto';
+import { MissedVisitDecisionDto } from './dto/missed-visit-decision.dto';
 import { SafeguardingInvestigationService } from './safeguarding-investigation.service';
 import {
   PauseSafeguardingInvestigationDto,
@@ -62,6 +63,25 @@ export class SafeguardingController {
   @ApiOperation({ summary: 'Office users who can be allocated as case lead' })
   leads() {
     return this.service.leads();
+  }
+
+  @Get('missed-visits')
+  @AnyPermission('safeguarding.read', 'safeguarding.manage')
+  @ApiOperation({ summary: 'Missed visits awaiting a safeguarding decision (branch-scoped)' })
+  missedVisits(@CurrentUser() user: RequestUser, @Query('locationId') locationId?: string) {
+    return this.service.listMissedVisits(user, locationId || undefined);
+  }
+
+  @Post('missed-visits/:jobId/decision')
+  @Permissions('safeguarding.manage')
+  @ApiOperation({ summary: 'Raise a safeguarding concern for a missed visit, or record that none is needed' })
+  decideMissedVisit(
+    @CurrentUser() user: RequestUser,
+    @Param('jobId') jobId: string,
+    @Body() dto: MissedVisitDecisionDto,
+    @Req() req: Request,
+  ) {
+    return this.service.decideMissedVisit(user, jobId, dto, getRequestAuditMeta(req));
   }
 
   @Get('investigators')

@@ -76,9 +76,10 @@ describe('SafeguardingService', () => {
       update: jest.fn(),
     },
     safeguardingNumberSequence: { upsert: jest.fn() },
-    safeguardingEvent: { create: jest.fn() },
+    safeguardingEvent: { create: jest.fn(), findFirst: jest.fn() },
     safeguardingInvestigation: { findUnique: jest.fn() },
     cqcNotification: { findFirst: jest.fn() },
+    scheduledJob: { findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
     $transaction: jest.fn(),
   };
 
@@ -320,5 +321,118 @@ describe('SafeguardingService', () => {
     await service.update(admin, 'sg1', { cqcNotified: 'MADE', laReference: 'LA-1' } as any);
     expect(prisma.cqcNotification.findFirst).not.toHaveBeenCalled();
     expect(prisma.safeguardingCase.update).toHaveBeenCalled();
+  });
+
+  /* ─── missed visit → safeguarding decision ─── */
+
+  const missedJob = {
+    id: 'job-1',
+    serviceUserId: 'su-1',
+    scheduledStartDateTime: new Date('2026-11-30T09:00:00Z'),
+    metadata: { missedReasonLabel: 'Carer did not attend' },
+  };
+
+  it('lists missed visits that have no safeguarding decision yet', async () => {
+    prisma.scheduledJob.findMany.mockResolvedValue([
+      {
+        ...missedJob,
+        status: 'MISSED',
+        jobName: 'Morning call',
+        priority: 'NORMAL',
+        scheduledEndDateTime: new Date('2026-11-30T09:30:00Z'),
+        estimatedDurationMinutes: null,
+        address: '1 High St',
+        postcode: 'AB1 2CD',
+        serviceUser: { firstName: 'Ann', lastName: 'Lee', preferredName: null, serviceUserNumber: 'SU-1', location: { name: 'North' } },
+        allocations: [{ isLeadCarer: true, employee: { personalDetail: { firstName: 'Bo', lastName: 'Kay' } } }],
+      },
+      { ...missedJob, id: 'job-2', status: 'MISSED', metadata: { safeguardingDecision: 'NOT_REQUIRED' }, serviceUser: null, allocations: [] },
+    ]);
+    const res = await service.listMissedVisits(admin);
+    expect(res.data).toEqual([
+      expect.objectContaining({
+        scheduledJobId: 'job-1',
+        serviceUserName: 'Ann Lee',
+        source: 'MARKED_MISSED',
+        reason: 'Carer did not attend',
+        visitName: 'Morning call',
+        branchName: 'North',
+        durationMinutes: 30,
+        address: '1 High St, AB1 2CD',
+        carers: [{ name: 'Bo Kay', isLead: true }],
+      }),
+    ]);
+  });
+
+  it('RAISE opens a NEGLECT concern for the person and records the decision on the visit', async () => {
+    prisma.scheduledJob.findFirst.mockResolvedValue(missedJob);
+    prisma.safeguardingEvent.findFirst.mockResolvedValue(null);
+    prisma.serviceUser.findFirst.mockResolvedValue({ locationId: 'loc-a' });
+    prisma.safeguardingNumberSequence.upsert.mockResolvedValue({ lastValue: 7 });
+    prisma.safeguardingCase.create.mockResolvedValue(baseRow({ id: 'sg9', category: 'NEGLECT' }));
+
+    const res = await service.decideMissedVisit(admin, 'job-1', { decision: 'RAISE' });
+
+    expect(res.data.caseId).toBe('sg9');
+    const data = prisma.safeguardingCase.create.mock.calls[0][0].data;
+    expect(data).toEqual(
+      expect.objectContaining({ category: 'NEGLECT', aboutServiceUserId: 'su-1', locationId: 'loc-a', raisedByRole: 'Missed visit' }),
+    );
+    expect(data.description).toContain('Carer did not attend');
+    expect(data.events.create[1]).toEqual(
+      expect.objectContaining({ action: 'Raised from missed visit', note: expect.stringContaining('Visit ID: job-1') }),
+    );
+    expect(prisma.scheduledJob.update.mock.calls[0][0].data.metadata).toEqual(
+      expect.objectContaining({ safeguardingDecision: 'RAISED', safeguardingCaseId: 'sg9' }),
+    );
+  });
+
+  it('NOT_REQUIRED records the decision without opening a case', async () => {
+    prisma.scheduledJob.findFirst.mockResolvedValue(missedJob);
+    const res = await service.decideMissedVisit(admin, 'job-1', { decision: 'NOT_REQUIRED', note: 'Family visited' });
+    expect(res.data.caseId).toBeNull();
+    expect(prisma.safeguardingCase.create).not.toHaveBeenCalled();
+    expect(prisma.scheduledJob.update.mock.calls[0][0].data.metadata).toEqual(
+      expect.objectContaining({ safeguardingDecision: 'NOT_REQUIRED', safeguardingDecisionNote: 'Family visited' }),
+    );
+  });
+
+  it('lists a visit whose time passed with no check-in as NOT_CHECKED_IN', async () => {
+    prisma.scheduledJob.findMany.mockResolvedValue([
+      {
+        ...missedJob,
+        status: 'ALLOCATED',
+        metadata: {},
+        jobName: 'Lunch',
+        priority: 'NORMAL',
+        scheduledEndDateTime: null,
+        estimatedDurationMinutes: 30,
+        address: null,
+        postcode: null,
+        ecmEvaluation: null,
+        serviceUser: null,
+        allocations: [],
+      },
+    ]);
+    const res = await service.listMissedVisits(admin);
+    expect(res.data[0]).toEqual(expect.objectContaining({ source: 'NOT_CHECKED_IN', reason: null }));
+    const where = prisma.scheduledJob.findMany.mock.calls[0][0].where;
+    expect(where.OR).toHaveLength(3);
+  });
+
+  it('RAISE on a visit with no check-in says so in the concern', async () => {
+    prisma.scheduledJob.findFirst.mockResolvedValue({ ...missedJob, status: 'ALLOCATED', metadata: {}, ecmEvaluation: null });
+    prisma.safeguardingEvent.findFirst.mockResolvedValue(null);
+    prisma.serviceUser.findFirst.mockResolvedValue({ locationId: 'loc-a' });
+    prisma.safeguardingNumberSequence.upsert.mockResolvedValue({ lastValue: 8 });
+    prisma.safeguardingCase.create.mockResolvedValue(baseRow({ id: 'sg10' }));
+    await service.decideMissedVisit(admin, 'job-1', { decision: 'RAISE' });
+    expect(prisma.safeguardingCase.create.mock.calls[0][0].data.description).toContain('Visit time passed with no check-in');
+  });
+
+  it('refuses a second decision on the same visit', async () => {
+    prisma.scheduledJob.findFirst.mockResolvedValue({ ...missedJob, metadata: { safeguardingDecision: 'RAISED' } });
+    await expect(service.decideMissedVisit(admin, 'job-1', { decision: 'RAISE' })).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.safeguardingCase.create).not.toHaveBeenCalled();
   });
 });

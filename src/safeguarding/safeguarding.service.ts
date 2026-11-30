@@ -4,18 +4,27 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  AllocationStatus,
   AuditEventType,
   CqcNotificationStatus,
+  EcmMissedClassification,
   Prisma,
+  SafeguardingCategory,
   SafeguardingReferralDecision,
   SafeguardingRisk,
   SafeguardingStatus,
+  ScheduledJobStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
-import { OrgScopeService, andWhereFragment } from '../common/org-scope/org-scope.service';
+import {
+  OrgScopeService,
+  andWhereFragment,
+  scheduledJobLocationIdsScope,
+} from '../common/org-scope/org-scope.service';
+import { MissedVisitDecisionDto } from './dto/missed-visit-decision.dto';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
@@ -179,6 +188,34 @@ function mapCase(row: CaseRow | PlainRow, names: NameMaps) {
 
 /** Plain-text fields copied as-is from the DTO (empty string clears). */
 const CQC_NOT_REQUIRED_EVENT = 'CQC notification decided not required';
+/** Timeline action on a concern raised from a missed visit. */
+const MISSED_VISIT_EVENT = 'Raised from missed visit';
+/** How far back missed visits are offered for a safeguarding decision. */
+const MISSED_VISIT_LOOKBACK_DAYS = 30;
+/** How far back visits whose time passed without a check-in are offered (unconfirmed, so kept short). */
+const OVERDUE_VISIT_LOOKBACK_DAYS = 7;
+/** Rota statuses of a visit that was never started, completed, missed or cancelled. */
+const NOT_DELIVERED_STATUSES: ScheduledJobStatus[] = [
+  ScheduledJobStatus.UNALLOCATED,
+  ScheduledJobStatus.ALLOCATED,
+  ScheduledJobStatus.NEEDS_ATTENTION,
+];
+
+/** Why a visit is on the missed-visit review list. */
+function missedVisitSource(
+  status: ScheduledJobStatus,
+  ecm: EcmMissedClassification | null | undefined,
+): 'MARKED_MISSED' | 'ECM_CONFIRMED' | 'NOT_CHECKED_IN' {
+  if (status === ScheduledJobStatus.MISSED) return 'MARKED_MISSED';
+  if (ecm === EcmMissedClassification.CONFIRMED_MISSED) return 'ECM_CONFIRMED';
+  return 'NOT_CHECKED_IN';
+}
+
+function jobMeta(metadata: Prisma.JsonValue | null): Record<string, unknown> {
+  return metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+    ? (metadata as Record<string, unknown>)
+    : {};
+}
 
 const TEXT_FIELDS = [
   'personDescription',
@@ -424,7 +461,17 @@ export class SafeguardingService {
     let newThisMonth = 0;
     let passed = 0;
     let of = 0;
-    const alerts: Array<SafeguardingAlert & { caseId: string; referenceNumber: string }> = [];
+    const alerts: Array<
+      SafeguardingAlert & {
+        caseId: string;
+        referenceNumber: string;
+        personName: string | null;
+        status: SafeguardingStatus;
+        riskLevel: SafeguardingRisk;
+        raisedAt: string;
+      }
+    > = [];
+    const names = await this.nameMaps(rows.filter(r => safeguardingAlerts(r, now).length > 0));
 
     for (const r of rows) {
       byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
@@ -433,7 +480,18 @@ export class SafeguardingService {
       const score = checkScore(safeguardingChecks(r, now));
       passed += score.passed;
       of += score.of;
-      for (const a of safeguardingAlerts(r, now)) alerts.push({ ...a, caseId: r.id, referenceNumber: r.referenceNumber });
+      for (const a of safeguardingAlerts(r, now)) {
+        alerts.push({
+          ...a,
+          caseId: r.id,
+          referenceNumber: r.referenceNumber,
+          personName:
+            (r.aboutServiceUserId ? names.serviceUsers.get(r.aboutServiceUserId) : null) ?? r.personDescription ?? null,
+          status: r.status,
+          riskLevel: r.riskLevel,
+          raisedAt: r.raisedAt.toISOString(),
+        });
+      }
       if (r.status === SafeguardingStatus.CLOSED) continue;
       open++;
       if (r.riskLevel === SafeguardingRisk.HIGH) highRisk++;
@@ -546,6 +604,277 @@ export class SafeguardingService {
       });
 
       return { message: 'Safeguarding concern raised', data: await this.presentOne(created) };
+    });
+  }
+
+  /* ─── missed visits awaiting a safeguarding decision ─────────────────── */
+
+  /**
+   * Missed visits (marked missed, or confirmed missed by ECM) in the last
+   * MISSED_VISIT_LOOKBACK_DAYS, plus visits whose time passed with no check-in and that were never
+   * started or closed (last OVERDUE_VISIT_LOOKBACK_DAYS), that nobody has decided on yet (branch-scoped).
+   */
+  async listMissedVisits(actor: RequestUser, locationId?: string) {
+    const scope = this.orgScope.fromRequestUser(actor);
+    const now = new Date();
+    const where: Prisma.ScheduledJobWhereInput = {
+      deletedAt: null,
+      isActive: true,
+      scheduledStartDateTime: { gte: new Date(now.getTime() - MISSED_VISIT_LOOKBACK_DAYS * 86_400_000) },
+      OR: [
+        { status: ScheduledJobStatus.MISSED },
+        { ecmEvaluation: { missedClassification: EcmMissedClassification.CONFIRMED_MISSED } },
+        {
+          status: { in: NOT_DELIVERED_STATUSES },
+          scheduledStartDateTime: { gte: new Date(now.getTime() - OVERDUE_VISIT_LOOKBACK_DAYS * 86_400_000) },
+          AND: [
+            {
+              OR: [
+                { scheduledEndDateTime: { lt: now } },
+                { scheduledEndDateTime: null, scheduledStartDateTime: { lt: now } },
+              ],
+            },
+            // No check-in recorded (no ECM evaluation yet, or one without a check-in).
+            { OR: [{ ecmEvaluation: { is: null } }, { ecmEvaluation: { is: { actualCheckInAt: null } } }] },
+          ],
+        },
+      ],
+    };
+    andWhereFragment(where, this.orgScope.scheduledJobScopeWhere(scope));
+    if (locationId) {
+      this.orgScope.assertLocationAccess(scope, locationId);
+      andWhereFragment(where, scheduledJobLocationIdsScope([locationId]));
+    }
+
+    const jobs = await this.prisma.scheduledJob.findMany({
+      where,
+      orderBy: { scheduledStartDateTime: 'desc' },
+      take: 200,
+      select: {
+        id: true,
+        status: true,
+        jobName: true,
+        priority: true,
+        scheduledStartDateTime: true,
+        scheduledEndDateTime: true,
+        estimatedDurationMinutes: true,
+        address: true,
+        postcode: true,
+        metadata: true,
+        ecmEvaluation: { select: { missedClassification: true } },
+        serviceUserId: true,
+        serviceUser: {
+          select: {
+            firstName: true,
+            lastName: true,
+            preferredName: true,
+            serviceUserNumber: true,
+            location: { select: { name: true } },
+          },
+        },
+        allocations: {
+          where: {
+            deletedAt: null,
+            isActive: true,
+            status: { notIn: [AllocationStatus.CANCELLED, AllocationStatus.UNALLOCATED] },
+          },
+          orderBy: { isLeadCarer: 'desc' },
+          select: {
+            isLeadCarer: true,
+            employee: { select: { personalDetail: { select: { firstName: true, lastName: true } } } },
+          },
+        },
+      },
+    });
+
+    const data = jobs
+      .filter(j => !jobMeta(j.metadata).safeguardingDecision)
+      .map(j => {
+        const meta = jobMeta(j.metadata);
+        const su = j.serviceUser;
+        const start = j.scheduledStartDateTime;
+        const end = j.scheduledEndDateTime;
+        return {
+          scheduledJobId: j.id,
+          serviceUserId: j.serviceUserId,
+          serviceUserName: su ? fullName({ firstName: su.preferredName || su.firstName, lastName: su.lastName }) : null,
+          serviceUserNumber: su?.serviceUserNumber ?? null,
+          branchName: su?.location?.name ?? null,
+          visitName: j.jobName || null,
+          priority: j.priority,
+          scheduledStart: start.toISOString(),
+          scheduledEnd: end ? end.toISOString() : null,
+          durationMinutes:
+            j.estimatedDurationMinutes ?? (end ? Math.round((end.getTime() - start.getTime()) / 60_000) : null),
+          address:
+            (j.address && j.postcode && j.address.includes(j.postcode)
+              ? j.address
+              : [j.address, j.postcode].filter(Boolean).join(', ')) || null,
+          carers: j.allocations.map(a => ({
+            name: fullName(a.employee?.personalDetail ?? {}) ?? 'Unnamed carer',
+            isLead: a.isLeadCarer,
+          })),
+          source: missedVisitSource(j.status, j.ecmEvaluation?.missedClassification),
+          reason: typeof meta.missedReasonLabel === 'string' ? meta.missedReasonLabel : null,
+          reasonNotes: typeof meta.missedReasonNotes === 'string' ? meta.missedReasonNotes : null,
+        };
+      });
+    return { data };
+  }
+
+  /** Raise a concern for a missed visit, or record that none is needed. */
+  async decideMissedVisit(
+    actor: RequestUser,
+    scheduledJobId: string,
+    dto: MissedVisitDecisionDto,
+    meta?: RequestAuditMeta,
+  ) {
+    await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(actor), scheduledJobId);
+    const job = await this.prisma.scheduledJob.findFirst({
+      where: { id: scheduledJobId, deletedAt: null },
+      select: {
+        id: true,
+        status: true,
+        serviceUserId: true,
+        scheduledStartDateTime: true,
+        metadata: true,
+        ecmEvaluation: { select: { missedClassification: true } },
+      },
+    });
+    if (!job) throw new NotFoundException('Visit not found');
+    const jm = jobMeta(job.metadata);
+    if (jm.safeguardingDecision) throw new BadRequestException('A decision has already been recorded for this visit');
+
+    let caseId: string | null = null;
+    if (dto.decision === 'RAISE') {
+      const raised = await this.raiseForMissedVisit({
+        scheduledJobId,
+        serviceUserId: job.serviceUserId,
+        scheduledStart: job.scheduledStartDateTime,
+        reasonLabel:
+          typeof jm.missedReasonLabel === 'string'
+            ? jm.missedReasonLabel
+            : missedVisitSource(job.status, job.ecmEvaluation?.missedClassification) === 'NOT_CHECKED_IN'
+              ? 'Visit time passed with no check-in'
+              : null,
+        reasonNotes: typeof jm.missedReasonNotes === 'string' ? jm.missedReasonNotes : null,
+        userId: actor.id,
+      });
+      caseId = raised.id;
+    }
+
+    const note = dto.note?.trim() || null;
+    await this.prisma.scheduledJob.update({
+      where: { id: scheduledJobId },
+      data: {
+        metadata: {
+          ...jm,
+          safeguardingDecision: dto.decision === 'RAISE' ? 'RAISED' : 'NOT_REQUIRED',
+          safeguardingCaseId: caseId,
+          safeguardingDecisionNote: note,
+          safeguardingDecidedById: actor.id,
+          safeguardingDecidedAt: new Date().toISOString(),
+        } as Prisma.InputJsonValue,
+      },
+    });
+
+    if (dto.decision === 'NOT_REQUIRED') {
+      await this.audit.logAudit({
+        userId: actor.id,
+        module: AuditModule.SAFEGUARDING,
+        action: AuditAction.SAFEGUARDING_UPDATED,
+        eventType: AuditEventType.UPDATE,
+        recordType: 'ScheduledJob',
+        recordId: scheduledJobId,
+        description: 'Missed visit reviewed: no safeguarding concern needed',
+        newValues: auditSnapshot({ safeguardingDecision: 'NOT_REQUIRED', note }),
+        ipAddress: meta?.ipAddress ?? undefined,
+        userAgent: meta?.userAgent ?? undefined,
+      });
+    }
+
+    return {
+      message: dto.decision === 'RAISE' ? 'Safeguarding concern raised' : 'Marked as not a safeguarding concern',
+      data: { scheduledJobId, decision: dto.decision, caseId },
+    };
+  }
+
+  /**
+   * Raise a safeguarding concern for a missed visit (one concern per visit; an existing one is returned).
+   * The person's branch is used; the case starts as RAISED / NEGLECT for the team to triage.
+   */
+  private async raiseForMissedVisit(input: {
+    scheduledJobId: string;
+    serviceUserId: string;
+    scheduledStart: Date;
+    reasonLabel: string | null;
+    reasonNotes: string | null;
+    userId: string | null;
+  }): Promise<{ id: string }> {
+    const visitRef = `Visit ID: ${input.scheduledJobId}`;
+    const already = await this.prisma.safeguardingEvent.findFirst({
+      where: { action: MISSED_VISIT_EVENT, note: { contains: visitRef }, case: { deletedAt: null } },
+      select: { caseId: true },
+    });
+    if (already) return { id: already.caseId };
+
+    const su = await this.prisma.serviceUser.findFirst({
+      where: { id: input.serviceUserId, deletedAt: null },
+      select: { locationId: true },
+    });
+    if (!su) throw new NotFoundException('Service user not found');
+
+    const when = input.scheduledStart.toLocaleString('en-GB', {
+      timeZone: 'Europe/London',
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+    const reason = [input.reasonLabel, input.reasonNotes].filter(Boolean).join(' — ');
+    const description = `Visit on ${when} was missed${reason ? ` (${reason})` : ''}. Check the person is safe and whether care needs were left unmet.`;
+    const userId = input.userId?.trim() || null;
+
+    return this.prisma.$transaction(async tx => {
+      const year = new Date().getFullYear();
+      const seq = await tx.safeguardingNumberSequence.upsert({
+        where: { year },
+        create: { year, lastValue: 1 },
+        update: { lastValue: { increment: 1 } },
+      });
+      const referenceNumber = `SG-${year}-${String(seq.lastValue).padStart(4, '0')}`;
+
+      const created = await tx.safeguardingCase.create({
+        data: {
+          referenceNumber,
+          category: SafeguardingCategory.NEGLECT,
+          riskLevel: 'MEDIUM',
+          aboutServiceUserId: input.serviceUserId,
+          locationId: su.locationId ?? null,
+          raisedByRole: 'Missed visit',
+          raisedAt: new Date(),
+          description,
+          recordedById: userId,
+          events: {
+            create: [
+              { action: 'Concern raised', userId },
+              { action: MISSED_VISIT_EVENT, note: `${description}\n${visitRef}`, userId },
+            ],
+          },
+        },
+      });
+
+      await this.audit.logAudit({
+        tx,
+        userId,
+        module: AuditModule.SAFEGUARDING,
+        action: AuditAction.SAFEGUARDING_RAISED,
+        eventType: AuditEventType.CREATE,
+        recordType: 'SafeguardingCase',
+        recordId: created.id,
+        description: `Safeguarding concern ${referenceNumber} raised from a missed visit`,
+        newValues: auditSnapshot({ referenceNumber, category: created.category, scheduledJobId: input.scheduledJobId }),
+      });
+
+      return created;
     });
   }
 
