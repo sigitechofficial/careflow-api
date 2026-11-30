@@ -167,10 +167,17 @@ export class CqcMockInspectionController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
+    // The ready-made policies and surveys behind each statement, and which the organisation adopted.
+    const [policies, surveys] = await Promise.all([
+      this.policies.byStatement(),
+      this.surveys.byStatement(),
+    ]);
     const file = await this.inspections.export(
       user,
       id,
       getRequestAuditMeta(req),
+      undefined,
+      { policies: policies.data, surveys: surveys.data },
     );
     res.setHeader('Content-Type', file.contentType);
     res.setHeader('Content-Disposition', file.disposition);
@@ -291,7 +298,9 @@ export class CqcMockInspectionController {
 
   @Delete(':id/actions/:actionId')
   @Permissions('cqc_mock_inspection.manage')
-  @ApiOperation({ summary: 'Delete an improvement action (kept in the audit log)' })
+  @ApiOperation({
+    summary: 'Delete an improvement action (kept in the audit log)',
+  })
   deleteAction(
     @CurrentUser() user: RequestUser,
     @Param('id', ParseUUIDPipe) id: string,

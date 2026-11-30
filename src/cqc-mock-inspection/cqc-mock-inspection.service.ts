@@ -55,6 +55,8 @@ import type {
   UpdateCqcMockInspectionSettingsDto,
 } from './dto/cqc-mock-inspection.dto';
 import { CHECK_PARTS } from './dto/cqc-mock-inspection.dto';
+import type { StatementPolicy } from './cqc-mock-inspection-policies.service';
+import type { StatementSurvey } from './cqc-mock-inspection-surveys.service';
 
 export const inspectionInclude = {
   frameworkVersion: {
@@ -763,12 +765,20 @@ export class CqcMockInspectionService {
 
   // ─── Report ───────────────────────────────────────────────────────────────
 
-  /** PDF of the inspection as the user sees it (survey evidence they cannot see stays a count). */
+  /**
+   * PDF of the inspection as the user sees it (survey evidence they cannot see stays a count). `related`
+   * is the ready-made policies and surveys by statement code, shown under each statement with whether
+   * the organisation has adopted them.
+   */
   async export(
     user: RequestUser,
     id: string,
     meta?: RequestAuditMeta,
     now: Date = new Date(),
+    related?: {
+      policies: Record<string, StatementPolicy[]>;
+      surveys: Record<string, StatementSurvey[]>;
+    },
   ) {
     const d = await this.detail(user, await this.requireVisible(user, id));
     const [profile, actor] = await Promise.all([
@@ -791,7 +801,22 @@ export class CqcMockInspectionService {
       completedAt: date(d.completedAt),
       scale: d.scale,
       result: d.result,
-      keyQuestions: d.keyQuestions,
+      keyQuestions: d.keyQuestions.map((k) => ({
+        ...k,
+        statements: k.statements.map((s) => ({
+          ...s,
+          policies: (related?.policies[s.code] ?? []).map((p) => ({
+            reference: p.reference,
+            title: p.title,
+            adoptedStatus: p.adoptedPolicyId ? p.adoptedStatus : null,
+          })),
+          surveys: (related?.surveys[s.code] ?? []).map((v) => ({
+            reference: v.reference,
+            title: v.title,
+            adopted: Boolean(v.adoptedTemplateId),
+          })),
+        })),
+      })),
       actions: d.actions.map((a) => ({
         statementId: a.statementId,
         title: a.title,

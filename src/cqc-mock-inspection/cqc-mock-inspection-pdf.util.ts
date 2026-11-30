@@ -50,6 +50,10 @@ export type MockInspectionReport = {
         answer: 'MET' | 'PARTIALLY_MET' | 'NOT_MET';
         note: string | null;
       }[];
+      /** Ready-made policies behind the statement, and the organisation's own copy's status (null = not adopted). */
+      policies?: ReportPolicy[];
+      /** Ready-made surveys that gather evidence for the statement, and whether each was adopted. */
+      surveys?: ReportSurvey[];
     }[];
   }[];
   actions: {
@@ -210,6 +214,59 @@ export function keyQuestionLine(
     ? `; limited from ${RATING_LABELS[k.limitedFrom]} by a low score`
     : '';
   return `${title}: ${RATING_LABELS[k.rating]} (${parts.join(', ')}${limited})`;
+}
+
+export type ReportPolicy = {
+  reference: string;
+  title: string;
+  /** The organisation's own copy's status (PolicyStatus); null when it is not adopted. */
+  adoptedStatus: string | null;
+};
+
+export type ReportSurvey = {
+  reference: string | null;
+  title: string;
+  adopted: boolean;
+};
+
+const name = (reference: string | null, title: string) =>
+  reference ? `${reference} ${title}` : title;
+
+function policyState(status: string | null): string {
+  if (!status) return 'not adopted';
+  if (status === 'PUBLISHED') return 'published';
+  if (status === 'SUPERSEDED' || status === 'ARCHIVED') return 'archived';
+  return 'adopted, not published yet';
+}
+
+/** "Policies: POL-1 Whistleblowing (published); POL-2 Records (not adopted)", or null when there are none. */
+export function policiesLine(
+  policies: ReportPolicy[] | undefined,
+): string | null {
+  if (!policies?.length) return null;
+  return `Policies: ${policies
+    .map(
+      (p) => `${name(p.reference, p.title)} (${policyState(p.adoptedStatus)})`,
+    )
+    .join('; ')}`;
+}
+
+/**
+ * The adopted surveys by name, and how many other ready-made surveys could be adopted (a statement can
+ * have a dozen or more, so those are counted, not listed). Null when the statement has none.
+ */
+export function surveysLine(
+  surveys: ReportSurvey[] | undefined,
+): string | null {
+  if (!surveys?.length) return null;
+  const adopted = surveys.filter((s) => s.adopted);
+  const others = surveys.length - adopted.length;
+  const more = `${others} ready-made survey${others === 1 ? '' : 's'}`;
+  if (!adopted.length) return `Surveys: none adopted (${more} available)`;
+  const list = adopted
+    .map((s) => `${name(s.reference, s.title)} (adopted)`)
+    .join('; ');
+  return `Surveys: ${list}${others ? `; ${others} more ready-made survey${others === 1 ? '' : 's'} not adopted` : ''}`;
 }
 
 /** Summary of statements with no evidence: named when some are missing, one line when all are. */
@@ -809,6 +866,17 @@ export function buildMockInspectionPdf(
           font(false, 8.5, C.body);
           doc.text(pdfText(text), { width: W, lineGap: 1 });
           doc.y += 3;
+        }
+
+        // The policies and surveys behind the statement, and which have been adopted.
+        for (const line of [policiesLine(s.policies), surveysLine(s.surveys)]) {
+          if (!line) continue;
+          const h = textH(line, false, 8, W);
+          room(h + 3);
+          const ly = doc.y;
+          font(false, 8, C.muted);
+          put(line, L, ly, { width: W, lineGap: 1 });
+          doc.y = ly + h + 3;
         }
         doc.y += 6;
         rule();

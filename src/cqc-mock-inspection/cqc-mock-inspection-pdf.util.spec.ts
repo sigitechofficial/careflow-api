@@ -5,7 +5,9 @@ import {
   evidenceLabel,
   gapLine,
   keyQuestionLine,
+  policiesLine,
   reportFileName,
+  surveysLine,
   type MockInspectionReport,
 } from './cqc-mock-inspection-pdf.util';
 
@@ -197,5 +199,50 @@ describe('mock inspection report', () => {
     expect(evidenceLabel({ ...withEvidence, hiddenEvidenceCount: 0 })).toBe(
       '1 item',
     );
+  });
+});
+
+describe('policies and surveys under each statement', () => {
+  it('lists each policy with whether it is published, adopted or not adopted', () => {
+    expect(
+      policiesLine([
+        { reference: 'POL-GOV-021', title: 'Whistleblowing', adoptedStatus: 'PUBLISHED' },
+        { reference: 'POL-CD-018', title: 'Record keeping', adoptedStatus: 'DRAFT' },
+        { reference: 'POL-HR-005', title: 'Supervision', adoptedStatus: 'ARCHIVED' },
+        { reference: 'POL-CD-001', title: 'Medicines', adoptedStatus: null },
+      ]),
+    ).toBe(
+      'Policies: POL-GOV-021 Whistleblowing (published); POL-CD-018 Record keeping (adopted, not published yet); POL-HR-005 Supervision (archived); POL-CD-001 Medicines (not adopted)',
+    );
+    expect(policiesLine([])).toBeNull();
+    expect(policiesLine(undefined)).toBeNull();
+  });
+
+  it('names the adopted surveys and counts the others', () => {
+    expect(
+      surveysLine([
+        { reference: 'SUR-CQC-001', title: 'Independent quality review', adopted: true },
+        { reference: null, title: 'Family feedback', adopted: false },
+        { reference: 'SUR-2', title: 'Staff survey', adopted: false },
+      ]),
+    ).toBe(
+      'Surveys: SUR-CQC-001 Independent quality review (adopted); 2 more ready-made surveys not adopted',
+    );
+    expect(
+      surveysLine([{ reference: 'SUR-2', title: 'Staff survey', adopted: false }]),
+    ).toBe('Surveys: none adopted (1 ready-made survey available)');
+    expect(surveysLine([])).toBeNull();
+  });
+
+  it('builds a PDF with them', async () => {
+    const r = report();
+    r.keyQuestions[0].statements[0].policies = [
+      { reference: 'POL-1', title: 'Learning from incidents', adoptedStatus: 'PUBLISHED' },
+    ];
+    r.keyQuestions[0].statements[0].surveys = [
+      { reference: 'SUR-1', title: 'Staff survey', adopted: true },
+    ];
+    const pdf = await buildMockInspectionPdf(r);
+    expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
   });
 });
