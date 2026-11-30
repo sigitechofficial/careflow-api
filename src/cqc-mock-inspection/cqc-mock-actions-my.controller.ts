@@ -70,8 +70,10 @@ export class CqcMockActionsMyController {
         status: true,
         completedAt: true,
         createdAt: true,
-        completedByEmployeeId: true,
-        completionNote: true,
+        assignedEmployeeIds: true,
+        completions: {
+          select: { employeeId: true, note: true, completedAt: true },
+        },
         ownerId: true,
         createdById: true,
         statement: {
@@ -112,33 +114,45 @@ export class CqcMockActionsMyController {
       ]),
     );
 
-    const items = rows.map((r) => ({
-      id: r.id,
-      title: r.title,
-      detail: r.detail,
-      checkText: r.checkText,
-      dueAt: r.dueAt,
-      status: r.status,
-      completedAt: r.completedAt,
-      completionNote: r.completionNote,
-      /** True when I marked it done here (false when the office did). */
-      completedByMe: r.completedByEmployeeId === employeeId,
-      statement: r.statement
-        ? {
-            code: r.statement.code,
-            title: r.statement.title,
-            keyQuestion: r.statement.keyQuestion.title,
-          }
-        : null,
-      inspection: { id: r.inspection.id, title: r.inspection.title },
-      givenBy: names.get(r.ownerId ?? r.createdById ?? '') ?? null,
-    }));
+    const items = rows.map((r) => {
+      const mine = r.completions.find((c) => c.employeeId === employeeId);
+      const assigned = new Set(r.assignedEmployeeIds);
+      return {
+        id: r.id,
+        title: r.title,
+        detail: r.detail,
+        checkText: r.checkText,
+        dueAt: r.dueAt,
+        /** The action as a whole: DONE once everyone assigned has finished (or the office marked it). */
+        status: r.status,
+        completedAt: r.completedAt,
+        /** My own "done", with what I wrote; null until I mark it done. */
+        myCompletion: mine
+          ? { note: mine.note, completedAt: mine.completedAt }
+          : null,
+        /** How many of the staff assigned to it have marked it done. */
+        doneCount: r.completions.filter((c) => assigned.has(c.employeeId))
+          .length,
+        assignedCount: assigned.size,
+        statement: r.statement
+          ? {
+              code: r.statement.code,
+              title: r.statement.title,
+              keyQuestion: r.statement.keyQuestion.title,
+            }
+          : null,
+        inspection: { id: r.inspection.id, title: r.inspection.title },
+        givenBy: names.get(r.ownerId ?? r.createdById ?? '') ?? null,
+      };
+    });
     return {
       message: 'My CQC actions',
       data: {
         linked: true,
-        openCount: items.filter((i) => i.status === CqcMockActionStatus.OPEN)
-          .length,
+        // Still to do for me: open, and I have not marked my part done.
+        openCount: items.filter(
+          (i) => i.status === CqcMockActionStatus.OPEN && !i.myCompletion,
+        ).length,
         items,
       },
     };

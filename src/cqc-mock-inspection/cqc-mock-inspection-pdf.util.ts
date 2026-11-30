@@ -58,10 +58,10 @@ export type MockInspectionReport = {
     detail: string | null;
     owner: string | null;
     /** Names of the staff members the action is assigned to ("Assign to"). */
-    assignedTo?: string[];
-    /** What the staff member wrote when they marked it done on My CQC actions, and who they are. */
-    completionNote?: string | null;
-    completedBy?: string | null;
+    /** The staff it is assigned to, and whether each has marked it done on My CQC actions. */
+    assignedTo?: { name: string; done: boolean }[];
+    /** What each staff member wrote when they marked it done, in the order they did. */
+    completions?: { name: string; note: string }[];
     dueAt: Date | null;
     status: 'OPEN' | 'DONE';
     completedAt: Date | null;
@@ -861,18 +861,22 @@ export function buildMockInspectionPdf(
       const sw = ac.due - ac.statement - 12;
       for (const a of r.actions) {
         const owner = a.owner ? `Owner: ${a.owner}` : '';
-        const assigned = a.assignedTo?.length
-          ? `Assigned to: ${a.assignedTo.join(', ')}`
+        const team = a.assignedTo ?? [];
+        const doneCount = team.filter((t) => t.done).length;
+        const assigned = team.length
+          ? `Assigned to: ${team.map((t) => (t.done ? `${t.name} (done)` : t.name)).join(', ')}` +
+            (a.status === 'OPEN' && team.length > 1
+              ? `  ·  ${doneCount} of ${team.length} done`
+              : '')
           : '';
-        const done =
-          a.status === 'DONE' && a.completionNote?.trim()
-            ? `Done by ${a.completedBy ?? 'the assigned staff member'}: ${a.completionNote.trim()}`
-            : '';
-        // Assigned staff and what was done go on their own lines, so they are easy to find.
+        const done = (a.completions ?? [])
+          .filter((c) => c.note.trim())
+          .map((c) => `Done by ${c.name}: ${c.note.trim()}`);
+        // Assigned staff and what each did go on their own lines, so they are easy to find.
         const sub = [
           [a.detail, owner].filter(Boolean).join('  ·  '),
           assigned,
-          done,
+          ...done,
         ]
           .filter(Boolean)
           .join('\n');

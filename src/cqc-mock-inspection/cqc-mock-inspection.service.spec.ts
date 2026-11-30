@@ -146,7 +146,14 @@ function setup(row: InspectionRow | null = makeRow()) {
       count: jest.fn().mockResolvedValue(1),
       findMany: jest.fn().mockResolvedValue([]),
     },
-    $transaction: jest.fn(async (ops: unknown[]) => ops),
+    cqcMockInspectionActionCompletion: {
+      create: jest.fn(async ({ data }: any) => ({ id: 'c-1', ...data })),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
+    // Array form (batched writes) and callback form (interactive transaction).
+    $transaction: jest.fn(async (arg: any) =>
+      typeof arg === 'function' ? arg(prisma) : arg,
+    ),
   };
   const orgScope: any = {
     fromRequestUser: (u: any) => ({
@@ -707,6 +714,7 @@ describe('CqcMockInspectionService: actions', () => {
           status: 'OPEN',
           completedAt: null,
           createdAt: NOW,
+          completions: [],
         },
       ] as any,
     });
@@ -744,6 +752,7 @@ describe('CqcMockInspectionService: actions', () => {
       status: 'OPEN',
       completedAt: null,
       createdAt: NOW,
+      completions: [] as Array<{ employeeId: string; note: string; completedAt: Date }>,
       ...over,
     });
 
@@ -763,6 +772,36 @@ describe('CqcMockInspectionService: actions', () => {
       expect(audit.logAudit).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'cqc_mock_inspection_action_updated' }),
       );
+    });
+
+    it('reopening by the office clears what the assigned staff marked done', async () => {
+      const done = { employeeId: 'emp-1', note: 'Did it', completedAt: NOW };
+      const { service, prisma } = setup(
+        makeRow({ actions: [action({ status: 'DONE', completedAt: NOW, completions: [done] })] as any }),
+      );
+      await service.updateAction(ADMIN, 'insp-1', 'a1', { status: 'OPEN' as any });
+      expect(prisma.cqcMockInspectionActionCompletion.deleteMany).toHaveBeenCalledWith({
+        where: { actionId: 'a1' },
+      });
+      expect(prisma.cqcMockInspectionAction.update.mock.calls[0][0].data).toMatchObject({
+        status: 'OPEN',
+        completedAt: null,
+      });
+    });
+
+    it('becomes done when the only staff member who had not finished is taken off it', async () => {
+      const done = { employeeId: 'emp-1', note: 'Did it', completedAt: NOW };
+      const { service, prisma } = setup(
+        makeRow({ actions: [action({ assignedEmployeeIds: ['emp-1', 'emp-2'], completions: [done] })] as any }),
+      );
+      prisma.employee.count.mockResolvedValue(1);
+      await service.updateAction(ADMIN, 'insp-1', 'a1', { assignedEmployeeIds: ['emp-1'] }, undefined, NOW);
+      expect(prisma.cqcMockInspectionAction.update.mock.calls[0][0].data).toMatchObject({
+        assignedEmployeeIds: ['emp-1'],
+        status: 'DONE',
+        completedAt: NOW,
+      });
+      expect(prisma.cqcMockInspectionActionCompletion.deleteMany).not.toHaveBeenCalled();
     });
 
     it('keeps an action made from a check with its statement', async () => {

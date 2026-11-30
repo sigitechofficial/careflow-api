@@ -61,10 +61,17 @@ describe('My CQC actions (web)', () => {
           detail: null,
           checkText: 'Staff are trained',
           dueAt: null,
-          status: 'DONE',
+          // Two staff on it; I have done my part, the other has not, so it is still open.
+          status: 'OPEN',
           completedAt: null,
-          completedByEmployeeId: 'e-1',
-          completionNote: 'Booked and finished the course',
+          assignedEmployeeIds: ['e-1', 'e-2'],
+          completions: [
+            {
+              employeeId: 'e-1',
+              note: 'Booked and finished the course',
+              completedAt: new Date('2026-11-30T10:00:00Z'),
+            },
+          ],
           createdAt: new Date(),
           ownerId: 'u-owner',
           createdById: 'u-other',
@@ -95,10 +102,14 @@ describe('My CQC actions (web)', () => {
           detail: null,
           checkText: 'Staff are trained',
           dueAt: null,
-          status: 'DONE',
+          status: 'OPEN',
           completedAt: null,
-          completionNote: 'Booked and finished the course',
-          completedByMe: true,
+          myCompletion: {
+            note: 'Booked and finished the course',
+            completedAt: new Date('2026-11-30T10:00:00Z'),
+          },
+          doneCount: 1,
+          assignedCount: 2,
           statement: {
             code: 'S8',
             title: 'Medicines optimisation',
@@ -159,14 +170,32 @@ describe('My CQC actions (web)', () => {
 describe('completeMyAction', () => {
   const now = new Date('2026-12-01T10:00:00.000Z');
 
-  function service(existing: unknown) {
-    const prisma = {
+  type Existing = {
+    id: string;
+    inspectionId: string;
+    status: CqcMockActionStatus;
+    assignedEmployeeIds: string[];
+    completions: { employeeId: string; note: string; completedAt: Date }[];
+  } | null;
+
+  function service(existing: Existing) {
+    const tables = {
       cqcMockInspectionAction: {
         findFirst: jest.fn().mockResolvedValue(existing),
         update: jest.fn(({ data }: { data: object }) =>
-          Promise.resolve({ ...(existing as object), ...data }),
+          Promise.resolve({ ...existing, ...data }),
+        ),
+        findUniqueOrThrow: jest.fn().mockResolvedValue(existing),
+      },
+      cqcMockInspectionActionCompletion: {
+        create: jest.fn(({ data }: { data: object }) =>
+          Promise.resolve({ id: 'c-1', ...data }),
         ),
       },
+    };
+    const prisma = {
+      ...tables,
+      $transaction: jest.fn((fn: (tx: typeof tables) => unknown) => fn(tables)),
     };
     const audit = { logAudit: jest.fn().mockResolvedValue(undefined) };
     const svc = new CqcMockInspectionService(
@@ -179,15 +208,20 @@ describe('completeMyAction', () => {
     return { svc, prisma, audit };
   }
 
-  const open = {
+  const open = (assigned: string[], doneBy: string[] = []): Existing => ({
     id: 'a-1',
     inspectionId: 'm-1',
     status: CqcMockActionStatus.OPEN,
-    assignedEmployeeIds: ['e-1'],
-  };
+    assignedEmployeeIds: assigned,
+    completions: doneBy.map((employeeId) => ({
+      employeeId,
+      note: 'Earlier',
+      completedAt: now,
+    })),
+  });
 
   it('only finds an action assigned to me on an inspection that is not cancelled', async () => {
-    const { svc, prisma } = service(open);
+    const { svc, prisma } = service(open(['e-1']));
     await svc.completeMyAction(user(), 'e-1', 'a-1', 'Done it', undefined, now);
     expect(prisma.cqcMockInspectionAction.findFirst).toHaveBeenCalledWith({
       where: {
@@ -195,12 +229,13 @@ describe('completeMyAction', () => {
         assignedEmployeeIds: { has: 'e-1' },
         inspection: { status: { not: CqcMockInspectionStatus.CANCELLED } },
       },
+      include: { completions: true },
     });
   });
 
-  it('marks it done with who did it and the trimmed note, and audits it', async () => {
-    const { svc, prisma, audit } = service(open);
-    await svc.completeMyAction(
+  it('records my part with my trimmed note; the action stays open while others have not finished', async () => {
+    const { svc, prisma, audit } = service(open(['e-1', 'e-2']));
+    const res = await svc.completeMyAction(
       user(),
       'e-1',
       'a-1',
@@ -208,28 +243,50 @@ describe('completeMyAction', () => {
       undefined,
       now,
     );
-    expect(prisma.cqcMockInspectionAction.update).toHaveBeenCalledWith({
-      where: { id: 'a-1' },
+    expect(
+      prisma.cqcMockInspectionActionCompletion.create,
+    ).toHaveBeenCalledWith({
       data: {
-        status: CqcMockActionStatus.DONE,
+        actionId: 'a-1',
+        employeeId: 'e-1',
+        note: 'Booked the course',
         completedAt: now,
-        completedByEmployeeId: 'e-1',
-        completionNote: 'Booked the course',
       },
     });
+    expect(prisma.cqcMockInspectionAction.update).not.toHaveBeenCalled();
+    expect(res.data).toEqual({
+      actionDone: false,
+      doneCount: 1,
+      assignedCount: 2,
+    });
     expect(audit.logAudit).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userId: 'u-1',
-        recordId: 'm-1',
-        newValues: expect.objectContaining({
-          status: 'DONE',
-          completionNote: 'Booked the course',
-        }) as unknown,
-      }),
+      expect.objectContaining({ userId: 'u-1', recordId: 'm-1' }),
     );
   });
 
-  it('refuses an action that is not mine, one already done, and an empty note', async () => {
+  it('marks the action done when the last assigned staff member finishes', async () => {
+    const { svc, prisma } = service(open(['e-1', 'e-2'], ['e-2']));
+    const res = await svc.completeMyAction(
+      user(),
+      'e-1',
+      'a-1',
+      'Done my part',
+      undefined,
+      now,
+    );
+    expect(prisma.cqcMockInspectionAction.update).toHaveBeenCalledWith({
+      where: { id: 'a-1' },
+      data: { status: CqcMockActionStatus.DONE, completedAt: now },
+      include: { completions: true },
+    });
+    expect(res.data).toEqual({
+      actionDone: true,
+      doneCount: 2,
+      assignedCount: 2,
+    });
+  });
+
+  it('refuses an action that is not mine, one already done, my part twice, and an empty note', async () => {
     await expect(
       service(null).svc.completeMyAction(
         user(),
@@ -240,16 +297,29 @@ describe('completeMyAction', () => {
         now,
       ),
     ).rejects.toBeInstanceOf(NotFoundException);
+    const alreadyDone = open(['e-1']);
     await expect(
       service({
-        ...open,
+        ...alreadyDone!,
         status: CqcMockActionStatus.DONE,
       }).svc.completeMyAction(user(), 'e-1', 'a-1', 'Done', undefined, now),
-    ).rejects.toBeInstanceOf(BadRequestException);
-    const blank = service(open);
+    ).rejects.toThrow('already done');
+    await expect(
+      service(open(['e-1', 'e-2'], ['e-1'])).svc.completeMyAction(
+        user(),
+        'e-1',
+        'a-1',
+        'Again',
+        undefined,
+        now,
+      ),
+    ).rejects.toThrow('already marked this done');
+    const blank = service(open(['e-1']));
     await expect(
       blank.svc.completeMyAction(user(), 'e-1', 'a-1', '   ', undefined, now),
     ).rejects.toBeInstanceOf(BadRequestException);
-    expect(blank.prisma.cqcMockInspectionAction.update).not.toHaveBeenCalled();
+    expect(
+      blank.prisma.cqcMockInspectionActionCompletion.create,
+    ).not.toHaveBeenCalled();
   });
 });

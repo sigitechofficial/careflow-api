@@ -87,7 +87,10 @@ export const inspectionInclude = {
       },
     },
   },
-  actions: { orderBy: { createdAt: 'asc' } },
+  actions: {
+    orderBy: { createdAt: 'asc' },
+    include: { completions: { orderBy: { completedAt: 'asc' } } },
+  },
 } satisfies Prisma.CqcMockInspectionInclude;
 
 export type InspectionRow = Prisma.CqcMockInspectionGetPayload<{
@@ -189,6 +192,16 @@ const frameworkKeyQuestionCodes = (
 const toIso = (d: Date | null | undefined) => d?.toISOString() ?? null;
 const text = (v: string | undefined) =>
   v === undefined ? undefined : v.trim() || null;
+
+/** True when the action has staff assigned and every one of them has marked it done. */
+export function allAssignedDone(
+  assignedEmployeeIds: string[],
+  doneEmployeeIds: string[],
+): boolean {
+  if (!assignedEmployeeIds.length) return false;
+  const done = new Set(doneEmployeeIds);
+  return assignedEmployeeIds.every((id) => done.has(id));
+}
 
 export function readSnapshot(
   value: Prisma.JsonValue | null | undefined,
@@ -533,7 +546,7 @@ export class CqcMockInspectionService {
       this.employeeNames(
         row.actions.flatMap((a) => [
           ...a.assignedEmployeeIds,
-          a.completedByEmployeeId,
+          ...a.completions.map((c) => c.employeeId),
         ]),
       ),
     ]);
@@ -652,14 +665,15 @@ export class CqcMockInspectionService {
         dueAt: toIso(a.dueAt),
         status: a.status,
         completedAt: toIso(a.completedAt),
-        // Set when the assigned staff member marked it done on My CQC actions.
-        completedBy: a.completedByEmployeeId
-          ? {
-              id: a.completedByEmployeeId,
-              name: employees.get(a.completedByEmployeeId) ?? null,
-            }
-          : null,
-        completionNote: a.completionNote,
+        // Each assigned staff member who marked it done on My CQC actions, with what they did.
+        completions: a.completions.map((c) => ({
+          employee: {
+            id: c.employeeId,
+            name: employees.get(c.employeeId) ?? null,
+          },
+          note: c.note,
+          completedAt: c.completedAt.toISOString(),
+        })),
         createdAt: a.createdAt.toISOString(),
       })),
     };
@@ -783,9 +797,14 @@ export class CqcMockInspectionService {
         title: a.title,
         detail: a.detail,
         owner: a.owner?.name ?? null,
-        assignedTo: a.assignedEmployees.map((e) => e.name ?? 'Staff member'),
-        completionNote: a.completionNote,
-        completedBy: a.completedBy ? (a.completedBy.name ?? null) : null,
+        assignedTo: a.assignedEmployees.map((e) => ({
+          name: e.name ?? 'Staff member',
+          done: a.completions.some((c) => c.employee.id === e.id),
+        })),
+        completions: a.completions.map((c) => ({
+          name: c.employee.name ?? 'Staff member',
+          note: c.note,
+        })),
         dueAt: date(a.dueAt),
         status: a.status,
         completedAt: date(a.completedAt),
@@ -1299,16 +1318,34 @@ export class CqcMockInspectionService {
     }
     if (dto.assignedEmployeeIds !== undefined)
       data.assignedEmployeeIds = await this.assignees(dto.assignedEmployeeIds);
+    const reopening =
+      dto.status === CqcMockActionStatus.OPEN &&
+      existing.status === CqcMockActionStatus.DONE;
     if (dto.status !== undefined && dto.status !== existing.status) {
       data.status = dto.status;
       data.completedAt = dto.status === CqcMockActionStatus.DONE ? now : null;
-      // Marked done by the office, or reopened: no staff member's note applies any more.
-      data.completedByEmployeeId = null;
-      data.completionNote = null;
+    } else if (
+      dto.assignedEmployeeIds !== undefined &&
+      existing.status === CqcMockActionStatus.OPEN &&
+      allAssignedDone(
+        data.assignedEmployeeIds as string[],
+        existing.completions.map((c) => c.employeeId),
+      )
+    ) {
+      // Everyone still assigned has already marked it done (e.g. the one left was taken off).
+      data.status = CqcMockActionStatus.DONE;
+      data.completedAt = now;
     }
-    const updated = await this.prisma.cqcMockInspectionAction.update({
-      where: { id: actionId },
-      data,
+    const updated = await this.prisma.$transaction(async (tx) => {
+      // Reopened by the office: everyone assigned does it again, so their earlier "done" is cleared.
+      if (reopening)
+        await tx.cqcMockInspectionActionCompletion.deleteMany({
+          where: { actionId },
+        });
+      return tx.cqcMockInspectionAction.update({
+        where: { id: actionId },
+        data,
+      });
     });
     await this.log(
       user,
@@ -1325,8 +1362,10 @@ export class CqcMockInspectionService {
   }
 
   /**
-   * My CQC actions: the assigned staff member marks their action done and says what they did. Only an
-   * open action of theirs, on an inspection that is not cancelled; the office can reopen it.
+   * My CQC actions: an assigned staff member marks their part of an action done and says what they did.
+   * The action itself becomes done only when every staff member assigned to it has done so (the office
+   * can still mark it done, or reopen it). Only an open action of theirs, on an inspection that is not
+   * cancelled.
    */
   async completeMyAction(
     user: RequestUser,
@@ -1342,22 +1381,42 @@ export class CqcMockInspectionService {
         assignedEmployeeIds: { has: employeeId },
         inspection: { status: { not: CqcMockInspectionStatus.CANCELLED } },
       },
+      include: { completions: true },
     });
     // Not theirs (or gone): the same answer, so nothing shows whether it exists.
     if (!existing) throw new NotFoundException('Action not found');
     if (existing.status === CqcMockActionStatus.DONE)
       throw new BadRequestException('This action is already done');
+    if (existing.completions.some((c) => c.employeeId === employeeId))
+      throw new BadRequestException('You have already marked this done');
     const completionNote = note.trim();
     if (!completionNote)
       throw new BadRequestException('Say what you did before marking it done');
-    const updated = await this.prisma.cqcMockInspectionAction.update({
-      where: { id: actionId },
-      data: {
-        status: CqcMockActionStatus.DONE,
-        completedAt: now,
-        completedByEmployeeId: employeeId,
-        completionNote,
-      },
+
+    const doneBy = [
+      ...existing.completions.map((c) => c.employeeId),
+      employeeId,
+    ];
+    const actionDone = allAssignedDone(existing.assignedEmployeeIds, doneBy);
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.cqcMockInspectionActionCompletion.create({
+        data: {
+          actionId,
+          employeeId,
+          note: completionNote,
+          completedAt: now,
+        },
+      });
+      return actionDone
+        ? tx.cqcMockInspectionAction.update({
+            where: { id: actionId },
+            data: { status: CqcMockActionStatus.DONE, completedAt: now },
+            include: { completions: true },
+          })
+        : tx.cqcMockInspectionAction.findUniqueOrThrow({
+            where: { id: actionId },
+            include: { completions: true },
+          });
     });
     await this.log(
       user,
@@ -1367,7 +1426,15 @@ export class CqcMockInspectionService {
       auditSnapshot(existing),
       auditSnapshot(updated),
     );
-    return { message: 'Action marked done' };
+    const assigned = new Set(existing.assignedEmployeeIds);
+    return {
+      message: actionDone ? 'Action marked done' : 'Your part is marked done',
+      data: {
+        actionDone,
+        doneCount: new Set(doneBy.filter((id) => assigned.has(id))).size,
+        assignedCount: assigned.size,
+      },
+    };
   }
 
   /** Removes an action; the audit log keeps what it said. */

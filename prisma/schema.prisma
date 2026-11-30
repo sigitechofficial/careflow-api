@@ -18039,20 +18039,33 @@ model CqcMockInspectionAction {
   assignedEmployeeIds String[]            @default([]) @db.Uuid
   dueAt               DateTime?
   status              CqcMockActionStatus @default(OPEN)
+  /// When it became done: when the last assigned staff member finished, or when the office marked it done.
   completedAt        DateTime?
-  /// The assigned staff member (employee) who marked it done on My CQC actions; null when the office did.
-  completedByEmployeeId String?          @db.Uuid
-  /// What they did, written when marking it done.
-  completionNote     String?             @db.Text
   createdById        String?             @db.Uuid
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
 
-  inspection CqcMockInspection    @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
-  statement  CqcQualityStatement? @relation(fields: [statementId], references: [id], onDelete: Restrict)
+  inspection  CqcMockInspection                   @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  statement   CqcQualityStatement?                @relation(fields: [statementId], references: [id], onDelete: Restrict)
+  /// Each assigned staff member's "done" on My CQC actions. The action is done when all of them are.
+  completions CqcMockInspectionActionCompletion[]
 
   @@index([inspectionId])
   @@index([status, dueAt])
+  @@schema("quality")
+}
+
+/// One assigned staff member marking a mock CQC inspection action done on My CQC actions, with what they did.
+model CqcMockInspectionActionCompletion {
+  id          String   @id @default(uuid()) @db.Uuid
+  actionId    String   @db.Uuid
+  employeeId  String   @db.Uuid
+  note        String   @db.Text
+  completedAt DateTime @default(now())
+
+  action CqcMockInspectionAction @relation(fields: [actionId], references: [id], onDelete: Cascade)
+
+  @@unique([actionId, employeeId])
   @@schema("quality")
 }
 
