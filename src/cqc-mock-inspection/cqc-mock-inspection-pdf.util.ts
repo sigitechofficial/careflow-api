@@ -909,16 +909,23 @@ export function buildMockInspectionPdf(
         .stroke();
       font(false, 7, C.muted);
       put(
-        `${r.organisationName}  ·  Mock CQC inspection: ${r.title}  ·  Internal practice inspection, not a CQC rating`,
+        `${r.organisationName}  ·  Mock CQC inspection: ${r.title}`,
         L,
-        fy + 8,
+        fy + 6,
         {
           width: W - 70,
           height: 10,
           ellipsis: true,
         },
       );
-      put(`Page ${i - range.start + 1} of ${range.count}`, R - 70, fy + 8, {
+      // On its own line so it is never cut off by a long title.
+      put(
+        'This is an internal practice inspection, not a CQC rating.',
+        L,
+        fy + 15,
+        { width: W - 70, height: 10 },
+      );
+      put(`Page ${i - range.start + 1} of ${range.count}`, R - 70, fy + 6, {
         width: 70,
         align: 'right',
       });

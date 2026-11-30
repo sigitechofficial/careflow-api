@@ -5,6 +5,7 @@ import { CqcEvidenceModule } from '../cqc-evidence/cqc-evidence.module';
 import { SurveysModule } from '../surveys/surveys.module';
 import { PoliciesModule } from '../policies/policies.module';
 import { CqcMockInspectionController } from './cqc-mock-inspection.controller';
+import { CqcMockActionsMyController } from './cqc-mock-actions-my.controller';
 import { CqcMockInspectionService } from './cqc-mock-inspection.service';
 import { CqcMockInspectionSurveysService } from './cqc-mock-inspection-surveys.service';
 import { CqcMockInspectionPoliciesService } from './cqc-mock-inspection-policies.service';
@@ -21,7 +22,7 @@ import { CqcMockInspectionPoliciesService } from './cqc-mock-inspection-policies
     SurveysModule,
     PoliciesModule,
   ],
-  controllers: [CqcMockInspectionController],
+  controllers: [CqcMockInspectionController, CqcMockActionsMyController],
   providers: [
     CqcMockInspectionService,
     CqcMockInspectionSurveysService,
