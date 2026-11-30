@@ -57,6 +57,8 @@ export type MockInspectionReport = {
     title: string;
     detail: string | null;
     owner: string | null;
+    /** Names of the staff members the action is assigned to ("Assign to"). */
+    assignedTo?: string[];
     dueAt: Date | null;
     status: 'OPEN' | 'DONE';
     completedAt: Date | null;
@@ -856,7 +858,13 @@ export function buildMockInspectionPdf(
       const sw = ac.due - ac.statement - 12;
       for (const a of r.actions) {
         const owner = a.owner ? `Owner: ${a.owner}` : '';
-        const sub = [a.detail, owner].filter(Boolean).join('  ·  ');
+        const assigned = a.assignedTo?.length
+          ? `Assigned to: ${a.assignedTo.join(', ')}`
+          : '';
+        // The staff it is assigned to go on their own line, so they are easy to find.
+        const sub = [[a.detail, owner].filter(Boolean).join('  ·  '), assigned]
+          .filter(Boolean)
+          .join('\n');
         font(true, 9, C.ink);
         const th = doc.heightOfString(pdfText(a.title), { width: aw });
         font(false, 8, C.muted);

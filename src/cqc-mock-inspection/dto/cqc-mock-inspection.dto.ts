@@ -266,7 +266,8 @@ export class UpdateCqcMockActionDto {
 
   @ApiPropertyOptional({
     type: [String],
-    description: 'Staff members (employee ids) who should do it; [] = nobody yet',
+    description:
+      'Staff members (employee ids) who should do it; [] = nobody yet',
   })
   @IsOptional()
   @IsArray()
@@ -333,4 +334,15 @@ export class UpdateCqcMockInspectionSettingsDto {
   @Min(1)
   @Max(100)
   score2Percent!: number;
+}
+
+/** My CQC actions: the assigned staff member marks their action done. */
+export class CompleteMyCqcActionDto {
+  @ApiProperty({
+    description: 'What they did (kept with the action as evidence)',
+  })
+  @IsString()
+  @MinLength(3)
+  @MaxLength(2000)
+  note!: string;
 }

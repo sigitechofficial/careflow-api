@@ -18040,6 +18040,10 @@ model CqcMockInspectionAction {
   dueAt               DateTime?
   status              CqcMockActionStatus @default(OPEN)
   completedAt        DateTime?
+  /// The assigned staff member (employee) who marked it done on My CQC actions; null when the office did.
+  completedByEmployeeId String?          @db.Uuid
+  /// What they did, written when marking it done.
+  completionNote     String?             @db.Text
   createdById        String?             @db.Uuid
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
