@@ -21,6 +21,7 @@ import { EcmGraphAnalyticsService } from './ecm-graph-analytics.service';
 import { EcmHealthService } from './ecm-health.service';
 import { EcmMissedTriageService } from './ecm-missed-triage.service';
 import { BillingModule } from '../billing/billing.module';
+import { SafeguardingModule } from '../safeguarding/safeguarding.module';
 import { EcmMissedVisitDetectionJob } from './ecm-missed-visit.job';
 import { EcmMissingCheckoutDetectionJob } from './ecm-missing-checkout.job';
 import { EcmThresholdLookupsService } from './ecm-threshold-lookups.service';
@@ -36,6 +37,8 @@ import { VisitCheckInMethodGrantService } from './visit-check-in-method-grant.se
     forwardRef(() => NotificationsModule),
     // Office attendance corrections are carried into carer pay (VisitReconciliationsService).
     BillingModule,
+    // Safeguarding managers are told about new missed visits at the end of the missed-visit scan.
+    SafeguardingModule,
   ],
   controllers: [EcmVisitsController, OfficeTestAlertsController],
   providers: [

@@ -9,6 +9,7 @@ import { EcmEvaluationService } from './ecm-evaluation.service';
 import { JobHandler } from '../jobs/job-handler.registry';
 import { JobRunner, runCronTick } from '../jobs/job-runner.service';
 import { jobSuccess, type JobOutcome } from '../jobs/job-run.types';
+import { SafeguardingMissedVisitAlertsService } from '../safeguarding/safeguarding-missed-visit-alerts.service';
 
 const CLOSED: ScheduledJobStatus[] = [
   ScheduledJobStatus.COMPLETED,
@@ -30,6 +31,7 @@ export class EcmMissedVisitDetectionJob {
     private readonly prisma: PrismaService,
     private readonly evaluation: EcmEvaluationService,
     @Optional() private readonly jobRunner?: JobRunner,
+    @Optional() private readonly safeguardingAlerts?: SafeguardingMissedVisitAlertsService,
   ) {}
 
   @Cron('*/5 * * * *', { timeZone: 'UTC' })
@@ -69,7 +71,7 @@ export class EcmMissedVisitDetectionJob {
     });
 
     if (candidates.length === 0) {
-      return jobSuccess({ candidates: 0, evaluated: 0 });
+      return jobSuccess({ candidates: 0, evaluated: 0, ...(await this.alertSafeguarding()) });
     }
 
     let evaluated = 0;
@@ -81,6 +83,18 @@ export class EcmMissedVisitDetectionJob {
     this.logger.log(
       `ECM missed-visit scan: evaluated ${evaluated}/${candidates.length} candidate job(s)`,
     );
-    return jobSuccess({ candidates: candidates.length, evaluated });
+    return jobSuccess({ candidates: candidates.length, evaluated, ...(await this.alertSafeguarding()) });
+  }
+
+  /** Tell safeguarding managers about visits newly on the missed-visit review list (never fails the scan). */
+  private async alertSafeguarding(): Promise<{ safeguardingAlerted?: number }> {
+    if (!this.safeguardingAlerts) return {};
+    try {
+      const { alerted } = await this.safeguardingAlerts.alertNewMissedVisits();
+      return { safeguardingAlerted: alerted };
+    } catch (err) {
+      this.logger.warn(`Safeguarding missed-visit alerts failed: ${String(err)}`);
+      return {};
+    }
   }
 }

@@ -5,11 +5,14 @@ import { SafeguardingController } from './safeguarding.controller';
 import { SafeguardingService } from './safeguarding.service';
 import { SafeguardingInvestigationService } from './safeguarding-investigation.service';
 import { OrganisationGeneralSettingsModule } from '../organisation-general-settings/organisation-general-settings.module';
+import { NotificationsModule } from '../notifications/notifications.module';
+import { UsersModule } from '../users/users.module';
+import { SafeguardingMissedVisitAlertsService } from './safeguarding-missed-visit-alerts.service';
 
 @Module({
-  imports: [PrismaModule, AuditLogsModule, OrganisationGeneralSettingsModule],
+  imports: [PrismaModule, AuditLogsModule, OrganisationGeneralSettingsModule, NotificationsModule, UsersModule],
   controllers: [SafeguardingController],
-  providers: [SafeguardingService, SafeguardingInvestigationService],
-  exports: [SafeguardingService],
+  providers: [SafeguardingService, SafeguardingInvestigationService, SafeguardingMissedVisitAlertsService],
+  exports: [SafeguardingService, SafeguardingMissedVisitAlertsService],
 })
 export class SafeguardingModule {}

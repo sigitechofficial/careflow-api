@@ -280,8 +280,39 @@ const NOT_DELIVERED_STATUSES: ScheduledJobStatus[] = [
   ScheduledJobStatus.NEEDS_ATTENTION,
 ];
 
+/**
+ * Visits that belong on the missed-visit review list (any branch): marked missed or ECM-confirmed missed in
+ * the last MISSED_VISIT_LOOKBACK_DAYS, or never started/closed with the time passed and no check-in in the
+ * last OVERDUE_VISIT_LOOKBACK_DAYS. Whether a decision was made is in metadata, so callers filter that.
+ */
+export function missedVisitReviewWhere(now: Date): Prisma.ScheduledJobWhereInput {
+  return {
+    deletedAt: null,
+    isActive: true,
+    scheduledStartDateTime: { gte: new Date(now.getTime() - MISSED_VISIT_LOOKBACK_DAYS * 86_400_000) },
+    OR: [
+      { status: ScheduledJobStatus.MISSED },
+      { ecmEvaluation: { missedClassification: EcmMissedClassification.CONFIRMED_MISSED } },
+      {
+        status: { in: NOT_DELIVERED_STATUSES },
+        scheduledStartDateTime: { gte: new Date(now.getTime() - OVERDUE_VISIT_LOOKBACK_DAYS * 86_400_000) },
+        AND: [
+          {
+            OR: [
+              { scheduledEndDateTime: { lt: now } },
+              { scheduledEndDateTime: null, scheduledStartDateTime: { lt: now } },
+            ],
+          },
+          // No check-in recorded (no ECM evaluation yet, or one without a check-in).
+          { OR: [{ ecmEvaluation: { is: null } }, { ecmEvaluation: { is: { actualCheckInAt: null } } }] },
+        ],
+      },
+    ],
+  };
+}
+
 /** Why a visit is on the missed-visit review list. */
-function missedVisitSource(
+export function missedVisitSource(
   status: ScheduledJobStatus,
   ecm: EcmMissedClassification | null | undefined,
 ): 'MARKED_MISSED' | 'ECM_CONFIRMED' | 'NOT_CHECKED_IN' {
@@ -290,7 +321,7 @@ function missedVisitSource(
   return 'NOT_CHECKED_IN';
 }
 
-function jobMeta(metadata: Prisma.JsonValue | null): Record<string, unknown> {
+export function jobMeta(metadata: Prisma.JsonValue | null): Record<string, unknown> {
   return metadata && typeof metadata === 'object' && !Array.isArray(metadata)
     ? (metadata as Record<string, unknown>)
     : {};
@@ -699,30 +730,7 @@ export class SafeguardingService {
    */
   async listMissedVisits(actor: RequestUser, locationId?: string) {
     const scope = this.orgScope.fromRequestUser(actor);
-    const now = new Date();
-    const where: Prisma.ScheduledJobWhereInput = {
-      deletedAt: null,
-      isActive: true,
-      scheduledStartDateTime: { gte: new Date(now.getTime() - MISSED_VISIT_LOOKBACK_DAYS * 86_400_000) },
-      OR: [
-        { status: ScheduledJobStatus.MISSED },
-        { ecmEvaluation: { missedClassification: EcmMissedClassification.CONFIRMED_MISSED } },
-        {
-          status: { in: NOT_DELIVERED_STATUSES },
-          scheduledStartDateTime: { gte: new Date(now.getTime() - OVERDUE_VISIT_LOOKBACK_DAYS * 86_400_000) },
-          AND: [
-            {
-              OR: [
-                { scheduledEndDateTime: { lt: now } },
-                { scheduledEndDateTime: null, scheduledStartDateTime: { lt: now } },
-              ],
-            },
-            // No check-in recorded (no ECM evaluation yet, or one without a check-in).
-            { OR: [{ ecmEvaluation: { is: null } }, { ecmEvaluation: { is: { actualCheckInAt: null } } }] },
-          ],
-        },
-      ],
-    };
+    const where = missedVisitReviewWhere(new Date());
     andWhereFragment(where, this.orgScope.scheduledJobScopeWhere(scope));
     if (locationId) {
       this.orgScope.assertLocationAccess(scope, locationId);
