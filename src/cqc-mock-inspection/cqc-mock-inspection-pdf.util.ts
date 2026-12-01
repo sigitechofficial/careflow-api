@@ -66,8 +66,19 @@ export type MockInspectionReport = {
     /** Names of the staff members the action is assigned to ("Assign to"). */
     /** The staff it is assigned to, and whether each has marked it done on My CQC actions. */
     assignedTo?: { name: string; done: boolean }[];
-    /** What each staff member wrote when they marked it done, in the order they did. */
-    completions?: { name: string; note: string }[];
+    /**
+     * What each staff member wrote when they marked it done, in the order they did. recordedBy is the
+     * office user who marked it done for them (null when they did it themselves).
+     */
+    completions?: {
+      name: string;
+      note: string;
+      date?: Date | null;
+      recordedBy?: string | null;
+    }[];
+    /** Why the office marked done an action with no staff assigned, and who did. */
+    doneNote?: string | null;
+    doneBy?: string | null;
     dueAt: Date | null;
     status: 'OPEN' | 'DONE';
     completedAt: Date | null;
@@ -1186,7 +1197,16 @@ export function buildMockInspectionPdf(
           : '';
         const done = (a.completions ?? [])
           .filter((c) => c.note.trim())
-          .map((c) => `Done by ${c.name}: ${c.note.trim()}`);
+          .map((c) => {
+            const on = c.date ? ` on ${ukDate(c.date)}` : '';
+            return c.recordedBy
+              ? `Marked done by ${c.recordedBy} for ${c.name}${on}: ${c.note.trim()}`
+              : `Done by ${c.name}${on}: ${c.note.trim()}`;
+          });
+        if (a.doneNote?.trim())
+          done.push(
+            `Marked done${a.doneBy ? ` by ${a.doneBy}` : ''}: ${a.doneNote.trim()}`,
+          );
         // Assigned staff and what each did go on their own lines, so they are easy to find.
         const sub = [
           [a.detail, owner].filter(Boolean).join('  ·  '),

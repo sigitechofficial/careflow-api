@@ -3,6 +3,7 @@ import { CqcMockActionStatus, CqcMockInspectionStatus } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsDateString,
   IsEnum,
@@ -279,6 +280,37 @@ export class UpdateCqcMockActionDto {
   @IsOptional()
   @IsEnum(CqcMockActionStatus)
   status?: CqcMockActionStatus;
+
+  @ApiPropertyOptional({
+    description:
+      'Why it is done (required to mark done an action with no staff assigned; one with staff is marked done for each of them)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  doneNote?: string;
+}
+
+/** The office marking an action done for assigned staff members who have not marked it done themselves. */
+export class CompleteCqcMockActionForStaffDto {
+  @ApiProperty({
+    type: [String],
+    description: 'Assigned staff members (employee ids) it is done for',
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @IsUUID('all', { each: true })
+  employeeIds!: string[];
+
+  @ApiProperty({
+    description:
+      'What was done and how the office knows (e.g. "Seen the signed plan")',
+  })
+  @IsString()
+  @MinLength(3)
+  @MaxLength(2000)
+  note!: string;
 }
 
 /** Governance → Mock CQC inspection → Settings: points for each check answer and the % for each score. */
