@@ -430,6 +430,67 @@ describe('SafeguardingService', () => {
     expect(prisma.safeguardingCase.create.mock.calls[0][0].data.description).toContain('Visit time passed with no check-in');
   });
 
+  it('a case raised from a visit returns that visit and hides the raw visit id in the timeline', async () => {
+    prisma.safeguardingCase.findFirst.mockResolvedValue(
+      baseRow({
+        events: [
+          {
+            id: 'e1',
+            caseId: 'sg1',
+            action: 'Raised from missed visit',
+            note: 'Visit on 30 Nov was missed.\nVisit ID: 4be3e5c5-c82c-4c72-841f-54739da762bf',
+            userId: null,
+            at: new Date(),
+          },
+        ],
+      }),
+    );
+    prisma.scheduledJob.findFirst.mockResolvedValue({
+      ...missedJob,
+      id: '4be3e5c5-c82c-4c72-841f-54739da762bf',
+      status: 'MISSED',
+      jobName: 'Morning call',
+      priority: 'NORMAL',
+      scheduledEndDateTime: null,
+      estimatedDurationMinutes: 45,
+      address: null,
+      postcode: null,
+      ecmEvaluation: null,
+      serviceUser: null,
+      allocations: [],
+    });
+    const res = await service.getById(admin, 'sg1');
+    expect(prisma.scheduledJob.findFirst.mock.calls[0][0].where).toEqual({ id: '4be3e5c5-c82c-4c72-841f-54739da762bf' });
+    expect(res.data.sourceVisit).toEqual(
+      expect.objectContaining({ scheduledJobId: '4be3e5c5-c82c-4c72-841f-54739da762bf', visitName: 'Morning call' }),
+    );
+    expect(res.data.events[0].note).toBe('Visit on 30 Nov was missed.');
+  });
+
+  it('a case with no visit link has no source visit', async () => {
+    prisma.safeguardingCase.findFirst.mockResolvedValue(baseRow());
+    const res = await service.getById(admin, 'sg1');
+    expect(res.data.sourceVisit).toBeNull();
+    expect(prisma.scheduledJob.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('returns the decision recorded on a visit with its case reference', async () => {
+    prisma.scheduledJob.findFirst.mockResolvedValue({
+      metadata: { safeguardingDecision: 'RAISED', safeguardingCaseId: 'sg9', safeguardingDecidedById: 'u1', safeguardingDecidedAt: '2026-11-30T09:28:04.075Z' },
+    });
+    prisma.safeguardingCase.findFirst.mockResolvedValue({ id: 'sg9', referenceNumber: 'SG-2026-0003', status: 'RAISED' });
+    prisma.user.findFirst.mockResolvedValue({ firstName: 'Super', lastName: 'Admin' });
+    const res = await service.getMissedVisitDecision(admin, 'job-1');
+    expect(res.data).toEqual(
+      expect.objectContaining({ decision: 'RAISED', referenceNumber: 'SG-2026-0003', decidedByName: 'Super Admin' }),
+    );
+  });
+
+  it('returns null when no decision was recorded on the visit', async () => {
+    prisma.scheduledJob.findFirst.mockResolvedValue({ metadata: { missedReasonCode: 'CARER_NO_SHOW' } });
+    await expect(service.getMissedVisitDecision(admin, 'job-1')).resolves.toEqual({ data: null });
+  });
+
   it('refuses a second decision on the same visit', async () => {
     prisma.scheduledJob.findFirst.mockResolvedValue({ ...missedJob, metadata: { safeguardingDecision: 'RAISED' } });
     await expect(service.decideMissedVisit(admin, 'job-1', { decision: 'RAISE' })).rejects.toBeInstanceOf(BadRequestException);
