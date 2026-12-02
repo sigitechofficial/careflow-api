@@ -101,6 +101,10 @@ import {
 } from '../common/utils/operational-day.util';
 import { loadVisitRefsByScheduledJobIds } from '../scheduling/visit-ref-lookup.util';
 import {
+  buildUnallocateEmployeeJobsWhere,
+  resolveImpactWindow,
+} from '../schedule-lifecycle-impact/schedule-lifecycle-impact.util';
+import {
   NO_HOSPITAL_OUTCOME_CATEGORIES,
   normaliseIncidentCategoryDetails,
 } from './incident-category-details.util';
@@ -3310,6 +3314,82 @@ export class IncidentsService {
   }
 
   /**
+   * Read-only, for the suspend confirmation (2 Dec 2026): the visits that suspending this carer would
+   * unassign. Same rule as the unassign itself (employees.update → unallocateEmployeeFutureJobs, run on
+   * the start date): every not-yet-started visit from the start date on, not only the suspension period.
+   * For a later start date it is the rota as of now.
+   */
+  async previewCarerSuspension(
+    user: RequestUser,
+    id: string,
+    query: { employeeId?: string; suspendFrom: string; suspendTo?: string },
+  ) {
+    if (!this.can(user, 'incidents.investigate')) {
+      throw new ForbiddenException('You do not have permission to suspend a carer from an investigation');
+    }
+    const incident = await this.loadForEdit(user, id);
+    const employeeId = query.employeeId ?? incident.primaryEmployeeId;
+    if (!employeeId) throw new BadRequestException('Select a carer to suspend');
+    await this.assertEmployeeExists(employeeId);
+    await this.orgScope.assertEmployeeInScope(this.orgScope.fromRequestUser(user), employeeId);
+
+    const timeZone = await this.orgSettings.getOperationalTimezone();
+    const today = dayKeyInTimeZone(new Date(), timeZone);
+    const fromKey = dateOnlyKey(this.parseDateOnly(query.suspendFrom))!;
+    const startKey = fromKey < today ? today : fromKey;
+    const { from, to } = resolveImpactWindow(new Date(`${startKey}T00:00:00.000Z`), null, timeZone);
+    const toKey = query.suspendTo ? dateOnlyKey(this.parseDateOnly(query.suspendTo)) : null;
+
+    const rows = await this.prisma.jobAllocation.findMany({
+      where: buildUnallocateEmployeeJobsWhere(employeeId, from, to),
+      select: {
+        isLeadCarer: true,
+        scheduledJob: {
+          select: {
+            id: true,
+            jobName: true,
+            scheduledStartDateTime: true,
+            scheduledEndDateTime: true,
+            requiredCarers: true,
+            serviceUser: { select: { firstName: true, lastName: true, preferredName: true } },
+          },
+        },
+      },
+      orderBy: { scheduledJob: { scheduledStartDateTime: 'asc' } },
+    });
+    const seen = new Set<string>();
+    const visits = rows
+      .filter((r) => (seen.has(r.scheduledJob.id) ? false : (seen.add(r.scheduledJob.id), true)))
+      .map((r) => {
+        const j = r.scheduledJob;
+        const su = j.serviceUser;
+        return {
+          scheduledJobId: j.id,
+          jobName: j.jobName,
+          start: j.scheduledStartDateTime.toISOString(),
+          end: j.scheduledEndDateTime?.toISOString() ?? null,
+          serviceUserName: [su?.preferredName || su?.firstName, su?.lastName].filter(Boolean).join(' ') || null,
+          doubleUp: (j.requiredCarers ?? 1) > 1,
+          isLeadCarer: r.isLeadCarer,
+          afterSuspension: toKey ? dayKeyInTimeZone(j.scheduledStartDateTime, timeZone) > toKey : false,
+        };
+      });
+    const portal = await this.prisma.employeePortalAccount.findFirst({
+      where: { employeeId, deletedAt: null },
+      select: { isEnabled: true },
+    });
+    return {
+      data: {
+        employeeId,
+        startsNow: fromKey <= today,
+        suspendFrom: startKey,
+        appAccessOn: Boolean(portal?.isEnabled),
+        visits,
+      },
+    };
+  }
+
+  /**
    * Interim suspension of a carer while the incident is under investigation.
    * Starts today (employee set inactive, future rota unallocated) or on a later start date
    * (SCHEDULED, started by the hourly job). It stays until lifted; the decision after the
@@ -3517,6 +3597,58 @@ export class IncidentsService {
       meta,
     );
     return { message: 'Suspension continued', data: this.mapCarerSuspension(continued, today) };
+  }
+
+  /**
+   * "Suspended" tag wherever a carer is shown (2 Dec 2026): every open (ACTIVE or SCHEDULED)
+   * suspension of carers in the viewer's branch scope. Status and dates only — never the reason,
+   * which stays on the incident for people who may read it.
+   */
+  async listOpenCarerSuspensionStatus(user: RequestUser) {
+    const rows = await this.prisma.incidentCarerSuspension.findMany({
+      where: { deletedAt: null, status: { in: ['ACTIVE', 'SCHEDULED'] }, incident: { deletedAt: null } },
+      select: {
+        employeeId: true,
+        status: true,
+        suspendFrom: true,
+        suspendTo: true,
+        incident: { select: { referenceNumber: true } },
+      },
+      orderBy: { suspendFrom: 'asc' },
+    });
+    const scope = this.orgScope.fromRequestUser(user);
+    const live = await this.prisma.employee.findMany({
+      where: { id: { in: [...new Set(rows.map((r) => r.employeeId))] }, deletedAt: null },
+      select: { id: true },
+    });
+    const inScope = new Map<string, boolean>();
+    for (const { id: employeeId } of live) {
+      inScope.set(
+        employeeId,
+        await this.orgScope
+          .assertEmployeeInScope(scope, employeeId)
+          .then(() => true)
+          .catch(() => false),
+      );
+    }
+    const today = dayKeyInTimeZone(new Date(), await this.orgSettings.getOperationalTimezone());
+    // One entry per carer: an active suspension wins over a scheduled one.
+    const byEmployee = new Map<string, Record<string, unknown>>();
+    for (const r of rows) {
+      if (!inScope.get(r.employeeId)) continue;
+      const prev = byEmployee.get(r.employeeId);
+      if (prev && prev.status === 'ACTIVE') continue;
+      const toKey = dateOnlyKey(r.suspendTo)!;
+      byEmployee.set(r.employeeId, {
+        employeeId: r.employeeId,
+        status: r.status,
+        suspendFrom: dateOnlyKey(r.suspendFrom),
+        suspendTo: toKey,
+        reviewDue: r.status === 'ACTIVE' && toKey < today,
+        incidentReference: r.incident.referenceNumber,
+      });
+    }
+    return { data: [...byEmployee.values()] };
   }
 
   /**

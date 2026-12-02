@@ -64,6 +64,9 @@ export type AcknowledgementSubject = {
   ctx: PolicyMatchContext;
 };
 
+/** Policies with this tag (any case) show in the carer app's Help & policies (2 Dec 2026). */
+export const CARER_APP_POLICY_TAG = 'Carer app';
+
 const requiredVersionInclude = {
   applicability: true,
   audiences: true,
@@ -633,6 +636,39 @@ export class PolicyAcknowledgementsService {
       { channel: POLICY_ACKNOWLEDGEMENT_CHANNEL.WEB, userId: user.id },
       meta,
     );
+  }
+
+  /**
+   * Employee App › Help & policies (2 Dec 2026): published policies the office tagged "Carer app" that apply to
+   * this carer. Read-only list (user decision: no read-by / overdue in the app for now). Opening one uses
+   * getForEmployee, which only records a view for policies that need acknowledging.
+   */
+  async listCarerAppPolicies(employeeId: string) {
+    const subject = await this.loadSubject(employeeId);
+    if (!subject) return { data: { items: [] as Array<Record<string, unknown>> } };
+    const versions = await this.prisma.policyVersion.findMany({
+      where: {
+        status: PolicyStatus.PUBLISHED,
+        document: {
+          deletedAt: null,
+          isCatalogue: false,
+          tagLinks: { some: { tag: { name: { equals: CARER_APP_POLICY_TAG, mode: 'insensitive' }, deletedAt: null } } },
+        },
+      },
+      include: requiredVersionInclude,
+      orderBy: { titleSnapshot: 'asc' },
+    });
+    const items = versions
+      .filter((version) => this.appliesTo(version, subject))
+      .map((version) => ({
+        documentId: version.documentId,
+        reference: version.document.reference,
+        title: version.document.title,
+        category: version.document.primaryCategory?.name ?? null,
+        versionLabel: formatVersionLabel(version.versionMajor, version.versionMinor),
+        publishedAt: this.iso(version.publishedAt),
+      }));
+    return { data: { items } };
   }
 
   /** Employee App: the policy content plus my status; records VIEWED. */

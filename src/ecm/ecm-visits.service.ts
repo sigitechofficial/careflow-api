@@ -46,6 +46,11 @@ import {
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import { VisitCheckInMethodGrantService } from './visit-check-in-method-grant.service';
 import { loadVisitRefsByScheduledVisitIds } from '../scheduling/visit-ref-lookup.util';
+import {
+  SU_VISIT_BUCKET_KEYS,
+  suVisitBucketWhere,
+  type SuVisitBucketKey,
+} from './su-visit-buckets.util';
 
 function resolveLiveDateRange(
   query: Pick<EcmLiveDashboardQueryDto, 'date' | 'dateFrom' | 'dateTo'>,
@@ -269,6 +274,8 @@ function carerArrivalFields(arrival: CarerArrival | undefined) {
 
 export type EcmLiveVisitRow = {
   scheduledJobId: string;
+  /** Scheduled job status (CANCELLED, MISSED, COMPLETED, …): lets the SU Visits tab count cancelled visits. */
+  jobStatus?: string;
   scheduledVisitId: string | null;
   /** Visit ID shown on the carer app (VIS-…); null on summary-only rows. */
   visitRef: string | null;
@@ -824,6 +831,97 @@ export class EcmVisitsService {
    * row shape. Missing or stale evaluations are classified on the fly and not saved, so
    * opening a visits tab never raises ECM exceptions or office alerts.
    */
+  /**
+   * ECM table rows for these jobs (saved or freshly previewed evaluations, with visit refs and check-in
+   * details). `dayFilter` keeps only visits on those operational days (the padded day-range query).
+   */
+  private async rowsForJobs(
+    jobs: LiveRowJob[],
+    ctx: {
+      now: Date;
+      operationalToday: string;
+      windows: { startingSoonMinutes: number; dueNowWindowMinutes: number };
+    },
+    dayFilter?: { dateFrom: string; dateTo: string },
+  ): Promise<EcmLiveVisitRow[]> {
+    const { now, operationalToday, windows } = ctx;
+    const jobIds = jobs.map((job) => job.id);
+
+    const saved = await this.prisma.ecmVisitEvaluation.findMany({
+      where: { scheduledJobId: { in: jobIds } },
+    });
+    const evaluationByJob = new Map<string, LiveRowEvaluation>();
+    for (const ev of saved) evaluationByJob.set(ev.scheduledJobId, ev);
+    const toPreview = jobs
+      .filter((job) => {
+        const ev = evaluationByJob.get(job.id);
+        return !ev || this.isStaleEvaluation(ev, job.status, now);
+      })
+      .map((job) => job.id);
+    for (let i = 0; i < toPreview.length; i += 8) {
+      await Promise.all(
+        toPreview.slice(i, i + 8).map(async (jobId) => {
+          try {
+            const data = await this.evaluation.previewJob(jobId, { now });
+            evaluationByJob.set(jobId, previewToEvaluation(data));
+          } catch {
+            // Keep the saved row (if any); the visit is still listed from it.
+          }
+        }),
+      );
+    }
+
+    const entries = jobs.flatMap((job) => {
+      const ev = evaluationByJob.get(job.id);
+      if (!ev) return [];
+      if (!dayFilter) return [{ job, ev }];
+      const day = formatScheduleDate(ev.localVisitDate);
+      return day >= dayFilter.dateFrom && day <= dayFilter.dateTo ? [{ job, ev }] : [];
+    });
+    const entryJobIds = entries.map((e) => e.job.id);
+    const [
+      visitRefs,
+      lockedVisitJobIds,
+      mockedVisitJobIds,
+      checkInRequestJobIds,
+      methodByJob,
+    ] = await Promise.all([
+      loadVisitRefsByScheduledVisitIds(
+        this.prisma,
+        entries
+          .map((e) => e.ev.scheduledVisitId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+      this.lockedVisitJobIds(entryJobIds),
+      this.mockedVisitJobIds(entryJobIds),
+      this.pendingCheckInGrantJobIds(entryJobIds),
+      loadCheckInMethodsByJobIds(this.prisma, entryJobIds),
+    ]);
+    const rowCtx = {
+      now,
+      soonMs: windows.startingSoonMinutes * 60_000,
+      dueWindowMs: windows.dueNowWindowMinutes * 60_000,
+      operationalToday,
+      visitRefs,
+    };
+    const rows = entries.map(({ job, ev }) =>
+      this.withCheckInMethod(
+        this.withCheckInMethodRequest(
+          this.withMockLocation(
+            this.withLeftVisitArea(
+              this.toLiveRow(ev, job, rowCtx),
+              lockedVisitJobIds,
+            ),
+            mockedVisitJobIds,
+          ),
+          checkInRequestJobIds,
+        ),
+        methodByJob,
+      ),
+    );
+    return rows;
+  }
+
   async getVisitsTable(query: EcmVisitsTableQueryDto, actor: RequestUser) {
     if (!query.serviceUserId && !query.employeeId) {
       throw new BadRequestException('serviceUserId or employeeId is required');
@@ -878,78 +976,10 @@ export class EcmVisitsService {
       take: VISITS_TABLE_MAX_JOBS,
       select: EVAL_INCLUDE.scheduledJob.select,
     });
-    const jobIds = jobs.map((job) => job.id);
-
-    const saved = await this.prisma.ecmVisitEvaluation.findMany({
-      where: { scheduledJobId: { in: jobIds } },
-    });
-    const evaluationByJob = new Map<string, LiveRowEvaluation>();
-    for (const ev of saved) evaluationByJob.set(ev.scheduledJobId, ev);
-    const toPreview = jobs
-      .filter((job) => {
-        const ev = evaluationByJob.get(job.id);
-        return !ev || this.isStaleEvaluation(ev, job.status, now);
-      })
-      .map((job) => job.id);
-    for (let i = 0; i < toPreview.length; i += 8) {
-      await Promise.all(
-        toPreview.slice(i, i + 8).map(async (jobId) => {
-          try {
-            const data = await this.evaluation.previewJob(jobId, { now });
-            evaluationByJob.set(jobId, previewToEvaluation(data));
-          } catch {
-            // Keep the saved row (if any); the visit is still listed from it.
-          }
-        }),
-      );
-    }
-
-    const entries = jobs.flatMap((job) => {
-      const ev = evaluationByJob.get(job.id);
-      if (!ev) return [];
-      const day = formatScheduleDate(ev.localVisitDate);
-      return day >= dateFrom && day <= dateTo ? [{ job, ev }] : [];
-    });
-    const entryJobIds = entries.map((e) => e.job.id);
-    const [
-      visitRefs,
-      lockedVisitJobIds,
-      mockedVisitJobIds,
-      checkInRequestJobIds,
-      methodByJob,
-    ] = await Promise.all([
-      loadVisitRefsByScheduledVisitIds(
-        this.prisma,
-        entries
-          .map((e) => e.ev.scheduledVisitId)
-          .filter((id): id is string => Boolean(id)),
-      ),
-      this.lockedVisitJobIds(entryJobIds),
-      this.mockedVisitJobIds(entryJobIds),
-      this.pendingCheckInGrantJobIds(entryJobIds),
-      loadCheckInMethodsByJobIds(this.prisma, entryJobIds),
-    ]);
-    const rowCtx = {
-      now,
-      soonMs: windows.startingSoonMinutes * 60_000,
-      dueWindowMs: windows.dueNowWindowMinutes * 60_000,
-      operationalToday,
-      visitRefs,
-    };
-    const rows = entries.map(({ job, ev }) =>
-      this.withCheckInMethod(
-        this.withCheckInMethodRequest(
-          this.withMockLocation(
-            this.withLeftVisitArea(
-              this.toLiveRow(ev, job, rowCtx),
-              lockedVisitJobIds,
-            ),
-            mockedVisitJobIds,
-          ),
-          checkInRequestJobIds,
-        ),
-        methodByJob,
-      ),
+    const rows = await this.rowsForJobs(
+      jobs,
+      { now, operationalToday, windows },
+      { dateFrom, dateTo },
     );
 
     return {
@@ -961,6 +991,94 @@ export class EcmVisitsService {
         rows,
         truncated: jobs.length === VISITS_TABLE_MAX_JOBS,
       },
+    };
+  }
+
+  /**
+   * SU Visits tab (2 Dec 2026): where for one service user's visits in a period (all time when no dates),
+   * in the viewer's scope. Period = whole operational days in the organisation timezone.
+   */
+  private async suVisitsWhere(
+    query: { serviceUserId: string; dateFrom?: string; dateTo?: string },
+    actor: RequestUser,
+  ): Promise<{ where: Prisma.ScheduledJobWhereInput; timeZone: string }> {
+    const scope = this.orgScope.fromRequestUser(actor);
+    await this.orgScope.assertServiceUserInScope(scope, query.serviceUserId);
+    const timeZone = await this.orgSettings.getOperationalTimezone();
+    const jobScope = this.orgScope.scheduledJobScopeWhere(scope);
+    const from = query.dateFrom ? operationalDayBounds(query.dateFrom.slice(0, 10), timeZone).start : null;
+    const to = query.dateTo ? operationalDayBounds(query.dateTo.slice(0, 10), timeZone).end : null;
+    const where: Prisma.ScheduledJobWhereInput = {
+      deletedAt: null,
+      isActive: true,
+      serviceUserId: query.serviceUserId,
+      ...(from || to
+        ? { scheduledStartDateTime: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
+        : {}),
+      ...(jobScope ? { AND: [jobScope] } : {}),
+    };
+    return { where, timeZone };
+  }
+
+  /** SU Visits tab counts: All, Completed, Upcoming, In progress, Past (see su-visit-buckets.util). */
+  async getServiceUserVisitCounts(
+    query: { serviceUserId: string; dateFrom?: string; dateTo?: string },
+    actor: RequestUser,
+  ) {
+    const { where } = await this.suVisitsWhere(query, actor);
+    const now = new Date();
+    const counts = await Promise.all(
+      SU_VISIT_BUCKET_KEYS.map((bucket) =>
+        this.prisma.scheduledJob.count({ where: { AND: [where, suVisitBucketWhere(bucket, now)] } }),
+      ),
+    );
+    return {
+      message: 'Service user visit counts',
+      data: Object.fromEntries(SU_VISIT_BUCKET_KEYS.map((k, i) => [k, counts[i]])) as Record<
+        SuVisitBucketKey,
+        number
+      >,
+    };
+  }
+
+  /** SU Visits tab table: one page of ECM rows, newest first, optionally one group only. */
+  async getServiceUserVisitPage(
+    query: {
+      serviceUserId: string;
+      dateFrom?: string;
+      dateTo?: string;
+      bucket?: SuVisitBucketKey;
+      page?: number;
+      limit?: number;
+    },
+    actor: RequestUser,
+  ) {
+    const { where, timeZone } = await this.suVisitsWhere(query, actor);
+    const now = new Date();
+    const limit = Math.min(Math.max(query.limit ?? 50, 1), 100);
+    const page = Math.max(query.page ?? 1, 1);
+    const fullWhere: Prisma.ScheduledJobWhereInput = {
+      AND: [where, suVisitBucketWhere(query.bucket ?? 'all', now)],
+    };
+    const [total, jobs] = await Promise.all([
+      this.prisma.scheduledJob.count({ where: fullWhere }),
+      this.prisma.scheduledJob.findMany({
+        where: fullWhere,
+        orderBy: [{ scheduledStartDateTime: 'desc' }, { id: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+        select: EVAL_INCLUDE.scheduledJob.select,
+      }),
+    ]);
+    const windows = await this.thresholdLookups.getDashboardWindows();
+    const rows = await this.rowsForJobs(jobs, {
+      now,
+      operationalToday: operationalTodayIso(now, timeZone),
+      windows,
+    });
+    return {
+      message: 'Service user visits',
+      data: { rows, total, page, limit, operationalTimezone: timeZone },
     };
   }
 
@@ -1054,6 +1172,7 @@ export class EcmVisitsService {
       actualCheckOutAt: ev.actualCheckOutAt?.toISOString() ?? null,
       plannedDurationMinutes: ev.plannedDurationMinutes ?? null,
       actualDurationMinutes: ev.actualDurationMinutes ?? null,
+      jobStatus: job.status,
       lifecycleStatus: ev.lifecycleStatus,
       arrivalClassification: ev.arrivalClassification,
       departureClassification: ev.departureClassification,

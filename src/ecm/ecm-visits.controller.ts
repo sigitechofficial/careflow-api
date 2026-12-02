@@ -9,7 +9,11 @@ import { EcmVisitsService } from './ecm-visits.service';
 import { EcmEvaluationService } from './ecm-evaluation.service';
 import { EcmExceptionsService } from './ecm-exceptions.service';
 import { EcmLiveDashboardQueryDto } from './dto/ecm-live-dashboard.dto';
-import { EcmVisitsTableQueryDto } from './dto/ecm-visits-table.dto';
+import {
+  EcmServiceUserVisitCountsQueryDto,
+  EcmServiceUserVisitPageQueryDto,
+  EcmVisitsTableQueryDto,
+} from './dto/ecm-visits-table.dto';
 import {
   AcknowledgeEcmExceptionDto,
   AllowVisitContinueDto,
@@ -181,6 +185,26 @@ export class EcmVisitsController {
     @Query() query: EcmVisitsTableQueryDto,
   ) {
     return this.visits.getVisitsTable(query, user);
+  }
+
+  @Get('visits/service-user/counts')
+  @AnyPermission('ecm.read', 'ecm.monitor')
+  @ApiOperation({ summary: 'SU Visits tab: All / Completed / Upcoming / In progress / Past counts (read-only)' })
+  serviceUserVisitCounts(
+    @CurrentUser() user: RequestUser,
+    @Query() query: EcmServiceUserVisitCountsQueryDto,
+  ) {
+    return this.visits.getServiceUserVisitCounts(query, user);
+  }
+
+  @Get('visits/service-user')
+  @AnyPermission('ecm.read', 'ecm.monitor')
+  @ApiOperation({ summary: 'SU Visits tab: one page of ECM visit rows, newest first (read-only)' })
+  serviceUserVisitPage(
+    @CurrentUser() user: RequestUser,
+    @Query() query: EcmServiceUserVisitPageQueryDto,
+  ) {
+    return this.visits.getServiceUserVisitPage(query, user);
   }
 
   @Get('visits/:jobId/schedule-history')

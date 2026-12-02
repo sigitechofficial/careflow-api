@@ -55,6 +55,14 @@ describe('EmployeeAppAuthService — refresh-token revocation and failed-login a
           ? { id: 'declined-1', passwordHash: 'x', approvalStatus: 'DECLINED' }
           : null,
     ),
+    // Account switched off by an active incident suspension.
+    findSwitchedOff: jest.fn((email: string) =>
+      email.trim().toLowerCase() === 'suspended@example.com'
+        ? { id: 'suspended-1', passwordHash: 'x', employeeId: 'emp-s', suspended: true }
+        : email.trim().toLowerCase() === 'blocked@example.com'
+          ? { id: 'blocked-1', passwordHash: 'x', employeeId: 'emp-b', suspended: false }
+          : null,
+    ),
     verifyPassword: jest.fn(
       (_row: unknown, plain: string) => plain === PASSWORD,
     ),
@@ -156,6 +164,34 @@ describe('EmployeeAppAuthService — refresh-token revocation and failed-login a
     ).rejects.toMatchObject({ response: { code: 'ACCOUNT_DECLINED' } });
     await expect(
       service.login({ email: 'pending@example.com', password: 'Wrong#Battery7' }, req),
+    ).rejects.toThrow(new UnauthorizedException('Invalid credentials'));
+  });
+
+  it('a suspended carer is told so, but only with the right password', async () => {
+    const suspended = service.login({ email: 'suspended@example.com', password: PASSWORD }, req);
+    await expect(suspended).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(suspended).rejects.toMatchObject({
+      response: {
+        code: 'ACCOUNT_SUSPENDED',
+        message: 'Unfortunately your account is suspended. Please contact the office.',
+      },
+    });
+    await expect(
+      service.login({ email: 'suspended@example.com', password: 'Wrong#Battery7' }, req),
+    ).rejects.toThrow(new UnauthorizedException('Invalid credentials'));
+  });
+
+  it('a carer whose app access is switched off (not suspended) is told it is blocked', async () => {
+    await expect(
+      service.login({ email: 'blocked@example.com', password: PASSWORD }, req),
+    ).rejects.toMatchObject({
+      response: {
+        code: 'APP_ACCESS_BLOCKED',
+        message: 'Your app access is blocked. Please contact the office.',
+      },
+    });
+    await expect(
+      service.login({ email: 'blocked@example.com', password: 'Wrong#Battery7' }, req),
     ).rejects.toThrow(new UnauthorizedException('Invalid credentials'));
   });
 

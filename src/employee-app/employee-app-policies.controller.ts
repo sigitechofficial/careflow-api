@@ -28,6 +28,14 @@ export class EmployeeAppPoliciesController {
     return this.acknowledgements.listForEmployee(user.employeeId!);
   }
 
+  @Get('carer-app')
+  @ApiOperation({
+    summary: 'Help & policies: policies tagged "Carer app" that apply to me (read-only list)',
+  })
+  carerAppPolicies(@CurrentUser() user: RequestUser) {
+    return this.acknowledgements.listCarerAppPolicies(user.employeeId!);
+  }
+
   @Get(':documentId')
   @ApiOperation({
     summary: 'Read a policy (current published version) and record that I opened it',

@@ -58,3 +58,20 @@ export class ExtendIncidentCarerSuspensionDto {
   @MaxLength(2000)
   reason!: string;
 }
+
+/** Read-only preview for the suspend confirmation: the visits suspending this carer would unassign. */
+export class PreviewIncidentCarerSuspensionQueryDto {
+  @ApiPropertyOptional({ description: 'Employee to suspend (defaults to the incident primary employee)' })
+  @IsOptional()
+  @IsUUID()
+  employeeId?: string;
+
+  @ApiProperty({ description: 'Suspension start date (YYYY-MM-DD)', example: '2026-12-02' })
+  @IsISO8601()
+  suspendFrom!: string;
+
+  @ApiPropertyOptional({ description: 'Suspension end date (YYYY-MM-DD); marks visits after it', example: '2026-12-05' })
+  @IsOptional()
+  @IsISO8601()
+  suspendTo?: string;
+}

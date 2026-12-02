@@ -1,5 +1,9 @@
 import { ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import {
+  ACCOUNT_SUSPENDED_CODE,
+  ACCOUNT_SUSPENDED_MESSAGE,
+  APP_ACCESS_BLOCKED_CODE,
+  APP_ACCESS_BLOCKED_MESSAGE,
   SIGNUP_DECLINED_CODE,
   SIGNUP_DECLINED_MESSAGE,
   SIGNUP_PENDING_CODE,
@@ -51,7 +55,30 @@ export class EmployeeAppAuthService {
           message: declined ? SIGNUP_DECLINED_MESSAGE : SIGNUP_PENDING_MESSAGE,
         });
       }
-      if (!awaiting) await burnPasswordCompare(dto.password);
+      // App access switched off (under an active incident suspension, or still off after one): with the right
+      // password, say so instead of "Invalid credentials".
+      const switchedOff = awaiting ? null : await this.portalAccounts.findSwitchedOff(dto.email);
+      if (switchedOff && (await this.portalAccounts.verifyPassword(switchedOff, dto.password))) {
+        await this.auditLogs.logFailedLogin({
+          channel: 'employee_app',
+          reason: 'inactive',
+          identifier: dto.email.trim().toLowerCase(),
+          recordType: 'EmployeePortalAccount',
+          recordId: switchedOff.id,
+          description: switchedOff.suspended
+            ? 'Failed employee app login — carer suspended'
+            : 'Failed employee app login — app access switched off',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          metadata: { portalAccountId: switchedOff.id, suspended: switchedOff.suspended },
+        });
+        throw new ForbiddenException({
+          statusCode: 403,
+          code: switchedOff.suspended ? ACCOUNT_SUSPENDED_CODE : APP_ACCESS_BLOCKED_CODE,
+          message: switchedOff.suspended ? ACCOUNT_SUSPENDED_MESSAGE : APP_ACCESS_BLOCKED_MESSAGE,
+        });
+      }
+      if (!awaiting && !switchedOff) await burnPasswordCompare(dto.password);
       await this.auditLogs.logFailedLogin({
         channel: 'employee_app',
         reason: 'unknown_user',
