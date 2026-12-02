@@ -76,6 +76,21 @@
       "id": "reading-whatsapp-news",
       "source": "News report: a Reading and Bracknell home care service rated inadequate, including personal information shared on WhatsApp (secondary)",
       "url": "https://www.hellorayo.co.uk/hits-radio/berkshire-north-hampshire/news/my-homecare-reading-bracknell-special-measures-cqc"
+    },
+    {
+      "id": "cqc-homecare-caring",
+      "source": "CQC, Homecare and Shared Lives services: evidence categories for Caring",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/assessment/homecare-and-shared-lives-services-evidence-categories/caring"
+    },
+    {
+      "id": "cqc-homecare-responsive",
+      "source": "CQC, Homecare and Shared Lives services: evidence categories for Responsive",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/assessment/homecare-and-shared-lives-services-evidence-categories/responsive"
+    },
+    {
+      "id": "nice-ng86-experience",
+      "source": "NICE, NG86 People's experience in adult social care services: improving the experience of care and support",
+      "url": "https://www.nice.org.uk/guidance/ng86/chapter/recommendations"
     }
   ],
   "groups": [
