@@ -21,6 +21,17 @@
       "sources": [
         "ng67",
         "report1"
+      ],
+      "policies": [
+        "POL-MED-001",
+        "POL-MED-002",
+        "POL-MED-005",
+        "POL-MED-006",
+        "POL-MED-007"
+      ],
+      "surveys": [
+        "SUR-PWS-005",
+        "SUR-PRO-004"
       ]
     },
     {
@@ -37,6 +48,14 @@
       "sources": [
         "ng67",
         "staff"
+      ],
+      "policies": [
+        "POL-MED-016",
+        "POL-HR-006"
+      ],
+      "surveys": [
+        "SUR-STF-005",
+        "SUR-STF-016"
       ]
     },
     {
@@ -53,6 +72,13 @@
       "sources": [
         "ng67",
         "safe"
+      ],
+      "policies": [
+        "POL-MED-014",
+        "POL-GOV-007"
+      ],
+      "surveys": [
+        "SUR-STF-010"
       ]
     },
     {
@@ -67,6 +93,15 @@
       ],
       "sources": [
         "ng67"
+      ],
+      "policies": [
+        "POL-MED-002",
+        "POL-MED-004",
+        "POL-MED-013"
+      ],
+      "surveys": [
+        "SUR-PWS-005",
+        "SUR-PWS-002"
       ]
     },
     {
@@ -83,6 +118,13 @@
       "sources": [
         "ng67",
         "r17"
+      ],
+      "policies": [
+        "POL-GOV-003",
+        "POL-MED-001"
+      ],
+      "surveys": [
+        "SUR-CQC-003"
       ]
     }
   ],

@@ -20,6 +20,12 @@
       ],
       "sources": [
         "ais"
+      ],
+      "policies": [
+        "POL-CD-006"
+      ],
+      "surveys": [
+        "SUR-PWS-016"
       ]
     },
     {
@@ -36,6 +42,14 @@
       "sources": [
         "responsive",
         "ais"
+      ],
+      "policies": [
+        "POL-CD-005",
+        "POL-CD-006"
+      ],
+      "surveys": [
+        "SUR-PWS-016",
+        "SUR-PWS-014"
       ]
     },
     {
@@ -52,6 +66,14 @@
       "sources": [
         "responsive",
         "reg"
+      ],
+      "policies": [
+        "POL-CD-005",
+        "POL-GOV-005"
+      ],
+      "surveys": [
+        "SUR-PWS-014",
+        "SUR-PWS-006"
       ]
     },
     {
@@ -68,6 +90,13 @@
       "sources": [
         "caring",
         "report3"
+      ],
+      "policies": [
+        "POL-CD-005",
+        "POL-CD-001"
+      ],
+      "surveys": [
+        "SUR-PWS-014"
       ]
     },
     {
@@ -83,6 +112,14 @@
       ],
       "sources": [
         "well-led"
+      ],
+      "policies": [
+        "POL-HR-012",
+        "POL-HR-013"
+      ],
+      "surveys": [
+        "SUR-STF-011",
+        "SUR-STF-018"
       ]
     }
   ],

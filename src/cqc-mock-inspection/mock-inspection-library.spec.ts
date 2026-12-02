@@ -104,6 +104,30 @@ describe('ready-made mock inspection library', () => {
     );
   });
 
+  it('topic inspections suggest their own policies and surveys; full ones the usual ones', () => {
+    const core = read('statement-guidance.json') as Record<
+      string,
+      { policies: string[] }
+    >;
+    const full = templates.find((t) => t.code === 'MI-001')!;
+    for (const s of full.statements) {
+      expect(s.guidance.policies).toEqual(core[s.code].policies);
+      expect(s.guidance.surveys).toBeUndefined();
+    }
+    for (const t of templates.filter(
+      (x) => x.group === 'TOPIC' || x.group === 'HOME_CARE',
+    ))
+      for (const s of t.statements) {
+        expect(s.guidance.policies.length).toBeGreaterThan(0);
+        expect(s.guidance.surveys).toBeDefined();
+      }
+    const staffing = templates
+      .find((t) => t.code === 'MI-006')!
+      .statements.find((s) => s.code === 'SAFE_STAFFING')!;
+    expect(staffing.guidance.policies).toEqual(['POL-MED-016', 'POL-HR-006']);
+    expect(staffing.guidance.surveys).toEqual(['SUR-STF-005', 'SUR-STF-016']);
+  });
+
   it('rejects unknown statements, missing guidance, unknown sources and bad codes', () => {
     const library = read('library.json');
     const guidance = read('statement-guidance.json') as Record<string, unknown>;

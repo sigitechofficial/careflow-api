@@ -21,6 +21,13 @@
       "sources": [
         "ng21",
         "responsive"
+      ],
+      "policies": [
+        "POL-CD-013",
+        "POL-CD-001"
+      ],
+      "surveys": [
+        "SUR-PWS-004"
       ]
     },
     {
@@ -37,6 +44,13 @@
       "sources": [
         "responsive",
         "ais"
+      ],
+      "policies": [
+        "POL-CD-006"
+      ],
+      "surveys": [
+        "SUR-PWS-016",
+        "SUR-PWS-004"
       ]
     },
     {
@@ -52,6 +66,13 @@
       "sources": [
         "ng21",
         "effective"
+      ],
+      "policies": [
+        "POL-CD-018",
+        "POL-GOV-016"
+      ],
+      "surveys": [
+        "SUR-STF-007"
       ]
     },
     {
@@ -68,6 +89,13 @@
       "sources": [
         "ng21",
         "caring"
+      ],
+      "policies": [
+        "POL-CD-001",
+        "POL-CD-002"
+      ],
+      "surveys": [
+        "SUR-PWS-020"
       ]
     },
     {
@@ -84,6 +112,14 @@
       "sources": [
         "ng21",
         "r17"
+      ],
+      "policies": [
+        "POL-GOV-003",
+        "POL-GOV-006"
+      ],
+      "surveys": [
+        "SUR-PWS-004",
+        "SUR-CQC-003"
       ]
     }
   ],

@@ -21,6 +21,15 @@
       "sources": [
         "r17",
         "security"
+      ],
+      "policies": [
+        "POL-GOV-016",
+        "POL-GOV-018",
+        "POL-GOV-019",
+        "POL-HR-017"
+      ],
+      "surveys": [
+        "SUR-STF-014"
       ]
     },
     {
@@ -37,6 +46,13 @@
       "sources": [
         "ico",
         "effective"
+      ],
+      "policies": [
+        "POL-GOV-016",
+        "POL-GOV-013"
+      ],
+      "surveys": [
+        "SUR-PRO-001"
       ]
     },
     {
@@ -53,6 +69,14 @@
       "sources": [
         "caring",
         "security"
+      ],
+      "policies": [
+        "POL-GOV-016",
+        "POL-GOV-017",
+        "POL-CD-001"
+      ],
+      "surveys": [
+        "SUR-PWS-013"
       ]
     },
     {
@@ -69,6 +93,13 @@
         "ico",
         "responsive",
         "ais"
+      ],
+      "policies": [
+        "POL-GOV-013",
+        "POL-GOV-014"
+      ],
+      "surveys": [
+        "SUR-PWS-016"
       ]
     }
   ],

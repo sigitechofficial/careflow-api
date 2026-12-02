@@ -20,6 +20,14 @@
       "sources": [
         "ipc",
         "precautions"
+      ],
+      "policies": [
+        "POL-IPC-001",
+        "POL-IPC-002",
+        "POL-IPC-003"
+      ],
+      "surveys": [
+        "SUR-PWS-013"
       ]
     },
     {
@@ -36,7 +44,13 @@
       "sources": [
         "ipc",
         "precautions"
-      ]
+      ],
+      "policies": [
+        "POL-IPC-005",
+        "POL-IPC-006",
+        "POL-IPC-004"
+      ],
+      "surveys": []
     },
     {
       "code": "SAFE_STAFFING",
@@ -52,6 +66,16 @@
       "sources": [
         "ipc",
         "staff"
+      ],
+      "policies": [
+        "POL-IPC-001",
+        "POL-HR-006",
+        "POL-IPC-009",
+        "POL-IPC-008"
+      ],
+      "surveys": [
+        "SUR-STF-005",
+        "SUR-STF-016"
       ]
     },
     {
@@ -67,6 +91,14 @@
       "sources": [
         "ipc",
         "safe"
+      ],
+      "policies": [
+        "POL-IPC-003",
+        "POL-IPC-011",
+        "POL-GOV-007"
+      ],
+      "surveys": [
+        "SUR-STF-010"
       ]
     },
     {
@@ -83,6 +115,13 @@
       "sources": [
         "ipc",
         "r17"
+      ],
+      "policies": [
+        "POL-IPC-012",
+        "POL-GOV-003"
+      ],
+      "surveys": [
+        "SUR-CQC-003"
       ]
     }
   ],

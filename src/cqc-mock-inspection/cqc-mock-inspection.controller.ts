@@ -13,7 +13,12 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiQuery,
+  ApiTags,
+} from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
@@ -37,6 +42,10 @@ import {
   UpdateCqcMockInspectionDto,
   UpdateCqcMockInspectionSettingsDto,
 } from './dto/cqc-mock-inspection.dto';
+
+/** A ready-made inspection code from the query (MI-006), or nothing for anything else. */
+const templateCodeOf = (v?: string) =>
+  v && /^MI-\d{3}$/.test(v) ? v : undefined;
 
 /**
  * Governance → Mock CQC inspection. Read: cqc_mock_inspection.read; start, score, complete,
@@ -83,8 +92,14 @@ export class CqcMockInspectionController {
     summary:
       'Ready-made policies behind each quality statement (statement code → policies)',
   })
-  statementPolicies() {
-    return this.policies.byStatement();
+  @ApiQuery({
+    name: 'template',
+    required: false,
+    description:
+      "A ready-made inspection's code (MI-006): the policies it chose",
+  })
+  statementPolicies(@Query('template') template?: string) {
+    return this.policies.byStatement(templateCodeOf(template));
   }
 
   @Get('statement-surveys')
@@ -93,8 +108,14 @@ export class CqcMockInspectionController {
     summary:
       'Ready-made surveys for each quality statement (statement code → surveys)',
   })
-  statementSurveys() {
-    return this.surveys.byStatement();
+  @ApiQuery({
+    name: 'template',
+    required: false,
+    description:
+      "A ready-made inspection's code (MI-006): the surveys it chose",
+  })
+  statementSurveys(@Query('template') template?: string) {
+    return this.surveys.byStatement(templateCodeOf(template));
   }
 
   @Get('settings')

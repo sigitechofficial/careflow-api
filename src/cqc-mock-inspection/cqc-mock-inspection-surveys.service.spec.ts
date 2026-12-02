@@ -83,6 +83,7 @@ describe('CqcMockInspectionSurveysService', () => {
     const service = new CqcMockInspectionSurveysService(
       library as any,
       framework as any,
+      {} as any,
     );
 
     const { data } = await service.byStatement();
@@ -106,5 +107,66 @@ describe('CqcMockInspectionSurveysService', () => {
       statementCount: 1,
     });
     expect(data.WELL_LED_GOVERNANCE).toBeUndefined();
+  });
+
+  it("uses a ready-made inspection's own surveys for a statement, in its order", async () => {
+    const library = {
+      list: jest.fn().mockResolvedValue({
+        data: [
+          survey({
+            cqc: {
+              keyQuestions: [],
+              qualityStatements: ['Medicine optimisation'],
+            },
+          }),
+          survey({
+            id: 'lib-2',
+            reference: 'SUR-PWS-005',
+            title: 'Help with your medicines',
+            cqc: { keyQuestions: [], qualityStatements: [] },
+          }),
+          survey({
+            id: 'lib-3',
+            reference: 'SUR-STF-001',
+            cqc: {
+              keyQuestions: [],
+              qualityStatements: ['Kindness, compassion and dignity'],
+            },
+          }),
+        ],
+      }),
+    };
+    const framework = { active: jest.fn().mockResolvedValue({ statements }) };
+    const prisma = {
+      cqcMockInspectionTemplate: {
+        findFirst: jest.fn().mockResolvedValue({
+          statements: [
+            {
+              code: 'SAFE_MEDICINES',
+              guidance: { surveys: ['SUR-PWS-005', 'SUR-GONE-001'] },
+            },
+            { code: 'CARING_KINDNESS_DIGNITY', guidance: { surveys: [] } },
+            { code: 'WELL_LED_GOVERNANCE', guidance: {} },
+          ],
+        }),
+      },
+    };
+    const service = new CqcMockInspectionSurveysService(
+      library as any,
+      framework as any,
+      prisma as any,
+    );
+
+    const { data } = await service.byStatement('MI-006');
+
+    expect(prisma.cqcMockInspectionTemplate.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { code: 'MI-006', retiredAt: null } }),
+    );
+    // Its own choice, even a survey not matched to the statement; unknown ones are left out.
+    expect(data.SAFE_MEDICINES.map((s) => s.reference)).toEqual([
+      'SUR-PWS-005',
+    ]);
+    // It chose none for this statement.
+    expect(data.CARING_KINDNESS_DIGNITY).toBeUndefined();
   });
 });

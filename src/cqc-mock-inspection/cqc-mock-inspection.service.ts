@@ -184,6 +184,8 @@ export type TemplateGuidance = {
   inCareFlow: string[];
   /** POL-… references of the ready-made policies behind the statement (missing on templates seeded before them). */
   policies?: string[];
+  /** SUR-… references of the ready-made surveys a topic template suggests for the statement. */
+  surveys?: string[];
 };
 /** A template statement as stored (prisma/seed-lib/mock-inspection-library.ts). */
 export type TemplateStatementRow = {
@@ -285,6 +287,21 @@ const frameworkKeyQuestionCodes = (
 const toIso = (d: Date | null | undefined) => d?.toISOString() ?? null;
 const text = (v: string | undefined) =>
   v === undefined ? undefined : v.trim() || null;
+
+/** Today's date in the UK, as YYYY-MM-DD. */
+const ukDay = (d: Date) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(d);
+
+/**
+ * When an inspection started: now when no day (or today) is given; midday on an earlier day, so it
+ * shows as that day in the UK. A day in the future is refused.
+ */
+export function startDate(day: string | undefined, now: Date): Date {
+  if (!day || day === ukDay(now)) return now;
+  if (day > ukDay(now))
+    throw new BadRequestException('The start date cannot be in the future.');
+  return new Date(`${day}T12:00:00.000Z`);
+}
 
 /** True when the action has staff assigned and every one of them has marked it done. */
 export function allAssignedDone(
@@ -1149,6 +1166,7 @@ export class CqcMockInspectionService {
     await this.assertWritableLocation(scope, locationId);
     const leadReviewerId = dto.leadReviewerId ?? user.id;
     await this.assertUser(leadReviewerId, 'The lead reviewer');
+    const startedAt = startDate(dto.startedOn, now);
 
     const framework = await this.framework.active();
     const version = await this.prisma.cqcFrameworkVersion.findUnique({
@@ -1220,7 +1238,7 @@ export class CqcMockInspectionService {
         title: dto.title.trim(),
         leadReviewerId,
         notes: text(dto.notes) ?? null,
-        startedAt: now,
+        startedAt,
         createdById: user.id,
         updatedById: user.id,
         statements: {
@@ -1247,6 +1265,7 @@ export class CqcMockInspectionService {
         frameworkVersion: created.frameworkVersion.version,
         templateCode: created.template?.code ?? null,
         leadReviewerId,
+        startedAt: startedAt.toISOString(),
       },
     );
     return {

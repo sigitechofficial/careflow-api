@@ -22,6 +22,14 @@
       "sources": [
         "rsrc",
         "rsrc2"
+      ],
+      "policies": [
+        "POL-CD-001",
+        "POL-CD-016"
+      ],
+      "surveys": [
+        "SUR-PWS-021",
+        "SUR-PWS-014"
       ]
     },
     {
@@ -38,6 +46,14 @@
       "sources": [
         "rsrc",
         "rsrc2"
+      ],
+      "policies": [
+        "POL-CD-006",
+        "POL-CD-001"
+      ],
+      "surveys": [
+        "SUR-PWS-016",
+        "SUR-PWS-014"
       ]
     },
     {
@@ -53,6 +69,14 @@
       "sources": [
         "rsrc",
         "ng108"
+      ],
+      "policies": [
+        "POL-SG-006",
+        "POL-CD-016",
+        "POL-SG-005"
+      ],
+      "surveys": [
+        "SUR-PRO-005"
       ]
     },
     {
@@ -68,6 +92,14 @@
       "sources": [
         "staff",
         "rsrc2"
+      ],
+      "policies": [
+        "POL-HR-006",
+        "POL-HR-004"
+      ],
+      "surveys": [
+        "SUR-STF-016",
+        "SUR-STF-005"
       ]
     },
     {
@@ -84,6 +116,13 @@
       "sources": [
         "ng108",
         "rsrc"
+      ],
+      "policies": [
+        "POL-SG-004",
+        "POL-CD-004"
+      ],
+      "surveys": [
+        "SUR-PRO-005"
       ]
     },
     {
@@ -100,6 +139,12 @@
       "sources": [
         "rsrc",
         "rsrc2"
+      ],
+      "policies": [
+        "POL-CD-005"
+      ],
+      "surveys": [
+        "SUR-PWS-014"
       ]
     },
     {
@@ -116,6 +161,15 @@
       "sources": [
         "rsrc",
         "rsrc2"
+      ],
+      "policies": [
+        "POL-CD-005",
+        "POL-GOV-006",
+        "POL-GOV-002"
+      ],
+      "surveys": [
+        "SUR-STF-002",
+        "SUR-PWS-010"
       ]
     }
   ],

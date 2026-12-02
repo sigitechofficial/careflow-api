@@ -76,6 +76,17 @@ export class CreateCqcMockInspectionDto {
   @Matches(/^MI-\d{3}$/)
   templateCode?: string;
 
+  @ApiPropertyOptional({
+    example: '2026-12-01',
+    description:
+      'Day the inspection started (UK date); today or earlier. Defaults to now.',
+  })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsDateString()
+  startedOn?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()

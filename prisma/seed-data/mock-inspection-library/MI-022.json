@@ -21,6 +21,15 @@
       "sources": [
         "lone",
         "safe"
+      ],
+      "policies": [
+        "POL-HS-003",
+        "POL-HS-002",
+        "POL-HS-012",
+        "POL-HS-013"
+      ],
+      "surveys": [
+        "SUR-STF-008"
       ]
     },
     {
@@ -38,6 +47,15 @@
         "lone",
         "contact",
         "report1"
+      ],
+      "policies": [
+        "POL-HS-003",
+        "POL-HS-008",
+        "POL-HS-005"
+      ],
+      "surveys": [
+        "SUR-STF-008",
+        "SUR-STF-016"
       ]
     },
     {
@@ -54,6 +72,14 @@
       "sources": [
         "contact",
         "caring"
+      ],
+      "policies": [
+        "POL-HS-004",
+        "POL-HS-015"
+      ],
+      "surveys": [
+        "SUR-STF-017",
+        "SUR-STF-012"
       ]
     },
     {
@@ -70,6 +96,14 @@
         "contact",
         "lone",
         "r17"
+      ],
+      "policies": [
+        "POL-HS-003",
+        "POL-GOV-007"
+      ],
+      "surveys": [
+        "SUR-STF-008",
+        "SUR-STF-009"
       ]
     }
   ],

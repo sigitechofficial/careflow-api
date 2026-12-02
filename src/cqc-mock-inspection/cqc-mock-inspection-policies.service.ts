@@ -23,8 +23,9 @@ export type StatementPolicy = {
 /**
  * Ready-made policies by quality statement, for mock inspections: the policies an inspector would
  * expect to see behind each statement. The links are part of the mock inspection library
- * (statement-guidance.json `policies`, stored with each template's statements); titles and
- * whether the organisation has adopted each policy come from the policy library.
+ * (statement-guidance.json `policies`, stored with each template's statements; a topic template
+ * may choose its own for a statement); titles and whether the organisation has adopted each policy
+ * come from the policy library.
  */
 @Injectable()
 export class CqcMockInspectionPoliciesService {
@@ -33,12 +34,21 @@ export class CqcMockInspectionPoliciesService {
     private readonly library: PolicyLibraryService,
   ) {}
 
-  /** Statement code → ready-made policies for it, in the order the library lists them. */
-  async byStatement(): Promise<{ data: Record<string, StatementPolicy[]> }> {
+  /**
+   * Statement code → ready-made policies for it, in the order listed. With a ready-made inspection's
+   * code, the ones that inspection chose for its statements; otherwise each statement's usual ones
+   * (from the first template in display order that has it, a full inspection).
+   */
+  async byStatement(
+    templateCode?: string,
+  ): Promise<{ data: Record<string, StatementPolicy[]> }> {
     const [templates, library] = await Promise.all([
       this.prisma.cqcMockInspectionTemplate.findMany({
-        where: { retiredAt: null },
+        where: templateCode
+          ? { code: templateCode, retiredAt: null }
+          : { retiredAt: null },
         select: { statements: true },
+        orderBy: [{ displayOrder: 'asc' }, { code: 'asc' }],
       }),
       this.library.list(),
     ]);
