@@ -17929,6 +17929,9 @@ model CqcMockInspection {
   leadReviewerId     String?                 @db.Uuid
   notes              String?                 @db.Text
   startedAt          DateTime                @default(now())
+  /// The period the inspection looks at (UK days): only CQC evidence for it is taken. Null = all current evidence.
+  periodFrom         DateTime?               @db.Date
+  periodTo           DateTime?               @db.Date
   completedAt        DateTime?
   cancelledAt        DateTime?
   /// Key question ratings and the overall rating, frozen when the inspection is completed.

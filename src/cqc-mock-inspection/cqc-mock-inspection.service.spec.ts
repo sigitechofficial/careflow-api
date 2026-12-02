@@ -8,7 +8,8 @@ import * as pdfUtil from './cqc-mock-inspection-pdf.util';
 import {
   CqcMockInspectionService,
   resolveQuestions,
-  startDate,
+  evidenceInPeriodWhere,
+  reviewPeriod,
   type InspectionRow,
   type SnapshotItem,
 } from './cqc-mock-inspection.service';
@@ -318,30 +319,62 @@ describe('CqcMockInspectionService: create', () => {
     ).rejects.toThrow('The lead reviewer was not found');
   });
 
-  it('starts on the day chosen: now for today, midday on an earlier day, never in the future', async () => {
-    expect(startDate(undefined, NOW)).toBe(NOW);
-    expect(startDate('2026-11-17', NOW)).toBe(NOW);
-    expect(startDate('2026-11-03', NOW).toISOString()).toBe(
-      '2026-11-03T12:00:00.000Z',
+  it('checks the review period: both days or neither, in order, not ending in the future', () => {
+    expect(reviewPeriod(undefined, undefined, NOW)).toBeNull();
+    expect(reviewPeriod('2026-08-17', '2026-11-17', NOW)).toEqual({
+      from: '2026-08-17',
+      to: '2026-11-17',
+    });
+    expect(() => reviewPeriod('2026-08-17', undefined, NOW)).toThrow(
+      'Give both days of the review period, or neither.',
     );
-    expect(() => startDate('2026-11-18', NOW)).toThrow(
-      'The start date cannot be in the future.',
+    expect(() => reviewPeriod('2026-11-10', '2026-11-01', NOW)).toThrow(
+      'must start on or before the day it ends',
     );
-    // Just after midnight in the UK in summer (BST) is still the UK day, not the UTC one.
-    expect(
-      startDate('2026-07-02', new Date('2026-07-01T23:30:00.000Z')).toISOString(),
-    ).toBe('2026-07-01T23:30:00.000Z');
+    expect(() => reviewPeriod('2026-11-01', '2026-11-18', NOW)).toThrow(
+      'cannot end in the future',
+    );
+  });
 
+  it('takes only the evidence for the review period, and keeps the period', async () => {
     const { service, prisma } = setup();
     await service.create(
       ADMIN,
-      { title: 'Paper mock', startedOn: '2026-11-03' },
+      { title: 'Autumn mock', periodFrom: '2026-08-17', periodTo: '2026-11-17' },
       undefined,
       NOW,
     );
+    const data = prisma.cqcMockInspection.create.mock.calls[0][0].data;
+    expect(data.startedAt).toBe(NOW);
+    expect(data.periodFrom).toEqual(new Date('2026-08-17T00:00:00.000Z'));
+    expect(data.periodTo).toEqual(new Date('2026-11-17T00:00:00.000Z'));
     expect(
-      prisma.cqcMockInspection.create.mock.calls[0][0].data.startedAt,
-    ).toEqual(new Date('2026-11-03T12:00:00.000Z'));
+      prisma.cqcEvidenceStatement.findMany.mock.calls[0][0].where.evidence.AND,
+    ).toContainEqual(
+      evidenceInPeriodWhere({ from: '2026-08-17', to: '2026-11-17' }),
+    );
+    // Evidence that began by the last day and had not ended before the first.
+    expect(
+      evidenceInPeriodWhere({ from: '2026-08-17', to: '2026-11-17' }),
+    ).toEqual({
+      AND: [
+        {
+          OR: [
+            { periodStart: { lte: new Date('2026-11-17T23:59:59.999Z') } },
+            {
+              periodStart: null,
+              createdAt: { lte: new Date('2026-11-17T23:59:59.999Z') },
+            },
+          ],
+        },
+        {
+          OR: [
+            { periodEnd: null },
+            { periodEnd: { gte: new Date('2026-08-17T00:00:00.000Z') } },
+          ],
+        },
+      ],
+    });
   });
 });
 

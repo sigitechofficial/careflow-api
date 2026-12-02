@@ -77,15 +77,25 @@ export class CreateCqcMockInspectionDto {
   templateCode?: string;
 
   @ApiPropertyOptional({
-    example: '2026-12-01',
+    example: '2026-09-02',
     description:
-      'Day the inspection started (UK date); today or earlier. Defaults to now.',
+      'First day of the period the inspection looks at (UK date). Give it with periodTo, or neither for all current evidence.',
   })
   @IsOptional()
   @Transform(emptyToUndefined)
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   @IsDateString()
-  startedOn?: string;
+  periodFrom?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-12-02',
+    description: 'Last day of the period (UK date); today or earlier.',
+  })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsDateString()
+  periodTo?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

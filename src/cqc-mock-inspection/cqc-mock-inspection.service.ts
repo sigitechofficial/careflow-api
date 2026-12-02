@@ -292,15 +292,63 @@ const text = (v: string | undefined) =>
 const ukDay = (d: Date) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(d);
 
+/** The period an inspection looks at, as UK days (YYYY-MM-DD); null = all current evidence. */
+export type ReviewPeriod = { from: string; to: string } | null;
+
+/** Checks the period asked for: both days or neither, in order, and not ending in the future. */
+export function reviewPeriod(
+  from: string | undefined,
+  to: string | undefined,
+  now: Date,
+): ReviewPeriod {
+  if (!from && !to) return null;
+  if (!from || !to)
+    throw new BadRequestException(
+      'Give both days of the review period, or neither.',
+    );
+  if (from > to)
+    throw new BadRequestException(
+      'The review period must start on or before the day it ends.',
+    );
+  if (to > ukDay(now))
+    throw new BadRequestException(
+      'The review period cannot end in the future.',
+    );
+  return { from, to };
+}
+
+/** A stored period (DATE columns) back as UK days. */
+const periodOf = (row: {
+  periodFrom: Date | null;
+  periodTo: Date | null;
+}): ReviewPeriod =>
+  row.periodFrom && row.periodTo
+    ? {
+        from: row.periodFrom.toISOString().slice(0, 10),
+        to: row.periodTo.toISOString().slice(0, 10),
+      }
+    : null;
+
 /**
- * When an inspection started: now when no day (or today) is given; midday on an earlier day, so it
- * shows as that day in the UK. A day in the future is refused.
+ * Evidence that covers some of the period: it began by the period's last day (its own period start,
+ * or when it was added) and has not ended before the first day (no end = it still applies).
  */
-export function startDate(day: string | undefined, now: Date): Date {
-  if (!day || day === ukDay(now)) return now;
-  if (day > ukDay(now))
-    throw new BadRequestException('The start date cannot be in the future.');
-  return new Date(`${day}T12:00:00.000Z`);
+export function evidenceInPeriodWhere(
+  period: NonNullable<ReviewPeriod>,
+): Prisma.CqcEvidenceWhereInput {
+  const first = new Date(`${period.from}T00:00:00.000Z`);
+  const last = new Date(`${period.to}T23:59:59.999Z`);
+  return {
+    AND: [
+      {
+        OR: [
+          { periodStart: { lte: last } },
+          { periodStart: null, createdAt: { lte: last } },
+        ],
+      },
+      { OR: [{ periodEnd: null }, { periodEnd: { gte: first } }] },
+    ],
+  };
 }
 
 /** True when the action has staff assigned and every one of them has marked it done. */
@@ -438,12 +486,15 @@ export class CqcMockInspectionService {
     locationId: string | null,
     statementIds: string[],
     now: Date = new Date(),
+    /** Only evidence for this period; null = all current evidence. */
+    period: ReviewPeriod = null,
   ): Promise<Map<string, SnapshotItem[]>> {
     const where: Prisma.CqcEvidenceWhereInput = {
       AND: [
         { status: CqcEvidenceStatus.CURRENT },
         await this.evidence.visibleWhere(scope),
         this.evidence.branchWhere(scope, locationId ?? undefined),
+        ...(period ? [evidenceInPeriodWhere(period)] : []),
       ],
     };
     const links = await this.prisma.cqcEvidenceStatement.findMany({
@@ -546,6 +597,7 @@ export class CqcMockInspectionService {
           ? { id: r.leadReviewerId, name: users.get(r.leadReviewerId) ?? null }
           : null,
         startedAt: r.startedAt.toISOString(),
+        period: periodOf(r),
         completedAt: toIso(r.completedAt),
         statementCount: r.statements.length,
         scoredCount: r.statements.filter((s) => s.score !== null).length,
@@ -772,6 +824,7 @@ export class CqcMockInspectionService {
       leadReviewer: person(row.leadReviewerId),
       createdBy: person(row.createdById),
       startedAt: row.startedAt.toISOString(),
+      period: periodOf(row),
       completedAt: toIso(row.completedAt),
       cancelledAt: toIso(row.cancelledAt),
       result,
@@ -1094,6 +1147,7 @@ export class CqcMockInspectionService {
       frameworkVersion: d.framework.version,
       leadReviewer: d.leadReviewer?.name ?? null,
       startedAt: new Date(d.startedAt),
+      period: d.period,
       completedAt: date(d.completedAt),
       scale: d.scale,
       result: d.result,
@@ -1166,7 +1220,7 @@ export class CqcMockInspectionService {
     await this.assertWritableLocation(scope, locationId);
     const leadReviewerId = dto.leadReviewerId ?? user.id;
     await this.assertUser(leadReviewerId, 'The lead reviewer');
-    const startedAt = startDate(dto.startedOn, now);
+    const period = reviewPeriod(dto.periodFrom, dto.periodTo, now);
 
     const framework = await this.framework.active();
     const version = await this.prisma.cqcFrameworkVersion.findUnique({
@@ -1226,6 +1280,7 @@ export class CqcMockInspectionService {
       locationId,
       statementIds,
       now,
+      period,
     );
 
     const checkScoring = await this.currentCheckScoring();
@@ -1238,7 +1293,9 @@ export class CqcMockInspectionService {
         title: dto.title.trim(),
         leadReviewerId,
         notes: text(dto.notes) ?? null,
-        startedAt,
+        startedAt: now,
+        periodFrom: period ? new Date(`${period.from}T00:00:00.000Z`) : null,
+        periodTo: period ? new Date(`${period.to}T00:00:00.000Z`) : null,
         createdById: user.id,
         updatedById: user.id,
         statements: {
@@ -1265,7 +1322,7 @@ export class CqcMockInspectionService {
         frameworkVersion: created.frameworkVersion.version,
         templateCode: created.template?.code ?? null,
         leadReviewerId,
-        startedAt: startedAt.toISOString(),
+        period,
       },
     );
     return {
@@ -1468,6 +1525,7 @@ export class CqcMockInspectionService {
       row.locationId,
       row.statements.map((s) => s.statementId),
       now,
+      periodOf(row),
     );
     await this.prisma.$transaction(
       row.statements.map((s) =>
