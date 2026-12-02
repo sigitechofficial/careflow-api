@@ -9,28 +9,129 @@
   "statements": [
     {
       "code": "RESPONSIVE_CONTINUITY",
-      "focus": "How many different carers each person sees, and whether changes are planned around them."
+      "focus": "How many different carers each person sees, and whether changes are planned around them.",
+      "questions": [
+        "Are visits normally allocated to a small, familiar team of carers where possible?",
+        "Are changes of carer communicated to people before visits where possible?"
+      ],
+      "evidence": [
+        "Rotas",
+        "Contact records"
+      ],
+      "sources": [
+        "ng21",
+        "responsive"
+      ],
+      "policies": [
+        "POL-CD-013",
+        "POL-CD-001"
+      ],
+      "surveys": [
+        "SUR-PWS-004"
+      ]
     },
     {
       "code": "RESPONSIVE_PROVIDING_INFORMATION",
-      "focus": "People told in advance when a carer or visit time changes."
+      "focus": "People told in advance when a carer or visit time changes.",
+      "questions": [
+        "Are people given clear information about who to contact when care arrangements change?",
+        "Is information about changes provided in a format people understand?"
+      ],
+      "evidence": [
+        "Contact information",
+        "Communication plans"
+      ],
+      "sources": [
+        "responsive",
+        "ais"
+      ],
+      "policies": [
+        "POL-CD-006"
+      ],
+      "surveys": [
+        "SUR-PWS-016",
+        "SUR-PWS-004"
+      ]
     },
     {
-      "code": "RESPONSIVE_LISTENING_INVOLVING",
-      "focus": "People and families asked about their carers and visit times, and listened to."
+      "code": "EFFECTIVE_WORKING_TOGETHER",
+      "questions": [
+        "Do replacement carers receive current care instructions before attending?",
+        "Are important changes handed over between carers?"
+      ],
+      "evidence": [
+        "Handover notes",
+        "Care plan access"
+      ],
+      "sources": [
+        "ng21",
+        "effective"
+      ],
+      "policies": [
+        "POL-CD-018",
+        "POL-GOV-016"
+      ],
+      "surveys": [
+        "SUR-STF-007"
+      ]
     },
     {
-      "code": "CARING_IMMEDIATE_NEEDS",
-      "focus": "Phones answered and calls returned, including out of hours."
+      "code": "CARING_INDIVIDUALS",
+      "questions": [
+        "Do replacement carers know the person's preferences and routines?",
+        "Are individual preferences considered when allocating regular carers?"
+      ],
+      "evidence": [
+        "Personal profiles",
+        "Rotas",
+        "Feedback"
+      ],
+      "sources": [
+        "ng21",
+        "caring"
+      ],
+      "policies": [
+        "POL-CD-001",
+        "POL-CD-002"
+      ],
+      "surveys": [
+        "SUR-PWS-020"
+      ]
     },
     {
       "code": "WELL_LED_GOVERNANCE",
-      "focus": "Continuity and communication tracked and acted on by managers."
+      "focus": "Continuity and communication tracked and acted on by managers.",
+      "questions": [
+        "Does the agency monitor continuity of carers and feedback about changes?",
+        "Are repeated problems with continuity investigated and addressed?"
+      ],
+      "evidence": [
+        "Continuity reports",
+        "Action logs"
+      ],
+      "sources": [
+        "ng21",
+        "r17"
+      ],
+      "policies": [
+        "POL-GOV-003",
+        "POL-GOV-006"
+      ],
+      "surveys": [
+        "SUR-PWS-004",
+        "SUR-CQC-003"
+      ]
     }
   ],
   "sources": [
     "cqc-home-care-review",
-    "birdie-saf-homecare"
+    "birdie-saf-homecare",
+    "ng21",
+    "responsive",
+    "ais",
+    "effective",
+    "caring",
+    "r17"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }

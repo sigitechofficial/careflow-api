@@ -9,24 +9,110 @@
   "statements": [
     {
       "code": "WELL_LED_GOVERNANCE",
-      "focus": "Data protection policy, breach log and how records and devices are kept secure."
-    },
-    {
-      "code": "CARING_KINDNESS_DIGNITY",
-      "focus": "Privacy respected: people’s details not discussed or shared where others can see."
-    },
-    {
-      "code": "SAFE_STAFFING",
-      "focus": "Data protection training, and staff using approved apps rather than personal messaging groups."
+      "focus": "Data protection policy, breach log and how records and devices are kept secure.",
+      "questions": [
+        "Is access to personal care records restricted to authorised staff?",
+        "Are secure arrangements in place for staff using phones or messaging to share care information?"
+      ],
+      "evidence": [
+        "Access permissions",
+        "Device and messaging policy"
+      ],
+      "sources": [
+        "r17",
+        "security"
+      ],
+      "policies": [
+        "POL-GOV-016",
+        "POL-GOV-018",
+        "POL-GOV-019",
+        "POL-HR-017"
+      ],
+      "surveys": [
+        "SUR-STF-014"
+      ]
     },
     {
       "code": "EFFECTIVE_WORKING_TOGETHER",
-      "focus": "Information shared with other professionals safely and only when needed."
+      "focus": "Information shared with other professionals safely and only when needed.",
+      "questions": [
+        "Is relevant care information shared securely with the appropriate professionals?",
+        "Is only necessary information shared for the intended purpose?"
+      ],
+      "evidence": [
+        "Handover records",
+        "Sharing procedures"
+      ],
+      "sources": [
+        "ico",
+        "effective"
+      ],
+      "policies": [
+        "POL-GOV-016",
+        "POL-GOV-013"
+      ],
+      "surveys": [
+        "SUR-PRO-001"
+      ]
+    },
+    {
+      "code": "CARING_KINDNESS_DIGNITY",
+      "focus": "Privacy respected: people’s details not discussed or shared where others can see.",
+      "questions": [
+        "Do carers protect people's privacy when discussing care in their homes?",
+        "Are paper and electronic care records kept away from unauthorised people?"
+      ],
+      "evidence": [
+        "Staff interviews",
+        "Record handling checks"
+      ],
+      "sources": [
+        "caring",
+        "security"
+      ],
+      "policies": [
+        "POL-GOV-016",
+        "POL-GOV-017",
+        "POL-CD-001"
+      ],
+      "surveys": [
+        "SUR-PWS-013"
+      ]
+    },
+    {
+      "code": "RESPONSIVE_PROVIDING_INFORMATION",
+      "questions": [
+        "Are people told how their information is used and shared?",
+        "Are people given information about confidentiality in an understandable format?"
+      ],
+      "evidence": [
+        "Privacy information",
+        "Welcome packs"
+      ],
+      "sources": [
+        "ico",
+        "responsive",
+        "ais"
+      ],
+      "policies": [
+        "POL-GOV-013",
+        "POL-GOV-014"
+      ],
+      "surveys": [
+        "SUR-PWS-016"
+      ]
     }
   ],
   "sources": [
     "reading-whatsapp-news",
-    "access-common-mistakes"
+    "access-common-mistakes",
+    "r17",
+    "security",
+    "ico",
+    "effective",
+    "caring",
+    "responsive",
+    "ais"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }

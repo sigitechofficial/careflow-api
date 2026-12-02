@@ -133,4 +133,41 @@ describe('CqcMockInspectionPoliciesService', () => {
     ]);
     expect(data.SAFE_IPC).toBeUndefined();
   });
+
+  it("uses only a ready-made inspection's own policies when its code is given", async () => {
+    const prisma = {
+      cqcMockInspectionTemplate: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            statements: [
+              {
+                code: 'SAFE_STAFFING',
+                focus: null,
+                guidance: guidance(['POL-MED-014']),
+              },
+            ],
+          },
+        ]),
+      },
+      policyDocument: { findMany: jest.fn() },
+    };
+    const library = {
+      list: jest.fn().mockResolvedValue({
+        data: [libraryPolicy('POL-MED-014', 'Medication Errors Procedure')],
+      }),
+    };
+    const service = new CqcMockInspectionPoliciesService(
+      prisma as any,
+      library as any,
+    );
+
+    const { data } = await service.byStatement('MI-006');
+
+    expect(prisma.cqcMockInspectionTemplate.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { code: 'MI-006', retiredAt: null },
+      }),
+    );
+    expect(data.SAFE_STAFFING.map((p) => p.reference)).toEqual(['POL-MED-014']);
+  });
 });

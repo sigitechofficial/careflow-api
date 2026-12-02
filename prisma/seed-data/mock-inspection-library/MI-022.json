@@ -9,24 +9,113 @@
   "statements": [
     {
       "code": "SAFE_ENVIRONMENTS",
-      "focus": "Home environment risk assessments that cover risks to staff as well as the person."
+      "focus": "Home environment risk assessments that cover risks to staff as well as the person.",
+      "questions": [
+        "Are lone-working hazards in people's homes identified before visits?",
+        "Are staff told about risks such as aggression, unsafe access or pets where relevant?"
+      ],
+      "evidence": [
+        "Home risk assessments",
+        "Staff instructions"
+      ],
+      "sources": [
+        "lone",
+        "safe"
+      ],
+      "policies": [
+        "POL-HS-003",
+        "POL-HS-002",
+        "POL-HS-012",
+        "POL-HS-013"
+      ],
+      "surveys": [
+        "SUR-STF-008"
+      ]
     },
     {
       "code": "SAFE_STAFFING",
-      "focus": "Lone working procedures, check-ins and on-call cover that carers know and use."
+      "focus": "Lone working procedures, check-ins and on-call cover that carers know and use.",
+      "questions": [
+        "Are carers trained to respond to emergencies while working alone?",
+        "Are visits requiring two carers allocated to two suitably trained staff?"
+      ],
+      "evidence": [
+        "Training",
+        "Double-up rotas"
+      ],
+      "sources": [
+        "lone",
+        "contact",
+        "report1"
+      ],
+      "policies": [
+        "POL-HS-003",
+        "POL-HS-008",
+        "POL-HS-005"
+      ],
+      "surveys": [
+        "SUR-STF-008",
+        "SUR-STF-016"
+      ]
     },
     {
       "code": "CARING_WORKFORCE_WELLBEING",
-      "focus": "Support after a difficult visit and how carers’ wellbeing is checked."
+      "focus": "Support after a difficult visit and how carers’ wellbeing is checked.",
+      "questions": [
+        "Can lone workers contact a supervisor when they need help?",
+        "Are carers supported after distressing incidents during lone visits?"
+      ],
+      "evidence": [
+        "On-call arrangements",
+        "Support records"
+      ],
+      "sources": [
+        "contact",
+        "caring"
+      ],
+      "policies": [
+        "POL-HS-004",
+        "POL-HS-015"
+      ],
+      "surveys": [
+        "SUR-STF-017",
+        "SUR-STF-012"
+      ]
     },
     {
-      "code": "WELL_LED_CAPABLE_LEADERS",
-      "focus": "Managers available out of hours and how quickly they respond."
+      "code": "WELL_LED_GOVERNANCE",
+      "questions": [
+        "Are arrangements in place to check on lone workers and respond to missed check-ins?",
+        "Are lone-working incidents reviewed to improve safety arrangements?"
+      ],
+      "evidence": [
+        "Check-in procedure",
+        "Incident reviews"
+      ],
+      "sources": [
+        "contact",
+        "lone",
+        "r17"
+      ],
+      "policies": [
+        "POL-HS-003",
+        "POL-GOV-007"
+      ],
+      "surveys": [
+        "SUR-STF-008",
+        "SUR-STF-009"
+      ]
     }
   ],
   "sources": [
     "nice-ng21-home-care",
-    "worknest-mock"
+    "worknest-mock",
+    "lone",
+    "safe",
+    "contact",
+    "report1",
+    "caring",
+    "r17"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }

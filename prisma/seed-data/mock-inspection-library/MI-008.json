@@ -8,27 +8,130 @@
   "estimatedMinutes": 90,
   "statements": [
     {
-      "code": "SAFE_IPC"
+      "code": "SAFE_IPC",
+      "questions": [
+        "Do carers clean their hands at the appropriate times during visits?",
+        "Is protective equipment used and changed according to the task and infection risk?"
+      ],
+      "evidence": [
+        "Spot checks",
+        "IPC records"
+      ],
+      "sources": [
+        "ipc",
+        "precautions"
+      ],
+      "policies": [
+        "POL-IPC-001",
+        "POL-IPC-002",
+        "POL-IPC-003"
+      ],
+      "surveys": [
+        "SUR-PWS-013"
+      ]
     },
     {
       "code": "SAFE_ENVIRONMENTS",
-      "focus": "Infection risks in the home: waste, laundry, equipment cleaning."
+      "focus": "Infection risks in the home: waste, laundry, equipment cleaning.",
+      "questions": [
+        "Is reusable care equipment cleaned between people according to guidance?",
+        "Are unsafe infection-related conditions in homes reported and addressed?"
+      ],
+      "evidence": [
+        "Equipment cleaning instructions",
+        "Risk records"
+      ],
+      "sources": [
+        "ipc",
+        "precautions"
+      ],
+      "policies": [
+        "POL-IPC-005",
+        "POL-IPC-006",
+        "POL-IPC-004"
+      ],
+      "surveys": []
     },
     {
       "code": "SAFE_STAFFING",
-      "focus": "Infection control training and spot checks on hand hygiene and PPE."
+      "focus": "Infection control training and spot checks on hand hygiene and PPE.",
+      "questions": [
+        "Are carers trained in infection prevention before delivering relevant care?",
+        "Can carers obtain sufficient protective equipment for their visits?"
+      ],
+      "evidence": [
+        "Training",
+        "Supply records"
+      ],
+      "sources": [
+        "ipc",
+        "staff"
+      ],
+      "policies": [
+        "POL-IPC-001",
+        "POL-HR-006",
+        "POL-IPC-009",
+        "POL-IPC-008"
+      ],
+      "surveys": [
+        "SUR-STF-005",
+        "SUR-STF-016"
+      ]
     },
     {
-      "code": "EFFECTIVE_HEALTHIER_LIVES",
-      "focus": "Vaccinations and spotting signs of infection early."
+      "code": "SAFE_LEARNING_CULTURE",
+      "questions": [
+        "Are suspected infection outbreaks escalated to relevant professionals when required?",
+        "Are infection-related incidents reviewed for lessons?"
+      ],
+      "evidence": [
+        "Infection logs",
+        "Outbreak correspondence"
+      ],
+      "sources": [
+        "ipc",
+        "safe"
+      ],
+      "policies": [
+        "POL-IPC-003",
+        "POL-IPC-011",
+        "POL-GOV-007"
+      ],
+      "surveys": [
+        "SUR-STF-010"
+      ]
     },
     {
       "code": "WELL_LED_GOVERNANCE",
-      "focus": "IPC audits and the actions taken."
+      "focus": "IPC audits and the actions taken.",
+      "questions": [
+        "Do infection control audits check actual practice in people's homes?",
+        "Are identified infection control failures corrected and checked again?"
+      ],
+      "evidence": [
+        "IPC audits",
+        "Improvement records"
+      ],
+      "sources": [
+        "ipc",
+        "r17"
+      ],
+      "policies": [
+        "POL-IPC-012",
+        "POL-GOV-003"
+      ],
+      "surveys": [
+        "SUR-CQC-003"
+      ]
     }
   ],
   "sources": [
-    "goaudits-checklist"
+    "goaudits-checklist",
+    "ipc",
+    "precautions",
+    "staff",
+    "safe",
+    "r17"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }

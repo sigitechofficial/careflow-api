@@ -28,7 +28,10 @@
   ],
   "sources": [
     "cqc-how-we-inspect-asc",
-    "goaudits-checklist"
+    "goaudits-checklist",
+    "effective",
+    "ng21",
+    "ng108"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }

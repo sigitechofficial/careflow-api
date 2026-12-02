@@ -2,16 +2,20 @@ import { existsSync, readdirSync, readFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { join } from 'path';
 import { loadPolicyLibrary } from './policy-library';
+import { loadSurveyLibrary } from './survey-library';
 
 /**
  * Ready-made mock CQC inspections (Governance → Mock CQC inspection → Ready-made inspections).
  *
  * Files in prisma/seed-data/mock-inspection-library:
  *  - library.json: research date, note, sources and the template groups;
- *  - statement-guidance.json: for each quality statement code, what to look at, what to ask people
- *    and staff, and where to look in CareFlow (CareFlow's own words, shared by every template);
+ *  - statement-guidance.json: for each quality statement code, its core assessment questions,
+ *    evidence examples (optional guidance, not questions), source ids, where to look in CareFlow and
+ *    its ready-made policies. Full and focused templates use these core questions;
  *  - MI-NNN.json: one template each: title, summary, when to use, minutes, and its statements
- *    (framework statement codes, each with an optional template-specific focus).
+ *    (framework statement codes, each with an optional template-specific focus). A topic template
+ *    gives a statement its own questions, evidence examples and sources instead of the core ones,
+ *    and its own ready-made policies and surveys (SUR-… references) to suggest for that topic.
  * The seed stores each template with its statements' guidance joined in. Seeds must not import
  * from src/.
  */
@@ -34,14 +38,33 @@ export type MockInspectionLibrary = {
   groups: LibraryGroup[];
 };
 export type StatementGuidance = {
-  lookAt: string[];
-  askPeople: string[];
-  askStaff: string[];
+  /** The assessment questions, each answered Met / Partially met / Not met. */
+  questions: string[];
+  /** What evidence could show it (optional guidance, not questions to answer). */
+  evidence: string[];
+  /** Ids of library.json sources behind the questions. */
+  sources: string[];
   inCareFlow: string[];
   /** Ready-made policies (POL-… references in the policy library) the statement relies on. */
   policies: string[];
+  /**
+   * Ready-made surveys (SUR-… references) to suggest, chosen for a topic template. Left out, the
+   * surveys whose own quality statements include this one are suggested.
+   */
+  surveys?: string[];
 };
-export type TemplateStatement = { code: string; focus?: string };
+/** A topic template's own questions for a statement, used instead of the core ones. */
+type TopicQuestions = Pick<
+  StatementGuidance,
+  'questions' | 'evidence' | 'sources'
+>;
+export type TemplateStatement = {
+  code: string;
+  focus?: string;
+  /** This topic's own policies and surveys, instead of the statement's usual ones. */
+  policies?: string[];
+  surveys?: string[];
+} & Partial<TopicQuestions>;
 export type MockInspectionTemplateFile = {
   code: string;
   group: string;
@@ -77,10 +100,13 @@ export function validateMockInspectionLibrary(
   frameworkStatementCodes: readonly string[],
   /** References of the ready-made policies; when given, every linked policy must be one of them. */
   policyReferences?: readonly string[],
+  /** References of the ready-made surveys; when given, every linked survey must be one of them. */
+  surveyReferences?: readonly string[],
 ): string[] {
   const errors: string[] = [];
   const statementCodes = new Set(frameworkStatementCodes);
   const knownPolicies = policyReferences ? new Set(policyReferences) : null;
+  const knownSurveys = surveyReferences ? new Set(surveyReferences) : null;
 
   const lib = library as Partial<MockInspectionLibrary>;
   if (!lib || typeof lib !== 'object') return ['library.json: not an object'];
@@ -131,16 +157,13 @@ export function validateMockInspectionLibrary(
         errors.push(
           `statement-guidance.json: ${code} is not a statement of the framework`,
         );
-      if (!isTextList(g?.lookAt, false))
+      errors.push(
+        ...topicErrors(`statement-guidance.json ${code}`, g, sourceIds, true),
+      );
+      if (!isTextList(g?.inCareFlow))
         errors.push(
-          `statement-guidance.json ${code}: lookAt needs at least one item`,
+          `statement-guidance.json ${code}: inCareFlow must be a list of text`,
         );
-      for (const key of ['askPeople', 'askStaff', 'inCareFlow'] as const) {
-        if (!isTextList(g?.[key]))
-          errors.push(
-            `statement-guidance.json ${code}: ${key} must be a list of text`,
-          );
-      }
       if (!isTextList(g?.policies, false)) {
         errors.push(
           `statement-guidance.json ${code}: policies needs at least one policy reference`,
@@ -205,9 +228,76 @@ export function validateMockInspectionLibrary(
       seen.add(s.code);
       if (s.focus !== undefined && !isText(s.focus))
         errors.push(`${at}: ${s.code} focus must be text`);
+      const own = ['questions', 'evidence', 'sources'] as const;
+      if (own.some((k) => s[k] !== undefined))
+        errors.push(...topicErrors(`${at} ${s.code}`, s, sourceIds, true));
+      if (s.policies !== undefined)
+        errors.push(
+          ...referenceErrors(
+            `${at} ${s.code}`,
+            'policies',
+            s.policies,
+            knownPolicies,
+            false,
+          ),
+        );
+      if (s.surveys !== undefined)
+        errors.push(
+          ...referenceErrors(
+            `${at} ${s.code}`,
+            'surveys',
+            s.surveys,
+            knownSurveys,
+            true,
+          ),
+        );
     }
   }
   if (!codes.size) errors.push('No mock inspection templates found');
+  return errors;
+}
+
+/** A list of policy or survey references: none twice, each one known (when the known ones are given). */
+function referenceErrors(
+  at: string,
+  key: 'policies' | 'surveys',
+  refs: unknown,
+  known: Set<string> | null,
+  allowEmpty: boolean,
+): string[] {
+  if (!isTextList(refs, allowEmpty))
+    return [
+      `${at}: ${key} must be a list of references${allowEmpty ? '' : ' (at least one)'}`,
+    ];
+  const errors: string[] = [];
+  if (new Set(refs).size !== refs.length)
+    errors.push(`${at}: one of its ${key} is listed twice`);
+  for (const ref of refs)
+    if (known && !known.has(ref))
+      errors.push(
+        `${at}: ${ref} is not a ready-made ${key === 'policies' ? 'policy' : 'survey'}`,
+      );
+  return errors;
+}
+
+/** Questions (at least one, none twice), evidence examples and known source ids. */
+function topicErrors(
+  at: string,
+  g: Partial<TopicQuestions> | undefined,
+  sourceIds: Set<string>,
+  required: boolean,
+): string[] {
+  const errors: string[] = [];
+  if (!isTextList(g?.questions, !required))
+    errors.push(`${at}: questions needs at least one question`);
+  else if (new Set(g.questions).size !== g.questions.length)
+    errors.push(`${at}: a question is listed twice`);
+  if (!isTextList(g?.evidence))
+    errors.push(`${at}: evidence must be a list of text`);
+  if (!isTextList(g?.sources)) errors.push(`${at}: sources must be a list`);
+  else
+    for (const id of g.sources)
+      if (!sourceIds.has(id)) errors.push(`${at}: unknown source ${id}`);
   return errors;
 }
 
@@ -230,12 +320,16 @@ export function loadMockInspectionLibrary(
   const policyReferences = loadPolicyLibrary().flatMap((f) =>
     f.documents.map((d) => d.reference),
   );
+  const surveyReferences = loadSurveyLibrary().flatMap((f) =>
+    f.surveys.map((s) => s.reference),
+  );
   const errors = validateMockInspectionLibrary(
     library,
     guidance,
     templates,
     frameworkStatementCodes,
     policyReferences,
+    surveyReferences,
   );
   for (const [i, f] of files.entries()) {
     const code = (templates[i] as { code?: string })?.code;
@@ -257,7 +351,20 @@ export function loadMockInspectionLibrary(
       statements: t.statements.map((s) => ({
         code: s.code,
         focus: s.focus ?? null,
-        guidance: guide[s.code],
+        // A topic template's own questions, policies and surveys replace the usual ones; the rest
+        // is shared.
+        guidance: {
+          ...guide[s.code],
+          ...(s.questions
+            ? {
+                questions: s.questions,
+                evidence: s.evidence ?? [],
+                sources: s.sources ?? [],
+              }
+            : {}),
+          ...(s.policies ? { policies: s.policies } : {}),
+          ...(s.surveys ? { surveys: s.surveys } : {}),
+        },
       })),
     })),
   };

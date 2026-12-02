@@ -9,28 +9,132 @@
   "statements": [
     {
       "code": "EFFECTIVE_CONSENT",
-      "focus": "Capacity assessments that are decision-specific, best-interest records, and copies of LPA or deputyship."
+      "focus": "Capacity assessments that are decision-specific, best-interest records, and copies of LPA or deputyship.",
+      "questions": [
+        "Do carers seek consent before providing care?",
+        "Is capacity assessed for the particular decision rather than assumed from a diagnosis?"
+      ],
+      "evidence": [
+        "Consent records",
+        "Capacity assessments"
+      ],
+      "sources": [
+        "ng108",
+        "effective"
+      ],
+      "policies": [
+        "POL-CD-004",
+        "POL-SG-004"
+      ],
+      "surveys": [
+        "SUR-PWS-013"
+      ]
     },
     {
       "code": "CARING_INDEPENDENCE_CHOICE",
-      "focus": "People supported to make their own choices, and the least restrictive option used."
+      "focus": "People supported to make their own choices, and the least restrictive option used.",
+      "questions": [
+        "Are people given practical support to make their own decisions?",
+        "Are capacitous decisions respected even when others disagree?"
+      ],
+      "evidence": [
+        "Care notes",
+        "Decision records"
+      ],
+      "sources": [
+        "ng108",
+        "caring"
+      ],
+      "policies": [
+        "POL-SG-004",
+        "POL-CD-016",
+        "POL-CD-001"
+      ],
+      "surveys": [
+        "SUR-PWS-017",
+        "SUR-PRO-005"
+      ]
     },
     {
-      "code": "SAFE_SAFEGUARDING",
-      "focus": "Restrictions on liberty spotted and referred for authorisation where needed."
+      "code": "SAFE_INVOLVING_PEOPLE_RISKS",
+      "questions": [
+        "Are best-interest decisions documented when a person lacks capacity for the decision?",
+        "Are less restrictive ways of providing care considered?"
+      ],
+      "evidence": [
+        "Best-interest records",
+        "Risk plans"
+      ],
+      "sources": [
+        "ng108"
+      ],
+      "policies": [
+        "POL-SG-004",
+        "POL-SG-006",
+        "POL-SG-005"
+      ],
+      "surveys": [
+        "SUR-PRO-005"
+      ]
     },
     {
-      "code": "SAFE_STAFFING",
-      "focus": "Mental Capacity Act training and whether carers can explain it in their own words."
+      "code": "RESPONSIVE_PROVIDING_INFORMATION",
+      "questions": [
+        "Is information provided in a way that helps people understand their choices?",
+        "Are communication aids or advocacy considered when needed?"
+      ],
+      "evidence": [
+        "Communication plans",
+        "Advocacy records"
+      ],
+      "sources": [
+        "ng108",
+        "ais"
+      ],
+      "policies": [
+        "POL-CD-006",
+        "POL-SG-004"
+      ],
+      "surveys": [
+        "SUR-PWS-016",
+        "SUR-PRO-005"
+      ]
     },
     {
       "code": "WELL_LED_GOVERNANCE",
-      "focus": "Audits of consent and capacity records, and what was done about gaps."
+      "focus": "Audits of consent and capacity records, and what was done about gaps.",
+      "questions": [
+        "Is the scope of an attorney's or deputy's decision-making authority checked before relying on it?",
+        "Are restrictive home care arrangements escalated for appropriate legal review when necessary?"
+      ],
+      "evidence": [
+        "Authority documents",
+        "Governance reviews"
+      ],
+      "sources": [
+        "ng108",
+        "reg",
+        "r17"
+      ],
+      "policies": [
+        "POL-SG-004",
+        "POL-SG-005",
+        "POL-SG-006"
+      ],
+      "surveys": [
+        "SUR-CQC-003"
+      ]
     }
   ],
   "sources": [
     "nice-ng21-home-care",
-    "cqc-how-we-inspect-asc"
+    "cqc-how-we-inspect-asc",
+    "ng108",
+    "effective",
+    "caring",
+    "ais",
+    "reg",
+    "r17"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }

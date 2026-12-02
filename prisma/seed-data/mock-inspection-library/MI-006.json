@@ -8,28 +8,134 @@
   "estimatedMinutes": 120,
   "statements": [
     {
-      "code": "SAFE_MEDICINES"
-    },
-    {
-      "code": "SAFE_LEARNING_CULTURE",
-      "focus": "Medication errors and near misses: were they reported, investigated and learned from?"
+      "code": "SAFE_MEDICINES",
+      "questions": [
+        "Is the medicines support needed for each medicine recorded in the care plan?",
+        "Does the MAR show the support given and explain any omitted doses?"
+      ],
+      "evidence": [
+        "Medicines assessments",
+        "MAR",
+        "Current prescriptions"
+      ],
+      "sources": [
+        "ng67",
+        "report1"
+      ],
+      "policies": [
+        "POL-MED-001",
+        "POL-MED-002",
+        "POL-MED-005",
+        "POL-MED-006",
+        "POL-MED-007"
+      ],
+      "surveys": [
+        "SUR-PWS-005",
+        "SUR-PRO-004"
+      ]
     },
     {
       "code": "SAFE_STAFFING",
-      "focus": "Medication training and yearly competency checks for every carer who gives medicines."
+      "focus": "Medication training and yearly competency checks for every carer who gives medicines.",
+      "questions": [
+        "Are carers observed and assessed as competent before giving medicines independently?",
+        "Are medicines competencies reviewed at least annually for staff providing medicines support?"
+      ],
+      "evidence": [
+        "Training",
+        "Observed competency records"
+      ],
+      "sources": [
+        "ng67",
+        "staff"
+      ],
+      "policies": [
+        "POL-MED-016",
+        "POL-HR-006"
+      ],
+      "surveys": [
+        "SUR-STF-005",
+        "SUR-STF-016"
+      ]
     },
     {
-      "code": "EFFECTIVE_CONSENT",
-      "focus": "Consent and capacity for medicines support, including covert medicines."
+      "code": "SAFE_LEARNING_CULTURE",
+      "focus": "Medication errors and near misses: were they reported, investigated and learned from?",
+      "questions": [
+        "Are medication errors and near misses reported promptly?",
+        "Are causes investigated and lessons shared with relevant carers?"
+      ],
+      "evidence": [
+        "Error records",
+        "Investigations"
+      ],
+      "sources": [
+        "ng67",
+        "safe"
+      ],
+      "policies": [
+        "POL-MED-014",
+        "POL-GOV-007"
+      ],
+      "surveys": [
+        "SUR-STF-010"
+      ]
+    },
+    {
+      "code": "EFFECTIVE_ASSESSING_NEEDS",
+      "questions": [
+        "Are medicines support needs assessed before the first visit?",
+        "Are support needs reviewed after a change in medicines or ability?"
+      ],
+      "evidence": [
+        "Medicines support assessment",
+        "Updated plans"
+      ],
+      "sources": [
+        "ng67"
+      ],
+      "policies": [
+        "POL-MED-002",
+        "POL-MED-004",
+        "POL-MED-013"
+      ],
+      "surveys": [
+        "SUR-PWS-005",
+        "SUR-PWS-002"
+      ]
     },
     {
       "code": "WELL_LED_GOVERNANCE",
-      "focus": "Medicines audits: how often, what they found and whether actions were finished."
+      "focus": "Medicines audits: how often, what they found and whether actions were finished.",
+      "questions": [
+        "Do medicines audits identify missing entries and unexplained omissions?",
+        "Are medicines audit actions followed up to confirm improvement?"
+      ],
+      "evidence": [
+        "MAR audits",
+        "Action tracker"
+      ],
+      "sources": [
+        "ng67",
+        "r17"
+      ],
+      "policies": [
+        "POL-GOV-003",
+        "POL-MED-001"
+      ],
+      "surveys": [
+        "SUR-CQC-003"
+      ]
     }
   ],
   "sources": [
     "goaudits-checklist",
-    "birdie-saf-homecare"
+    "birdie-saf-homecare",
+    "ng67",
+    "report1",
+    "staff",
+    "safe",
+    "r17"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }

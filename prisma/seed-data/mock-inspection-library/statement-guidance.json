@@ -1,15 +1,17 @@
 {
   "SAFE_LEARNING_CULTURE": {
-    "lookAt": [
-      "Incident and near-miss records from the last 3 months and what was done after each one",
-      "Minutes or notes showing lessons shared with the team",
-      "Any themes found across incidents and how they were tackled"
+    "questions": [
+      "Are safety incidents reported and investigated?",
+      "Are lessons from incidents shared with carers?"
     ],
-    "askPeople": [
-      "If something went wrong with your care, were you told and did anything change?"
+    "evidence": [
+      "Incident register",
+      "Investigations",
+      "Staff briefings"
     ],
-    "askStaff": [
-      "Tell me about a recent incident. What changed because of it?"
+    "sources": [
+      "safe",
+      "r17"
     ],
     "inCareFlow": [
       "Incidents: open and closed incidents, actions and lessons",
@@ -23,16 +25,18 @@
     ]
   },
   "SAFE_SYSTEMS_PATHWAYS_TRANSITIONS": {
-    "lookAt": [
-      "Hospital discharge and admission records for 2 or 3 people",
-      "How information is handed over to and from GPs, district nurses and hospitals",
-      "How a new package of care is started safely"
+    "questions": [
+      "Is care safely arranged when people move between services?",
+      "Do carers receive updated instructions when people's needs change?"
     ],
-    "askPeople": [
-      "When you came home from hospital, did your care start on time and did carers know what had changed?"
+    "evidence": [
+      "Referral and discharge handovers",
+      "Care plan updates"
     ],
-    "askStaff": [
-      "How do you find out when someone's needs change after a hospital stay?"
+    "sources": [
+      "safe",
+      "ng21",
+      "ng27"
     ],
     "inCareFlow": [
       "Service users: assessments, reviews and communication notes",
@@ -46,16 +50,18 @@
     ]
   },
   "SAFE_SAFEGUARDING": {
-    "lookAt": [
-      "Safeguarding log, referrals made to the local authority and their outcomes",
-      "Safeguarding training records for all staff"
+    "questions": [
+      "Can staff recognise and report abuse or neglect?",
+      "Are safeguarding concerns acted on promptly?"
     ],
-    "askPeople": [
-      "Do you feel safe with your carers?"
+    "evidence": [
+      "Safeguarding referrals",
+      "Training",
+      "Case records"
     ],
-    "askStaff": [
-      "What would you do if you thought someone was being abused or neglected?",
-      "Who is the safeguarding lead and how do you contact them out of hours?"
+    "sources": [
+      "safe",
+      "reg"
     ],
     "inCareFlow": [
       "Safeguarding: concerns, referrals and outcomes",
@@ -71,16 +77,18 @@
     ]
   },
   "SAFE_INVOLVING_PEOPLE_RISKS": {
-    "lookAt": [
-      "Risk assessments for 3 or 4 people (falls, moving and handling, skin, choking, home environment)",
-      "Body maps and pressure care records where needed"
+    "questions": [
+      "Are individual risks assessed and regularly reviewed?",
+      "Are people involved in decisions about their own safety?"
     ],
-    "askPeople": [
-      "Did staff talk with you about the risks in your care and what you want to do about them?"
+    "evidence": [
+      "Risk assessments",
+      "Reviews",
+      "People's feedback"
     ],
-    "askStaff": [
-      "How do you know what the risks are for the person you are visiting today?",
-      "What do you do if you see a new risk on a visit?"
+    "sources": [
+      "safe",
+      "ng21"
     ],
     "inCareFlow": [
       "Service users: risk assessments and care plans",
@@ -95,16 +103,17 @@
     ]
   },
   "SAFE_ENVIRONMENTS": {
-    "lookAt": [
-      "Home environment risk assessments (access, key safes, fire, trip hazards)",
-      "Equipment checks (hoists, slings, bed rails) and who services them",
-      "Lone working arrangements for carers"
+    "questions": [
+      "Are risks in people's homes identified and managed?",
+      "Is equipment used for care safe and suitable?"
     ],
-    "askPeople": [
-      "Is the equipment you use checked and working?"
+    "evidence": [
+      "Home risk assessments",
+      "Equipment checks within provider responsibility"
     ],
-    "askStaff": [
-      "What do you check when you arrive at a person's home?"
+    "sources": [
+      "safe",
+      "report1"
     ],
     "inCareFlow": [
       "Service users: home and access details",
@@ -120,16 +129,18 @@
     ]
   },
   "SAFE_STAFFING": {
-    "lookAt": [
-      "Missed and late visit records and why they happened",
-      "Recruitment files for 3 recent starters (DBS, references, right to work, gaps in work history)",
-      "Induction, the Care Certificate and mandatory training"
+    "questions": [
+      "Are enough suitably trained carers available?",
+      "Are recruitment checks completed before staff work independently?"
     ],
-    "askPeople": [
-      "Do carers arrive on time and stay for the full visit?"
+    "evidence": [
+      "Rotas",
+      "Recruitment files",
+      "Competency records"
     ],
-    "askStaff": [
-      "Do you get enough travel time between visits?"
+    "sources": [
+      "safe",
+      "staff"
     ],
     "inCareFlow": [
       "Visits: punctuality, missed and late visits",
@@ -146,16 +157,18 @@
     ]
   },
   "SAFE_IPC": {
-    "lookAt": [
-      "Infection prevention and control policy and audits",
-      "Hand hygiene and IPC training records, and any outbreak records"
+    "questions": [
+      "Do carers follow appropriate hygiene and infection control procedures?",
+      "Are infection risks identified and managed during home visits?"
     ],
-    "askPeople": [
-      "Do carers wash their hands and wear gloves and aprons when they should?"
+    "evidence": [
+      "IPC training",
+      "Spot checks",
+      "Infection records"
     ],
-    "askStaff": [
-      "How do you get PPE and what do you do if you run out?",
-      "What would you do if you or a person you support had an infection?"
+    "sources": [
+      "safe",
+      "ipc"
     ],
     "inCareFlow": [
       "Learning: infection control training",
@@ -170,16 +183,18 @@
     ]
   },
   "SAFE_MEDICINES": {
-    "lookAt": [
-      "Medication administration records (MAR) for 3 or 4 people over the last month: gaps, errors, PRN notes",
-      "Medicines risk assessments and the level of support agreed for each person",
-      "Medication competency assessments for carers and medicines audits"
+    "questions": [
+      "Are medicines supported safely and as prescribed?",
+      "Are medicine errors, refusals and missing records followed up?"
     ],
-    "askPeople": [
-      "Do you get your medicines at the right time?"
+    "evidence": [
+      "Medicines support plans",
+      "MAR",
+      "Error logs"
     ],
-    "askStaff": [
-      "What do you do if a person refuses a medicine or a dose is missed?"
+    "sources": [
+      "safe",
+      "ng67"
     ],
     "inCareFlow": [
       "eMAR: missed, late and refused doses, PRN records",
@@ -195,16 +210,17 @@
     ]
   },
   "EFFECTIVE_ASSESSING_NEEDS": {
-    "lookAt": [
-      "Initial assessments and care plans for 3 or 4 people",
-      "How often care plans are reviewed and whether reviews happen when needs change",
-      "Whether people's goals, culture, communication and health needs are recorded"
+    "questions": [
+      "Are people's needs assessed before care begins?",
+      "Are assessments updated when their needs change?"
     ],
-    "askPeople": [
-      "Were you asked what support you need and how you like things done?"
+    "evidence": [
+      "Initial assessments",
+      "Reviews"
     ],
-    "askStaff": [
-      "Where do you find out about a new person's needs before your first visit?"
+    "sources": [
+      "effective",
+      "ng21"
     ],
     "inCareFlow": [
       "Service users: initial assessments, care plans and review dates"
@@ -217,16 +233,18 @@
     ]
   },
   "EFFECTIVE_EVIDENCE_BASED_CARE": {
-    "lookAt": [
-      "Whether care follows current good practice (for example NICE guidance for home care, pressure care, nutrition)",
-      "Policies and procedures and when they were last reviewed",
-      "Specialist plans (diabetes, epilepsy, catheter, PEG) and the training for them"
+    "questions": [
+      "Does care follow relevant professional guidance?",
+      "Are agreed care instructions followed during visits?"
     ],
-    "askPeople": [
-      "Do carers know how to help with your health conditions?"
+    "evidence": [
+      "Care instructions",
+      "Daily notes",
+      "Professional advice"
     ],
-    "askStaff": [
-      "How do you keep up to date with good practice?"
+    "sources": [
+      "effective",
+      "ng21"
     ],
     "inCareFlow": [
       "Policies: review dates",
@@ -242,16 +260,17 @@
     ]
   },
   "EFFECTIVE_WORKING_TOGETHER": {
-    "lookAt": [
-      "Records of contact with GPs, district nurses, social workers and families",
-      "How information is shared between carers who visit the same person"
+    "questions": [
+      "Do carers share important information with colleagues?",
+      "Does the agency work effectively with healthcare professionals?"
     ],
-    "askPeople": [
-      "Do your carers know what other carers did on earlier visits?"
+    "evidence": [
+      "Handovers",
+      "Referral correspondence"
     ],
-    "askStaff": [
-      "How do you pass on something important to the next carer?",
-      "How do you work with district nurses or the GP?"
+    "sources": [
+      "effective",
+      "ng21"
     ],
     "inCareFlow": [
       "Service users: communication notes",
@@ -264,16 +283,18 @@
     ]
   },
   "EFFECTIVE_HEALTHIER_LIVES": {
-    "lookAt": [
-      "Nutrition and hydration plans and records for people at risk",
-      "How carers spot and report changes in health (weight, skin, mood, eating)",
-      "Support with health appointments and healthy routines"
+    "questions": [
+      "Are people supported to maintain their health and independence?",
+      "Are changes in health reported and acted on?"
     ],
-    "askPeople": [
-      "Do carers help you eat, drink and stay well in the way you want?"
+    "evidence": [
+      "Health goals",
+      "Daily notes",
+      "Referrals"
     ],
-    "askStaff": [
-      "What would you do if you noticed someone was not eating or drinking?"
+    "sources": [
+      "effective",
+      "ng21"
     ],
     "inCareFlow": [
       "Service users: assessments and observations",
@@ -286,16 +307,17 @@
     ]
   },
   "EFFECTIVE_MONITORING_OUTCOMES": {
-    "lookAt": [
-      "How the service checks that care is making a difference (reviews, outcomes, feedback)",
-      "Audits of care records and what was done about the findings",
-      "Trends in falls, pressure damage, hospital admissions or missed visits"
+    "questions": [
+      "Does the service review whether care achieves people's goals?",
+      "Are care arrangements changed when outcomes are poor?"
     ],
-    "askPeople": [
-      "Has your care helped you do the things that matter to you?"
+    "evidence": [
+      "Outcome reviews",
+      "Revised care plans"
     ],
-    "askStaff": [
-      "How do you know your care is working for someone?"
+    "sources": [
+      "effective",
+      "ng21"
     ],
     "inCareFlow": [
       "Surveys: results and actions",
@@ -308,16 +330,17 @@
     ]
   },
   "EFFECTIVE_CONSENT": {
-    "lookAt": [
-      "Consent to care records and who signed them",
-      "Mental capacity assessments and best-interest decisions where people cannot consent",
-      "Lasting power of attorney details checked and recorded"
+    "questions": [
+      "Is consent obtained before care is provided?",
+      "Is the Mental Capacity Act followed when someone cannot make a particular decision?"
     ],
-    "askPeople": [
-      "Do carers ask before they help you?"
+    "evidence": [
+      "Consent records",
+      "Decision-specific capacity and best-interest records"
     ],
-    "askStaff": [
-      "What does the Mental Capacity Act mean in your daily work?"
+    "sources": [
+      "effective",
+      "ng108"
     ],
     "inCareFlow": [
       "Service users: consent and capacity records, representatives"
@@ -331,16 +354,17 @@
     ]
   },
   "CARING_KINDNESS_DIGNITY": {
-    "lookAt": [
-      "Compliments and complaints about how people are treated",
-      "Spot checks and observations of care"
+    "questions": [
+      "Are people treated kindly and respectfully?",
+      "Is privacy protected during personal care?"
     ],
-    "askPeople": [
-      "Are your carers kind and respectful?",
-      "Do they protect your privacy, for example during personal care?"
+    "evidence": [
+      "Feedback",
+      "Spot checks"
     ],
-    "askStaff": [
-      "How do you protect someone's dignity during personal care?"
+    "sources": [
+      "caring",
+      "ng21"
     ],
     "inCareFlow": [
       "Complaints and compliments",
@@ -354,15 +378,17 @@
     ]
   },
   "CARING_INDIVIDUALS": {
-    "lookAt": [
-      "Care plans that describe the person: history, likes, culture, faith, language",
-      "How people's equality and diversity needs are met"
+    "questions": [
+      "Does care reflect people's preferences and routines?",
+      "Are cultural and religious needs respected?"
     ],
-    "askPeople": [
-      "Do your carers know you as a person and what matters to you?"
+    "evidence": [
+      "Personal profiles",
+      "Care plans"
     ],
-    "askStaff": [
-      "Tell me about the person you are visiting next. What matters to them?"
+    "sources": [
+      "caring",
+      "report4"
     ],
     "inCareFlow": [
       "Service users: personal profile and care plan"
@@ -374,16 +400,18 @@
     ]
   },
   "CARING_INDEPENDENCE_CHOICE": {
-    "lookAt": [
-      "Care plans that say what people can do for themselves",
-      "Records showing people's choices are followed (times, carers, routines)"
+    "questions": [
+      "Are people supported to remain independent?",
+      "Can people make choices about their daily care?"
     ],
-    "askPeople": [
-      "Do carers let you do things for yourself and make your own choices?",
-      "Can you choose the time of your visits or ask for a different carer?"
+    "evidence": [
+      "Independence goals",
+      "Daily notes",
+      "Interviews"
     ],
-    "askStaff": [
-      "How do you help someone stay as independent as possible?"
+    "sources": [
+      "caring",
+      "ng21"
     ],
     "inCareFlow": [
       "Service users: care plan goals",
@@ -397,16 +425,17 @@
     ]
   },
   "CARING_IMMEDIATE_NEEDS": {
-    "lookAt": [
-      "How urgent requests and worries during visits are handled",
-      "On-call and out-of-hours records"
+    "questions": [
+      "Do carers respond appropriately when people are distressed or uncomfortable?",
+      "Are urgent changes in needs acted on?"
     ],
-    "askPeople": [
-      "If you need help quickly, does someone respond?"
+    "evidence": [
+      "Visit notes",
+      "Escalation records"
     ],
-    "askStaff": [
-      "What do you do if a person is in pain or upset when you arrive?",
-      "Is the on-call manager easy to reach?"
+    "sources": [
+      "caring",
+      "ng21"
     ],
     "inCareFlow": [
       "On-call: calls and responses",
@@ -420,15 +449,19 @@
     ]
   },
   "CARING_WORKFORCE_WELLBEING": {
-    "lookAt": [
-      "Supervision and appraisal records",
-      "Staff survey results and what was done",
-      "Support for staff wellbeing (sickness, stress, lone working, after an incident)"
+    "questions": [
+      "Do carers receive appropriate support from managers?",
+      "Do carers have sufficient time and resources to provide good care?"
     ],
-    "askPeople": [],
-    "askStaff": [
-      "Do you feel supported and valued by managers?",
-      "When did you last have supervision?"
+    "evidence": [
+      "Supervisions",
+      "Rotas",
+      "Staff feedback"
+    ],
+    "sources": [
+      "caring",
+      "staff",
+      "ng21"
     ],
     "inCareFlow": [
       "Supervision: sessions and due dates",
@@ -442,16 +475,17 @@
     ]
   },
   "RESPONSIVE_PERSON_CENTRED": {
-    "lookAt": [
-      "Care plans written with the person, in their words where possible",
-      "Whether care changes when the person's wishes or needs change"
+    "questions": [
+      "Are people involved in planning their care?",
+      "Is care adapted when their preferences or needs change?"
     ],
-    "askPeople": [
-      "Were you involved in writing your care plan?",
-      "Does your care fit around your life?"
+    "evidence": [
+      "Care plans",
+      "Review records"
     ],
-    "askStaff": [
-      "How do you find out how a person likes their care done?"
+    "sources": [
+      "responsive",
+      "ng21"
     ],
     "inCareFlow": [
       "Service users: care plans and reviews"
@@ -463,16 +497,18 @@
     ]
   },
   "RESPONSIVE_CONTINUITY": {
-    "lookAt": [
-      "How many different carers each person sees in a month",
-      "Planned versus actual visit times, and visit cancellations"
+    "questions": [
+      "Do people receive reliable and consistent care?",
+      "Is care coordinated with other services?"
     ],
-    "askPeople": [
-      "Do you know which carer is coming?",
-      "Are you told if a carer is running late?"
+    "evidence": [
+      "Rotas",
+      "Visit logs",
+      "Handovers"
     ],
-    "askStaff": [
-      "Do you usually visit the same people?"
+    "sources": [
+      "responsive",
+      "ng21"
     ],
     "inCareFlow": [
       "Visits and scheduling: continuity and punctuality"
@@ -484,16 +520,17 @@
     ]
   },
   "RESPONSIVE_PROVIDING_INFORMATION": {
-    "lookAt": [
-      "Information given to people (service guide, rota, how to complain) and its formats",
-      "Accessible Information Standard: communication needs recorded and met"
+    "questions": [
+      "Is care information clear and understandable?",
+      "Are individual communication needs met?"
     ],
-    "askPeople": [
-      "Do you get information in a way you can understand?",
-      "Do you know who to call at the office?"
+    "evidence": [
+      "Welcome packs",
+      "Communication needs records"
     ],
-    "askStaff": [
-      "How do you support someone who has difficulty communicating?"
+    "sources": [
+      "responsive",
+      "ais"
     ],
     "inCareFlow": [
       "Service users: communication needs",
@@ -506,16 +543,18 @@
     ]
   },
   "RESPONSIVE_LISTENING_INVOLVING": {
-    "lookAt": [
-      "Complaints log: response times, outcomes and lessons",
-      "Surveys and other feedback, and 'You said, we did' actions"
+    "questions": [
+      "Can people easily provide feedback or complain?",
+      "Does the service act on what people tell it?"
     ],
-    "askPeople": [
-      "Do you know how to complain?",
-      "If you raised a concern, were you listened to?"
+    "evidence": [
+      "Feedback",
+      "Complaints",
+      "Action logs"
     ],
-    "askStaff": [
-      "What do you do if someone tells you they are unhappy with their care?"
+    "sources": [
+      "responsive",
+      "reg"
     ],
     "inCareFlow": [
       "Complaints and compliments",
@@ -528,15 +567,16 @@
     ]
   },
   "RESPONSIVE_EQUITY_ACCESS": {
-    "lookAt": [
-      "How the service makes sure everyone can get the care they need, whatever their background, disability or where they live",
-      "Interpreters and other reasonable adjustments"
+    "questions": [
+      "Are barriers to accessing care identified?",
+      "Are reasonable adjustments made when arranging care?"
     ],
-    "askPeople": [
-      "Has anything made it harder for you to get the care you need?"
+    "evidence": [
+      "Referral and adjustment records"
     ],
-    "askStaff": [
-      "How would you support someone whose first language is not English?"
+    "sources": [
+      "responsive",
+      "ais"
     ],
     "inCareFlow": [
       "Service users: language and communication needs"
@@ -547,15 +587,18 @@
     ]
   },
   "RESPONSIVE_EQUITY_EXPERIENCES": {
-    "lookAt": [
-      "Whether outcomes and feedback differ between groups of people and what is done about it",
-      "Equality and diversity in care planning"
+    "questions": [
+      "Are people treated fairly and without discrimination?",
+      "Does the service address differences in people's care experiences?"
     ],
-    "askPeople": [
-      "Do you feel you are treated fairly?"
+    "evidence": [
+      "Feedback",
+      "Equality-related concerns",
+      "Actions"
     ],
-    "askStaff": [
-      "How do you make sure people with different needs get equally good care?"
+    "sources": [
+      "responsive",
+      "report3"
     ],
     "inCareFlow": [
       "Surveys: results by group (where numbers allow)"
@@ -566,15 +609,17 @@
     ]
   },
   "RESPONSIVE_PLANNING_FUTURE": {
-    "lookAt": [
-      "Advance care plans and end of life wishes (including DNACPR / ReSPECT where relevant)",
-      "End of life care training and joint working with palliative teams"
+    "questions": [
+      "Are people supported to discuss future care needs?",
+      "Are their future care wishes recorded and respected?"
     ],
-    "askPeople": [
-      "Has anyone talked with you about your wishes for the future?"
+    "evidence": [
+      "Advance care plans where appropriate",
+      "Reviews"
     ],
-    "askStaff": [
-      "How do you support someone at the end of their life and their family?"
+    "sources": [
+      "responsive",
+      "ng142"
     ],
     "inCareFlow": [
       "Service users: advance wishes and documents",
@@ -586,15 +631,17 @@
     ]
   },
   "WELL_LED_SHARED_DIRECTION": {
-    "lookAt": [
-      "The service's vision and values and how staff know them",
-      "Business plan or service improvement plan"
+    "questions": [
+      "Do staff understand the service's values?",
+      "Does the service promote an open and person-centred culture?"
     ],
-    "askPeople": [
-      "Do you know who runs the service?"
+    "evidence": [
+      "Values",
+      "Staff feedback",
+      "Team meetings"
     ],
-    "askStaff": [
-      "What are the service's values and how do they show in your work?"
+    "sources": [
+      "well-led"
     ],
     "inCareFlow": [
       "Policies: values and statement of purpose"
@@ -606,16 +653,17 @@
     ]
   },
   "WELL_LED_CAPABLE_LEADERS": {
-    "lookAt": [
-      "The registered manager's registration, training and how visible they are",
-      "Leadership structure and cover when the manager is away",
-      "Statutory notifications sent to CQC"
+    "questions": [
+      "Do managers have the skills needed to run the service?",
+      "Are leaders approachable and supportive?"
     ],
-    "askPeople": [
-      "Do you know the manager? Is the office helpful?"
+    "evidence": [
+      "Management training",
+      "Staff feedback"
     ],
-    "askStaff": [
-      "Is the manager approachable? Do they act on what you tell them?"
+    "sources": [
+      "well-led",
+      "staff"
     ],
     "inCareFlow": [
       "CQC notifications",
@@ -628,14 +676,16 @@
     ]
   },
   "WELL_LED_SPEAK_UP": {
-    "lookAt": [
-      "Whistleblowing policy and records of concerns raised by staff",
-      "How staff concerns were handled and fed back"
+    "questions": [
+      "Can staff raise concerns without fear of unfair treatment?",
+      "Are concerns raised by staff acted on?"
     ],
-    "askPeople": [],
-    "askStaff": [
-      "Would you feel safe raising a concern, even about a manager?",
-      "Do you know how to whistleblow outside the organisation?"
+    "evidence": [
+      "Whistleblowing procedure",
+      "Concern records"
+    ],
+    "sources": [
+      "well-led"
     ],
     "inCareFlow": [
       "Policies: whistleblowing",
@@ -648,13 +698,16 @@
     ]
   },
   "WELL_LED_WORKFORCE_EDI": {
-    "lookAt": [
-      "Equality and diversity policy and training",
-      "How fair recruitment, pay, training and promotion are checked"
+    "questions": [
+      "Are staff treated fairly and without discrimination?",
+      "Are reasonable adjustments made to support staff?"
     ],
-    "askPeople": [],
-    "askStaff": [
-      "Are all staff treated fairly here?"
+    "evidence": [
+      "Staff feedback",
+      "Adjustment records"
+    ],
+    "sources": [
+      "well-led"
     ],
     "inCareFlow": [
       "Learning: equality training",
@@ -667,15 +720,19 @@
     ]
   },
   "WELL_LED_GOVERNANCE": {
-    "lookAt": [
-      "The audit programme (care plans, MAR, visits, files) and actions from audits",
-      "Risk register and how the provider checks the manager's work",
-      "Key performance data (missed visits, incidents, complaints, training) and how it is used",
-      "Statutory notifications sent to CQC on time"
+    "questions": [
+      "Are regular audits completed to identify problems?",
+      "Are risks and improvement actions monitored by managers?"
     ],
-    "askPeople": [],
-    "askStaff": [
-      "What audits do you take part in and what changed because of them?"
+    "evidence": [
+      "Audit logs",
+      "Risk register",
+      "Action tracker"
+    ],
+    "sources": [
+      "well-led",
+      "r17",
+      "report5"
     ],
     "inCareFlow": [
       "Mock CQC inspection: open actions",
@@ -692,13 +749,17 @@
     ]
   },
   "WELL_LED_PARTNERSHIPS": {
-    "lookAt": [
-      "Work with the local authority, commissioners, health services and community groups",
-      "Feedback from partners and professionals"
+    "questions": [
+      "Does the service work effectively with external professionals?",
+      "Are people supported to access relevant community services?"
     ],
-    "askPeople": [],
-    "askStaff": [
-      "Which other services do you work with most?"
+    "evidence": [
+      "Partner feedback",
+      "Referral records"
+    ],
+    "sources": [
+      "well-led",
+      "ng21"
     ],
     "inCareFlow": [
       "Surveys: professionals and partners",
@@ -711,16 +772,17 @@
     ]
   },
   "WELL_LED_LEARNING_IMPROVEMENT": {
-    "lookAt": [
-      "The service improvement plan and progress against it",
-      "How learning from feedback, audits, incidents and inspections leads to change",
-      "Use of technology and new ideas to improve care"
+    "questions": [
+      "Does the service learn from mistakes and feedback?",
+      "Are improvements reviewed to check whether they work?"
     ],
-    "askPeople": [
-      "Have you seen the service improve since you started?"
+    "evidence": [
+      "Learning logs",
+      "Follow-up audits"
     ],
-    "askStaff": [
-      "What has improved recently and why?"
+    "sources": [
+      "well-led",
+      "r17"
     ],
     "inCareFlow": [
       "Mock CQC inspection: comparison with the previous inspection",
@@ -734,13 +796,15 @@
     ]
   },
   "WELL_LED_ENVIRONMENTAL_SUSTAINABILITY": {
-    "lookAt": [
-      "Steps taken to reduce the service's impact on the environment (travel, paper, waste)",
-      "How rota planning cuts unnecessary travel"
+    "questions": [
+      "Does the service take reasonable steps to reduce environmental impact?",
+      "Are environmentally responsible practices encouraged without compromising care?"
     ],
-    "askPeople": [],
-    "askStaff": [
-      "Has the service done anything to cut travel or waste?"
+    "evidence": [
+      "Optional travel and resource efficiency initiatives"
+    ],
+    "sources": [
+      "environment"
     ],
     "inCareFlow": [
       "Scheduling: route and travel planning"

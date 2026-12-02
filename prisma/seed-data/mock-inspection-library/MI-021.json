@@ -9,28 +9,130 @@
   "statements": [
     {
       "code": "SAFE_SYSTEMS_PATHWAYS_TRANSITIONS",
-      "focus": "Discharge information received, care restarted on time and the care plan updated."
-    },
-    {
-      "code": "SAFE_MEDICINES",
-      "focus": "Medicines reconciled against the hospital discharge list before carers support them."
-    },
-    {
-      "code": "EFFECTIVE_WORKING_TOGETHER",
-      "focus": "Contact with the hospital, GP and community teams around the move."
+      "focus": "Discharge information received, care restarted on time and the care plan updated.",
+      "questions": [
+        "Does the agency obtain essential discharge information before restarting care?",
+        "Are necessary home care arrangements confirmed before the first visit after discharge?"
+      ],
+      "evidence": [
+        "Discharge handovers",
+        "Restart arrangements"
+      ],
+      "sources": [
+        "ng27",
+        "safe"
+      ],
+      "policies": [
+        "POL-CD-015",
+        "POL-GOV-016"
+      ],
+      "surveys": [
+        "SUR-PWS-007",
+        "SUR-PRO-003"
+      ]
     },
     {
       "code": "EFFECTIVE_ASSESSING_NEEDS",
-      "focus": "Needs reassessed after a hospital stay."
+      "focus": "Needs reassessed after a hospital stay.",
+      "questions": [
+        "Are care needs reassessed following hospital discharge when needed?",
+        "Are new risks and support requirements reflected in the updated plan?"
+      ],
+      "evidence": [
+        "Reassessments",
+        "Revised care plans"
+      ],
+      "sources": [
+        "ng27",
+        "ng21"
+      ],
+      "policies": [
+        "POL-CD-015",
+        "POL-CD-002",
+        "POL-CD-003"
+      ],
+      "surveys": [
+        "SUR-PWS-007"
+      ]
+    },
+    {
+      "code": "EFFECTIVE_WORKING_TOGETHER",
+      "focus": "Contact with the hospital, GP and community teams around the move.",
+      "questions": [
+        "Is the agency clear about who to contact for post-discharge care concerns?",
+        "Are updates shared with involved health and social care professionals?"
+      ],
+      "evidence": [
+        "Contact details",
+        "Referral correspondence"
+      ],
+      "sources": [
+        "ng27"
+      ],
+      "policies": [
+        "POL-CD-015",
+        "POL-GOV-016"
+      ],
+      "surveys": [
+        "SUR-PRO-003",
+        "SUR-PRO-001"
+      ]
+    },
+    {
+      "code": "SAFE_MEDICINES",
+      "focus": "Medicines reconciled against the hospital discharge list before carers support them.",
+      "questions": [
+        "Are changed medicine instructions confirmed with the appropriate professional before medicines support resumes?",
+        "Is the medicines support record updated to reflect confirmed changes?"
+      ],
+      "evidence": [
+        "Discharge medicines list",
+        "MAR updates"
+      ],
+      "sources": [
+        "ng67",
+        "ng27"
+      ],
+      "policies": [
+        "POL-MED-013",
+        "POL-MED-005"
+      ],
+      "surveys": [
+        "SUR-PRO-004",
+        "SUR-PWS-007"
+      ]
     },
     {
       "code": "RESPONSIVE_CONTINUITY",
-      "focus": "The person and family kept informed about when care starts again and who is coming."
+      "focus": "The person and family kept informed about when care starts again and who is coming.",
+      "questions": [
+        "Are appropriate carers allocated for the person's changed needs?",
+        "Are people informed about changes to their home care arrangements?"
+      ],
+      "evidence": [
+        "Rotas",
+        "Communication notes"
+      ],
+      "sources": [
+        "ng27",
+        "ng21"
+      ],
+      "policies": [
+        "POL-CD-015",
+        "POL-CD-013"
+      ],
+      "surveys": [
+        "SUR-PWS-007"
+      ]
     }
   ],
   "sources": [
     "nice-ng27-transitions",
-    "nice-ng21-home-care"
+    "nice-ng21-home-care",
+    "ng27",
+    "safe",
+    "ng21",
+    "ng67"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }

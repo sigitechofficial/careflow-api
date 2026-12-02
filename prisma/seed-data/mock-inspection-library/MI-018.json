@@ -9,36 +9,177 @@
   "statements": [
     {
       "code": "CARING_INDEPENDENCE_CHOICE",
-      "focus": "Right support: choice, control and independence in everyday life."
+      "focus": "Right support: choice, control and independence in everyday life.",
+      "questions": [
+        "Are people supported to make everyday choices and develop independence?",
+        "Does support enable people to take part in activities they choose?"
+      ],
+      "evidence": [
+        "Goals",
+        "Activity records",
+        "Feedback"
+      ],
+      "sources": [
+        "rsrc",
+        "rsrc2"
+      ],
+      "policies": [
+        "POL-CD-001",
+        "POL-CD-016"
+      ],
+      "surveys": [
+        "SUR-PWS-021",
+        "SUR-PWS-014"
+      ]
     },
     {
       "code": "CARING_INDIVIDUALS",
-      "focus": "Right care: person-centred support that protects dignity, privacy and human rights."
+      "focus": "Right care: person-centred support that protects dignity, privacy and human rights.",
+      "questions": [
+        "Do care plans explain individual sensory needs and communication preferences?",
+        "Are carers adapting their support to the person's preferred routines?"
+      ],
+      "evidence": [
+        "Personal profiles",
+        "Sensory plans"
+      ],
+      "sources": [
+        "rsrc",
+        "rsrc2"
+      ],
+      "policies": [
+        "POL-CD-006",
+        "POL-CD-001"
+      ],
+      "surveys": [
+        "SUR-PWS-016",
+        "SUR-PWS-014"
+      ]
     },
     {
-      "code": "RESPONSIVE_PERSON_CENTRED",
-      "focus": "Support plans built with the person, with goals and how they communicate."
+      "code": "SAFE_INVOLVING_PEOPLE_RISKS",
+      "questions": [
+        "Are restrictions avoided where less restrictive support is possible?",
+        "Are individual risks managed without unnecessarily limiting people's rights?"
+      ],
+      "evidence": [
+        "Risk assessments",
+        "Restriction reviews"
+      ],
+      "sources": [
+        "rsrc",
+        "ng108"
+      ],
+      "policies": [
+        "POL-SG-006",
+        "POL-CD-016",
+        "POL-SG-005"
+      ],
+      "surveys": [
+        "SUR-PRO-005"
+      ]
     },
     {
-      "code": "SAFE_SAFEGUARDING",
-      "focus": "Restrictive practices: any restraint or restriction recorded, reviewed and reduced."
+      "code": "SAFE_STAFFING",
+      "questions": [
+        "Do carers receive training appropriate to the needs of autistic people and people with learning disabilities?",
+        "Are staff competencies checked before delivering specialist support?"
+      ],
+      "evidence": [
+        "Training",
+        "Observed competencies"
+      ],
+      "sources": [
+        "staff",
+        "rsrc2"
+      ],
+      "policies": [
+        "POL-HR-006",
+        "POL-HR-004"
+      ],
+      "surveys": [
+        "SUR-STF-016",
+        "SUR-STF-005"
+      ]
     },
     {
       "code": "EFFECTIVE_CONSENT",
-      "focus": "Decisions made with the person, and capacity and best-interest records where needed."
+      "focus": "Decisions made with the person, and capacity and best-interest records where needed.",
+      "questions": [
+        "Are people supported to understand and make their own care decisions?",
+        "Are best-interest decisions recorded when the person lacks capacity for the decision?"
+      ],
+      "evidence": [
+        "Decision records",
+        "Communication aids"
+      ],
+      "sources": [
+        "ng108",
+        "rsrc"
+      ],
+      "policies": [
+        "POL-SG-004",
+        "POL-CD-004"
+      ],
+      "surveys": [
+        "SUR-PRO-005"
+      ]
     },
     {
       "code": "RESPONSIVE_EQUITY_EXPERIENCES",
-      "focus": "Access to health checks and community life on the same terms as others."
+      "focus": "Access to health checks and community life on the same terms as others.",
+      "questions": [
+        "Are reasonable adjustments made to address unequal care experiences?",
+        "Are people supported to access ordinary community activities without discrimination?"
+      ],
+      "evidence": [
+        "Adjustment records",
+        "Feedback"
+      ],
+      "sources": [
+        "rsrc",
+        "rsrc2"
+      ],
+      "policies": [
+        "POL-CD-005"
+      ],
+      "surveys": [
+        "SUR-PWS-014"
+      ]
     },
     {
       "code": "WELL_LED_SHARED_DIRECTION",
-      "focus": "Right culture: leaders’ and staff’s values, and how a closed culture would be spotted."
+      "focus": "Right culture: leaders’ and staff’s values, and how a closed culture would be spotted.",
+      "questions": [
+        "Do managers promote a culture that respects people's rights and independence?",
+        "Do leaders involve people in improving the support they receive?"
+      ],
+      "evidence": [
+        "Staff and people feedback",
+        "Improvement records"
+      ],
+      "sources": [
+        "rsrc",
+        "rsrc2"
+      ],
+      "policies": [
+        "POL-CD-005",
+        "POL-GOV-006",
+        "POL-GOV-002"
+      ],
+      "surveys": [
+        "SUR-STF-002",
+        "SUR-PWS-010"
+      ]
     }
   ],
   "sources": [
     "cqc-right-support",
-    "cqc-how-we-inspect-asc"
+    "cqc-how-we-inspect-asc",
+    "rsrc",
+    "rsrc2",
+    "ng108",
+    "staff"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }

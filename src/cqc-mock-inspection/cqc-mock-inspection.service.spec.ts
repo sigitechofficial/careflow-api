@@ -8,6 +8,7 @@ import * as pdfUtil from './cqc-mock-inspection-pdf.util';
 import {
   CqcMockInspectionService,
   resolveQuestions,
+  startDate,
   type InspectionRow,
   type SnapshotItem,
 } from './cqc-mock-inspection.service';
@@ -315,6 +316,32 @@ describe('CqcMockInspectionService: create', () => {
     await expect(
       service.create(ADMIN, { title: 'Mock', leadReviewerId: 'u-gone' }),
     ).rejects.toThrow('The lead reviewer was not found');
+  });
+
+  it('starts on the day chosen: now for today, midday on an earlier day, never in the future', async () => {
+    expect(startDate(undefined, NOW)).toBe(NOW);
+    expect(startDate('2026-11-17', NOW)).toBe(NOW);
+    expect(startDate('2026-11-03', NOW).toISOString()).toBe(
+      '2026-11-03T12:00:00.000Z',
+    );
+    expect(() => startDate('2026-11-18', NOW)).toThrow(
+      'The start date cannot be in the future.',
+    );
+    // Just after midnight in the UK in summer (BST) is still the UK day, not the UTC one.
+    expect(
+      startDate('2026-07-02', new Date('2026-07-01T23:30:00.000Z')).toISOString(),
+    ).toBe('2026-07-01T23:30:00.000Z');
+
+    const { service, prisma } = setup();
+    await service.create(
+      ADMIN,
+      { title: 'Paper mock', startedOn: '2026-11-03' },
+      undefined,
+      NOW,
+    );
+    expect(
+      prisma.cqcMockInspection.create.mock.calls[0][0].data.startedAt,
+    ).toEqual(new Date('2026-11-03T12:00:00.000Z'));
   });
 });
 
@@ -1406,6 +1433,31 @@ describe('resolveQuestions: the questions a statement shows always match its ans
     const r = resolveQuestions({ saved: null, current: now, checks, inProgress: true });
     expect(r.guidance?.lookAt).toEqual(['Risk plans in place', 'Signed risk plans']);
     expect(r.removed).toEqual([{ part: 'lookAt', text: 'Signed risk plans' }]);
+  });
+
+  it('keeps old Look at answers beside the new assessment questions while an older inspection is in progress', () => {
+    const current = {
+      questions: [
+        'Are individual risks assessed and regularly reviewed?',
+        'Are people involved in decisions about their own safety?',
+      ],
+      evidence: ['Risk assessments'],
+      sources: ['safe'],
+      inCareFlow: ['Risk plans'],
+    };
+    const r = resolveQuestions({
+      saved: null,
+      current,
+      checks,
+      inProgress: true,
+    });
+    expect(r.guidance?.questions).toEqual(current.questions);
+    expect(r.guidance?.evidence).toEqual(['Risk assessments']);
+    expect(r.guidance?.lookAt).toEqual([
+      'Risk plans in place',
+      'Signed risk plans',
+    ]);
+    expect(r.removed).toHaveLength(2);
   });
 
   it('shows today\'s questions when nothing has been answered yet', () => {

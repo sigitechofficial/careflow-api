@@ -46,7 +46,20 @@
   ],
   "sources": [
     "cqc-how-we-inspect-asc",
-    "goaudits-checklist"
+    "goaudits-checklist",
+    "cqc-homecare-caring",
+    "cqc-homecare-responsive",
+    "nice-ng21-home-care",
+    "nice-ng86-experience",
+    "caring",
+    "ng21",
+    "report4",
+    "staff",
+    "responsive",
+    "ais",
+    "reg",
+    "report3",
+    "ng142"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }

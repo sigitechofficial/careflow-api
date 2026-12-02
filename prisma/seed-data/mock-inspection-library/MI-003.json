@@ -34,7 +34,13 @@
   ],
   "sources": [
     "cqc-how-we-inspect-asc",
-    "goaudits-checklist"
+    "goaudits-checklist",
+    "well-led",
+    "staff",
+    "r17",
+    "report5",
+    "ng21",
+    "environment"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }

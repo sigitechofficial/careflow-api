@@ -39,9 +39,10 @@ export type MockInspectionReport = {
       focus?: string | null;
       /** The questions to check, by part (Look at, Ask people we support, Ask staff). */
       guidance?: {
-        lookAt: string[];
-        askPeople: string[];
-        askStaff: string[];
+        questions?: string[];
+        lookAt?: string[];
+        askPeople?: string[];
+        askStaff?: string[];
       } | null;
       /** The answers given (matched to the questions by part and text). */
       checks?: {
@@ -132,6 +133,7 @@ const SCORE_COLOURS: Record<number, string> = {
 
 /** The parts of a statement's questions, in screen order. */
 export const QUESTION_PARTS = [
+  { key: 'questions', label: 'Assessment questions' },
   { key: 'lookAt', label: 'Look at' },
   { key: 'askPeople', label: 'Ask people we support' },
   { key: 'askStaff', label: 'Ask staff' },

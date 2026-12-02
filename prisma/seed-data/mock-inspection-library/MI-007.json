@@ -8,30 +8,159 @@
   "estimatedMinutes": 150,
   "statements": [
     {
-      "code": "SAFE_SAFEGUARDING"
+      "code": "SAFE_SAFEGUARDING",
+      "questions": [
+        "Do carers know how to report suspected abuse in a person's home?",
+        "Are concerns referred to the local authority when appropriate?"
+      ],
+      "evidence": [
+        "Safeguarding training",
+        "Referral records"
+      ],
+      "sources": [
+        "safe",
+        "ng21",
+        "reg"
+      ],
+      "policies": [
+        "POL-SG-001",
+        "POL-SG-002",
+        "POL-SG-011",
+        "POL-SG-012"
+      ],
+      "surveys": [
+        "SUR-PWS-018",
+        "SUR-FAM-001"
+      ]
     },
     {
-      "code": "SAFE_INVOLVING_PEOPLE_RISKS"
+      "code": "SAFE_INVOLVING_PEOPLE_RISKS",
+      "questions": [
+        "Do risk plans reflect people's own choices about safety?",
+        "Are risks reviewed after incidents or changes in ability?"
+      ],
+      "evidence": [
+        "Risk assessments",
+        "Reviews"
+      ],
+      "sources": [
+        "safe",
+        "ng21"
+      ],
+      "policies": [
+        "POL-CD-016",
+        "POL-GOV-004",
+        "POL-HS-002"
+      ],
+      "surveys": [
+        "SUR-PWS-018"
+      ]
     },
     {
       "code": "SAFE_LEARNING_CULTURE",
-      "focus": "What changed after recent safeguarding concerns."
+      "focus": "What changed after recent safeguarding concerns.",
+      "questions": [
+        "Are safeguarding incidents reviewed for lessons to prevent further harm?",
+        "Are affected people kept informed where appropriate?"
+      ],
+      "evidence": [
+        "Case reviews",
+        "Communication records"
+      ],
+      "sources": [
+        "safe",
+        "r20"
+      ],
+      "policies": [
+        "POL-GOV-007",
+        "POL-GOV-008",
+        "POL-SG-002"
+      ],
+      "surveys": [
+        "SUR-STF-010"
+      ]
     },
     {
       "code": "EFFECTIVE_CONSENT",
-      "focus": "Mental Capacity Act and any restrictions on people's liberty."
+      "focus": "Mental Capacity Act and any restrictions on people's liberty.",
+      "questions": [
+        "Is capacity assessed for the specific decision when there is reason to doubt it?",
+        "Are best-interest decisions recorded when a person lacks capacity?"
+      ],
+      "evidence": [
+        "Capacity assessments",
+        "Decision records"
+      ],
+      "sources": [
+        "ng108"
+      ],
+      "policies": [
+        "POL-SG-004",
+        "POL-CD-004",
+        "POL-SG-005"
+      ],
+      "surveys": [
+        "SUR-PRO-005"
+      ]
     },
     {
-      "code": "WELL_LED_SPEAK_UP"
+      "code": "WELL_LED_SPEAK_UP",
+      "questions": [
+        "Can carers report concerns outside their line management if necessary?",
+        "Are staff protected from unfair treatment for speaking up?"
+      ],
+      "evidence": [
+        "Speaking-up policy",
+        "Staff interviews"
+      ],
+      "sources": [
+        "well-led"
+      ],
+      "policies": [
+        "POL-HR-018",
+        "POL-SG-007"
+      ],
+      "surveys": [
+        "SUR-STF-010",
+        "SUR-STF-018"
+      ]
     },
     {
       "code": "WELL_LED_GOVERNANCE",
-      "focus": "Oversight of safeguarding: log, referrals, outcomes and notifications to CQC."
+      "focus": "Oversight of safeguarding: log, referrals, outcomes and notifications to CQC.",
+      "questions": [
+        "Are safeguarding actions tracked until the risks have been addressed?",
+        "Are required CQC notifications submitted within applicable timescales?"
+      ],
+      "evidence": [
+        "Action tracker",
+        "Notification records"
+      ],
+      "sources": [
+        "r17",
+        "notify"
+      ],
+      "policies": [
+        "POL-GOV-009",
+        "POL-GOV-002",
+        "POL-SG-002"
+      ],
+      "surveys": [
+        "SUR-CQC-003"
+      ]
     }
   ],
   "sources": [
     "cqc-how-we-inspect-asc",
-    "goaudits-checklist"
+    "goaudits-checklist",
+    "safe",
+    "ng21",
+    "reg",
+    "r20",
+    "ng108",
+    "well-led",
+    "r17",
+    "notify"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }
