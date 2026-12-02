@@ -8,29 +8,92 @@
   "estimatedMinutes": 90,
   "statements": [
     {
-      "code": "EFFECTIVE_HEALTHIER_LIVES",
-      "focus": "Food and drink records, weight checks and what carers do when someone is not eating or drinking."
-    },
-    {
       "code": "EFFECTIVE_ASSESSING_NEEDS",
-      "focus": "Nutrition and swallowing needs in the assessment and care plan, including special diets and textures."
+      "focus": "Nutrition and swallowing needs in the assessment and care plan, including special diets and textures.",
+      "questions": [
+        "Are eating, drinking and swallowing support needs assessed before care starts?",
+        "Are nutrition and hydration needs reviewed when weight or appetite changes?"
+      ],
+      "evidence": [
+        "Needs assessments",
+        "dietary plans"
+      ],
+      "sources": [
+        "r14",
+        "cg32"
+      ]
     },
     {
       "code": "SAFE_INVOLVING_PEOPLE_RISKS",
-      "focus": "Choking, malnutrition and dehydration risk assessments and how they are kept up to date."
+      "focus": "Choking, malnutrition and dehydration risk assessments and how they are kept up to date.",
+      "questions": [
+        "Are carers given clear instructions for people at risk of choking?",
+        "Are signs of dehydration or poor intake recognised and escalated?"
+      ],
+      "evidence": [
+        "Risk plans",
+        "professional advice",
+        "care notes"
+      ],
+      "sources": [
+        "r14",
+        "cg32"
+      ]
+    },
+    {
+      "code": "EFFECTIVE_EVIDENCE_BASED_CARE",
+      "questions": [
+        "Do carers follow agreed food texture and fluid instructions from relevant professionals?",
+        "Is food and drink support provided according to the person's assessed needs?"
+      ],
+      "evidence": [
+        "Dietary instructions",
+        "visit records"
+      ],
+      "sources": [
+        "r14",
+        "cg32"
+      ]
     },
     {
       "code": "CARING_INDIVIDUALS",
-      "focus": "Food likes, culture and religion respected when meals are prepared."
+      "focus": "Food likes, culture and religion respected when meals are prepared.",
+      "questions": [
+        "Are food and drink preferences, including cultural requirements, respected?",
+        "Are people offered suitable choices when carers prepare meals?"
+      ],
+      "evidence": [
+        "Care plans",
+        "feedback"
+      ],
+      "sources": [
+        "r14",
+        "caring"
+      ]
     },
     {
-      "code": "EFFECTIVE_WORKING_TOGETHER",
-      "focus": "Referrals to the GP, dietitian or speech and language therapist, and following their advice."
+      "code": "EFFECTIVE_MONITORING_OUTCOMES",
+      "questions": [
+        "Is food or fluid intake recorded when monitoring is required by the care plan?",
+        "Are concerns about weight loss or poor intake followed up and reviewed?"
+      ],
+      "evidence": [
+        "Intake records where required",
+        "referrals",
+        "reviews"
+      ],
+      "sources": [
+        "r14",
+        "cg32"
+      ]
     }
   ],
   "sources": [
     "nice-ng21-home-care",
-    "goaudits-checklist"
+    "goaudits-checklist",
+    "r14",
+    "cg32",
+    "caring"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }

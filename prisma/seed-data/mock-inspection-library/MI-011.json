@@ -9,27 +9,92 @@
   "statements": [
     {
       "code": "SAFE_STAFFING",
-      "focus": "Rota capacity, travel time and visits that were missed, late or cut short."
+      "focus": "Rota capacity, travel time and visits that were missed, late or cut short.",
+      "questions": [
+        "Do rotas allow realistic travel time and full planned visit duration?",
+        "Is cover available when carers cannot attend their allocated visits?"
+      ],
+      "evidence": [
+        "Rotas",
+        "cover arrangements"
+      ],
+      "sources": [
+        "ng21",
+        "report2"
+      ]
     },
     {
-      "code": "RESPONSIVE_CONTINUITY"
+      "code": "RESPONSIVE_CONTINUITY",
+      "questions": [
+        "Are late and missed visits identified from actual visit records?",
+        "Are people told promptly when a visit will be late or missed?"
+      ],
+      "evidence": [
+        "Visit logs",
+        "contact records"
+      ],
+      "sources": [
+        "ng21",
+        "responsive"
+      ]
+    },
+    {
+      "code": "SAFE_SYSTEMS_PATHWAYS_TRANSITIONS",
+      "questions": [
+        "Is there an individual contingency plan for a missed visit?",
+        "Are time-critical needs prioritised when arranging replacement care?"
+      ],
+      "evidence": [
+        "Contingency plans",
+        "escalation logs"
+      ],
+      "sources": [
+        "ng21",
+        "ng67"
+      ]
     },
     {
       "code": "CARING_IMMEDIATE_NEEDS",
-      "focus": "What happens when a carer cannot get to a visit: who is told and how fast."
-    },
-    {
-      "code": "SAFE_LEARNING_CULTURE",
-      "focus": "Missed visits treated as incidents and learned from."
+      "focus": "What happens when a carer cannot get to a visit: who is told and how fast.",
+      "questions": [
+        "Are urgent care needs checked when a visit is delayed?",
+        "Are people offered suitable help when a missed visit causes distress?"
+      ],
+      "evidence": [
+        "Contact notes",
+        "response records"
+      ],
+      "sources": [
+        "ng21",
+        "caring"
+      ]
     },
     {
       "code": "WELL_LED_GOVERNANCE",
-      "focus": "How managers watch visit punctuality and act on it."
+      "focus": "How managers watch visit punctuality and act on it.",
+      "questions": [
+        "Do managers review late and missed visit patterns and their impact?",
+        "Are actions taken to address repeated problems with visit reliability?"
+      ],
+      "evidence": [
+        "Visit audits",
+        "corrective actions"
+      ],
+      "sources": [
+        "ng21",
+        "r17"
+      ]
     }
   ],
   "sources": [
     "birdie-saf-homecare",
-    "learnsignal-mock"
+    "learnsignal-mock",
+    "ng21",
+    "report2",
+    "responsive",
+    "ng67",
+    "caring",
+    "r17"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }

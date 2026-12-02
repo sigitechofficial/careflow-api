@@ -151,7 +151,7 @@ export type DetailStatement = {
 
 /** One answered check of a statement, as stored in CqcMockInspectionStatement.checks. */
 export type StatementCheck = {
-  part: 'lookAt' | 'askPeople' | 'askStaff';
+  part: QuestionPart;
   text: string;
   answer: 'MET' | 'PARTIALLY_MET' | 'NOT_MET';
   /** What was found; always there when not met or partially met. */
@@ -169,10 +169,18 @@ export function readChecks(
     : [];
 }
 
+/**
+ * A statement's questions. Ready-made inspections now ask assessment `questions`, with evidence
+ * examples (optional guidance) and source ids; inspections started before that saved Look at /
+ * Ask people / Ask staff questions, which still show and score.
+ */
 export type TemplateGuidance = {
-  lookAt: string[];
-  askPeople: string[];
-  askStaff: string[];
+  questions?: string[];
+  evidence?: string[];
+  sources?: string[];
+  lookAt?: string[];
+  askPeople?: string[];
+  askStaff?: string[];
   inCareFlow: string[];
   /** POL-… references of the ready-made policies behind the statement (missing on templates seeded before them). */
   policies?: string[];
@@ -206,7 +214,19 @@ export function readSavedQuestions(
     : null;
 }
 
-const QUESTION_PARTS = ['lookAt', 'askPeople', 'askStaff'] as const;
+const QUESTION_PARTS = [
+  'questions',
+  'lookAt',
+  'askPeople',
+  'askStaff',
+] as const;
+export type QuestionPart = (typeof QUESTION_PARTS)[number];
+
+/** Each part's questions, empty for a part the guidance does not have. */
+const emptyParts = (g: TemplateGuidance | null) =>
+  Object.fromEntries(
+    QUESTION_PARTS.map((p) => [p, [...(g?.[p] ?? [])]]),
+  ) as Record<QuestionPart, string[]>;
 
 /**
  * The questions a statement shows (and is scored on), so they always match its answers:
@@ -228,37 +248,33 @@ export function resolveQuestions(input: {
   let base: TemplateGuidance | null;
   if (saved?.guidance) base = saved.guidance;
   else if (!inProgress && checks.length) {
+    const parts = emptyParts(null);
+    for (const c of checks)
+      if (!parts[c.part].includes(c.text)) parts[c.part].push(c.text);
     base = {
-      lookAt: [],
-      askPeople: [],
-      askStaff: [],
+      ...parts,
       inCareFlow: current?.inCareFlow ?? [],
       ...(current?.policies ? { policies: current.policies } : {}),
     };
-    for (const c of checks)
-      if (!base[c.part].includes(c.text)) base[c.part].push(c.text);
     return { guidance: base, removed: [] };
   } else base = current;
 
   const removed: { part: string; text: string }[] = [];
-  const has = (part: (typeof QUESTION_PARTS)[number], t: string) =>
+  const has = (part: QuestionPart, t: string) =>
     (base?.[part] ?? []).includes(t);
   const extra = checks.filter(
     (c) => QUESTION_PARTS.includes(c.part) && !has(c.part, c.text),
   );
   if (!extra.length) return { guidance: base, removed };
-  const merged: TemplateGuidance = {
-    lookAt: [...(base?.lookAt ?? [])],
-    askPeople: [...(base?.askPeople ?? [])],
-    askStaff: [...(base?.askStaff ?? [])],
-    inCareFlow: base?.inCareFlow ?? [],
-    ...(base?.policies ? { policies: base.policies } : {}),
-  };
+  const parts = emptyParts(base);
   for (const c of extra) {
-    if (!merged[c.part].includes(c.text)) merged[c.part].push(c.text);
+    if (!parts[c.part].includes(c.text)) parts[c.part].push(c.text);
     removed.push({ part: c.part, text: c.text });
   }
-  return { guidance: merged, removed };
+  return {
+    guidance: { ...base, ...parts, inCareFlow: base?.inCareFlow ?? [] },
+    removed,
+  };
 }
 
 /** Every key question of the inspection's framework version, in order (an overall rating needs all of them). */

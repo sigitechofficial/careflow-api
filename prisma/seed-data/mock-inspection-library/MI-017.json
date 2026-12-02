@@ -9,32 +9,106 @@
   "statements": [
     {
       "code": "CARING_INDIVIDUALS",
-      "focus": "Life history and what matters to the person in the care plan, and carers who know it."
+      "focus": "Life history and what matters to the person in the care plan, and carers who know it.",
+      "questions": [
+        "Do care plans describe the person's familiar routines and preferences?",
+        "Do carers use communication approaches that suit the person?"
+      ],
+      "evidence": [
+        "Personal profiles",
+        "communication plans"
+      ],
+      "sources": [
+        "ng97",
+        "caring"
+      ]
     },
     {
-      "code": "CARING_KINDNESS_DIGNITY",
-      "focus": "How carers communicate and support people who are confused or distressed."
+      "code": "CARING_IMMEDIATE_NEEDS",
+      "questions": [
+        "Do carers respond calmly to distress and look for possible causes?",
+        "Are sudden changes in behaviour or health escalated appropriately?"
+      ],
+      "evidence": [
+        "Daily notes",
+        "professional advice"
+      ],
+      "sources": [
+        "ng97",
+        "caring"
+      ]
     },
     {
       "code": "EFFECTIVE_CONSENT",
-      "focus": "Capacity and best-interest decisions for people living with dementia."
-    },
-    {
-      "code": "EFFECTIVE_EVIDENCE_BASED_CARE",
-      "focus": "Dementia training for carers, and care that follows current good practice."
+      "focus": "Capacity and best-interest decisions for people living with dementia.",
+      "questions": [
+        "Is capacity considered for each relevant decision rather than assumed because of dementia?",
+        "Do carers seek consent and respect the person's choices?"
+      ],
+      "evidence": [
+        "Consent",
+        "capacity records"
+      ],
+      "sources": [
+        "ng97",
+        "ng108"
+      ]
     },
     {
       "code": "SAFE_INVOLVING_PEOPLE_RISKS",
-      "focus": "Risks such as wandering, cooking safety and medicines, balanced with independence."
+      "focus": "Risks such as wandering, cooking safety and medicines, balanced with independence.",
+      "questions": [
+        "Are risks such as getting lost or unsafe use of equipment assessed individually?",
+        "Are risk controls balanced with independence and personal choice?"
+      ],
+      "evidence": [
+        "Risk plans",
+        "decision records"
+      ],
+      "sources": [
+        "ng97",
+        "ng21"
+      ]
     },
     {
-      "code": "RESPONSIVE_CONTINUITY",
-      "focus": "Familiar carers and routines that help the person feel safe."
+      "code": "EFFECTIVE_EVIDENCE_BASED_CARE",
+      "focus": "Dementia training for carers, and care that follows current good practice.",
+      "questions": [
+        "Are carers trained to use person-centred dementia care approaches?",
+        "Are professional instructions about swallowing or other care needs followed?"
+      ],
+      "evidence": [
+        "Training",
+        "care instructions"
+      ],
+      "sources": [
+        "ng97"
+      ]
+    },
+    {
+      "code": "RESPONSIVE_PERSON_CENTRED",
+      "questions": [
+        "Are people and relevant family members involved in care reviews with appropriate permission?",
+        "Are care plans updated when dementia-related needs change?"
+      ],
+      "evidence": [
+        "Review records",
+        "care plans"
+      ],
+      "sources": [
+        "ng97",
+        "responsive"
+      ]
     }
   ],
   "sources": [
     "nice-ng21-home-care",
-    "birdie-saf-homecare"
+    "birdie-saf-homecare",
+    "ng97",
+    "caring",
+    "ng108",
+    "ng21",
+    "responsive"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }

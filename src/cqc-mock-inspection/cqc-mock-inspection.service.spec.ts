@@ -1408,6 +1408,31 @@ describe('resolveQuestions: the questions a statement shows always match its ans
     expect(r.removed).toEqual([{ part: 'lookAt', text: 'Signed risk plans' }]);
   });
 
+  it('keeps old Look at answers beside the new assessment questions while an older inspection is in progress', () => {
+    const current = {
+      questions: [
+        'Are individual risks assessed and regularly reviewed?',
+        'Are people involved in decisions about their own safety?',
+      ],
+      evidence: ['Risk assessments'],
+      sources: ['safe'],
+      inCareFlow: ['Risk plans'],
+    };
+    const r = resolveQuestions({
+      saved: null,
+      current,
+      checks,
+      inProgress: true,
+    });
+    expect(r.guidance?.questions).toEqual(current.questions);
+    expect(r.guidance?.evidence).toEqual(['Risk assessments']);
+    expect(r.guidance?.lookAt).toEqual([
+      'Risk plans in place',
+      'Signed risk plans',
+    ]);
+    expect(r.removed).toHaveLength(2);
+  });
+
   it('shows today\'s questions when nothing has been answered yet', () => {
     expect(resolveQuestions({ saved: null, current: now, checks: [], inProgress: true })).toEqual({
       guidance: now,

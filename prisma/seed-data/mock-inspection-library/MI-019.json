@@ -9,28 +9,92 @@
   "statements": [
     {
       "code": "RESPONSIVE_PROVIDING_INFORMATION",
-      "focus": "Accessible Information Standard: communication needs asked about, recorded, flagged and met."
+      "focus": "Accessible Information Standard: communication needs asked about, recorded, flagged and met.",
+      "questions": [
+        "Are disability-related communication needs identified, recorded, flagged, shared appropriately and met?",
+        "Are communication needs reviewed when they change?"
+      ],
+      "evidence": [
+        "Communication needs records",
+        "accessible documents"
+      ],
+      "sources": [
+        "ais"
+      ]
     },
     {
       "code": "RESPONSIVE_EQUITY_ACCESS",
-      "focus": "Nobody is turned away or gets less because of a protected characteristic or language."
+      "focus": "Nobody is turned away or gets less because of a protected characteristic or language.",
+      "questions": [
+        "Are barriers to starting or using home care identified?",
+        "Are reasonable adjustments made so people can access the service?"
+      ],
+      "evidence": [
+        "Referral records",
+        "adjustments"
+      ],
+      "sources": [
+        "responsive",
+        "ais"
+      ]
     },
     {
       "code": "RESPONSIVE_EQUITY_EXPERIENCES",
-      "focus": "Outcomes and feedback compared across different groups of people."
+      "focus": "Outcomes and feedback compared across different groups of people.",
+      "questions": [
+        "Are reports of discrimination investigated and acted on?",
+        "Does feedback identify whether particular groups experience poorer care?"
+      ],
+      "evidence": [
+        "Complaints",
+        "feedback analysis"
+      ],
+      "sources": [
+        "responsive",
+        "reg"
+      ]
     },
     {
       "code": "CARING_INDIVIDUALS",
-      "focus": "Culture, religion, gender and sexuality respected in how care is given."
+      "focus": "Culture, religion, gender and sexuality respected in how care is given.",
+      "questions": [
+        "Are cultural, religious and personal preferences recorded with the person's involvement?",
+        "Do carers follow those preferences during visits?"
+      ],
+      "evidence": [
+        "Care plans",
+        "feedback"
+      ],
+      "sources": [
+        "caring",
+        "report3"
+      ]
     },
     {
       "code": "WELL_LED_WORKFORCE_EDI",
-      "focus": "Fair treatment of staff and support for staff from all backgrounds."
+      "focus": "Fair treatment of staff and support for staff from all backgrounds.",
+      "questions": [
+        "Are staff treated fairly regardless of protected characteristics?",
+        "Are staff supported with reasonable adjustments when needed?"
+      ],
+      "evidence": [
+        "HR records",
+        "staff feedback"
+      ],
+      "sources": [
+        "well-led"
+      ]
     }
   ],
   "sources": [
     "nhse-accessible-information",
-    "cqc-accessible-information"
+    "cqc-accessible-information",
+    "ais",
+    "responsive",
+    "reg",
+    "caring",
+    "report3",
+    "well-led"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }

@@ -58,7 +58,19 @@
   ],
   "sources": [
     "cqc-how-we-inspect-asc",
-    "worknest-mock"
+    "worknest-mock",
+    "safe",
+    "r17",
+    "ng21",
+    "ng27",
+    "reg",
+    "report1",
+    "staff",
+    "ipc",
+    "ng67",
+    "well-led",
+    "report5",
+    "environment"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }

@@ -104,7 +104,13 @@ export class UpdateCqcMockInspectionDto {
   notes?: string;
 }
 
-export const CHECK_PARTS = ['lookAt', 'askPeople', 'askStaff'] as const;
+/** questions: assessment questions; lookAt / askPeople / askStaff: inspections started before them. */
+export const CHECK_PARTS = [
+  'questions',
+  'lookAt',
+  'askPeople',
+  'askStaff',
+] as const;
 export const CHECK_ANSWERS = ['MET', 'PARTIALLY_MET', 'NOT_MET'] as const;
 
 /** One answered check of a statement ("Look at …", "Ask staff …"). */

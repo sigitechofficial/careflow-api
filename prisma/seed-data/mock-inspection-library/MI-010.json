@@ -8,26 +8,92 @@
   "estimatedMinutes": 90,
   "statements": [
     {
-      "code": "RESPONSIVE_PLANNING_FUTURE"
+      "code": "RESPONSIVE_PLANNING_FUTURE",
+      "questions": [
+        "Are people offered discussions about future care and preferred place of care when appropriate?",
+        "Are recorded end-of-life wishes available to the carers who need them?"
+      ],
+      "evidence": [
+        "Advance care plans",
+        "care instructions"
+      ],
+      "sources": [
+        "ng142",
+        "responsive"
+      ]
     },
     {
-      "code": "RESPONSIVE_PERSON_CENTRED",
-      "focus": "End of life wishes reflected in the care plan."
+      "code": "CARING_KINDNESS_DIGNITY",
+      "questions": [
+        "Is personal care delivered with dignity and privacy at the end of life?",
+        "Are spiritual and cultural wishes respected during visits?"
+      ],
+      "evidence": [
+        "Feedback",
+        "care plans"
+      ],
+      "sources": [
+        "caring",
+        "ng142",
+        "report4"
+      ]
     },
     {
-      "code": "CARING_KINDNESS_DIGNITY"
+      "code": "CARING_IMMEDIATE_NEEDS",
+      "questions": [
+        "Do carers recognise and report distress or uncontrolled symptoms promptly?",
+        "Can carers contact the appropriate professional when comfort needs change?"
+      ],
+      "evidence": [
+        "Daily notes",
+        "escalation arrangements"
+      ],
+      "sources": [
+        "ng142",
+        "caring"
+      ]
     },
     {
       "code": "EFFECTIVE_WORKING_TOGETHER",
-      "focus": "Joint working with palliative care teams, district nurses and GPs."
+      "focus": "Joint working with palliative care teams, district nurses and GPs.",
+      "questions": [
+        "Are care arrangements agreed with district nurses and palliative care professionals where involved?",
+        "Are urgent changes in end-of-life instructions shared with carers?"
+      ],
+      "evidence": [
+        "Professional handovers",
+        "updated plans"
+      ],
+      "sources": [
+        "ng142",
+        "effective"
+      ]
     },
     {
-      "code": "CARING_WORKFORCE_WELLBEING",
-      "focus": "Support for staff after a death."
+      "code": "EFFECTIVE_CONSENT",
+      "questions": [
+        "Are people supported to make decisions about their end-of-life care?",
+        "Are relevant advance decisions and legal decision-making arrangements respected?"
+      ],
+      "evidence": [
+        "Consent",
+        "advance decisions",
+        "capacity records"
+      ],
+      "sources": [
+        "ng108",
+        "ng142"
+      ]
     }
   ],
   "sources": [
-    "birdie-saf-homecare"
+    "birdie-saf-homecare",
+    "ng142",
+    "responsive",
+    "caring",
+    "report4",
+    "effective",
+    "ng108"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }

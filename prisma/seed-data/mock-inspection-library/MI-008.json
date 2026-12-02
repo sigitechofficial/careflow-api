@@ -8,27 +8,91 @@
   "estimatedMinutes": 90,
   "statements": [
     {
-      "code": "SAFE_IPC"
+      "code": "SAFE_IPC",
+      "questions": [
+        "Do carers clean their hands at the appropriate times during visits?",
+        "Is protective equipment used and changed according to the task and infection risk?"
+      ],
+      "evidence": [
+        "Spot checks",
+        "IPC records"
+      ],
+      "sources": [
+        "ipc",
+        "precautions"
+      ]
     },
     {
       "code": "SAFE_ENVIRONMENTS",
-      "focus": "Infection risks in the home: waste, laundry, equipment cleaning."
+      "focus": "Infection risks in the home: waste, laundry, equipment cleaning.",
+      "questions": [
+        "Is reusable care equipment cleaned between people according to guidance?",
+        "Are unsafe infection-related conditions in homes reported and addressed?"
+      ],
+      "evidence": [
+        "Equipment cleaning instructions",
+        "risk records"
+      ],
+      "sources": [
+        "ipc",
+        "precautions"
+      ]
     },
     {
       "code": "SAFE_STAFFING",
-      "focus": "Infection control training and spot checks on hand hygiene and PPE."
+      "focus": "Infection control training and spot checks on hand hygiene and PPE.",
+      "questions": [
+        "Are carers trained in infection prevention before delivering relevant care?",
+        "Can carers obtain sufficient protective equipment for their visits?"
+      ],
+      "evidence": [
+        "Training",
+        "supply records"
+      ],
+      "sources": [
+        "ipc",
+        "staff"
+      ]
     },
     {
-      "code": "EFFECTIVE_HEALTHIER_LIVES",
-      "focus": "Vaccinations and spotting signs of infection early."
+      "code": "SAFE_LEARNING_CULTURE",
+      "questions": [
+        "Are suspected infection outbreaks escalated to relevant professionals when required?",
+        "Are infection-related incidents reviewed for lessons?"
+      ],
+      "evidence": [
+        "Infection logs",
+        "outbreak correspondence"
+      ],
+      "sources": [
+        "ipc",
+        "safe"
+      ]
     },
     {
       "code": "WELL_LED_GOVERNANCE",
-      "focus": "IPC audits and the actions taken."
+      "focus": "IPC audits and the actions taken.",
+      "questions": [
+        "Do infection control audits check actual practice in people's homes?",
+        "Are identified infection control failures corrected and checked again?"
+      ],
+      "evidence": [
+        "IPC audits",
+        "improvement records"
+      ],
+      "sources": [
+        "ipc",
+        "r17"
+      ]
     }
   ],
   "sources": [
-    "goaudits-checklist"
+    "goaudits-checklist",
+    "ipc",
+    "precautions",
+    "staff",
+    "safe",
+    "r17"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }

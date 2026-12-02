@@ -9,32 +9,113 @@
   "statements": [
     {
       "code": "RESPONSIVE_LISTENING_INVOLVING",
-      "focus": "Complaints log: response times, outcomes and whether people were happy with the answer."
-    },
-    {
-      "code": "RESPONSIVE_PROVIDING_INFORMATION",
-      "focus": "People know how to complain, in a format they can use."
+      "focus": "Complaints log: response times, outcomes and whether people were happy with the answer.",
+      "questions": [
+        "Do people know how to complain and receive support to do so?",
+        "Are complaints investigated and outcomes communicated to complainants?"
+      ],
+      "evidence": [
+        "Complaints procedure",
+        "case records"
+      ],
+      "sources": [
+        "responsive",
+        "reg",
+        "report3"
+      ]
     },
     {
       "code": "SAFE_LEARNING_CULTURE",
-      "focus": "Duty of candour: notifiable safety incidents, apology letters and the records kept."
+      "focus": "Duty of candour: notifiable safety incidents, apology letters and the records kept.",
+      "questions": [
+        "Is the duty of candour process followed when a notifiable safety incident meets the legal criteria?",
+        "Are lessons from complaints involving safety shared with carers?"
+      ],
+      "evidence": [
+        "Incident records",
+        "candour correspondence"
+      ],
+      "sources": [
+        "r20",
+        "safe"
+      ]
+    },
+    {
+      "code": "RESPONSIVE_PROVIDING_INFORMATION",
+      "focus": "People know how to complain, in a format they can use.",
+      "questions": [
+        "Is complaints information provided in an accessible format where needed?",
+        "Are people told how to escalate an unresolved complaint?"
+      ],
+      "evidence": [
+        "Welcome packs",
+        "complaints procedure"
+      ],
+      "sources": [
+        "responsive",
+        "ais",
+        "reg"
+      ]
     },
     {
       "code": "WELL_LED_SPEAK_UP",
-      "focus": "Staff feel able to raise concerns and know the whistleblowing route."
-    },
-    {
-      "code": "WELL_LED_LEARNING_IMPROVEMENT",
-      "focus": "Themes from complaints and compliments shared with staff and turned into changes."
+      "focus": "Staff feel able to raise concerns and know the whistleblowing route.",
+      "questions": [
+        "Can staff raise concerns about complaint handling without fear of unfair treatment?",
+        "Are concerns raised by staff investigated appropriately?"
+      ],
+      "evidence": [
+        "Speaking-up records",
+        "staff interviews"
+      ],
+      "sources": [
+        "well-led"
+      ]
     },
     {
       "code": "WELL_LED_GOVERNANCE",
-      "focus": "Managers review complaints and feedback regularly and track the actions."
+      "focus": "Managers review complaints and feedback regularly and track the actions.",
+      "questions": [
+        "Are complaint response times monitored against the provider's procedure?",
+        "Are complaint-related actions tracked through to completion?"
+      ],
+      "evidence": [
+        "Complaints tracker",
+        "action log"
+      ],
+      "sources": [
+        "reg",
+        "r17"
+      ]
+    },
+    {
+      "code": "WELL_LED_LEARNING_IMPROVEMENT",
+      "focus": "Themes from complaints and compliments shared with staff and turned into changes.",
+      "questions": [
+        "Are repeated complaints analysed for common causes?",
+        "Is the effectiveness of changes made after complaints reviewed?"
+      ],
+      "evidence": [
+        "Trend analysis",
+        "follow-up reviews"
+      ],
+      "sources": [
+        "well-led",
+        "r17"
+      ]
     }
   ],
   "sources": [
     "cqc-home-care-review",
-    "goaudits-checklist"
+    "goaudits-checklist",
+    "responsive",
+    "reg",
+    "report3",
+    "r20",
+    "safe",
+    "ais",
+    "well-led",
+    "r17"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }

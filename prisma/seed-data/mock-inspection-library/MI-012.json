@@ -8,29 +8,93 @@
   "estimatedMinutes": 90,
   "statements": [
     {
-      "code": "EFFECTIVE_ASSESSING_NEEDS",
-      "focus": "Care plans up to date and matching what carers actually do."
+      "code": "WELL_LED_GOVERNANCE",
+      "focus": "Care record audits and their actions.",
+      "questions": [
+        "Are care records accurate, complete and up to date?",
+        "Can managers identify who recorded or amended important information?"
+      ],
+      "evidence": [
+        "Record audits",
+        "audit trail"
+      ],
+      "sources": [
+        "r17"
+      ]
     },
     {
-      "code": "SAFE_MEDICINES",
-      "focus": "MAR records: gaps, codes and PRN notes."
+      "code": "EFFECTIVE_ASSESSING_NEEDS",
+      "focus": "Care plans up to date and matching what carers actually do.",
+      "questions": [
+        "Do care plans reflect the latest assessment of needs?",
+        "Are changes in a person's needs documented in the care plan?"
+      ],
+      "evidence": [
+        "Assessments",
+        "plan versions"
+      ],
+      "sources": [
+        "effective",
+        "ng21"
+      ]
     },
     {
       "code": "EFFECTIVE_WORKING_TOGETHER",
-      "focus": "Daily notes clear enough for the next carer to follow."
+      "focus": "Daily notes clear enough for the next carer to follow.",
+      "questions": [
+        "Do daily notes record important changes for the next carer?",
+        "Are relevant professional instructions shared with the carers delivering care?"
+      ],
+      "evidence": [
+        "Daily notes",
+        "handovers"
+      ],
+      "sources": [
+        "ng21",
+        "effective"
+      ]
+    },
+    {
+      "code": "SAFE_MEDICINES",
+      "focus": "MAR records: gaps, codes and PRN notes.",
+      "questions": [
+        "Is each occasion of medicines support recorded for each medicine?",
+        "Are missing or unclear MAR entries checked and resolved appropriately?"
+      ],
+      "evidence": [
+        "MAR",
+        "audit and correction records"
+      ],
+      "sources": [
+        "ng67"
+      ]
     },
     {
       "code": "RESPONSIVE_PERSON_CENTRED",
-      "focus": "Notes written about the person, not just tasks."
-    },
-    {
-      "code": "WELL_LED_GOVERNANCE",
-      "focus": "Care record audits and their actions."
+      "focus": "Notes written about the person, not just tasks.",
+      "questions": [
+        "Do daily visit records reflect the care agreed with the person?",
+        "Are differences from the care plan explained and followed up?"
+      ],
+      "evidence": [
+        "Visit notes",
+        "care plans",
+        "reviews"
+      ],
+      "sources": [
+        "responsive",
+        "ng21"
+      ]
     }
   ],
   "sources": [
     "birdie-saf-homecare",
-    "learnsignal-mock"
+    "learnsignal-mock",
+    "r17",
+    "effective",
+    "ng21",
+    "ng67",
+    "responsive"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }

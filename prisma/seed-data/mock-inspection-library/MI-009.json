@@ -8,29 +8,109 @@
   "estimatedMinutes": 150,
   "statements": [
     {
-      "code": "SAFE_STAFFING"
+      "code": "SAFE_STAFFING",
+      "questions": [
+        "Are required identity, employment history, reference and DBS checks completed as applicable?",
+        "Are carers allocated visits that match their assessed skills?"
+      ],
+      "evidence": [
+        "Recruitment files",
+        "competency matrix",
+        "rotas"
+      ],
+      "sources": [
+        "staff",
+        "reg",
+        "report1"
+      ]
     },
     {
-      "code": "CARING_WORKFORCE_WELLBEING"
+      "code": "SAFE_INVOLVING_PEOPLE_RISKS",
+      "questions": [
+        "Are two carers allocated when a person's assessed needs require two?",
+        "Are carers told about risks before attending unfamiliar homes?"
+      ],
+      "evidence": [
+        "Risk plans",
+        "double-up visit rotas"
+      ],
+      "sources": [
+        "safe",
+        "report1"
+      ]
     },
     {
-      "code": "WELL_LED_CAPABLE_LEADERS"
+      "code": "CARING_WORKFORCE_WELLBEING",
+      "questions": [
+        "Do rotas allow enough time for travel and agreed visit duration?",
+        "Can carers obtain support when their workload becomes unsafe?"
+      ],
+      "evidence": [
+        "Rotas",
+        "staff interviews"
+      ],
+      "sources": [
+        "ng21",
+        "staff"
+      ]
     },
     {
-      "code": "WELL_LED_WORKFORCE_EDI"
+      "code": "WELL_LED_CAPABLE_LEADERS",
+      "questions": [
+        "Do managers review staffing needs before accepting new care packages?",
+        "Are new staff supervised until they can work safely?"
+      ],
+      "evidence": [
+        "Capacity planning",
+        "induction records"
+      ],
+      "sources": [
+        "staff",
+        "well-led"
+      ]
     },
     {
-      "code": "WELL_LED_SPEAK_UP",
-      "focus": "Whether staff feel able to raise concerns about workload or staffing."
+      "code": "WELL_LED_WORKFORCE_EDI",
+      "questions": [
+        "Are recruitment decisions made fairly and without discrimination?",
+        "Are reasonable adjustments considered for staff who need them?"
+      ],
+      "evidence": [
+        "Recruitment procedure",
+        "adjustment records"
+      ],
+      "sources": [
+        "well-led",
+        "staff"
+      ]
     },
     {
       "code": "WELL_LED_GOVERNANCE",
-      "focus": "Oversight of recruitment files, training and supervision compliance."
+      "focus": "Oversight of recruitment files, training and supervision compliance.",
+      "questions": [
+        "Are overdue training and competency gaps identified before they affect care?",
+        "Are staffing-related risks monitored and addressed?"
+      ],
+      "evidence": [
+        "Training matrix",
+        "staffing audits"
+      ],
+      "sources": [
+        "staff",
+        "r17"
+      ]
     }
   ],
   "sources": [
     "birdie-saf-homecare",
-    "goaudits-checklist"
+    "goaudits-checklist",
+    "staff",
+    "reg",
+    "report1",
+    "safe",
+    "ng21",
+    "well-led",
+    "r17"
   ],
-  "researchedOn": "2026-11-19"
+  "researchedOn": "2026-12-02"
 }

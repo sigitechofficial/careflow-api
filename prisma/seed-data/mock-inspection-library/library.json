@@ -1,5 +1,5 @@
 {
-  "researchedOn": "2026-11-19",
+  "researchedOn": "2026-12-02",
   "note": "Ready-made mock CQC inspections for a CQC-registered home care provider. Each template lists quality statements of the active CQC framework (single assessment framework v1) and, where useful, what to focus on. Guidance is CareFlow's own wording, not CQC's text. CQC's draft adult social care framework (March 2026, 24 key lines of enquiry, no numerical scores) was not yet in force when this was written; when it is, the templates move to its statements through the framework's mapsFrom links.",
   "sources": [
     {
@@ -91,6 +91,201 @@
       "id": "nice-ng86-experience",
       "source": "NICE, NG86 People's experience in adult social care services: improving the experience of care and support",
       "url": "https://www.nice.org.uk/guidance/ng86/chapter/recommendations"
+    },
+    {
+      "id": "safe",
+      "source": "CQC homecare evidence – Safe",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/assessment/homecare-and-shared-lives-services-evidence-categories/safe"
+    },
+    {
+      "id": "effective",
+      "source": "CQC homecare evidence – Effective",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/assessment/homecare-and-shared-lives-services-evidence-categories/effective"
+    },
+    {
+      "id": "caring",
+      "source": "CQC homecare evidence – Caring",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/assessment/homecare-and-shared-lives-services-evidence-categories/caring"
+    },
+    {
+      "id": "responsive",
+      "source": "CQC homecare evidence – Responsive",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/assessment/homecare-and-shared-lives-services-evidence-categories/responsive"
+    },
+    {
+      "id": "well-led",
+      "source": "CQC homecare evidence – Well-Led",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/assessment/homecare-and-shared-lives-services-evidence-categories/well-led"
+    },
+    {
+      "id": "framework",
+      "source": "CQC assessment framework",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/assessment/assessment-framework"
+    },
+    {
+      "id": "rating",
+      "source": "CQC how we reach a rating",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/assessment/assessing-quality-and-performance/reach-rating"
+    },
+    {
+      "id": "environment",
+      "source": "CQC environmental sustainability scope",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/assessment/single-assessment-framework/well-led/environmental-sustainability"
+    },
+    {
+      "id": "reform",
+      "source": "CQC consultation response",
+      "url": "https://www.cqc.org.uk/about-us/how-we-involve-you/consultations/initial-response-public-consultation-better-regulation-better-care"
+    },
+    {
+      "id": "draft",
+      "source": "CQC draft sector-specific frameworks",
+      "url": "https://www.cqc.org.uk/about-us/how-we-involve-you/consultations/give-your-views-draft-sector-specific-assessment-frameworks"
+    },
+    {
+      "id": "ng21",
+      "source": "NICE NG21: home care for older people",
+      "url": "https://www.nice.org.uk/guidance/ng21/chapter/recommendations"
+    },
+    {
+      "id": "ng67",
+      "source": "NICE NG67: medicines in community social care",
+      "url": "https://www.nice.org.uk/guidance/ng67/chapter/recommendations"
+    },
+    {
+      "id": "ng108",
+      "source": "NICE NG108: decision-making and capacity",
+      "url": "https://www.nice.org.uk/guidance/ng108/chapter/recommendations"
+    },
+    {
+      "id": "ng142",
+      "source": "NICE NG142: end of life care",
+      "url": "https://www.nice.org.uk/guidance/ng142/chapter/recommendations"
+    },
+    {
+      "id": "ng27",
+      "source": "NICE NG27: transitions from hospital",
+      "url": "https://www.nice.org.uk/guidance/ng27/chapter/recommendations"
+    },
+    {
+      "id": "ng249",
+      "source": "NICE NG249: falls",
+      "url": "https://www.nice.org.uk/guidance/ng249/chapter/Recommendations"
+    },
+    {
+      "id": "cg179",
+      "source": "NICE CG179: pressure ulcers",
+      "url": "https://www.nice.org.uk/guidance/cg179/chapter/recommendations"
+    },
+    {
+      "id": "cg32",
+      "source": "NICE CG32: nutrition support",
+      "url": "https://www.nice.org.uk/guidance/cg32/chapter/recommendations"
+    },
+    {
+      "id": "ng97",
+      "source": "NICE NG97: dementia",
+      "url": "https://www.nice.org.uk/guidance/ng97/chapter/recommendations"
+    },
+    {
+      "id": "ipc",
+      "source": "UKHSA/DHSC adult social care IPC guidance",
+      "url": "https://www.gov.uk/government/publications/infection-prevention-and-control-ipc-in-adult-social-care-asc"
+    },
+    {
+      "id": "precautions",
+      "source": "UKHSA standard infection control precautions",
+      "url": "https://www.gov.uk/government/publications/infection-prevention-and-control-ipc-in-adult-social-care-asc/standard-infection-control-precautions-in-adult-social-care"
+    },
+    {
+      "id": "staff",
+      "source": "Skills for Care: safe and effective staffing",
+      "url": "https://www.skillsforcare.org.uk/Support-for-leaders-and-managers/Good-and-outstanding-care/inspection-toolkit/Topic-resources.aspx?kloe=safe-3&services=&sort=&topic=safe-and-effective-staffing"
+    },
+    {
+      "id": "lone",
+      "source": "HSE managing lone-working risks",
+      "url": "https://www.hse.gov.uk/lone-working/employer/manage-the-risks-of-working-alone.htm"
+    },
+    {
+      "id": "contact",
+      "source": "HSE lone worker training and monitoring",
+      "url": "https://www.hse.gov.uk/lone-working/employer/training-supervision-monitoring.htm"
+    },
+    {
+      "id": "ais",
+      "source": "NHS England Accessible Information Standard",
+      "url": "https://www.england.nhs.uk/publication/accessible-information-standard/"
+    },
+    {
+      "id": "rsrc",
+      "source": "CQC Right support, right care, right culture",
+      "url": "https://www.cqc.org.uk/guidance-regulation/services-autistic-people-and-people-learning-disability"
+    },
+    {
+      "id": "rsrc2",
+      "source": "CQC demonstrating requirements for learning disability and autism",
+      "url": "https://www.cqc.org.uk/guidance-regulation/services-autistic-people-and-people-learning-disability/demonstrate"
+    },
+    {
+      "id": "ico",
+      "source": "ICO data sharing checklist",
+      "url": "https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/data-sharing/data-sharing-a-code-of-practice/annex-a-data-sharing-checklist/"
+    },
+    {
+      "id": "security",
+      "source": "ICO data sharing security",
+      "url": "https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/data-sharing/data-sharing-a-code-of-practice/security/"
+    },
+    {
+      "id": "reg",
+      "source": "CQC fundamental standards and registration regulations",
+      "url": "https://www.cqc.org.uk/guidance-regulation/regulations-service-providers-and-managers"
+    },
+    {
+      "id": "r14",
+      "source": "CQC Regulation 14 nutrition and hydration",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/regulations-service-providers-and-managers/health-social-care-act/regulation-14"
+    },
+    {
+      "id": "r17",
+      "source": "CQC Regulation 17 good governance",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/regulations-service-providers-and-managers/health-social-care-act/regulation-17"
+    },
+    {
+      "id": "r20",
+      "source": "CQC Regulation 20 duty of candour",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/regulations-service-providers-and-managers/health-social-care-act/regulation-20"
+    },
+    {
+      "id": "notify",
+      "source": "CQC statutory notifications",
+      "url": "https://www.cqc.org.uk/guidance-regulation/providers/registration/guidance"
+    },
+    {
+      "id": "report1",
+      "source": "Homecare Team Ltd – Safe, published 11 September 2026",
+      "url": "https://www.cqc.org.uk/location/1-10520026789/reports/AP27776/overall/safe"
+    },
+    {
+      "id": "report2",
+      "source": "1 Homecare – Safe, published 13 May 2026",
+      "url": "https://www.cqc.org.uk/location/1-2807959465/reports/AP23984/overall/safe"
+    },
+    {
+      "id": "report3",
+      "source": "Your TL Homecare – Responsive, published 6 August 2026",
+      "url": "https://www.cqc.org.uk/location/1-11530789878/reports/AP27684/overall/responsive"
+    },
+    {
+      "id": "report4",
+      "source": "Homecare Team Ltd – Responsive, published 11 September 2026",
+      "url": "https://www.cqc.org.uk/location/1-10520026789/reports/AP27776/overall/responsive"
+    },
+    {
+      "id": "report5",
+      "source": "Homecare Team Ltd – Well-led, published 11 September 2026",
+      "url": "https://www.cqc.org.uk/location/1-10520026789/reports/AP27776/overall/well-led"
     }
   ],
   "groups": [

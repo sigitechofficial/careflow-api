@@ -9,28 +9,92 @@
   "statements": [
     {
       "code": "SAFE_LEARNING_CULTURE",
-      "focus": "Incident reporting, investigations, root causes and lessons shared with staff."
-    },
-    {
-      "code": "WELL_LED_GOVERNANCE",
-      "focus": "Statutory notifications to CQC: every notifiable event sent, on time, with a record kept."
+      "focus": "Incident reporting, investigations, root causes and lessons shared with staff.",
+      "questions": [
+        "Are incidents and near misses recorded promptly with relevant details?",
+        "Are investigations used to identify causes and learning?"
+      ],
+      "evidence": [
+        "Incident register",
+        "investigations"
+      ],
+      "sources": [
+        "safe",
+        "r17"
+      ]
     },
     {
       "code": "SAFE_SAFEGUARDING",
-      "focus": "Safeguarding concerns referred to the local authority and followed through."
+      "focus": "Safeguarding concerns referred to the local authority and followed through.",
+      "questions": [
+        "Are incidents involving suspected abuse referred to safeguarding authorities when required?",
+        "Are immediate steps taken to protect people at risk?"
+      ],
+      "evidence": [
+        "Safeguarding referrals",
+        "protection actions"
+      ],
+      "sources": [
+        "safe",
+        "reg"
+      ]
+    },
+    {
+      "code": "WELL_LED_GOVERNANCE",
+      "focus": "Statutory notifications to CQC: every notifiable event sent, on time, with a record kept.",
+      "questions": [
+        "Are statutory CQC notifications made for events that meet the relevant criteria and deadlines?",
+        "Are decisions about whether to notify recorded and reviewed?"
+      ],
+      "evidence": [
+        "Notification records",
+        "incident register"
+      ],
+      "sources": [
+        "notify",
+        "r17"
+      ]
+    },
+    {
+      "code": "WELL_LED_SPEAK_UP",
+      "questions": [
+        "Do staff know how to report an incident when their manager is unavailable?",
+        "Can staff report mistakes without fear of unfair blame?"
+      ],
+      "evidence": [
+        "Reporting procedure",
+        "interviews"
+      ],
+      "sources": [
+        "well-led",
+        "safe"
+      ]
     },
     {
       "code": "WELL_LED_LEARNING_IMPROVEMENT",
-      "focus": "Trends in incidents reviewed and actions finished."
-    },
-    {
-      "code": "WELL_LED_PARTNERSHIPS",
-      "focus": "Working with the local authority, police and health partners after incidents."
+      "focus": "Trends in incidents reviewed and actions finished.",
+      "questions": [
+        "Are recurring incidents analysed for trends?",
+        "Are actions checked to confirm they reduce repeat incidents?"
+      ],
+      "evidence": [
+        "Trend reports",
+        "follow-up audits"
+      ],
+      "sources": [
+        "well-led",
+        "r17"
+      ]
     }
   ],
   "sources": [
     "cqc-dover-enforcement",
-    "access-common-mistakes"
+    "access-common-mistakes",
+    "safe",
+    "r17",
+    "reg",
+    "notify",
+    "well-led"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }

@@ -9,28 +9,91 @@
   "statements": [
     {
       "code": "SAFE_INVOLVING_PEOPLE_RISKS",
-      "focus": "Falls and skin integrity risk assessments, repositioning and equipment use in the care plan."
+      "focus": "Falls and skin integrity risk assessments, repositioning and equipment use in the care plan.",
+      "questions": [
+        "Are individual falls and pressure damage risks assessed and reviewed where relevant?",
+        "Are carers given clear instructions for reducing identified risks?"
+      ],
+      "evidence": [
+        "Risk assessments",
+        "prevention plans"
+      ],
+      "sources": [
+        "ng249",
+        "cg179"
+      ]
     },
     {
       "code": "SAFE_ENVIRONMENTS",
-      "focus": "Trip hazards, lighting and equipment such as hoists and pressure-relieving mattresses checked."
+      "focus": "Trip hazards, lighting and equipment such as hoists and pressure-relieving mattresses checked.",
+      "questions": [
+        "Are trip hazards in care areas identified and reported?",
+        "Are mobility aids and pressure-relieving equipment used according to agreed instructions?"
+      ],
+      "evidence": [
+        "Home checks",
+        "equipment guidance"
+      ],
+      "sources": [
+        "ng249",
+        "cg179",
+        "safe"
+      ]
     },
     {
-      "code": "EFFECTIVE_HEALTHIER_LIVES",
-      "focus": "Skin checks at visits and what carers record and report."
+      "code": "EFFECTIVE_EVIDENCE_BASED_CARE",
+      "questions": [
+        "Do carers follow agreed repositioning instructions when this support is required?",
+        "Do carers escalate skin changes or falls in line with the care plan?"
+      ],
+      "evidence": [
+        "Care records",
+        "escalation notes"
+      ],
+      "sources": [
+        "cg179",
+        "ng249"
+      ]
     },
     {
-      "code": "EFFECTIVE_WORKING_TOGETHER",
-      "focus": "Referrals to district nurses, falls teams and occupational therapists, and their advice followed."
+      "code": "EFFECTIVE_MONITORING_OUTCOMES",
+      "questions": [
+        "Are falls and pressure damage monitored for changes in risk?",
+        "Are prevention plans reviewed after a fall or new skin concern?"
+      ],
+      "evidence": [
+        "Incident history",
+        "revised risk plans"
+      ],
+      "sources": [
+        "ng249",
+        "cg179"
+      ]
     },
     {
       "code": "SAFE_LEARNING_CULTURE",
-      "focus": "Falls and pressure ulcers recorded as incidents, reviewed and learned from (and notified when grade 3 or 4)."
+      "focus": "Falls and pressure ulcers recorded as incidents, reviewed and learned from (and notified when grade 3 or 4).",
+      "questions": [
+        "Are falls and pressure damage incidents recorded and reviewed?",
+        "Are relevant findings shared to reduce the chance of repeat incidents?"
+      ],
+      "evidence": [
+        "Incident reviews",
+        "staff briefings"
+      ],
+      "sources": [
+        "safe",
+        "r17"
+      ]
     }
   ],
   "sources": [
     "nice-ng21-home-care",
-    "goaudits-checklist"
+    "goaudits-checklist",
+    "ng249",
+    "cg179",
+    "safe",
+    "r17"
   ],
-  "researchedOn": "2026-11-27"
+  "researchedOn": "2026-12-02"
 }
