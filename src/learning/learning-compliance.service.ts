@@ -9,6 +9,18 @@ import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { deriveComplianceStatus } from './learning-compliance.util';
 import { LearningComplianceQueryDto } from './dto/learning.dto';
 import { LearningSettingsService } from './learning-settings.service';
+import { fullNameMatch } from './learning-name-search.util';
+
+/** Compliance page date filters (1 Dec 2026): from / to are inclusive; either may be left out. */
+function dateRange(field: 'dueAt' | 'expiresAt', from?: string, to?: string) {
+  if (!from && !to) return {};
+  return {
+    [field]: {
+      ...(from ? { gte: new Date(from) } : {}),
+      ...(to ? { lte: new Date(to) } : {}),
+    },
+  };
+}
 
 @Injectable()
 export class LearningComplianceService {
@@ -70,6 +82,9 @@ export class LearningComplianceService {
     const where: Prisma.LearningComplianceSnapshotWhereInput = {
       ...(query.employeeId ? { employeeId: query.employeeId } : {}),
       ...(query.courseId ? { courseId: query.courseId } : {}),
+      ...(query.status ? { complianceStatus: query.status } : {}),
+      ...dateRange('dueAt', query.dueFrom, query.dueTo),
+      ...dateRange('expiresAt', query.expiresFrom, query.expiresTo),
     };
 
     const search = query.search?.trim();
@@ -80,6 +95,7 @@ export class LearningComplianceService {
         OR: [
           { personalDetail: { firstName: { contains: search, mode: 'insensitive' } } },
           { personalDetail: { lastName: { contains: search, mode: 'insensitive' } } },
+          ...fullNameMatch(search).map((m) => ({ personalDetail: m })),
         ],
       },
       select: { id: true },

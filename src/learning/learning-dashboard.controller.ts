@@ -18,4 +18,17 @@ export class LearningDashboardController {
   summary(@Query('locationId') locationId?: string) {
     return this.service.summary(locationId);
   }
+
+  @Get('attention')
+  @Permissions('learning.dashboard.read')
+  @ApiOperation({ summary: 'Carers with overdue training or expired certificates (dashboard list)' })
+  attention(
+    @Query('locationId') locationId?: string,
+    @Query('issue') issue?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const kind = issue === 'OVERDUE' || issue === 'EXPIRED' ? issue : 'ALL';
+    const n = Number.parseInt(limit ?? '', 10);
+    return this.service.attention(locationId, kind, Number.isFinite(n) ? n : 5);
+  }
 }

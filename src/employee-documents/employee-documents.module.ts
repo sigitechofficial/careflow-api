@@ -8,6 +8,8 @@ import { EmployeeComplianceModule } from '../employee-compliance/employee-compli
   imports: [AuditLogsModule, EmployeeComplianceModule],
   controllers: [EmployeeDocumentsController],
   providers: [EmployeeDocumentsService],
+  // Used by the carer app upload (employee-app/me/documents), 1 Dec 2026.
+  exports: [EmployeeDocumentsService],
 })
 export class EmployeeDocumentsModule {}
 

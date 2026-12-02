@@ -7,7 +7,7 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import {
   CreateExternalTrainingDto,
-  LearningListQueryDto,
+  LearningExternalTrainingQueryDto,
   RejectExternalTrainingDto,
   UpdateExternalTrainingDto,
   VerifyExternalTrainingDto,
@@ -23,7 +23,7 @@ export class LearningExternalTrainingController {
 
   @Get()
   @Permissions('learning.external_training.read')
-  list(@Query() query: LearningListQueryDto & { employeeId?: string }) {
+  list(@Query() query: LearningExternalTrainingQueryDto) {
     return this.service.list(query);
   }
 

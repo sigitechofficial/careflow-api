@@ -30,6 +30,8 @@ import {
   LearningAttendanceStatus,
   LearningBookingStatus,
   LearningCompletionRule,
+  LearningComplianceStatus,
+  LearningExternalVerificationStatus,
   LearningContentType,
   LearningCourseStatus,
   LearningCourseType,
@@ -98,6 +100,18 @@ export class LearningListQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsUUID()
   courseId?: string;
+}
+
+/**
+ * External training list (1 Dec 2026). The controller used `LearningListQueryDto & {...}`, which Nest
+ * cannot validate (no class), so page/limit stayed strings and Prisma rejected `take`.
+ */
+export class LearningExternalTrainingQueryDto extends LearningListQueryDto {
+  // employeeId comes from LearningListQueryDto.
+  @ApiPropertyOptional({ enum: LearningExternalVerificationStatus })
+  @IsOptional()
+  @IsEnum(LearningExternalVerificationStatus)
+  verificationStatus?: LearningExternalVerificationStatus;
 }
 
 export class CreateLearningCategoryDto {
@@ -1283,6 +1297,32 @@ export class LearningComplianceQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsString()
   search?: string;
+
+  /** Compliance page filters (1 Dec 2026). */
+  @ApiPropertyOptional({ enum: LearningComplianceStatus })
+  @IsOptional()
+  @IsEnum(LearningComplianceStatus)
+  status?: LearningComplianceStatus;
+
+  @ApiPropertyOptional({ description: 'Due on or after (ISO date-time)' })
+  @IsOptional()
+  @IsDateString()
+  dueFrom?: string;
+
+  @ApiPropertyOptional({ description: 'Due on or before (ISO date-time)' })
+  @IsOptional()
+  @IsDateString()
+  dueTo?: string;
+
+  @ApiPropertyOptional({ description: 'Expires on or after (ISO date-time)' })
+  @IsOptional()
+  @IsDateString()
+  expiresFrom?: string;
+
+  @ApiPropertyOptional({ description: 'Expires on or before (ISO date-time)' })
+  @IsOptional()
+  @IsDateString()
+  expiresTo?: string;
 }
 
 export class LearningCertificateQueryDto extends PaginationQueryDto {

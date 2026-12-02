@@ -31,6 +31,7 @@ import { LearningNotificationHook } from './learning-notification.hook';
 import { LearningSettingsService } from './learning-settings.service';
 import { LearningPushService } from './learning-push.service';
 import { LearningComplianceService } from './learning-compliance.service';
+import { fullNameMatch } from './learning-name-search.util';
 
 /** Status tabs on the admin Assignments page (16 Nov 2026). */
 export const ASSIGNMENT_STATUS_GROUPS: Record<
@@ -289,6 +290,7 @@ export class LearningAssignmentsService {
           OR: [
             { firstName: { contains: term, mode: 'insensitive' } },
             { lastName: { contains: term, mode: 'insensitive' } },
+            ...fullNameMatch(term),
           ],
         },
         select: { employeeId: true },

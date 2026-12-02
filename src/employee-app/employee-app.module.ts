@@ -37,6 +37,9 @@ import { IncidentsModule } from '../incidents/incidents.module';
 import { EmployeeAppDeviceTokenController } from './employee-app-device-token.controller';
 import { EmployeeAppProfileController } from './employee-app-profile.controller';
 import { EmployeeAppProfileService } from './employee-app-profile.service';
+import { EmployeeAppDocumentsController } from './employee-app-documents.controller';
+import { EmployeeAppDocumentsService } from './employee-app-documents.service';
+import { EmployeeDocumentsModule } from '../employee-documents/employee-documents.module';
 import { EmployeeComplianceModule } from '../employee-compliance/employee-compliance.module';
 import { PoliciesModule } from '../policies/policies.module';
 import { EmployeeAppPoliciesController } from './employee-app-policies.controller';
@@ -57,6 +60,7 @@ import { EmployeeAppPoliciesController } from './employee-app-policies.controlle
     IncidentsModule,
     EmployeeComplianceModule,
     PoliciesModule,
+    EmployeeDocumentsModule,
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: async (config: ConfigService) => ({
@@ -68,6 +72,7 @@ import { EmployeeAppPoliciesController } from './employee-app-policies.controlle
     }),
   ],
   controllers: [
+    EmployeeAppDocumentsController,
     EmployeeAppAuthController,
     EmployeeAppHomeController,
     EmployeeAppScheduleController,
@@ -81,6 +86,7 @@ import { EmployeeAppPoliciesController } from './employee-app-policies.controlle
     EmployeeAppPoliciesController,
   ],
   providers: [
+    EmployeeAppDocumentsService,
     EmployeeAppAuthService,
     EmployeeAppAuthGuard,
     EmployeeAppHomeService,
