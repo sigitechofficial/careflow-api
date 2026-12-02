@@ -72,7 +72,12 @@ export class CqcMockActionsMyController {
         createdAt: true,
         assignedEmployeeIds: true,
         completions: {
-          select: { employeeId: true, note: true, completedAt: true },
+          select: {
+            employeeId: true,
+            note: true,
+            completedAt: true,
+            recordedByUserId: true,
+          },
         },
         ownerId: true,
         createdById: true,
@@ -97,7 +102,10 @@ export class CqcMockActionsMyController {
     const givenByIds = [
       ...new Set(
         rows
-          .map((r) => r.ownerId ?? r.createdById)
+          .flatMap((r) => [
+            r.ownerId ?? r.createdById,
+            ...r.completions.map((c) => c.recordedByUserId),
+          ])
           .filter((v): v is string => Boolean(v)),
       ),
     ];
@@ -128,7 +136,14 @@ export class CqcMockActionsMyController {
         completedAt: r.completedAt,
         /** My own "done", with what I wrote; null until I mark it done. */
         myCompletion: mine
-          ? { note: mine.note, completedAt: mine.completedAt }
+          ? {
+              note: mine.note,
+              completedAt: mine.completedAt,
+              /** The office user who marked it done for me; null when I did. */
+              recordedBy: mine.recordedByUserId
+                ? (names.get(mine.recordedByUserId) ?? 'Office user')
+                : null,
+            }
           : null,
         /** How many of the staff assigned to it have marked it done. */
         doneCount: r.completions.filter((c) => assigned.has(c.employeeId))

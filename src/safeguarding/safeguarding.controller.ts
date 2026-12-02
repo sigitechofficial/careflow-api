@@ -72,6 +72,13 @@ export class SafeguardingController {
     return this.service.listMissedVisits(user, locationId || undefined);
   }
 
+  @Get('missed-visits/:jobId/decision')
+  @AnyPermission('safeguarding.read', 'safeguarding.manage')
+  @ApiOperation({ summary: 'The safeguarding decision recorded on a visit (null when none)' })
+  missedVisitDecision(@CurrentUser() user: RequestUser, @Param('jobId') jobId: string) {
+    return this.service.getMissedVisitDecision(user, jobId);
+  }
+
   @Post('missed-visits/:jobId/decision')
   @Permissions('safeguarding.manage')
   @ApiOperation({ summary: 'Raise a safeguarding concern for a missed visit, or record that none is needed' })

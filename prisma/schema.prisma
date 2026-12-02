@@ -18009,6 +18009,9 @@ model CqcMockInspectionStatement {
   /// a note is required when a check is not met or partially met.
   /// The check's text is kept so the record stays readable if the guidance changes later.
   checks           Json?
+  /// The statement's focus and questions as they were when the inspection started: { focus, guidance }.
+  /// Later edits to the ready-made inspection do not change them. Null on inspections started before this.
+  questions        Json?
   /// The current evidence for the statement when it was taken (so later changes do not alter the record).
   evidenceSnapshot Json?
   snapshotAt       DateTime?
@@ -18041,6 +18044,9 @@ model CqcMockInspectionAction {
   status              CqcMockActionStatus @default(OPEN)
   /// When it became done: when the last assigned staff member finished, or when the office marked it done.
   completedAt        DateTime?
+  /// Why the office marked done an action with no staff assigned to it, and who did.
+  doneNote           String?             @db.Text
+  doneById           String?             @db.Uuid
   createdById        String?             @db.Uuid
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
@@ -18062,6 +18068,8 @@ model CqcMockInspectionActionCompletion {
   employeeId  String   @db.Uuid
   note        String   @db.Text
   completedAt DateTime @default(now())
+  /// The office user who marked it done for the staff member (with how they know). Null when the staff member did it.
+  recordedByUserId String? @db.Uuid
 
   action CqcMockInspectionAction @relation(fields: [actionId], references: [id], onDelete: Cascade)
 

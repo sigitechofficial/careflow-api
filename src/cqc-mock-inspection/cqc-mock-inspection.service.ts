@@ -145,6 +145,8 @@ export type DetailStatement = {
   guidance: TemplateGuidance | null;
   /** Answers to the checks in `guidance`. */
   checks: StatementCheck[];
+  /** Answered questions no longer in the ready-made inspection (in progress only): still shown and scored. */
+  removedQuestions: { part: string; text: string }[];
 };
 
 /** One answered check of a statement, as stored in CqcMockInspectionStatement.checks. */
@@ -188,6 +190,75 @@ export function readTemplateStatements(
   return Array.isArray(value)
     ? (value as unknown as TemplateStatementRow[])
     : [];
+}
+
+/** A statement's focus and questions as saved when the inspection started (CqcMockInspectionStatement.questions). */
+export type SavedQuestions = {
+  focus: string | null;
+  guidance: TemplateGuidance | null;
+};
+
+export function readSavedQuestions(
+  value: Prisma.JsonValue | null | undefined,
+): SavedQuestions | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as unknown as SavedQuestions)
+    : null;
+}
+
+const QUESTION_PARTS = ['lookAt', 'askPeople', 'askStaff'] as const;
+
+/**
+ * The questions a statement shows (and is scored on), so they always match its answers:
+ * - saved when the inspection started: those, whatever the ready-made inspection says now;
+ * - else, once the inspection is no longer in progress: the questions in its saved answers;
+ * - else (in progress, started before questions were saved): today's questions, plus any answered
+ *   question no longer in them, listed in `removed` so the page can say so. Nothing answered is hidden.
+ */
+export function resolveQuestions(input: {
+  saved: SavedQuestions | null;
+  current: TemplateGuidance | null;
+  checks: StatementCheck[];
+  inProgress: boolean;
+}): {
+  guidance: TemplateGuidance | null;
+  removed: { part: string; text: string }[];
+} {
+  const { saved, current, checks, inProgress } = input;
+  let base: TemplateGuidance | null;
+  if (saved?.guidance) base = saved.guidance;
+  else if (!inProgress && checks.length) {
+    base = {
+      lookAt: [],
+      askPeople: [],
+      askStaff: [],
+      inCareFlow: current?.inCareFlow ?? [],
+      ...(current?.policies ? { policies: current.policies } : {}),
+    };
+    for (const c of checks)
+      if (!base[c.part].includes(c.text)) base[c.part].push(c.text);
+    return { guidance: base, removed: [] };
+  } else base = current;
+
+  const removed: { part: string; text: string }[] = [];
+  const has = (part: (typeof QUESTION_PARTS)[number], t: string) =>
+    (base?.[part] ?? []).includes(t);
+  const extra = checks.filter(
+    (c) => QUESTION_PARTS.includes(c.part) && !has(c.part, c.text),
+  );
+  if (!extra.length) return { guidance: base, removed };
+  const merged: TemplateGuidance = {
+    lookAt: [...(base?.lookAt ?? [])],
+    askPeople: [...(base?.askPeople ?? [])],
+    askStaff: [...(base?.askStaff ?? [])],
+    inCareFlow: base?.inCareFlow ?? [],
+    ...(base?.policies ? { policies: base.policies } : {}),
+  };
+  for (const c of extra) {
+    if (!merged[c.part].includes(c.text)) merged[c.part].push(c.text);
+    removed.push({ part: c.part, text: c.text });
+  }
+  return { guidance: merged, removed };
 }
 
 /** Every key question of the inspection's framework version, in order (an overall rating needs all of them). */
@@ -547,6 +618,10 @@ export class CqcMockInspectionService {
         row.createdById,
         ...statements.map((s) => s.reviewedById),
         ...row.actions.map((a) => a.ownerId),
+        ...row.actions.map((a) => a.doneById),
+        ...row.actions.flatMap((a) =>
+          a.completions.map((c) => c.recordedByUserId),
+        ),
       ]),
       this.locationNames([row.locationId]),
       this.employeeNames(
@@ -590,6 +665,17 @@ export class CqcMockInspectionService {
             hidden.has(e.sourceId)
           ),
       );
+      const checks = readChecks(s.checks);
+      const saved = readSavedQuestions(s.questions);
+      const { guidance, removed } = resolveQuestions({
+        saved,
+        current:
+          templateStatement.get(s.statement.code)?.guidance ??
+          sharedGuidance.get(s.statement.code) ??
+          null,
+        checks,
+        inProgress: row.status === CqcMockInspectionStatus.IN_PROGRESS,
+      });
       group.statements.push({
         id: s.statementId,
         code: s.statement.code,
@@ -605,12 +691,12 @@ export class CqcMockInspectionService {
         gap: all.length === 0,
         evidence,
         hiddenEvidenceCount: all.length - evidence.length,
-        focus: templateStatement.get(s.statement.code)?.focus ?? null,
-        guidance:
-          templateStatement.get(s.statement.code)?.guidance ??
-          sharedGuidance.get(s.statement.code) ??
-          null,
-        checks: readChecks(s.checks),
+        focus: saved
+          ? saved.focus
+          : (templateStatement.get(s.statement.code)?.focus ?? null),
+        guidance,
+        checks,
+        removedQuestions: removed,
       });
     }
 
@@ -679,7 +765,12 @@ export class CqcMockInspectionService {
           },
           note: c.note,
           completedAt: c.completedAt.toISOString(),
+          // Set when the office marked it done for them; null when they did it themselves.
+          recordedBy: person(c.recordedByUserId),
         })),
+        // Why the office marked done an action with no staff assigned, and who did.
+        doneNote: a.doneNote,
+        doneBy: person(a.doneById),
         createdAt: a.createdAt.toISOString(),
       })),
     };
@@ -1009,7 +1100,13 @@ export class CqcMockInspectionService {
         completions: a.completions.map((c) => ({
           name: c.employee.name ?? 'Staff member',
           note: c.note,
+          date: date(c.completedAt),
+          recordedBy: c.recordedBy
+            ? (c.recordedBy.name ?? 'Office user')
+            : null,
         })),
+        doneNote: a.doneNote,
+        doneBy: a.doneBy ? (a.doneBy.name ?? 'Office user') : null,
         dueAt: date(a.dueAt),
         status: a.status,
         completedAt: date(a.completedAt),
@@ -1050,6 +1147,7 @@ export class CqcMockInspectionService {
     // From a ready-made template: only its statements. Otherwise every statement of the framework.
     let templateId: string | null = null;
     let statementIds = framework.statements.map((s) => s.id);
+    let templateRows: TemplateStatementRow[] = [];
     if (dto.templateCode) {
       const template = await this.prisma.cqcMockInspectionTemplate.findFirst({
         where: { code: dto.templateCode, retiredAt: null },
@@ -1070,7 +1168,25 @@ export class CqcMockInspectionService {
       }
       templateId = template.id;
       statementIds = matched.map((s) => s.id);
+      templateRows = readTemplateStatements(template.statements);
     }
+    // Keep each statement's questions as they are now, so later edits to the ready-made inspection
+    // do not change this one (scoring rules are kept the same way, in checkScoring).
+    const codeById = new Map(framework.statements.map((s) => [s.id, s.code]));
+    const fromTemplate = new Map(templateRows.map((t) => [t.code, t]));
+    const shared = await this.sharedGuidance(
+      statementIds
+        .map((id) => codeById.get(id)!)
+        .filter((code) => !fromTemplate.has(code)),
+    );
+    const questionsFor = (statementId: string): SavedQuestions => {
+      const code = codeById.get(statementId)!;
+      const t = fromTemplate.get(code);
+      return {
+        focus: t?.focus ?? null,
+        guidance: t?.guidance ?? shared.get(code) ?? null,
+      };
+    };
     const snapshot = await this.evidenceSnapshot(
       scope,
       locationId,
@@ -1096,6 +1212,7 @@ export class CqcMockInspectionService {
             statementId,
             evidenceSnapshot: snapshot.get(statementId) ?? [],
             snapshotAt: now,
+            questions: questionsFor(statementId),
           })),
         },
       },
@@ -1185,13 +1302,22 @@ export class CqcMockInspectionService {
       );
     const rules = this.rulesOf(row);
     // A statement with checks is scored from their answers (scoreFromChecks); a score sent with it is ignored.
-    const guidance =
-      readTemplateStatements(row.template?.statements).find(
-        (t) => t.code === existing.statement.code,
-      )?.guidance ??
-      (await this.sharedGuidance([existing.statement.code])).get(
-        existing.statement.code,
-      );
+    // Scored on the same questions the page shows (resolveQuestions), so nothing hidden counts.
+    const saved = readSavedQuestions(existing.questions);
+    const { guidance } = resolveQuestions({
+      saved,
+      current: saved
+        ? null
+        : (readTemplateStatements(row.template?.statements).find(
+            (t) => t.code === existing.statement.code,
+          )?.guidance ??
+          (await this.sharedGuidance([existing.statement.code])).get(
+            existing.statement.code,
+          ) ??
+          null),
+      checks: readChecks(existing.checks),
+      inProgress: true,
+    });
     const statementChecks = guidance
       ? CHECK_PARTS.flatMap((part) =>
           (guidance[part] ?? []).map((t) => ({ part, text: t })),
@@ -1527,6 +1653,24 @@ export class CqcMockInspectionService {
       dto.status === CqcMockActionStatus.OPEN &&
       existing.status === CqcMockActionStatus.DONE;
     if (dto.status !== undefined && dto.status !== existing.status) {
+      if (dto.status === CqcMockActionStatus.DONE) {
+        // With staff assigned it is done when each of them is: the office marks it done for them,
+        // saying how it knows (completeActionForStaff).
+        const assigned =
+          (data.assignedEmployeeIds as string[] | undefined) ??
+          existing.assignedEmployeeIds;
+        if (assigned.length)
+          throw new BadRequestException(
+            'Mark it done for each staff member assigned to it, with a note',
+          );
+        const doneNote = dto.doneNote?.trim();
+        if (!doneNote) throw new BadRequestException('Say why it is done');
+        data.doneNote = doneNote;
+        data.doneById = user.id;
+      } else {
+        data.doneNote = null;
+        data.doneById = null;
+      }
       data.status = dto.status;
       data.completedAt = dto.status === CqcMockActionStatus.DONE ? now : null;
     } else if (
@@ -1562,6 +1706,129 @@ export class CqcMockInspectionService {
     );
     return {
       message: 'Action updated',
+      data: await this.detail(user, await this.requireVisible(user, id)),
+    };
+  }
+
+  /**
+   * The office marks an action done for assigned staff members who have not done so themselves, saying
+   * what was done and how it knows. Each tick records who made it, so it never reads as the staff
+   * member's own. The action becomes done when everyone assigned is done.
+   */
+  async completeActionForStaff(
+    user: RequestUser,
+    id: string,
+    actionId: string,
+    employeeIds: string[],
+    note: string,
+    meta?: RequestAuditMeta,
+    now: Date = new Date(),
+  ) {
+    const row = await this.requireWritable(user, id, [
+      CqcMockInspectionStatus.IN_PROGRESS,
+      CqcMockInspectionStatus.COMPLETED,
+    ]);
+    const existing = row.actions.find((a) => a.id === actionId);
+    if (!existing) throw new NotFoundException('Action not found');
+    if (existing.status === CqcMockActionStatus.DONE)
+      throw new BadRequestException('This action is already done');
+    const ids = [...new Set(employeeIds)];
+    if (ids.some((e) => !existing.assignedEmployeeIds.includes(e)))
+      throw new BadRequestException(
+        'Only staff assigned to this action can be marked done',
+      );
+    if (existing.completions.some((c) => ids.includes(c.employeeId)))
+      throw new BadRequestException(
+        'A staff member you chose has already marked it done',
+      );
+    const completionNote = note.trim();
+    if (!completionNote)
+      throw new BadRequestException('Say what was done and how you know');
+
+    const actionDone = allAssignedDone(existing.assignedEmployeeIds, [
+      ...existing.completions.map((c) => c.employeeId),
+      ...ids,
+    ]);
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.cqcMockInspectionActionCompletion.createMany({
+        data: ids.map((employeeId) => ({
+          actionId,
+          employeeId,
+          note: completionNote,
+          completedAt: now,
+          recordedByUserId: user.id,
+        })),
+      });
+      return tx.cqcMockInspectionAction.update({
+        where: { id: actionId },
+        data: actionDone
+          ? { status: CqcMockActionStatus.DONE, completedAt: now }
+          : {},
+        include: { completions: true },
+      });
+    });
+    await this.log(
+      user,
+      AuditAction.CQC_MOCK_INSPECTION_ACTION_UPDATED,
+      id,
+      meta,
+      auditSnapshot(existing),
+      auditSnapshot(updated),
+    );
+    return {
+      message: actionDone ? 'Action marked done' : 'Marked done for them',
+      data: await this.detail(user, await this.requireVisible(user, id)),
+    };
+  }
+
+  /**
+   * Takes back a "done" the office recorded for a staff member (and reopens the action if it was done).
+   * A staff member's own "done" is never taken back this way.
+   */
+  async undoStaffCompletion(
+    user: RequestUser,
+    id: string,
+    actionId: string,
+    employeeId: string,
+    meta?: RequestAuditMeta,
+  ) {
+    const row = await this.requireWritable(user, id, [
+      CqcMockInspectionStatus.IN_PROGRESS,
+      CqcMockInspectionStatus.COMPLETED,
+    ]);
+    const existing = row.actions.find((a) => a.id === actionId);
+    if (!existing) throw new NotFoundException('Action not found');
+    const completion = existing.completions.find(
+      (c) => c.employeeId === employeeId,
+    );
+    if (!completion) throw new NotFoundException('Not marked done for them');
+    if (!completion.recordedByUserId)
+      throw new BadRequestException(
+        'The staff member marked this done themselves, so it cannot be undone here',
+      );
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.cqcMockInspectionActionCompletion.delete({
+        where: { id: completion.id },
+      });
+      return tx.cqcMockInspectionAction.update({
+        where: { id: actionId },
+        data:
+          existing.status === CqcMockActionStatus.DONE
+            ? { status: CqcMockActionStatus.OPEN, completedAt: null }
+            : {},
+        include: { completions: true },
+      });
+    });
+    await this.log(
+      user,
+      AuditAction.CQC_MOCK_INSPECTION_ACTION_UPDATED,
+      id,
+      meta,
+      auditSnapshot(existing),
+      auditSnapshot(updated),
+    );
+    return {
+      message: 'Undone',
       data: await this.detail(user, await this.requireVisible(user, id)),
     };
   }

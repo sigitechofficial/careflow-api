@@ -107,6 +107,7 @@ describe('My CQC actions (web)', () => {
           myCompletion: {
             note: 'Booked and finished the course',
             completedAt: new Date('2026-11-30T10:00:00Z'),
+            recordedBy: null,
           },
           doneCount: 1,
           assignedCount: 2,

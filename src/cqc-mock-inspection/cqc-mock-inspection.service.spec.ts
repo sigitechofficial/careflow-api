@@ -7,6 +7,7 @@ import { loadCqcFrameworks } from '../../prisma/seed-lib/cqc-framework';
 import * as pdfUtil from './cqc-mock-inspection-pdf.util';
 import {
   CqcMockInspectionService,
+  resolveQuestions,
   type InspectionRow,
   type SnapshotItem,
 } from './cqc-mock-inspection.service';
@@ -148,6 +149,8 @@ function setup(row: InspectionRow | null = makeRow()) {
     },
     cqcMockInspectionActionCompletion: {
       create: jest.fn(async ({ data }: any) => ({ id: 'c-1', ...data })),
+      createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      delete: jest.fn().mockResolvedValue({}),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     // Array form (batched writes) and callback form (interactive transaction).
@@ -752,8 +755,95 @@ describe('CqcMockInspectionService: actions', () => {
       status: 'OPEN',
       completedAt: null,
       createdAt: NOW,
-      completions: [] as Array<{ employeeId: string; note: string; completedAt: Date }>,
+      completions: [] as Array<{
+        id?: string;
+        employeeId: string;
+        note: string;
+        completedAt: Date;
+        recordedByUserId?: string | null;
+      }>,
       ...over,
+    });
+
+    describe('the office marking it done', () => {
+      const staffDone = { id: 'c-1', employeeId: 'emp-1', note: 'Did it', completedAt: NOW, recordedByUserId: null };
+
+      it('marks it done for staff who have not, recording who did it and how they know', async () => {
+        const { service, prisma } = setup(
+          makeRow({ actions: [action({ assignedEmployeeIds: ['emp-1', 'emp-2'], completions: [staffDone] })] as any }),
+        );
+        await service.completeActionForStaff(ADMIN, 'insp-1', 'a1', ['emp-2'], ' Seen the signed plan ', undefined, NOW);
+        expect(prisma.cqcMockInspectionActionCompletion.createMany).toHaveBeenCalledWith({
+          data: [
+            { actionId: 'a1', employeeId: 'emp-2', note: 'Seen the signed plan', completedAt: NOW, recordedByUserId: ADMIN.id },
+          ],
+        });
+        // Everyone assigned is now done, so the action is.
+        expect(prisma.cqcMockInspectionAction.update.mock.calls[0][0].data).toEqual({ status: 'DONE', completedAt: NOW });
+      });
+
+      it('keeps the action open while someone assigned is still not done', async () => {
+        const { service, prisma } = setup(
+          makeRow({ actions: [action({ assignedEmployeeIds: ['emp-1', 'emp-2'] })] as any }),
+        );
+        await service.completeActionForStaff(ADMIN, 'insp-1', 'a1', ['emp-1'], 'Seen the certificate', undefined, NOW);
+        expect(prisma.cqcMockInspectionAction.update.mock.calls[0][0].data).toEqual({});
+      });
+
+      it('refuses staff not on the action, staff already done, and an empty note', async () => {
+        const row = () =>
+          makeRow({ actions: [action({ assignedEmployeeIds: ['emp-1', 'emp-2'], completions: [staffDone] })] as any });
+        await expect(
+          setup(row()).service.completeActionForStaff(ADMIN, 'insp-1', 'a1', ['emp-9'], 'Seen it'),
+        ).rejects.toThrow('Only staff assigned');
+        await expect(
+          setup(row()).service.completeActionForStaff(ADMIN, 'insp-1', 'a1', ['emp-1'], 'Seen it'),
+        ).rejects.toThrow('already marked it done');
+        await expect(
+          setup(row()).service.completeActionForStaff(ADMIN, 'insp-1', 'a1', ['emp-2'], '   '),
+        ).rejects.toThrow('how you know');
+      });
+
+      it('will not tick an action with staff done in one go; one with no staff needs a reason', async () => {
+        await expect(
+          setup(makeRow({ actions: [action()] as any })).service.updateAction(ADMIN, 'insp-1', 'a1', {
+            status: 'DONE' as any,
+          }),
+        ).rejects.toThrow('for each staff member');
+
+        const noStaff = () => makeRow({ actions: [action({ assignedEmployeeIds: [] })] as any });
+        await expect(
+          setup(noStaff()).service.updateAction(ADMIN, 'insp-1', 'a1', { status: 'DONE' as any, doneNote: ' ' }),
+        ).rejects.toThrow('Say why it is done');
+        const { service, prisma } = setup(noStaff());
+        await service.updateAction(ADMIN, 'insp-1', 'a1', { status: 'DONE' as any, doneNote: ' Policy updated ' }, undefined, NOW);
+        expect(prisma.cqcMockInspectionAction.update.mock.calls[0][0].data).toMatchObject({
+          status: 'DONE',
+          completedAt: NOW,
+          doneNote: 'Policy updated',
+          doneById: ADMIN.id,
+        });
+      });
+
+      it('can undo a tick the office recorded, reopening the action, but never a staff member\'s own', async () => {
+        const officeDone = { ...staffDone, id: 'c-2', employeeId: 'emp-2', recordedByUserId: ADMIN.id };
+        const row = () =>
+          makeRow({
+            actions: [
+              action({ assignedEmployeeIds: ['emp-1', 'emp-2'], status: 'DONE', completedAt: NOW, completions: [staffDone, officeDone] }),
+            ] as any,
+          });
+        const { service, prisma } = setup(row());
+        await service.undoStaffCompletion(ADMIN, 'insp-1', 'a1', 'emp-2');
+        expect(prisma.cqcMockInspectionActionCompletion.delete).toHaveBeenCalledWith({ where: { id: 'c-2' } });
+        expect(prisma.cqcMockInspectionAction.update.mock.calls[0][0].data).toEqual({ status: 'OPEN', completedAt: null });
+
+        const own = setup(row());
+        await expect(own.service.undoStaffCompletion(ADMIN, 'insp-1', 'a1', 'emp-1')).rejects.toThrow(
+          'marked this done themselves',
+        );
+        expect(own.prisma.cqcMockInspectionActionCompletion.delete).not.toHaveBeenCalled();
+      });
     });
 
     it('changes the title, staff and statement of an action, and logs it', async () => {
@@ -1041,6 +1131,10 @@ describe('CqcMockInspectionService: ready-made inspections', () => {
     expect(
       data.statements.create.map((s: any) => s.statementId).sort(),
     ).toEqual(['s-SAFE_MEDICINES', 's-WELL_LED_GOVERNANCE']);
+    // Each statement keeps its focus and questions as they are now.
+    const byId = new Map(data.statements.create.map((s: any) => [s.statementId, s.questions]));
+    expect(byId.get('s-WELL_LED_GOVERNANCE')).toEqual({ focus: 'Medicines audits.', guidance });
+    expect(byId.get('s-SAFE_MEDICINES')).toEqual({ focus: null, guidance });
   });
 
   it('refuses a template that is unknown or no longer matches the framework', async () => {
@@ -1274,5 +1368,54 @@ describe('CqcMockInspectionService: policies and surveys for the PDF', () => {
     expect(res.runsByTemplate.size).toBe(0);
     expect(prisma.policyDocument.findMany).not.toHaveBeenCalled();
     expect(prisma.survey.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveQuestions: the questions a statement shows always match its answers', () => {
+  const g = (lookAt: string[], askStaff: string[] = []) => ({
+    lookAt,
+    askPeople: [],
+    askStaff,
+    inCareFlow: ['Risk plans'],
+  });
+  const answered = (part: 'lookAt' | 'askStaff', text: string, answer: 'MET' | 'NOT_MET' = 'MET') => ({
+    part,
+    text,
+    answer,
+    note: answer === 'MET' ? null : 'Not seen',
+  });
+  // On 27 Nov the template had these questions; later "Signed risk plans" was taken out of it.
+  const before = g(['Risk plans in place', 'Signed risk plans']);
+  const now = g(['Risk plans in place']);
+  const checks = [answered('lookAt', 'Risk plans in place'), answered('lookAt', 'Signed risk plans', 'NOT_MET')];
+
+  it('uses the questions saved when the inspection started, whatever the template says now', () => {
+    expect(
+      resolveQuestions({ saved: { focus: null, guidance: before }, current: now, checks, inProgress: true }),
+    ).toEqual({ guidance: before, removed: [] });
+  });
+
+  it('shows a completed inspection from its saved answers, not from the template', () => {
+    const r = resolveQuestions({ saved: null, current: now, checks, inProgress: false });
+    expect(r.guidance?.lookAt).toEqual(['Risk plans in place', 'Signed risk plans']);
+    expect(r.guidance?.inCareFlow).toEqual(['Risk plans']);
+    expect(r.removed).toEqual([]);
+  });
+
+  it('keeps showing an answered question taken out of the template mid-inspection, and says so', () => {
+    const r = resolveQuestions({ saved: null, current: now, checks, inProgress: true });
+    expect(r.guidance?.lookAt).toEqual(['Risk plans in place', 'Signed risk plans']);
+    expect(r.removed).toEqual([{ part: 'lookAt', text: 'Signed risk plans' }]);
+  });
+
+  it('shows today\'s questions when nothing has been answered yet', () => {
+    expect(resolveQuestions({ saved: null, current: now, checks: [], inProgress: true })).toEqual({
+      guidance: now,
+      removed: [],
+    });
+    expect(resolveQuestions({ saved: null, current: now, checks: [], inProgress: false })).toEqual({
+      guidance: now,
+      removed: [],
+    });
   });
 });

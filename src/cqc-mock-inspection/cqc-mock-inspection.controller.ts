@@ -28,6 +28,7 @@ import { CqcMockInspectionService } from './cqc-mock-inspection.service';
 import { CqcMockInspectionSurveysService } from './cqc-mock-inspection-surveys.service';
 import { CqcMockInspectionPoliciesService } from './cqc-mock-inspection-policies.service';
 import {
+  CompleteCqcMockActionForStaffDto,
   CreateCqcMockActionDto,
   CreateCqcMockInspectionDto,
   ListCqcMockInspectionsQueryDto,
@@ -292,6 +293,51 @@ export class CqcMockInspectionController {
       id,
       actionId,
       dto,
+      getRequestAuditMeta(req),
+    );
+  }
+
+  @Post(':id/actions/:actionId/completions')
+  @Permissions('cqc_mock_inspection.manage')
+  @ApiOperation({
+    summary:
+      'Mark an action done for assigned staff members, with what was done and how you know',
+  })
+  completeActionForStaff(
+    @CurrentUser() user: RequestUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('actionId', ParseUUIDPipe) actionId: string,
+    @Body() dto: CompleteCqcMockActionForStaffDto,
+    @Req() req: Request,
+  ) {
+    return this.inspections.completeActionForStaff(
+      user,
+      id,
+      actionId,
+      dto.employeeIds,
+      dto.note,
+      getRequestAuditMeta(req),
+    );
+  }
+
+  @Delete(':id/actions/:actionId/completions/:employeeId')
+  @Permissions('cqc_mock_inspection.manage')
+  @ApiOperation({
+    summary:
+      'Undo a "done" the office recorded for a staff member (never their own)',
+  })
+  undoStaffCompletion(
+    @CurrentUser() user: RequestUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('actionId', ParseUUIDPipe) actionId: string,
+    @Param('employeeId', ParseUUIDPipe) employeeId: string,
+    @Req() req: Request,
+  ) {
+    return this.inspections.undoStaffCompletion(
+      user,
+      id,
+      actionId,
+      employeeId,
       getRequestAuditMeta(req),
     );
   }
