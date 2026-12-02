@@ -16,7 +16,7 @@
       "evidence": [
         "Medicines assessments",
         "MAR",
-        "current prescriptions"
+        "Current prescriptions"
       ],
       "sources": [
         "ng67",
@@ -32,7 +32,7 @@
       ],
       "evidence": [
         "Training",
-        "observed competency records"
+        "Observed competency records"
       ],
       "sources": [
         "ng67",
@@ -48,7 +48,7 @@
       ],
       "evidence": [
         "Error records",
-        "investigations"
+        "Investigations"
       ],
       "sources": [
         "ng67",
@@ -63,7 +63,7 @@
       ],
       "evidence": [
         "Medicines support assessment",
-        "updated plans"
+        "Updated plans"
       ],
       "sources": [
         "ng67"
@@ -78,7 +78,7 @@
       ],
       "evidence": [
         "MAR audits",
-        "action tracker"
+        "Action tracker"
       ],
       "sources": [
         "ng67",

@@ -6,8 +6,8 @@
     ],
     "evidence": [
       "Incident register",
-      "investigations",
-      "staff briefings"
+      "Investigations",
+      "Staff briefings"
     ],
     "sources": [
       "safe",
@@ -31,7 +31,7 @@
     ],
     "evidence": [
       "Referral and discharge handovers",
-      "care plan updates"
+      "Care plan updates"
     ],
     "sources": [
       "safe",
@@ -56,8 +56,8 @@
     ],
     "evidence": [
       "Safeguarding referrals",
-      "training",
-      "case records"
+      "Training",
+      "Case records"
     ],
     "sources": [
       "safe",
@@ -83,8 +83,8 @@
     ],
     "evidence": [
       "Risk assessments",
-      "reviews",
-      "people's feedback"
+      "Reviews",
+      "People's feedback"
     ],
     "sources": [
       "safe",
@@ -109,7 +109,7 @@
     ],
     "evidence": [
       "Home risk assessments",
-      "equipment checks within provider responsibility"
+      "Equipment checks within provider responsibility"
     ],
     "sources": [
       "safe",
@@ -135,8 +135,8 @@
     ],
     "evidence": [
       "Rotas",
-      "recruitment files",
-      "competency records"
+      "Recruitment files",
+      "Competency records"
     ],
     "sources": [
       "safe",
@@ -163,8 +163,8 @@
     ],
     "evidence": [
       "IPC training",
-      "spot checks",
-      "infection records"
+      "Spot checks",
+      "Infection records"
     ],
     "sources": [
       "safe",
@@ -190,7 +190,7 @@
     "evidence": [
       "Medicines support plans",
       "MAR",
-      "error logs"
+      "Error logs"
     ],
     "sources": [
       "safe",
@@ -216,7 +216,7 @@
     ],
     "evidence": [
       "Initial assessments",
-      "reviews"
+      "Reviews"
     ],
     "sources": [
       "effective",
@@ -239,8 +239,8 @@
     ],
     "evidence": [
       "Care instructions",
-      "daily notes",
-      "professional advice"
+      "Daily notes",
+      "Professional advice"
     ],
     "sources": [
       "effective",
@@ -266,7 +266,7 @@
     ],
     "evidence": [
       "Handovers",
-      "referral correspondence"
+      "Referral correspondence"
     ],
     "sources": [
       "effective",
@@ -289,8 +289,8 @@
     ],
     "evidence": [
       "Health goals",
-      "daily notes",
-      "referrals"
+      "Daily notes",
+      "Referrals"
     ],
     "sources": [
       "effective",
@@ -313,7 +313,7 @@
     ],
     "evidence": [
       "Outcome reviews",
-      "revised care plans"
+      "Revised care plans"
     ],
     "sources": [
       "effective",
@@ -336,7 +336,7 @@
     ],
     "evidence": [
       "Consent records",
-      "decision-specific capacity and best-interest records"
+      "Decision-specific capacity and best-interest records"
     ],
     "sources": [
       "effective",
@@ -360,7 +360,7 @@
     ],
     "evidence": [
       "Feedback",
-      "spot checks"
+      "Spot checks"
     ],
     "sources": [
       "caring",
@@ -384,7 +384,7 @@
     ],
     "evidence": [
       "Personal profiles",
-      "care plans"
+      "Care plans"
     ],
     "sources": [
       "caring",
@@ -406,8 +406,8 @@
     ],
     "evidence": [
       "Independence goals",
-      "daily notes",
-      "interviews"
+      "Daily notes",
+      "Interviews"
     ],
     "sources": [
       "caring",
@@ -431,7 +431,7 @@
     ],
     "evidence": [
       "Visit notes",
-      "escalation records"
+      "Escalation records"
     ],
     "sources": [
       "caring",
@@ -455,8 +455,8 @@
     ],
     "evidence": [
       "Supervisions",
-      "rotas",
-      "staff feedback"
+      "Rotas",
+      "Staff feedback"
     ],
     "sources": [
       "caring",
@@ -481,7 +481,7 @@
     ],
     "evidence": [
       "Care plans",
-      "review records"
+      "Review records"
     ],
     "sources": [
       "responsive",
@@ -503,8 +503,8 @@
     ],
     "evidence": [
       "Rotas",
-      "visit logs",
-      "handovers"
+      "Visit logs",
+      "Handovers"
     ],
     "sources": [
       "responsive",
@@ -526,7 +526,7 @@
     ],
     "evidence": [
       "Welcome packs",
-      "communication needs records"
+      "Communication needs records"
     ],
     "sources": [
       "responsive",
@@ -549,8 +549,8 @@
     ],
     "evidence": [
       "Feedback",
-      "complaints",
-      "action logs"
+      "Complaints",
+      "Action logs"
     ],
     "sources": [
       "responsive",
@@ -593,8 +593,8 @@
     ],
     "evidence": [
       "Feedback",
-      "equality-related concerns",
-      "actions"
+      "Equality-related concerns",
+      "Actions"
     ],
     "sources": [
       "responsive",
@@ -615,7 +615,7 @@
     ],
     "evidence": [
       "Advance care plans where appropriate",
-      "reviews"
+      "Reviews"
     ],
     "sources": [
       "responsive",
@@ -637,8 +637,8 @@
     ],
     "evidence": [
       "Values",
-      "staff feedback",
-      "team meetings"
+      "Staff feedback",
+      "Team meetings"
     ],
     "sources": [
       "well-led"
@@ -659,7 +659,7 @@
     ],
     "evidence": [
       "Management training",
-      "staff feedback"
+      "Staff feedback"
     ],
     "sources": [
       "well-led",
@@ -682,7 +682,7 @@
     ],
     "evidence": [
       "Whistleblowing procedure",
-      "concern records"
+      "Concern records"
     ],
     "sources": [
       "well-led"
@@ -704,7 +704,7 @@
     ],
     "evidence": [
       "Staff feedback",
-      "adjustment records"
+      "Adjustment records"
     ],
     "sources": [
       "well-led"
@@ -726,8 +726,8 @@
     ],
     "evidence": [
       "Audit logs",
-      "risk register",
-      "action tracker"
+      "Risk register",
+      "Action tracker"
     ],
     "sources": [
       "well-led",
@@ -755,7 +755,7 @@
     ],
     "evidence": [
       "Partner feedback",
-      "referral records"
+      "Referral records"
     ],
     "sources": [
       "well-led",
@@ -778,7 +778,7 @@
     ],
     "evidence": [
       "Learning logs",
-      "follow-up audits"
+      "Follow-up audits"
     ],
     "sources": [
       "well-led",

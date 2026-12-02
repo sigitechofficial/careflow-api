@@ -16,7 +16,7 @@
       ],
       "evidence": [
         "Incident register",
-        "investigations"
+        "Investigations"
       ],
       "sources": [
         "safe",
@@ -32,7 +32,7 @@
       ],
       "evidence": [
         "Safeguarding referrals",
-        "protection actions"
+        "Protection actions"
       ],
       "sources": [
         "safe",
@@ -48,7 +48,7 @@
       ],
       "evidence": [
         "Notification records",
-        "incident register"
+        "Incident register"
       ],
       "sources": [
         "notify",
@@ -63,7 +63,7 @@
       ],
       "evidence": [
         "Reporting procedure",
-        "interviews"
+        "Interviews"
       ],
       "sources": [
         "well-led",
@@ -79,7 +79,7 @@
       ],
       "evidence": [
         "Trend reports",
-        "follow-up audits"
+        "Follow-up audits"
       ],
       "sources": [
         "well-led",

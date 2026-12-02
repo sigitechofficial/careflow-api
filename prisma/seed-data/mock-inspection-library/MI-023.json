@@ -16,7 +16,7 @@
       ],
       "evidence": [
         "Rotas",
-        "contact records"
+        "Contact records"
       ],
       "sources": [
         "ng21",
@@ -32,7 +32,7 @@
       ],
       "evidence": [
         "Contact information",
-        "communication plans"
+        "Communication plans"
       ],
       "sources": [
         "responsive",
@@ -47,7 +47,7 @@
       ],
       "evidence": [
         "Handover notes",
-        "care plan access"
+        "Care plan access"
       ],
       "sources": [
         "ng21",
@@ -62,8 +62,8 @@
       ],
       "evidence": [
         "Personal profiles",
-        "rotas",
-        "feedback"
+        "Rotas",
+        "Feedback"
       ],
       "sources": [
         "ng21",
@@ -79,7 +79,7 @@
       ],
       "evidence": [
         "Continuity reports",
-        "action logs"
+        "Action logs"
       ],
       "sources": [
         "ng21",
