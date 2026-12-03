@@ -358,6 +358,9 @@ export class CqcEvidenceService {
     const periodStart = parseDate(dto.periodStart);
     const periodEnd = parseDate(dto.periodEnd);
     this.assertPeriod(periodStart, periodEnd);
+    if (dto.mockInspectionId && !(await this.prisma.cqcMockInspection.count({ where: { id: dto.mockInspectionId } }))) {
+      throw new BadRequestException('The mock inspection was not found');
+    }
     const created = await this.prisma.cqcEvidence.create({
       data: {
         title: dto.title.trim(),
@@ -371,6 +374,7 @@ export class CqcEvidenceService {
         reviewDueAt: parseDate(dto.reviewDueAt),
         notes: dto.notes?.trim() || null,
         actions: (dto.actions ?? []).map((a) => ({ youSaid: a.youSaid.trim(), weDid: a.weDid.trim() })),
+        mockInspectionId: dto.mockInspectionId ?? null,
         createdById: user.id,
         updatedById: user.id,
         statements: { create: statementIds.map((statementId) => ({ statementId })) },

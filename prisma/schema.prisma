@@ -17826,6 +17826,8 @@ model CqcEvidence {
   notes          String?               @db.Text
   /// The newer evidence that replaced this one (e.g. the next period of a repeating survey).
   supersededById String?               @db.Uuid
+  /// The mock inspection it was added from, when added there (inspections show where each piece came from).
+  mockInspectionId String?             @db.Uuid
   createdById    String?               @db.Uuid
   updatedById    String?               @db.Uuid
   archivedAt     DateTime?
@@ -17833,11 +17835,13 @@ model CqcEvidence {
   createdAt      DateTime              @default(now())
   updatedAt      DateTime              @updatedAt
 
-  statements  CqcEvidenceStatement[]
-  attachments CqcEvidenceAttachment[]
+  statements     CqcEvidenceStatement[]
+  attachments    CqcEvidenceAttachment[]
+  mockInspection CqcMockInspection?     @relation(fields: [mockInspectionId], references: [id], onDelete: SetNull)
 
   @@index([status])
   @@index([sourceType, sourceId])
+  @@index([mockInspectionId])
   @@index([categoryCode])
   @@index([reviewDueAt])
   @@schema("quality")
@@ -17966,6 +17970,8 @@ model CqcMockInspection {
   template         CqcMockInspectionTemplate?   @relation(fields: [templateId], references: [id], onDelete: SetNull)
   statements       CqcMockInspectionStatement[]
   actions          CqcMockInspectionAction[]
+  /// CQC evidence added from this inspection.
+  addedEvidence    CqcEvidence[]
 
   @@index([locationId])
   @@index([status])

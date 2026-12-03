@@ -118,6 +118,15 @@ export type SnapshotItem = {
   attachmentCount: number;
 };
 
+/** The mock inspection a piece of evidence was added from (null when added elsewhere, or before this was kept). */
+export type AddedIn = {
+  inspectionId: string;
+  title: string;
+  /** Its ready-made inspection (the topic), or null for an inspection of every statement. */
+  topicCode: string | null;
+  topicTitle: string | null;
+};
+
 /** The frozen result kept on a completed inspection. */
 export type StoredResult = InspectionResult & {
   frameworkVersion: number;
@@ -138,7 +147,8 @@ export type DetailStatement = {
   reviewedAt: string | null;
   snapshotAt: string | null;
   gap: boolean;
-  evidence: SnapshotItem[];
+  /** This inspection's own evidence first, then evidence added in inspections of the same topic, then the rest. */
+  evidence: (SnapshotItem & { addedIn: AddedIn | null })[];
   hiddenEvidenceCount: number;
   /** From the ready-made template: what it asks you to focus on, and what to check. */
   focus: string | null;
@@ -718,6 +728,15 @@ export class CqcMockInspectionService {
     ]);
     const person = (uid: string | null) =>
       uid ? { id: uid, name: users.get(uid) ?? null } : null;
+    const addedIn = await this.addedInOf(
+      statements.flatMap((s) =>
+        readSnapshot(s.evidenceSnapshot).map((e) => e.evidenceId),
+      ),
+    );
+    const topicCode = row.template?.code ?? null;
+    /** 0 = added in this inspection, 1 = in another of the same topic, 2 = anywhere else. */
+    const nearness = (a: AddedIn | null) =>
+      a?.inspectionId === row.id ? 0 : a && a.topicCode === topicCode ? 1 : 2;
     const templateStatement = new Map(
       readTemplateStatements(row.template?.statements).map((t) => [t.code, t]),
     );
@@ -742,14 +761,17 @@ export class CqcMockInspectionService {
         keyQuestions.push(group);
       }
       const all = readSnapshot(s.evidenceSnapshot);
-      const evidence = all.filter(
-        (e) =>
-          !(
-            e.sourceType === CqcEvidenceSourceType.SURVEY_RESULT &&
-            e.sourceId &&
-            hidden.has(e.sourceId)
-          ),
-      );
+      const evidence = all
+        .filter(
+          (e) =>
+            !(
+              e.sourceType === CqcEvidenceSourceType.SURVEY_RESULT &&
+              e.sourceId &&
+              hidden.has(e.sourceId)
+            ),
+        )
+        .map((e) => ({ ...e, addedIn: addedIn.get(e.evidenceId) ?? null }))
+        .sort((a, b) => nearness(a.addedIn) - nearness(b.addedIn));
       const checks = readChecks(s.checks);
       const saved = readSavedQuestions(s.questions);
       const { guidance, removed } = resolveQuestions({
@@ -2146,6 +2168,42 @@ export class CqcMockInspectionService {
       ...(newValues !== undefined ? { newValues } : {}),
       ...meta,
     });
+  }
+
+  /** Which mock inspection each piece of evidence was added from, for those added in one. */
+  private async addedInOf(ids: string[]): Promise<Map<string, AddedIn>> {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return new Map();
+    const rows = await this.prisma.cqcEvidence.findMany({
+      where: { id: { in: unique }, mockInspectionId: { not: null } },
+      select: {
+        id: true,
+        mockInspection: {
+          select: {
+            id: true,
+            title: true,
+            template: { select: { code: true, title: true } },
+          },
+        },
+      },
+    });
+    return new Map(
+      rows.flatMap((r) =>
+        r.mockInspection
+          ? [
+              [
+                r.id,
+                {
+                  inspectionId: r.mockInspection.id,
+                  title: r.mockInspection.title,
+                  topicCode: r.mockInspection.template?.code ?? null,
+                  topicTitle: r.mockInspection.template?.title ?? null,
+                },
+              ] as const,
+            ]
+          : [],
+      ),
+    );
   }
 
   private async userNames(

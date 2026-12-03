@@ -122,6 +122,7 @@ function setup(row: InspectionRow | null = makeRow()) {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     cqcMockInspectionStatement: { update: jest.fn().mockResolvedValue({}) },
+    cqcEvidence: { findMany: jest.fn().mockResolvedValue([]) },
     cqcMockInspectionSettings: {
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn(async ({ data }: any) => ({ id: 'set-1', ...data })),
@@ -733,6 +734,65 @@ describe('CqcMockInspectionService: evidence the viewer may not see', () => {
     ]);
     expect(first.hiddenEvidenceCount).toBe(1);
     expect(first.gap).toBe(false);
+  });
+});
+
+describe('CqcMockInspectionService: where evidence was added', () => {
+  const item = (evidenceId: string): SnapshotItem => ({
+    evidenceId,
+    title: evidenceId,
+    sourceType: 'MANUAL',
+    sourceId: null,
+    sourceLabel: null,
+    categoryCode: 'PROCESSES',
+    date: NOW.toISOString(),
+    reviewDueAt: null,
+    reviewOverdue: false,
+    attachmentCount: 0,
+  });
+
+  it('shows the inspection each piece was added in: this one first, then the same topic, then the rest', async () => {
+    const { service, prisma } = setup(
+      makeRow(
+        {
+          template: {
+            id: 'tpl-6',
+            code: 'MI-006',
+            title: 'Medicines management',
+            statements: [],
+          } as any,
+        },
+        null,
+        [item('elsewhere'), item('other-topic'), item('same-topic'), item('here')],
+      ),
+    );
+    const inspection = (id: string, title: string, code: string | null) => ({
+      id,
+      title,
+      template: code ? { code, title: `Topic ${code}` } : null,
+    });
+    prisma.cqcEvidence.findMany.mockResolvedValue([
+      { id: 'here', mockInspection: inspection('insp-1', 'This one', 'MI-006') },
+      { id: 'same-topic', mockInspection: inspection('insp-2', 'March', 'MI-006') },
+      { id: 'other-topic', mockInspection: inspection('insp-3', 'Governance', 'MI-001') },
+    ]);
+    const { data } = await service.get(ADMIN, 'insp-1');
+    const first = data.keyQuestions[0].statements[0];
+    expect(first.evidence.map((e) => e.evidenceId)).toEqual([
+      'here',
+      'same-topic',
+      'elsewhere',
+      'other-topic',
+    ]);
+    expect(first.evidence[1].addedIn).toEqual({
+      inspectionId: 'insp-2',
+      title: 'March',
+      topicCode: 'MI-006',
+      topicTitle: 'Topic MI-006',
+    });
+    // Added outside an inspection (or before this was kept): no inspection to show.
+    expect(first.evidence[2].addedIn).toBeNull();
+    expect(prisma.cqcEvidence.findMany).toHaveBeenCalledTimes(1);
   });
 });
 
