@@ -751,7 +751,7 @@ describe('CqcMockInspectionService: where evidence was added', () => {
     attachmentCount: 0,
   });
 
-  it('shows the inspection each piece was added in: this one first, then the same topic, then the rest', async () => {
+  it('shows the inspection each piece was added in: this one first, then the same topic, then the rest; not other topics', async () => {
     const { service, prisma } = setup(
       makeRow(
         {
@@ -778,12 +778,13 @@ describe('CqcMockInspectionService: where evidence was added', () => {
     ]);
     const { data } = await service.get(ADMIN, 'insp-1');
     const first = data.keyQuestions[0].statements[0];
+    // Added in an inspection of another topic: it belongs there, even if an older snapshot took it.
     expect(first.evidence.map((e) => e.evidenceId)).toEqual([
       'here',
       'same-topic',
       'elsewhere',
-      'other-topic',
     ]);
+    expect(first.hiddenEvidenceCount).toBe(0);
     expect(first.evidence[1].addedIn).toEqual({
       inspectionId: 'insp-2',
       title: 'March',
@@ -793,6 +794,26 @@ describe('CqcMockInspectionService: where evidence was added', () => {
     // Added outside an inspection (or before this was kept): no inspection to show.
     expect(first.evidence[2].addedIn).toBeNull();
     expect(prisma.cqcEvidence.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes only evidence not added in an inspection, or added in one of the same topic", async () => {
+    const topicOnly = (templateId: string | null) => ({
+      OR: [{ mockInspectionId: null }, { mockInspection: { templateId } }],
+    });
+    const { service, prisma } = setup(makeRow({ templateId: 'tpl-8' }));
+    jest.spyOn(service, 'detail').mockResolvedValue({} as any);
+    await service.refreshEvidence(ADMIN, 'insp-1', undefined, NOW);
+    expect(
+      prisma.cqcEvidenceStatement.findMany.mock.calls[0][0].where.evidence.AND,
+    ).toContainEqual(topicOnly('tpl-8'));
+
+    // An inspection of every statement takes evidence added in inspections of every statement.
+    const all = setup();
+    await all.service.create(ADMIN, { title: 'Full mock' }, undefined, NOW);
+    expect(
+      all.prisma.cqcEvidenceStatement.findMany.mock.calls[0][0].where.evidence
+        .AND,
+    ).toContainEqual(topicOnly(null));
   });
 });
 

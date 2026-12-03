@@ -147,7 +147,8 @@ export type DetailStatement = {
   reviewedAt: string | null;
   snapshotAt: string | null;
   gap: boolean;
-  /** This inspection's own evidence first, then evidence added in inspections of the same topic, then the rest. */
+  /** This inspection's own evidence first, then evidence added in inspections of the same topic, then the rest
+   * (evidence added in an inspection of another topic is left out). */
   evidence: (SnapshotItem & { addedIn: AddedIn | null })[];
   hiddenEvidenceCount: number;
   /** From the ready-made template: what it asks you to focus on, and what to check. */
@@ -490,6 +491,8 @@ export class CqcMockInspectionService {
   /**
    * Current evidence per statement for the branch (its own evidence and whole-organisation evidence).
    * Survey results are kept whatever the survey's access; they are hidden per viewer on reading.
+   * Evidence added from a mock inspection belongs to that inspection's topic: given `templateId` (the
+   * inspection's ready-made inspection, null = every statement), it is left out of other topics.
    */
   async evidenceSnapshot(
     scope: OrgScope,
@@ -498,6 +501,7 @@ export class CqcMockInspectionService {
     now: Date = new Date(),
     /** Only evidence for this period; null = all current evidence. */
     period: ReviewPeriod = null,
+    templateId?: string | null,
   ): Promise<Map<string, SnapshotItem[]>> {
     const where: Prisma.CqcEvidenceWhereInput = {
       AND: [
@@ -505,6 +509,16 @@ export class CqcMockInspectionService {
         await this.evidence.visibleWhere(scope),
         this.evidence.branchWhere(scope, locationId ?? undefined),
         ...(period ? [evidenceInPeriodWhere(period)] : []),
+        ...(templateId === undefined
+          ? []
+          : [
+              {
+                OR: [
+                  { mockInspectionId: null },
+                  { mockInspection: { templateId } },
+                ],
+              },
+            ]),
       ],
     };
     const links = await this.prisma.cqcEvidenceStatement.findMany({
@@ -734,7 +748,12 @@ export class CqcMockInspectionService {
       ),
     );
     const topicCode = row.template?.code ?? null;
-    /** 0 = added in this inspection, 1 = in another of the same topic, 2 = anywhere else. */
+    /** Evidence added in an inspection of another topic belongs there (also in snapshots taken before this rule). */
+    const ofThisTopic = (e: SnapshotItem) => {
+      const a = addedIn.get(e.evidenceId);
+      return !a || a.topicCode === topicCode;
+    };
+    /** 0 = added in this inspection, 1 = in another of the same topic, 2 = not added in an inspection. */
     const nearness = (a: AddedIn | null) =>
       a?.inspectionId === row.id ? 0 : a && a.topicCode === topicCode ? 1 : 2;
     const templateStatement = new Map(
@@ -760,7 +779,7 @@ export class CqcMockInspectionService {
         group = { code: kq.code, title: kq.title, statements: [] };
         keyQuestions.push(group);
       }
-      const all = readSnapshot(s.evidenceSnapshot);
+      const all = readSnapshot(s.evidenceSnapshot).filter(ofThisTopic);
       const evidence = all
         .filter(
           (e) =>
@@ -1306,6 +1325,7 @@ export class CqcMockInspectionService {
       statementIds,
       now,
       period,
+      templateId,
     );
 
     const checkScoring = await this.currentCheckScoring();
@@ -1555,6 +1575,7 @@ export class CqcMockInspectionService {
       row.statements.map((s) => s.statementId),
       now,
       periodOf(row),
+      row.templateId,
     );
     await this.prisma.$transaction(
       row.statements.map((s) =>
