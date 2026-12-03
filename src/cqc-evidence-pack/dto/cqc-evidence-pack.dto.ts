@@ -68,6 +68,15 @@ export class EvidencePackQueryDto {
 
   @ApiPropertyOptional({
     description:
+      "Opened from a mock inspection: only evidence and adopted policies of that inspection's topic, as in its PDF",
+  })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsUUID()
+  mockInspectionId?: string;
+
+  @ApiPropertyOptional({
+    description:
       'ZIP only: add the files attached to the evidence (default true)',
   })
   @IsOptional()

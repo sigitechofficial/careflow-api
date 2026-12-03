@@ -598,6 +598,8 @@ export class CqcEvidenceService {
     locationId: string | undefined,
     scopeTitle: string,
     now: Date = new Date(),
+    /** More conditions on the evidence (e.g. a mock inspection's topic). */
+    extraWhere?: Prisma.CqcEvidenceWhereInput,
   ): Promise<{ pack: ExportPack; rows: EvidenceRow[] }> {
     const scope = this.scopeOf(user);
     const rows = await this.prisma.cqcEvidence.findMany({
@@ -607,6 +609,7 @@ export class CqcEvidenceService {
           await this.visibleWhere(scope, user),
           this.branchWhere(scope, locationId),
           { statements: { some: { statementId: { in: statements.map((s) => s.id) } } } },
+          ...(extraWhere ? [extraWhere] : []),
         ],
       },
       include: evidenceInclude,

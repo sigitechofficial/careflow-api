@@ -134,6 +134,10 @@ function setup(
       ]),
     },
     cqcMockInspection: {
+      findFirst: jest.fn().mockResolvedValue({
+        templateId: 'tpl-8',
+        template: { code: 'MI-008' },
+      }),
       findMany: jest.fn().mockResolvedValue([
         {
           id: 'mi-2',
@@ -250,6 +254,15 @@ function setup(
         ],
       },
     }),
+    // Adopted for one mock inspection topic only.
+    forTopic: jest.fn().mockResolvedValue({
+      data: {
+        SAFE_MEDICINES: [
+          { reference: 'POL-MED-001', adoptedPolicyId: 'pol-1' },
+          { reference: 'POL-MED-014', adoptedPolicyId: null },
+        ],
+      },
+    }),
   };
   const audit = { logAudit: jest.fn() };
   const context = {
@@ -295,6 +308,7 @@ function setup(
     service,
     prisma,
     evidenceService,
+    statementPolicies,
     policies,
     policyExports,
     audit,
@@ -477,6 +491,49 @@ describe('CqcEvidencePackService', () => {
       NOW,
     );
     expect(b.prisma.policyDocument.findMany).not.toHaveBeenCalled();
+  });
+
+  it("keeps a pack opened from a mock inspection to that inspection's topic", async () => {
+    const { service, prisma, evidenceService, statementPolicies, user } =
+      setup();
+    await service.download(
+      user,
+      { format: 'zip', mockInspectionId: 'insp-8' },
+      undefined,
+      NOW,
+    );
+    // Evidence added in an inspection of another topic is left out; evidence added elsewhere stays.
+    expect(evidenceService.buildExportPack.mock.calls[0][6]).toEqual({
+      OR: [
+        { mockInspectionId: null },
+        { mockInspection: { templateId: 'tpl-8' } },
+      ],
+    });
+    // Only the policies adopted for this topic.
+    expect(statementPolicies.forTopic).toHaveBeenCalledWith('MI-008');
+    expect(statementPolicies.byStatement).not.toHaveBeenCalled();
+    expect(prisma.policyDocument.findMany.mock.calls[0][0].where.id).toEqual({
+      in: ['pol-1'],
+    });
+
+    // Without an inspection: every piece of evidence and every adopted policy, as before.
+    const all = setup();
+    await all.service.download(all.user, { format: 'pdf' }, undefined, NOW);
+    expect(all.evidenceService.buildExportPack.mock.calls[0][6]).toBeUndefined();
+    expect(all.statementPolicies.forTopic).not.toHaveBeenCalled();
+  });
+
+  it('refuses a pack for a mock inspection the user cannot see', async () => {
+    const { service, prisma, user } = setup();
+    prisma.cqcMockInspection.findFirst.mockResolvedValue(null);
+    await expect(
+      service.download(
+        user,
+        { format: 'pdf', mockInspectionId: 'other' },
+        undefined,
+        NOW,
+      ),
+    ).rejects.toThrow('Mock inspection not found');
   });
 
   it('makes safe names for the ZIP', () => {

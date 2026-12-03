@@ -147,6 +147,11 @@ export class CqcEvidencePackService {
       query.includePolicies !== false &&
       user.permissions.includes('policies.read');
     const scope = this.evidence.scopeOf(user);
+    // Opened from a mock inspection: only what belongs to its topic (its ready-made inspection, or none), as in
+    // its PDF. Evidence added in an inspection of another topic, and policies adopted for another, are left out.
+    const topic = query.mockInspectionId
+      ? await this.inspectionTopic(scope, query.mockInspectionId)
+      : undefined;
 
     const { pack: base, rows } = await this.evidence.buildExportPack(
       user,
@@ -155,6 +160,14 @@ export class CqcEvidencePackService {
       query.locationId,
       scopeTitle,
       now,
+      topic
+        ? {
+            OR: [
+              { mockInspectionId: null },
+              { mockInspection: { templateId: topic.templateId } },
+            ],
+          }
+        : undefined,
     );
 
     // Attached files: checked against the limit before anything is read.
@@ -177,7 +190,7 @@ export class CqcEvidencePackService {
     const ids = statements.map((s) => s.id);
     const [policies, mock, service, keyData] = await Promise.all([
       withPolicies
-        ? this.policiesFor(user, statements, now)
+        ? this.policiesFor(user, statements, now, topic)
         : Promise.resolve(new Map<string, PackPolicy[]>()),
       this.mockFor(scope, ids, query.locationId, now),
       this.context.serviceDetails(scope, query.locationId),
@@ -292,12 +305,39 @@ export class CqcEvidencePackService {
    * Statement id → the organisation's published policies behind it (from the mock inspection library's links),
    * only those this user may open. Drafts, policies in review and archived ones are left out.
    */
+  /** The topic of a mock inspection the user may see: its ready-made inspection (null = every statement). */
+  async inspectionTopic(scope: OrgScope, id: string) {
+    const row = await this.prisma.cqcMockInspection.findFirst({
+      where: {
+        id,
+        ...(scope.locationIds !== null
+          ? {
+              OR: [
+                { locationId: { in: scope.locationIds } },
+                { locationId: null },
+              ],
+            }
+          : {}),
+      },
+      select: { templateId: true, template: { select: { code: true } } },
+    });
+    if (!row) throw new NotFoundException('Mock inspection not found');
+    return {
+      templateId: row.templateId,
+      templateCode: row.template?.code ?? undefined,
+    };
+  }
+
+  /** Adopted policies behind the statements; with `topic`, only those adopted for that mock inspection topic. */
   async policiesFor(
     user: RequestUser,
     statements: Array<{ id: string; code: string }>,
     now: Date,
+    topic?: { templateCode?: string },
   ): Promise<Map<string, PackPolicy[]>> {
-    const { data: byStatement } = await this.statementPolicies.byStatement();
+    const { data: byStatement } = topic
+      ? await this.statementPolicies.forTopic(topic.templateCode)
+      : await this.statementPolicies.byStatement();
     const adoptedIds = [
       ...new Set(
         statements.flatMap((s) =>
