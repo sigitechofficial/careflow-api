@@ -77,15 +77,25 @@ export class CreateCqcMockInspectionDto {
   templateCode?: string;
 
   @ApiPropertyOptional({
-    example: '2026-12-01',
+    example: '2026-09-02',
     description:
-      'Day the inspection started (UK date); today or earlier. Defaults to now.',
+      'First day of the period the inspection looks at (UK date). Give it with periodTo, or neither for all current evidence.',
   })
   @IsOptional()
   @Transform(emptyToUndefined)
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   @IsDateString()
-  startedOn?: string;
+  periodFrom?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-12-02',
+    description: 'Last day of the period (UK date); today or earlier.',
+  })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsDateString()
+  periodTo?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -394,4 +404,40 @@ export class CompleteMyCqcActionDto {
   @MinLength(3)
   @MaxLength(2000)
   note!: string;
+}
+
+/** Adopt ready-made policies or surveys for a mock inspection topic. */
+export class AdoptForTopicDto {
+  @ApiProperty({
+    type: [String],
+    description: 'Ready-made policy or survey ids to adopt',
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @IsUUID('4', { each: true })
+  ids!: string[];
+
+  @ApiPropertyOptional({
+    description:
+      "A ready-made inspection's code (MI-006); left out for an inspection of every statement",
+  })
+  @IsOptional()
+  @Matches(/^MI-\d{3}$/)
+  template?: string;
+}
+
+/** Undo adopting a ready-made policy or survey for a mock inspection topic. */
+export class UndoAdoptForTopicDto {
+  @ApiProperty({ description: 'The ready-made policy or survey id' })
+  @IsUUID('4')
+  id!: string;
+
+  @ApiPropertyOptional({
+    description:
+      "A ready-made inspection's code (MI-006); left out for an inspection of every statement",
+  })
+  @IsOptional()
+  @Matches(/^MI-\d{3}$/)
+  template?: string;
 }

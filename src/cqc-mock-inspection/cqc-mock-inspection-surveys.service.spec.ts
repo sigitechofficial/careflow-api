@@ -169,4 +169,48 @@ describe('CqcMockInspectionSurveysService', () => {
     // It chose none for this statement.
     expect(data.CARING_KINDNESS_DIGNITY).toBeUndefined();
   });
+
+  it('shows a survey as adopted only when it was adopted for this topic', async () => {
+    const library = {
+      list: jest.fn().mockResolvedValue({
+        data: [
+          survey({
+            adoptedTemplateId: 'tpl-1',
+            cqc: {
+              keyQuestions: [],
+              qualityStatements: ['Medicine optimisation'],
+            },
+          }),
+        ],
+      }),
+    };
+    const framework = { active: jest.fn().mockResolvedValue({ statements }) };
+    const prisma = {
+      cqcMockInspectionTemplate: {
+        findFirst: jest.fn().mockResolvedValue({ statements: [] }),
+      },
+      cqcMockTopicAdoption: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const service = new CqcMockInspectionSurveysService(
+      library as any,
+      framework as any,
+      prisma as any,
+    );
+
+    // Adopted for another topic: not adopted here.
+    expect((await service.forTopic('MI-006')).data.SAFE_MEDICINES).toEqual([
+      expect.objectContaining({ id: 'lib-1', adoptedTemplateId: null }),
+    ]);
+    expect(prisma.cqcMockTopicAdoption.findMany).toHaveBeenCalledWith({
+      where: { topicCode: 'MI-006', kind: 'SURVEY' },
+      select: { libraryId: true },
+    });
+
+    prisma.cqcMockTopicAdoption.findMany.mockResolvedValue([
+      { libraryId: 'lib-1' },
+    ]);
+    expect((await service.forTopic('MI-006')).data.SAFE_MEDICINES).toEqual([
+      expect.objectContaining({ id: 'lib-1', adoptedTemplateId: 'tpl-1' }),
+    ]);
+  });
 });

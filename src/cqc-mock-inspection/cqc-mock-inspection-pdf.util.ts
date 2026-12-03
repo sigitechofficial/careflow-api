@@ -19,6 +19,8 @@ export type MockInspectionReport = {
   frameworkVersion: number;
   leadReviewer: string | null;
   startedAt: Date;
+  /** The period it looks at (YYYY-MM-DD); null = all current evidence. */
+  period?: { from: string; to: string } | null;
   completedAt: Date | null;
   scale: { score: number; label: string }[];
   result: InspectionResult | null;
@@ -517,6 +519,12 @@ export function buildMockInspectionPdf(
       ],
       ['Framework', `${r.frameworkTitle} v${r.frameworkVersion}`],
       ['Lead reviewer', r.leadReviewer ?? '-'],
+      [
+        'Review period',
+        r.period
+          ? `${ukDate(new Date(`${r.period.from}T12:00:00.000Z`))} to ${ukDate(new Date(`${r.period.to}T12:00:00.000Z`))}`
+          : 'All current evidence',
+      ],
       [
         'Dates',
         `Started ${ukDate(r.startedAt)}${r.completedAt ? `, completed ${ukDate(r.completedAt)}` : ''}`,

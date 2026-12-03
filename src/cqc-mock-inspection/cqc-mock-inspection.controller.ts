@@ -33,11 +33,13 @@ import { CqcMockInspectionService } from './cqc-mock-inspection.service';
 import { CqcMockInspectionSurveysService } from './cqc-mock-inspection-surveys.service';
 import { CqcMockInspectionPoliciesService } from './cqc-mock-inspection-policies.service';
 import {
+  AdoptForTopicDto,
   CompleteCqcMockActionForStaffDto,
   CreateCqcMockActionDto,
   CreateCqcMockInspectionDto,
   ListCqcMockInspectionsQueryDto,
   ScoreStatementDto,
+  UndoAdoptForTopicDto,
   UpdateCqcMockActionDto,
   UpdateCqcMockInspectionDto,
   UpdateCqcMockInspectionSettingsDto,
@@ -99,7 +101,36 @@ export class CqcMockInspectionController {
       "A ready-made inspection's code (MI-006): the policies it chose",
   })
   statementPolicies(@Query('template') template?: string) {
-    return this.policies.byStatement(templateCodeOf(template));
+    return this.policies.forTopic(templateCodeOf(template));
+  }
+
+  @Post('statement-policies/adopt')
+  @Permissions('policies.create')
+  @ApiOperation({
+    summary:
+      'Adopt ready-made policies for an inspection topic (an existing copy is reused); they show as adopted only in that topic',
+  })
+  adoptStatementPolicies(
+    @CurrentUser() user: RequestUser,
+    @Body() dto: AdoptForTopicDto,
+    @Req() req: Request,
+  ) {
+    return this.policies.adoptForTopic(
+      user,
+      templateCodeOf(dto.template),
+      dto.ids,
+      getRequestAuditMeta(req),
+    );
+  }
+
+  @Post('statement-policies/undo-adopt')
+  @AnyPermission('policies.create', 'policies.archive')
+  @ApiOperation({
+    summary:
+      'Undo adopting a ready-made policy for an inspection topic; says whether another topic still has it',
+  })
+  undoAdoptStatementPolicy(@Body() dto: UndoAdoptForTopicDto) {
+    return this.policies.undoForTopic(templateCodeOf(dto.template), dto.id);
   }
 
   @Get('statement-surveys')
@@ -115,7 +146,36 @@ export class CqcMockInspectionController {
       "A ready-made inspection's code (MI-006): the surveys it chose",
   })
   statementSurveys(@Query('template') template?: string) {
-    return this.surveys.byStatement(templateCodeOf(template));
+    return this.surveys.forTopic(templateCodeOf(template));
+  }
+
+  @Post('statement-surveys/adopt')
+  @Permissions('surveys.manage')
+  @ApiOperation({
+    summary:
+      'Adopt ready-made surveys for an inspection topic (an existing template is reused); they show as adopted only in that topic',
+  })
+  adoptStatementSurveys(
+    @CurrentUser() user: RequestUser,
+    @Body() dto: AdoptForTopicDto,
+    @Req() req: Request,
+  ) {
+    return this.surveys.adoptForTopic(
+      user,
+      templateCodeOf(dto.template),
+      dto.ids,
+      getRequestAuditMeta(req),
+    );
+  }
+
+  @Post('statement-surveys/undo-adopt')
+  @Permissions('surveys.manage')
+  @ApiOperation({
+    summary:
+      'Undo adopting a ready-made survey for an inspection topic; says whether another topic still has it',
+  })
+  undoAdoptStatementSurvey(@Body() dto: UndoAdoptForTopicDto) {
+    return this.surveys.undoForTopic(templateCodeOf(dto.template), dto.id);
   }
 
   @Get('settings')
@@ -189,17 +249,20 @@ export class CqcMockInspectionController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    // The ready-made policies and surveys behind each statement, and which the organisation adopted.
-    const [policies, surveys] = await Promise.all([
-      this.policies.byStatement(),
-      this.surveys.byStatement(),
-    ]);
+    // The ready-made policies and surveys behind each statement for the inspection's topic, and which were
+    // adopted for that topic (adopting them for another topic does not count here).
     const file = await this.inspections.export(
       user,
       id,
       getRequestAuditMeta(req),
       undefined,
-      { policies: policies.data, surveys: surveys.data },
+      async (templateCode) => {
+        const [policies, surveys] = await Promise.all([
+          this.policies.forTopic(templateCode),
+          this.surveys.forTopic(templateCode),
+        ]);
+        return { policies: policies.data, surveys: surveys.data };
+      },
     );
     res.setHeader('Content-Type', file.contentType);
     res.setHeader('Content-Disposition', file.disposition);

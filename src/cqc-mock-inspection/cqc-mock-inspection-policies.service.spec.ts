@@ -170,4 +170,168 @@ describe('CqcMockInspectionPoliciesService', () => {
     );
     expect(data.SAFE_STAFFING.map((p) => p.reference)).toEqual(['POL-MED-014']);
   });
+
+  describe('adoption for an inspection topic', () => {
+    const setup = () => {
+      const prisma = {
+        cqcMockInspectionTemplate: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              statements: [
+                {
+                  code: 'SAFE_MEDICINES',
+                  focus: null,
+                  guidance: guidance(['POL-MED-001', 'POL-MED-014']),
+                },
+              ],
+            },
+          ]),
+        },
+        policyDocument: {
+          findMany: jest
+            .fn()
+            .mockResolvedValue([
+              {
+                id: 'org-pol-1',
+                status: 'DRAFT',
+                versions: [{ status: 'DRAFT' }],
+              },
+            ]),
+        },
+        cqcMockTopicAdoption: {
+          findMany: jest.fn().mockResolvedValue([]),
+          createMany: jest.fn().mockResolvedValue({ count: 1 }),
+          deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+          count: jest.fn().mockResolvedValue(0),
+        },
+      };
+      const library = {
+        list: jest.fn().mockResolvedValue({
+          data: [
+            libraryPolicy(
+              'POL-MED-001',
+              'Medicines Management Policy',
+              'org-pol-1',
+            ),
+            libraryPolicy('POL-MED-014', 'Medication Errors Procedure'),
+          ],
+        }),
+        adopt: jest.fn(),
+      };
+      const service = new CqcMockInspectionPoliciesService(
+        prisma as any,
+        library as any,
+      );
+      return { prisma, library, service };
+    };
+
+    it('shows a policy as adopted only when it was adopted for this topic', async () => {
+      const { prisma, service } = setup();
+
+      const before = await service.forTopic('MI-006');
+      expect(before.data.SAFE_MEDICINES[0]).toEqual(
+        expect.objectContaining({
+          reference: 'POL-MED-001',
+          adoptedPolicyId: null,
+          adoptedStatus: null,
+          canUndoAdopt: false,
+        }),
+      );
+      expect(prisma.cqcMockTopicAdoption.findMany).toHaveBeenCalledWith({
+        where: { topicCode: 'MI-006', kind: 'POLICY' },
+        select: { libraryId: true },
+      });
+
+      prisma.cqcMockTopicAdoption.findMany.mockResolvedValue([
+        { libraryId: 'lib-POL-MED-001' },
+      ]);
+      const after = await service.forTopic('MI-006');
+      expect(after.data.SAFE_MEDICINES[0]).toEqual(
+        expect.objectContaining({
+          adoptedPolicyId: 'org-pol-1',
+          adoptedStatus: 'DRAFT',
+          canUndoAdopt: true,
+        }),
+      );
+    });
+
+    it('adopts for a topic, reusing a copy the organisation already has', async () => {
+      const { prisma, library, service } = setup();
+      library.adopt.mockResolvedValue({
+        message: '1 draft policy created',
+        data: {
+          created: [
+            {
+              libraryId: 'lib-POL-MED-014',
+              policyId: 'org-pol-9',
+              reference: 'POL-MED-014',
+              title: 'Medication Errors Procedure',
+            },
+          ],
+          skipped: [
+            {
+              libraryId: 'lib-POL-MED-001',
+              reference: 'POL-MED-001',
+              title: 'Medicines Management Policy',
+              reason: 'Already adopted',
+            },
+          ],
+        },
+      });
+      const user = { id: 'user-1' } as any;
+
+      const result = await service.adoptForTopic(user, 'MI-006', [
+        'lib-POL-MED-001',
+        'lib-POL-MED-014',
+      ]);
+
+      expect(prisma.cqcMockTopicAdoption.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            topicCode: 'MI-006',
+            kind: 'POLICY',
+            libraryId: 'lib-POL-MED-014',
+            createdById: 'user-1',
+          },
+          {
+            topicCode: 'MI-006',
+            kind: 'POLICY',
+            libraryId: 'lib-POL-MED-001',
+            createdById: 'user-1',
+          },
+        ],
+        skipDuplicates: true,
+      });
+      expect(result.data.linked).toEqual([
+        {
+          libraryId: 'lib-POL-MED-001',
+          reference: 'POL-MED-001',
+          title: 'Medicines Management Policy',
+        },
+      ]);
+      expect(result.data.skipped).toEqual([]);
+    });
+
+    it('refuses a policy the topic does not suggest', async () => {
+      const { library, service } = setup();
+      await expect(
+        service.adoptForTopic({ id: 'u' } as any, 'MI-006', ['lib-OTHER']),
+      ).rejects.toThrow('not suggested');
+      expect(library.adopt).not.toHaveBeenCalled();
+    });
+
+    it('undoing for a topic says whether another topic still has it', async () => {
+      const { prisma, service } = setup();
+      expect(await service.undoForTopic(undefined, 'lib-POL-MED-001')).toEqual({
+        usedByOtherTopics: false,
+      });
+      expect(prisma.cqcMockTopicAdoption.deleteMany).toHaveBeenCalledWith({
+        where: { topicCode: '', kind: 'POLICY', libraryId: 'lib-POL-MED-001' },
+      });
+      prisma.cqcMockTopicAdoption.count.mockResolvedValue(1);
+      expect(await service.undoForTopic('MI-006', 'lib-POL-MED-001')).toEqual({
+        usedByOtherTopics: true,
+      });
+    });
+  });
 });

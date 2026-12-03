@@ -292,15 +292,63 @@ const text = (v: string | undefined) =>
 const ukDay = (d: Date) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(d);
 
+/** The period an inspection looks at, as UK days (YYYY-MM-DD); null = all current evidence. */
+export type ReviewPeriod = { from: string; to: string } | null;
+
+/** Checks the period asked for: both days or neither, in order, and not ending in the future. */
+export function reviewPeriod(
+  from: string | undefined,
+  to: string | undefined,
+  now: Date,
+): ReviewPeriod {
+  if (!from && !to) return null;
+  if (!from || !to)
+    throw new BadRequestException(
+      'Give both days of the review period, or neither.',
+    );
+  if (from > to)
+    throw new BadRequestException(
+      'The review period must start on or before the day it ends.',
+    );
+  if (to > ukDay(now))
+    throw new BadRequestException(
+      'The review period cannot end in the future.',
+    );
+  return { from, to };
+}
+
+/** A stored period (DATE columns) back as UK days. */
+const periodOf = (row: {
+  periodFrom: Date | null;
+  periodTo: Date | null;
+}): ReviewPeriod =>
+  row.periodFrom && row.periodTo
+    ? {
+        from: row.periodFrom.toISOString().slice(0, 10),
+        to: row.periodTo.toISOString().slice(0, 10),
+      }
+    : null;
+
 /**
- * When an inspection started: now when no day (or today) is given; midday on an earlier day, so it
- * shows as that day in the UK. A day in the future is refused.
+ * Evidence that covers some of the period: it began by the period's last day (its own period start,
+ * or when it was added) and has not ended before the first day (no end = it still applies).
  */
-export function startDate(day: string | undefined, now: Date): Date {
-  if (!day || day === ukDay(now)) return now;
-  if (day > ukDay(now))
-    throw new BadRequestException('The start date cannot be in the future.');
-  return new Date(`${day}T12:00:00.000Z`);
+export function evidenceInPeriodWhere(
+  period: NonNullable<ReviewPeriod>,
+): Prisma.CqcEvidenceWhereInput {
+  const first = new Date(`${period.from}T00:00:00.000Z`);
+  const last = new Date(`${period.to}T23:59:59.999Z`);
+  return {
+    AND: [
+      {
+        OR: [
+          { periodStart: { lte: last } },
+          { periodStart: null, createdAt: { lte: last } },
+        ],
+      },
+      { OR: [{ periodEnd: null }, { periodEnd: { gte: first } }] },
+    ],
+  };
 }
 
 /** True when the action has staff assigned and every one of them has marked it done. */
@@ -438,12 +486,15 @@ export class CqcMockInspectionService {
     locationId: string | null,
     statementIds: string[],
     now: Date = new Date(),
+    /** Only evidence for this period; null = all current evidence. */
+    period: ReviewPeriod = null,
   ): Promise<Map<string, SnapshotItem[]>> {
     const where: Prisma.CqcEvidenceWhereInput = {
       AND: [
         { status: CqcEvidenceStatus.CURRENT },
         await this.evidence.visibleWhere(scope),
         this.evidence.branchWhere(scope, locationId ?? undefined),
+        ...(period ? [evidenceInPeriodWhere(period)] : []),
       ],
     };
     const links = await this.prisma.cqcEvidenceStatement.findMany({
@@ -546,6 +597,7 @@ export class CqcMockInspectionService {
           ? { id: r.leadReviewerId, name: users.get(r.leadReviewerId) ?? null }
           : null,
         startedAt: r.startedAt.toISOString(),
+        period: periodOf(r),
         completedAt: toIso(r.completedAt),
         statementCount: r.statements.length,
         scoredCount: r.statements.filter((s) => s.score !== null).length,
@@ -772,6 +824,7 @@ export class CqcMockInspectionService {
       leadReviewer: person(row.leadReviewerId),
       createdBy: person(row.createdById),
       startedAt: row.startedAt.toISOString(),
+      period: periodOf(row),
       completedAt: toIso(row.completedAt),
       cancelledAt: toIso(row.cancelledAt),
       result,
@@ -1057,21 +1110,24 @@ export class CqcMockInspectionService {
   }
 
   /**
-   * PDF of the inspection as the user sees it (survey evidence they cannot see stays a count). `related`
-   * is the ready-made policies and surveys by statement code, shown under each statement with whether
-   * the organisation has adopted them.
+   * PDF of the inspection as the user sees it (survey evidence they cannot see stays a count). `relatedFor`
+   * gives the ready-made policies and surveys by statement code for the inspection's topic (its ready-made
+   * inspection code, or none), shown under each statement when they were adopted for that topic.
    */
   async export(
     user: RequestUser,
     id: string,
     meta?: RequestAuditMeta,
     now: Date = new Date(),
-    related?: {
+    relatedFor?: (templateCode?: string) => Promise<{
       policies: Record<string, StatementPolicy[]>;
       surveys: Record<string, StatementSurvey[]>;
-    },
+    }>,
   ) {
     const d = await this.detail(user, await this.requireVisible(user, id));
+    const related = relatedFor
+      ? await relatedFor(d.template?.code ?? undefined)
+      : undefined;
     const [profile, actor] = await Promise.all([
       this.prisma.companyProfile.findFirst({ select: { companyName: true } }),
       this.userNames([user.id]),
@@ -1094,6 +1150,7 @@ export class CqcMockInspectionService {
       frameworkVersion: d.framework.version,
       leadReviewer: d.leadReviewer?.name ?? null,
       startedAt: new Date(d.startedAt),
+      period: d.period,
       completedAt: date(d.completedAt),
       scale: d.scale,
       result: d.result,
@@ -1101,7 +1158,7 @@ export class CqcMockInspectionService {
         ...k,
         statements: k.statements.map((s) => ({
           ...s,
-          // Only what the organisation adopted; ready-made policies not adopted are left out.
+          // Only what was adopted for this inspection's topic; the rest are left out.
           policies: (related?.policies[s.code] ?? []).flatMap((p) => {
             const own = p.adoptedPolicyId
               ? policyById.get(p.adoptedPolicyId)
@@ -1166,7 +1223,7 @@ export class CqcMockInspectionService {
     await this.assertWritableLocation(scope, locationId);
     const leadReviewerId = dto.leadReviewerId ?? user.id;
     await this.assertUser(leadReviewerId, 'The lead reviewer');
-    const startedAt = startDate(dto.startedOn, now);
+    const period = reviewPeriod(dto.periodFrom, dto.periodTo, now);
 
     const framework = await this.framework.active();
     const version = await this.prisma.cqcFrameworkVersion.findUnique({
@@ -1226,6 +1283,7 @@ export class CqcMockInspectionService {
       locationId,
       statementIds,
       now,
+      period,
     );
 
     const checkScoring = await this.currentCheckScoring();
@@ -1238,7 +1296,9 @@ export class CqcMockInspectionService {
         title: dto.title.trim(),
         leadReviewerId,
         notes: text(dto.notes) ?? null,
-        startedAt,
+        startedAt: now,
+        periodFrom: period ? new Date(`${period.from}T00:00:00.000Z`) : null,
+        periodTo: period ? new Date(`${period.to}T00:00:00.000Z`) : null,
         createdById: user.id,
         updatedById: user.id,
         statements: {
@@ -1265,7 +1325,7 @@ export class CqcMockInspectionService {
         frameworkVersion: created.frameworkVersion.version,
         templateCode: created.template?.code ?? null,
         leadReviewerId,
-        startedAt: startedAt.toISOString(),
+        period,
       },
     );
     return {
@@ -1452,7 +1512,10 @@ export class CqcMockInspectionService {
     return out;
   }
 
-  /** Takes the evidence again for every statement (scores and notes are kept). */
+  /**
+   * Takes the evidence again for every statement (scores and notes are kept). A completed inspection can take it
+   * too, so evidence added after it shows there; its frozen ratings do not change.
+   */
   async refreshEvidence(
     user: RequestUser,
     id: string,
@@ -1461,6 +1524,7 @@ export class CqcMockInspectionService {
   ) {
     const row = await this.requireWritable(user, id, [
       CqcMockInspectionStatus.IN_PROGRESS,
+      CqcMockInspectionStatus.COMPLETED,
     ]);
     const scope = this.orgScope.fromRequestUser(user);
     const snapshot = await this.evidenceSnapshot(
@@ -1468,6 +1532,7 @@ export class CqcMockInspectionService {
       row.locationId,
       row.statements.map((s) => s.statementId),
       now,
+      periodOf(row),
     );
     await this.prisma.$transaction(
       row.statements.map((s) =>
