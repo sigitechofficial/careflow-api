@@ -650,6 +650,26 @@ describe('CqcMockInspectionService: complete', () => {
     );
   });
 
+  it('takes the evidence again while in progress or completed (ratings kept), not when cancelled', async () => {
+    const completed = makeRow({ status: 'COMPLETED', completedAt: NOW }, 3);
+    const { service, prisma } = setup(completed);
+    jest.spyOn(service, 'detail').mockResolvedValue({} as any);
+    await service.refreshEvidence(ADMIN, 'insp-1', undefined, NOW);
+    expect(prisma.cqcMockInspectionStatement.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ snapshotAt: NOW }),
+      }),
+    );
+    // Only the evidence changes: no new result.
+    expect(prisma.cqcMockInspection.updateMany).not.toHaveBeenCalled();
+    expect(prisma.cqcMockInspection.update).not.toHaveBeenCalled();
+
+    const cancelled = setup(makeRow({ status: 'CANCELLED' }));
+    await expect(
+      cancelled.service.refreshEvidence(ADMIN, 'insp-1'),
+    ).rejects.toThrow('cancelled');
+  });
+
   it('says so when someone else completed or cancelled it first', async () => {
     const { service, prisma } = setup(makeRow({}, 3));
     prisma.cqcMockInspection.updateMany.mockResolvedValue({ count: 0 });
@@ -1064,6 +1084,33 @@ describe('CqcMockInspectionService: PDF report', () => {
         recordId: 'insp-1',
       }),
     );
+    pdf.mockRestore();
+  });
+
+  it("asks for the policies and surveys of the inspection's own topic", async () => {
+    const { service, prisma } = setup(
+      makeRow(
+        {
+          template: {
+            id: 'tpl-6',
+            code: 'MI-006',
+            title: 'Medicines management',
+            statements: [],
+          } as any,
+        },
+        3,
+      ),
+    );
+    prisma.companyProfile = { findFirst: jest.fn().mockResolvedValue(null) };
+    const pdf = jest
+      .spyOn(pdfUtil, 'buildMockInspectionPdf')
+      .mockResolvedValue(Buffer.from('%PDF-test'));
+    const relatedFor = jest.fn().mockResolvedValue({ policies: {}, surveys: {} });
+
+    await service.export(ADMIN, 'insp-1', undefined, NOW, relatedFor);
+
+    // Adopted for this topic only: adopting them for another topic does not put them in this report.
+    expect(relatedFor).toHaveBeenCalledWith('MI-006');
     pdf.mockRestore();
   });
 });

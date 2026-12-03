@@ -249,17 +249,20 @@ export class CqcMockInspectionController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    // The ready-made policies and surveys behind each statement, and which the organisation adopted.
-    const [policies, surveys] = await Promise.all([
-      this.policies.byStatement(),
-      this.surveys.byStatement(),
-    ]);
+    // The ready-made policies and surveys behind each statement for the inspection's topic, and which were
+    // adopted for that topic (adopting them for another topic does not count here).
     const file = await this.inspections.export(
       user,
       id,
       getRequestAuditMeta(req),
       undefined,
-      { policies: policies.data, surveys: surveys.data },
+      async (templateCode) => {
+        const [policies, surveys] = await Promise.all([
+          this.policies.forTopic(templateCode),
+          this.surveys.forTopic(templateCode),
+        ]);
+        return { policies: policies.data, surveys: surveys.data };
+      },
     );
     res.setHeader('Content-Type', file.contentType);
     res.setHeader('Content-Disposition', file.disposition);
