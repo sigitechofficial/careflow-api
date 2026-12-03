@@ -92,7 +92,8 @@ function setup(opts: { level?: string | null; email?: string | null; users?: Use
   const mail = { send: jest.fn((m: SendMailInput) => Promise.resolve({ messageId: String(m.to), mode: 'log' })) };
   const audit = { logAudit: jest.fn().mockResolvedValue(undefined) };
   const rbac = { syncUserRolesForEmployee: jest.fn().mockResolvedValue(undefined) };
-  const service = new StaffAccessService(prisma as never, auth as never, mail as never, audit as never, rbac as never);
+  const fcm = { sendToEmployees: jest.fn().mockResolvedValue({}) };
+  const service = new StaffAccessService(prisma as never, auth as never, mail as never, audit as never, rbac as never, fcm as never);
   return { service, s, prisma, auth, mail, audit, rbac };
 }
 

@@ -5,10 +5,11 @@ import { EmployeeEmploymentModule } from '../employee-employment/employee-employ
 import { CareAppLinksController, OfficeUserInvitesController, StaffAccessController } from './staff-access.controller';
 import { StaffAccessService } from './staff-access.service';
 import { StaffLeaversAccessJob } from './staff-leavers-access.job';
+import { NotificationsModule } from '../notifications/notifications.module';
 
 /** Office login and Care app access from the staff record, welcome emails, and ending access for leavers. */
 @Module({
-  imports: [AuthModule, AuditLogsModule, EmployeeEmploymentModule],
+  imports: [AuthModule, AuditLogsModule, EmployeeEmploymentModule, NotificationsModule],
   controllers: [StaffAccessController, OfficeUserInvitesController, CareAppLinksController],
   providers: [StaffAccessService, StaffLeaversAccessJob],
   exports: [StaffAccessService],

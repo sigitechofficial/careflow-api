@@ -6,7 +6,13 @@ import { hashRefreshToken, refreshTokenMatches } from '../../common/utils/refres
 /** USER: office website (identity.User). EMPLOYEE_APP: Care app (employees.EmployeePortalAccount). */
 export type SignInSessionKind = 'USER' | 'EMPLOYEE_APP';
 
-export type SignInEndReason = 'SIGNED_OUT' | 'SIGNED_IN_ELSEWHERE' | 'PASSWORD_CHANGED' | 'ACCOUNT_DISABLED' | 'ENDED_BY_OFFICE';
+export type SignInEndReason =
+  | 'SIGNED_OUT'
+  | 'SIGNED_IN_ELSEWHERE'
+  | 'PASSWORD_CHANGED'
+  | 'ACCOUNT_DISABLED'
+  | 'ACCOUNT_SUSPENDED'
+  | 'ENDED_BY_OFFICE';
 
 /** Shown to the person on the device that was signed out (the API's 401 message; the apps show it on sign-in). */
 export const SIGNED_OUT_MESSAGES: Record<SignInEndReason, string> = {
@@ -15,8 +21,28 @@ export const SIGNED_OUT_MESSAGES: Record<SignInEndReason, string> = {
     'You were signed out because this account signed in on another device, and your organisation limits how many devices can be signed in at once.',
   PASSWORD_CHANGED: 'You were signed out because the password was changed. Sign in with the new password.',
   ACCOUNT_DISABLED: 'You were signed out because this account was switched off.',
+  ACCOUNT_SUSPENDED: 'Unfortunately your account is suspended. Please contact the office.',
   ENDED_BY_OFFICE: 'You were signed out by the office.',
 };
+
+/**
+ * Code sent with a signed-out 401 (and the sign-out push) so the Care app can say why (3 Dec 2026):
+ * the same codes its login screen already shows dialogs for.
+ */
+export function signedOutCode(reason: SignInEndReason): string {
+  if (reason === 'ACCOUNT_SUSPENDED') return 'ACCOUNT_SUSPENDED';
+  if (reason === 'ACCOUNT_DISABLED') return 'APP_ACCESS_BLOCKED';
+  return 'SIGNED_OUT';
+}
+
+/** 401 for a device whose sign-in was ended: message plus code. */
+export function signedOutException(reason: SignInEndReason): UnauthorizedException {
+  return new UnauthorizedException({
+    statusCode: 401,
+    code: signedOutCode(reason),
+    message: SIGNED_OUT_MESSAGES[reason] ?? SIGNED_OUT_MESSAGES.SIGNED_OUT,
+  });
+}
 
 const ACTIVE_CHECK_CACHE_MS = 10_000;
 
@@ -112,7 +138,7 @@ export class SignInSessionsService {
   ): Promise<void> {
     const row = await this.prisma.authSession.findUnique({ where: { id: sessionId } });
     if (!row || row.kind !== kind || row.accountId !== accountId) throw new UnauthorizedException('Invalid refresh token');
-    if (row.revokedAt) throw new UnauthorizedException(SIGNED_OUT_MESSAGES[(row.revokedReason as SignInEndReason) ?? 'SIGNED_OUT'] ?? 'Invalid refresh token');
+    if (row.revokedAt) throw signedOutException((row.revokedReason as SignInEndReason) ?? 'SIGNED_OUT');
     if (row.expiresAt <= new Date()) throw new UnauthorizedException('Your sign-in has expired. Please sign in again.');
     if (!refreshTokenMatches(presentedToken, row.refreshTokenHash)) throw new UnauthorizedException('Invalid refresh token');
     const updated = await this.prisma.authSession.updateMany({

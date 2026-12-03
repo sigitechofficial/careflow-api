@@ -100,6 +100,8 @@ import {
   operationalDayBounds,
 } from '../common/utils/operational-day.util';
 import { loadVisitRefsByScheduledJobIds } from '../scheduling/visit-ref-lookup.util';
+import { FcmPushService } from '../notifications/fcm-push.service';
+import { SIGNED_OUT_MESSAGES, signedOutCode } from '../auth/sign-in-sessions/sign-in-sessions.service';
 import {
   buildUnallocateEmployeeJobsWhere,
   resolveImpactWindow,
@@ -351,6 +353,7 @@ export class IncidentsService {
     private readonly orgSettings: OrganisationGeneralSettingsService,
     private readonly candour: IncidentCandourService,
     private readonly investigations: InvestigationCoreService,
+    private readonly fcm: FcmPushService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -3775,13 +3778,51 @@ export class IncidentsService {
     employeeId: string,
     meta?: RequestAuditMeta,
   ) {
+    const startedAt = new Date();
     await this.employees.update(actorId, employeeId, { isActive: false }, meta);
+    await this.signOutSuspendedCarerApp(employeeId, startedAt);
     const inactiveStatus = await this.prisma.employeeStatus.findFirst({
       where: { deletedAt: null, name: { equals: 'Inactive', mode: 'insensitive' } },
       select: { id: true },
     });
     if (inactiveStatus) {
       await this.employees.updateStatus(actorId, employeeId, { statusId: inactiveStatus.id }, meta);
+    }
+  }
+
+  /**
+   * Care app sign-out for a suspension (3 Dec 2026): the phone sessions just ended by deactivation are
+   * marked "suspended" (so the app's 401 says why), and a sign-out push tells an open app straight away.
+   * Never fails the suspension.
+   */
+  private async signOutSuspendedCarerApp(employeeId: string, since: Date) {
+    try {
+      const portal = await this.prisma.employeePortalAccount.findFirst({
+        where: { employeeId, deletedAt: null },
+        select: { id: true },
+      });
+      if (portal) {
+        await this.prisma.authSession.updateMany({
+          where: {
+            kind: 'EMPLOYEE_APP',
+            accountId: portal.id,
+            revokedReason: 'ACCOUNT_DISABLED',
+            revokedAt: { gte: new Date(since.getTime() - 5_000) },
+          },
+          data: { revokedReason: 'ACCOUNT_SUSPENDED' },
+        });
+      }
+      await this.fcm.sendToEmployees(
+        [employeeId],
+        {
+          title: 'Account suspended',
+          body: SIGNED_OUT_MESSAGES.ACCOUNT_SUSPENDED,
+          data: { type: 'SIGNED_OUT', code: signedOutCode('ACCOUNT_SUSPENDED') },
+        },
+        'account-signed-out',
+      );
+    } catch (e) {
+      this.logger.warn(`Suspension sign-out push failed for ${employeeId}: ${e instanceof Error ? e.message : e}`);
     }
   }
 

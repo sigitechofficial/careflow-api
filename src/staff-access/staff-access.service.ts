@@ -40,6 +40,8 @@ import {
   welcomeVariant,
   type SignInState,
 } from './staff-access.util';
+import { FcmPushService } from '../notifications/fcm-push.service';
+import { signedOutCode } from '../auth/sign-in-sessions/sign-in-sessions.service';
 
 const employeeSelect = {
   id: true,
@@ -135,6 +137,7 @@ export class StaffAccessService {
     private readonly mail: MailService,
     private readonly audit: AuditLogsService,
     private readonly rbacSync: RbacEmploymentSyncService,
+    private readonly fcm: FcmPushService,
   ) {}
 
   async getStatus(actor: RequestUser, employeeId: string): Promise<SignInAccessStatus> {
@@ -301,6 +304,21 @@ export class StaffAccessService {
         throw new ConflictException('Another account already uses this email address. Each person needs their own email.');
       }
       throw e;
+    }
+
+    // Care app switched off: tell an open app straight away (3 Dec 2026). Never fails the change.
+    if (turnAppOff) {
+      await this.fcm
+        .sendToEmployees(
+          [employeeId],
+          {
+            title: 'App access blocked',
+            body: 'Your app access is blocked. Please contact the office.',
+            data: { type: 'SIGNED_OUT', code: signedOutCode('ACCOUNT_DISABLED') },
+          },
+          'account-signed-out',
+        )
+        .catch((err) => this.logger.warn(`App-off sign-out push failed for ${employeeId}: ${String(err)}`));
     }
 
     const after = await this.loadEmployee(employeeId);

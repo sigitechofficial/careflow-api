@@ -25,7 +25,7 @@ import { burnPasswordCompare } from '../common/utils/password.util';
 import type { EmployeeAppLoginDto, EmployeeAppRefreshDto } from './dto/employee-app-auth.dto';
 import { FcmPushService } from '../notifications/fcm-push.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { SignInSessionsService } from '../auth/sign-in-sessions/sign-in-sessions.service';
+import { SignInSessionsService, signedOutException } from '../auth/sign-in-sessions/sign-in-sessions.service';
 
 @Injectable()
 export class EmployeeAppAuthService {
@@ -182,6 +182,12 @@ export class EmployeeAppAuthService {
 
     if (payload.typ !== 'emp') {
       throw new UnauthorizedException('Invalid refresh token');
+    }
+
+    // A phone signed out by the office (suspension, app access off…) is told why, with a code (3 Dec 2026).
+    if (payload.sid) {
+      const ended = await this.sessions.endedReason(payload.sid);
+      if (ended) throw signedOutException(ended);
     }
 
     const row = await this.portalAccounts.findForRefresh(payload.sub);
