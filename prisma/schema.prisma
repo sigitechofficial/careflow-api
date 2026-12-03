@@ -17916,6 +17916,25 @@ enum CqcMockActionStatus {
   @@schema("quality")
 }
 
+/// A ready-made policy or survey adopted for one mock inspection topic. Adopting makes (or reuses) the
+/// organisation's own copy; this link says which topic it was adopted for, so other topics still show it as not
+/// adopted until it is adopted there too.
+model CqcMockTopicAdoption {
+  id          String   @id @default(uuid()) @db.Uuid
+  /// Ready-made inspection code (MI-006), or '' for an inspection of every statement.
+  topicCode   String
+  /// POLICY or SURVEY.
+  kind        String
+  /// The ready-made policy (catalogue document) or ready-made survey.
+  libraryId   String   @db.Uuid
+  createdById String?  @db.Uuid
+  createdAt   DateTime @default(now())
+
+  @@unique([topicCode, kind, libraryId])
+  @@index([kind, libraryId])
+  @@schema("quality")
+}
+
 /// Governance → Mock CQC inspection: a service scores itself against one framework version.
 model CqcMockInspection {
   id                 String                  @id @default(uuid()) @db.Uuid

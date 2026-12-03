@@ -405,3 +405,39 @@ export class CompleteMyCqcActionDto {
   @MaxLength(2000)
   note!: string;
 }
+
+/** Adopt ready-made policies or surveys for a mock inspection topic. */
+export class AdoptForTopicDto {
+  @ApiProperty({
+    type: [String],
+    description: 'Ready-made policy or survey ids to adopt',
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @IsUUID('4', { each: true })
+  ids!: string[];
+
+  @ApiPropertyOptional({
+    description:
+      "A ready-made inspection's code (MI-006); left out for an inspection of every statement",
+  })
+  @IsOptional()
+  @Matches(/^MI-\d{3}$/)
+  template?: string;
+}
+
+/** Undo adopting a ready-made policy or survey for a mock inspection topic. */
+export class UndoAdoptForTopicDto {
+  @ApiProperty({ description: 'The ready-made policy or survey id' })
+  @IsUUID('4')
+  id!: string;
+
+  @ApiPropertyOptional({
+    description:
+      "A ready-made inspection's code (MI-006); left out for an inspection of every statement",
+  })
+  @IsOptional()
+  @Matches(/^MI-\d{3}$/)
+  template?: string;
+}

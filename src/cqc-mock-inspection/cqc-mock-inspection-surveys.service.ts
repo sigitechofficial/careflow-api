@@ -1,9 +1,16 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
+import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { CqcFrameworkService } from '../cqc-evidence/cqc-framework.service';
 import { matchStatements } from '../cqc-evidence/cqc-statement-match.util';
 import { SurveyLibraryService } from '../surveys/survey-library.service';
 import { readTemplateStatements } from './cqc-mock-inspection.service';
+import {
+  linkTopicAdoptions,
+  topicAdoptedIds,
+  unlinkTopicAdoption,
+} from './cqc-mock-topic-adoption.util';
 
 /** A ready-made survey that gathers evidence for a quality statement. */
 export type StatementSurvey = {
@@ -86,5 +93,73 @@ export class CqcMockInspectionSurveysService {
       else delete out[st.code];
     }
     return { data: out };
+  }
+
+  /**
+   * As byStatement, but a survey shows as adopted only when it was adopted for this inspection topic
+   * (cqc-mock-topic-adoption.util.ts), so adopting it for another topic does not mark it here.
+   */
+  async forTopic(
+    templateCode?: string,
+  ): Promise<{ data: Record<string, StatementSurvey[]> }> {
+    const [{ data }, adoptedHere] = await Promise.all([
+      this.byStatement(templateCode),
+      topicAdoptedIds(this.prisma, 'SURVEY', templateCode),
+    ]);
+    for (const list of Object.values(data)) {
+      for (const [i, s] of list.entries()) {
+        if (!adoptedHere.has(s.id)) list[i] = { ...s, adoptedTemplateId: null };
+      }
+    }
+    return { data };
+  }
+
+  /**
+   * Adopt ready-made surveys for an inspection topic: each becomes one of the organisation's templates
+   * (or, already adopted, its existing template is used) and is recorded as adopted for the topic. Only
+   * surveys the topic suggests can be adopted from it.
+   */
+  async adoptForTopic(
+    user: RequestUser,
+    templateCode: string | undefined,
+    ids: string[],
+    meta?: RequestAuditMeta,
+  ) {
+    const { data: suggested } = await this.byStatement(templateCode);
+    const inTopic = new Set(
+      Object.values(suggested).flatMap((list) => list.map((s) => s.id)),
+    );
+    if (ids.some((id) => !inTopic.has(id)))
+      throw new BadRequestException(
+        'Some surveys are not suggested for this inspection',
+      );
+    const result = await this.library.adopt(user, ids, meta);
+    const { created, skipped } = result.data;
+    const existing = skipped.filter((s) => s.reason === 'Already adopted');
+    await linkTopicAdoptions(
+      this.prisma,
+      'SURVEY',
+      templateCode,
+      [...created, ...existing].map((s) => s.libraryId),
+      user.id,
+    );
+    return {
+      message: result.message,
+      data: {
+        created,
+        /** Already one of the organisation's templates: now adopted for this topic too. */
+        linked: existing.map(({ libraryId, reference, title }) => ({
+          libraryId,
+          reference,
+          title,
+        })),
+        skipped: skipped.filter((s) => s.reason !== 'Already adopted'),
+      },
+    };
+  }
+
+  /** Undo adopting a ready-made survey for an inspection topic (the caller removes the template when no other topic has it). */
+  undoForTopic(templateCode: string | undefined, libraryId: string) {
+    return unlinkTopicAdoption(this.prisma, 'SURVEY', templateCode, libraryId);
   }
 }

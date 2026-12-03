@@ -33,11 +33,13 @@ import { CqcMockInspectionService } from './cqc-mock-inspection.service';
 import { CqcMockInspectionSurveysService } from './cqc-mock-inspection-surveys.service';
 import { CqcMockInspectionPoliciesService } from './cqc-mock-inspection-policies.service';
 import {
+  AdoptForTopicDto,
   CompleteCqcMockActionForStaffDto,
   CreateCqcMockActionDto,
   CreateCqcMockInspectionDto,
   ListCqcMockInspectionsQueryDto,
   ScoreStatementDto,
+  UndoAdoptForTopicDto,
   UpdateCqcMockActionDto,
   UpdateCqcMockInspectionDto,
   UpdateCqcMockInspectionSettingsDto,
@@ -99,7 +101,36 @@ export class CqcMockInspectionController {
       "A ready-made inspection's code (MI-006): the policies it chose",
   })
   statementPolicies(@Query('template') template?: string) {
-    return this.policies.byStatement(templateCodeOf(template));
+    return this.policies.forTopic(templateCodeOf(template));
+  }
+
+  @Post('statement-policies/adopt')
+  @Permissions('policies.create')
+  @ApiOperation({
+    summary:
+      'Adopt ready-made policies for an inspection topic (an existing copy is reused); they show as adopted only in that topic',
+  })
+  adoptStatementPolicies(
+    @CurrentUser() user: RequestUser,
+    @Body() dto: AdoptForTopicDto,
+    @Req() req: Request,
+  ) {
+    return this.policies.adoptForTopic(
+      user,
+      templateCodeOf(dto.template),
+      dto.ids,
+      getRequestAuditMeta(req),
+    );
+  }
+
+  @Post('statement-policies/undo-adopt')
+  @AnyPermission('policies.create', 'policies.archive')
+  @ApiOperation({
+    summary:
+      'Undo adopting a ready-made policy for an inspection topic; says whether another topic still has it',
+  })
+  undoAdoptStatementPolicy(@Body() dto: UndoAdoptForTopicDto) {
+    return this.policies.undoForTopic(templateCodeOf(dto.template), dto.id);
   }
 
   @Get('statement-surveys')
@@ -115,7 +146,36 @@ export class CqcMockInspectionController {
       "A ready-made inspection's code (MI-006): the surveys it chose",
   })
   statementSurveys(@Query('template') template?: string) {
-    return this.surveys.byStatement(templateCodeOf(template));
+    return this.surveys.forTopic(templateCodeOf(template));
+  }
+
+  @Post('statement-surveys/adopt')
+  @Permissions('surveys.manage')
+  @ApiOperation({
+    summary:
+      'Adopt ready-made surveys for an inspection topic (an existing template is reused); they show as adopted only in that topic',
+  })
+  adoptStatementSurveys(
+    @CurrentUser() user: RequestUser,
+    @Body() dto: AdoptForTopicDto,
+    @Req() req: Request,
+  ) {
+    return this.surveys.adoptForTopic(
+      user,
+      templateCodeOf(dto.template),
+      dto.ids,
+      getRequestAuditMeta(req),
+    );
+  }
+
+  @Post('statement-surveys/undo-adopt')
+  @Permissions('surveys.manage')
+  @ApiOperation({
+    summary:
+      'Undo adopting a ready-made survey for an inspection topic; says whether another topic still has it',
+  })
+  undoAdoptStatementSurvey(@Body() dto: UndoAdoptForTopicDto) {
+    return this.surveys.undoForTopic(templateCodeOf(dto.template), dto.id);
   }
 
   @Get('settings')

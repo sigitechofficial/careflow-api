@@ -1,8 +1,15 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { PolicyStatus } from '@prisma/client';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
+import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { PolicyLibraryService } from '../policies/policy-library.service';
 import { readTemplateStatements } from './cqc-mock-inspection.service';
+import {
+  linkTopicAdoptions,
+  topicAdoptedIds,
+  unlinkTopicAdoption,
+} from './cqc-mock-topic-adoption.util';
 
 /** A ready-made policy a quality statement relies on. */
 export type StatementPolicy = {
@@ -112,5 +119,79 @@ export class CqcMockInspectionPoliciesService {
       if (policies.length) out[code] = policies;
     }
     return { data: out };
+  }
+
+  /**
+   * As byStatement, but a policy shows as adopted only when it was adopted for this inspection topic
+   * (cqc-mock-topic-adoption.util.ts), so adopting it for another topic does not mark it here.
+   */
+  async forTopic(
+    templateCode?: string,
+  ): Promise<{ data: Record<string, StatementPolicy[]> }> {
+    const [{ data }, adoptedHere] = await Promise.all([
+      this.byStatement(templateCode),
+      topicAdoptedIds(this.prisma, 'POLICY', templateCode),
+    ]);
+    for (const list of Object.values(data)) {
+      for (const [i, p] of list.entries()) {
+        if (!adoptedHere.has(p.id))
+          list[i] = {
+            ...p,
+            adoptedPolicyId: null,
+            adoptedStatus: null,
+            canUndoAdopt: false,
+          };
+      }
+    }
+    return { data };
+  }
+
+  /**
+   * Adopt ready-made policies for an inspection topic: each becomes the organisation's draft (or, already
+   * adopted, its existing copy is used) and is recorded as adopted for the topic. Only policies the topic
+   * suggests can be adopted from it.
+   */
+  async adoptForTopic(
+    user: RequestUser,
+    templateCode: string | undefined,
+    ids: string[],
+    meta?: RequestAuditMeta,
+  ) {
+    const { data: suggested } = await this.byStatement(templateCode);
+    const inTopic = new Set(
+      Object.values(suggested).flatMap((list) => list.map((p) => p.id)),
+    );
+    if (ids.some((id) => !inTopic.has(id)))
+      throw new BadRequestException(
+        'Some policies are not suggested for this inspection',
+      );
+    const result = await this.library.adopt(user, ids, meta);
+    const { created, skipped } = result.data;
+    const existing = skipped.filter((s) => s.reason === 'Already adopted');
+    await linkTopicAdoptions(
+      this.prisma,
+      'POLICY',
+      templateCode,
+      [...created, ...existing].map((p) => p.libraryId),
+      user.id,
+    );
+    return {
+      message: result.message,
+      data: {
+        created,
+        /** Already the organisation's policy: now adopted for this topic too. */
+        linked: existing.map(({ libraryId, reference, title }) => ({
+          libraryId,
+          reference,
+          title,
+        })),
+        skipped: skipped.filter((s) => s.reason !== 'Already adopted'),
+      },
+    };
+  }
+
+  /** Undo adopting a ready-made policy for an inspection topic (the caller deletes the copy when no other topic has it). */
+  undoForTopic(templateCode: string | undefined, libraryId: string) {
+    return unlinkTopicAdoption(this.prisma, 'POLICY', templateCode, libraryId);
   }
 }
