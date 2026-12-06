@@ -43,6 +43,7 @@ export function shouldUsePerFunderChargeCards(splits: FundingSplitLine[]): boole
 
 export function calculatePerFunderChargeAmounts(
   inputs: MultiFunderChargeInput[],
+  options?: { inForce?: boolean },
 ): MultiFunderChargeResult | null {
   const splits = buildFundingSplits(
     inputs.map((row) => ({
@@ -55,6 +56,7 @@ export function calculatePerFunderChargeAmounts(
       status: row.status,
       funder: row.funderName ? { name: row.funderName } : null,
     })),
+    options,
   );
   if (!shouldUsePerFunderChargeCards(splits)) return null;
 
@@ -158,12 +160,22 @@ export async function loadPerFunderChargeCalculation(
     isBankHolidayFn: (date: Date) => boolean;
     nightDuty?: string | null;
     timeZone?: string;
+    /**
+     * RP-18: the funding lines in force on the visit's day (from `invoiceFundingOn`). When given,
+     * only these lines are priced and split, whatever their status today.
+     */
+    fundingLineIds?: string[];
   },
 ): Promise<MultiFunderChargeResult | null> {
   if (params.billMinutes <= 0) return null;
+  if (params.fundingLineIds && !params.fundingLineIds.length) return null;
 
   const fundingRows = await db.serviceUserFunding.findMany({
-    where: { serviceUserId: params.serviceUserId, deletedAt: null },
+    where: {
+      serviceUserId: params.serviceUserId,
+      deletedAt: null,
+      ...(params.fundingLineIds ? { id: { in: params.fundingLineIds } } : {}),
+    },
     include: {
       funder: {
         select: {
@@ -186,6 +198,7 @@ export async function loadPerFunderChargeCalculation(
       status: funding.status,
       funder: funding.funder ? { name: funding.funder.name } : null,
     })),
+    { inForce: Boolean(params.fundingLineIds) },
   );
   if (!shouldUsePerFunderChargeCards(splits)) return null;
 
@@ -234,5 +247,5 @@ export async function loadPerFunderChargeCalculation(
     });
   }
 
-  return calculatePerFunderChargeAmounts(inputs);
+  return calculatePerFunderChargeAmounts(inputs, { inForce: Boolean(params.fundingLineIds) });
 }

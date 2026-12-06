@@ -38,6 +38,13 @@ export type FundingSplitLine = {
   isPrimary: boolean;
 };
 
+/**
+ * The funding lines a charge is split between, in split order.
+ *
+ * By default only lines that are active and billable today count. With `inForce` the caller has
+ * already chosen the lines in force on the visit's day (RP-18, `invoiceFundingOn`): their status
+ * today does not matter (a line that has since ended still bills the days inside its dates).
+ */
 export function buildFundingSplits(
   lines: Array<{
     id: string;
@@ -49,8 +56,11 @@ export function buildFundingSplits(
     status: FundingStatus;
     funder?: { name: string } | null;
   }>,
+  options?: { inForce?: boolean },
 ): FundingSplitLine[] {
-  const active = lines.filter((l) => l.isActive && isBillableFundingStatus(l.status));
+  const active = options?.inForce
+    ? lines
+    : lines.filter((l) => l.isActive && isBillableFundingStatus(l.status));
   return active
     .map((l) => ({
       id: l.id,

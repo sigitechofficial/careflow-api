@@ -11,6 +11,7 @@ import {
 import { formatOrganisationIsoDate } from '../common/utils/organisation-display-format.util';
 import { ChargeCardsService } from './billing-cards.service';
 import { buildFundingSplits, splitAmount } from './billing-run.util';
+import { invoiceFundingIssue, invoiceFundingOn } from './funding-at-date.util';
 import { lateCancellationAmount } from './invoice-late-cancellation.util';
 import { standardWeekdayTime } from '../service-user-hours/timebank-day-rule.util';
 
@@ -361,7 +362,14 @@ export class InvoiceTimebankService {
       where: { serviceUserId, deletedAt: null },
       include: { funder: { select: { id: true, name: true } } },
     });
-    const splits = buildFundingSplits(fundingLines);
+    // RP-18: a week's timebank hours are billed to the funding in force on the week's Monday
+    // (local day), like a visit on that day.
+    const dayOf = (d: Date) => dayKeyInTimeZone(d, ctx.timeZone);
+    const onDay = invoiceFundingOn(fundingLines, weekStart, dayOf);
+    const splits = buildFundingSplits(onDay.inForce, { inForce: true });
+    const noFunding =
+      invoiceFundingIssue(onDay, (l) => l.funder?.name ?? l.packageName ?? 'a funding line') ??
+      'No funding in force';
     const base = {
       invoiceRunId: ctx.runId,
       visitReconciliationId: null,
@@ -379,7 +387,7 @@ export class InvoiceTimebankService {
           description: item.description,
           minutes: item.minutes,
           amount: 0,
-          exceptionMessage: issue ?? 'No active funding contract',
+          exceptionMessage: issue ?? noFunding,
         });
       }
       return issue ? 0 : 1;

@@ -37,6 +37,11 @@ import {
   type InvoiceRunAuditTrailItem,
 } from './invoice-run-audit.util';
 import { loadPerFunderChargeCalculation } from './multi-funder-charge.util';
+import {
+  invoiceFundingIssue,
+  invoiceFundingOn,
+  type InvoiceFundingOnDay,
+} from './funding-at-date.util';
 import { ChargeCardsService } from './billing-cards.service';
 import { InvoiceTimebankService } from './invoice-timebank.service';
 import { loadBankHolidayDateSet } from './visit-reconciliations.service';
@@ -93,6 +98,26 @@ const CLEARED_CALCULATION_LEASE = {
   calculationLeaseExpiresAt: null,
   calculationPreviousStatus: null,
 } as const;
+
+/** A client funding line with its funder, as invoicing reads it (RP-18). */
+type InvoiceFundingLine = Prisma.ServiceUserFundingGetPayload<{
+  include: { funder: { select: { id: true; name: true } } };
+}>;
+const fundingLineName = (line: InvoiceFundingLine) =>
+  line.funder?.name ?? line.packageName ?? 'a funding line';
+
+/** RP-18: per `serviceUserId|funderId`, the funding lines a run's lines were billed to. */
+function fundingLinesUsedOnRun(
+  lines: Array<{ serviceUserId: string; funderId: string | null; serviceUserFundingId: string | null }>,
+): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const l of lines) {
+    if (!l.funderId || !l.serviceUserFundingId) continue;
+    const key = `${l.serviceUserId}|${l.funderId}`;
+    out.set(key, (out.get(key) ?? new Set()).add(l.serviceUserFundingId));
+  }
+  return out;
+}
 
 /** Exact sum of line amounts (each line is stored to the penny). */
 function sumLineAmounts(
@@ -1779,7 +1804,12 @@ export class InvoiceRunsService {
         netTotalValue: netTotal,
         lines,
         funderSummaries,
-        serviceUserSummaries: await this.withBillTo(serviceUserSummaries, row.periodStart, row.periodEnd),
+        serviceUserSummaries: await this.withBillTo(
+          serviceUserSummaries,
+          row.periodStart,
+          row.periodEnd,
+          fundingLinesUsedOnRun(row.lines),
+        ),
         auditTrail,
       },
     };
@@ -1791,7 +1821,16 @@ export class InvoiceRunsService {
    */
   private async withBillTo<
     S extends { serviceUserId: string; funders: Array<{ funderId: string | null }> },
-  >(summaries: S[], periodStart: Date, periodEnd: Date) {
+  >(
+    summaries: S[],
+    periodStart: Date,
+    periodEnd: Date,
+    /**
+     * RP-18: per `serviceUserId|funderId`, the funding lines the run's lines were billed to (the
+     * lines in force on the visits' days). The bill-to comes from those lines when given.
+     */
+    usedFundingIds?: Map<string, Set<string>>,
+  ) {
     const pairs = summaries.flatMap((s) =>
       s.funders.filter((f) => f.funderId).map((f) => ({ serviceUserId: s.serviceUserId, funderId: f.funderId! })),
     );
@@ -1825,6 +1864,7 @@ export class InvoiceRunsService {
           funderId: { in: funderIds },
         },
         select: {
+          id: true,
           serviceUserId: true,
           funderId: true,
           startDate: true,
@@ -1848,8 +1888,13 @@ export class InvoiceRunsService {
       if (!funderId) return null;
       const funder = funderById.get(funderId);
       if (!funder) return null;
+      const candidates = fundingRows.filter(
+        (r) => r.serviceUserId === serviceUserId && r.funderId === funderId,
+      );
+      const used = usedFundingIds?.get(`${serviceUserId}|${funderId}`);
+      const billed = used ? candidates.filter((r) => used.has(r.id)) : [];
       const line = pickFundingLineForPeriod(
-        fundingRows.filter((r) => r.serviceUserId === serviceUserId && r.funderId === funderId),
+        billed.length ? billed : candidates,
         periodStart,
         periodEnd,
       );
@@ -2535,6 +2580,11 @@ export class InvoiceRunsService {
     let exceptionCount = 0;
     const serviceUserIds = new Set<string>();
     const funderIds = new Set<string>();
+    // RP-18: each visit is billed to the funding in force on its local day (organisation timezone).
+    const fundingOn = await this.loadInvoiceFundingResolver(
+      eligibleRecons.map((r) => r.serviceUserId),
+      timeZone,
+    );
 
     for (const recon of eligibleRecons) {
       await lease.renew();
@@ -2562,14 +2612,14 @@ export class InvoiceRunsService {
           ? `Late charge (visit on ${operationalTodayIso(recon.approvedBillStart, timeZone)}) — ${recon.visitRef}`
           : `Visit charge — ${recon.visitRef}`;
 
-      const fundingLines = await this.prisma.serviceUserFunding.findMany({
-        where: { serviceUserId: recon.serviceUserId, deletedAt: null },
-        include: { funder: { select: { id: true, name: true } } },
-      });
-      const splits = buildFundingSplits(fundingLines);
+      const onDay = fundingOn(
+        recon.serviceUserId,
+        recon.approvedBillStart ?? recon.plannedStartDateTime,
+      );
+      const splits = buildFundingSplits(onDay.inForce, { inForce: true });
 
       if (!splits.length) {
-        issues.push('No active funding contract');
+        issues.push(invoiceFundingIssue(onDay, fundingLineName) ?? 'No funding in force');
         exceptionCount += 1;
         lineData.push({
           invoiceRunId: id,
@@ -2648,6 +2698,7 @@ export class InvoiceRunsService {
               isBankHoliday: false,
               isBankHolidayFn: () => false,
               nightDuty: null,
+              fundingLineIds: onDay.inForce.map((l) => l.id),
             })
           : null;
 
@@ -3082,6 +3133,12 @@ export class InvoiceRunsService {
     );
     const isBankHolidayFn = (d: Date) => bankHolidays.has(dayKeyInTimeZone(d, ctx.timeZone));
 
+    // RP-18: a cancelled visit is billed to the funding in force on its planned local day.
+    const fundingOn = await this.loadInvoiceFundingResolver(
+      eligible.map((c) => c.serviceUserId),
+      ctx.timeZone,
+    );
+
     let exceptions = 0;
     for (const c of eligible) {
       const job = c.scheduledJob;
@@ -3134,12 +3191,11 @@ export class InvoiceRunsService {
         visitRef: job.jobName,
       };
 
-      const fundingLines = await this.prisma.serviceUserFunding.findMany({
-        where: { serviceUserId: c.serviceUserId, deletedAt: null },
-        include: { funder: { select: { id: true, name: true } } },
-      });
-      const splits = buildFundingSplits(fundingLines);
-      if (!splits.length) issues.push('No active funding contract');
+      const onDay = fundingOn(c.serviceUserId, job.scheduledStartDateTime);
+      const splits = buildFundingSplits(onDay.inForce, { inForce: true });
+      if (!splits.length) {
+        issues.push(invoiceFundingIssue(onDay, fundingLineName) ?? 'No funding in force');
+      }
 
       if (issues.length) {
         exceptions += 1;
@@ -3230,6 +3286,28 @@ export class InvoiceRunsService {
     });
 
     return this.getById(id);
+  }
+
+  /**
+   * RP-18: loads the service users' funding lines once and returns `(serviceUserId, instant)` →
+   * the lines in force on that instant's local day (organisation timezone), via the shared dated
+   * resolver `invoiceFundingOn` (same day rules as carer pay's `payFunderOn`).
+   */
+  private async loadInvoiceFundingResolver(
+    serviceUserIds: string[],
+    timeZone: string,
+  ): Promise<(serviceUserId: string, at: Date) => InvoiceFundingOnDay<InvoiceFundingLine>> {
+    const ids = [...new Set(serviceUserIds)];
+    const rows: InvoiceFundingLine[] = ids.length
+      ? await this.prisma.serviceUserFunding.findMany({
+          where: { serviceUserId: { in: ids }, deletedAt: null },
+          include: { funder: { select: { id: true, name: true } } },
+        })
+      : [];
+    const bySu = new Map<string, InvoiceFundingLine[]>();
+    for (const row of rows) bySu.set(row.serviceUserId, [...(bySu.get(row.serviceUserId) ?? []), row]);
+    const dayOf = (d: Date) => dayKeyInTimeZone(d, timeZone);
+    return (serviceUserId, at) => invoiceFundingOn(bySu.get(serviceUserId) ?? [], dayOf(at), dayOf);
   }
 
   /**
@@ -3883,8 +3961,10 @@ export class InvoiceRunsService {
       const amount = Number(String(shareRaw).replace(/[^0-9.-]/g, ''));
       if (!Number.isFinite(amount) || amount <= 0) continue;
       const key = funderName?.trim().toLowerCase() ?? '';
-      const split = byFunderName.get(key) ?? splits.find((s) => s.isPrimary) ?? splits[0];
-      if (!split) continue;
+      // RP-18: a share for a funder not in force on the visit's day is not trusted: the stored
+      // total is then split between the funding in force instead.
+      const split = funderName ? byFunderName.get(key) : splits.find((s) => s.isPrimary) ?? splits[0];
+      if (!split) return null;
       lines.push({
         id: split.id,
         funderId: split.funderId,
@@ -4160,6 +4240,7 @@ export class InvoiceRunsService {
     const termsBySu = await this.resolvePaymentTermsByServiceUser(
       tx,
       uniqueIds,
+      invoiceRunId,
     );
     const invoiceDate = utcDateOnly(new Date());
 
@@ -4227,12 +4308,50 @@ export class InvoiceRunsService {
   private async resolvePaymentTermsByServiceUser(
     db: Prisma.TransactionClient | PrismaService,
     serviceUserIds: string[],
+    invoiceRunId?: string,
   ): Promise<Map<string, string | null>> {
     const out = new Map<string, string | null>();
     if (!serviceUserIds.length) return out;
 
+    // RP-18: the terms of the funder the invoice actually bills (its lines were billed to the
+    // funding in force on each visit's day); with several, the one billed the most.
+    if (invoiceRunId) {
+      const sums = await db.invoiceRunLine.groupBy({
+        by: ['serviceUserId', 'funderId'],
+        where: {
+          invoiceRunId,
+          serviceUserId: { in: serviceUserIds },
+          exceptionMessage: null,
+          funderId: { not: null },
+        },
+        _sum: { amount: true },
+      });
+      const best = new Map<string, { funderId: string; amount: Prisma.Decimal }>();
+      for (const s of sums) {
+        if (!s.funderId) continue;
+        const amount = s._sum.amount ?? new Prisma.Decimal(0);
+        const current = best.get(s.serviceUserId);
+        if (!current || amount.greaterThan(current.amount)) {
+          best.set(s.serviceUserId, { funderId: s.funderId, amount });
+        }
+      }
+      if (best.size) {
+        const funders = await db.funder.findMany({
+          where: { id: { in: [...new Set([...best.values()].map((b) => b.funderId))] } },
+          select: { id: true, paymentTerms: true },
+        });
+        const termsByFunder = new Map(funders.map((f) => [f.id, f.paymentTerms?.trim() || null]));
+        for (const [suId, b] of best) {
+          const terms = termsByFunder.get(b.funderId) ?? null;
+          if (terms) out.set(suId, terms);
+        }
+      }
+    }
+    const remaining = serviceUserIds.filter((id) => !out.has(id));
+    if (!remaining.length) return out;
+
     const rows = await db.serviceUser.findMany({
-      where: { id: { in: serviceUserIds }, deletedAt: null },
+      where: { id: { in: remaining }, deletedAt: null },
       select: {
         id: true,
         currentFunding: {
