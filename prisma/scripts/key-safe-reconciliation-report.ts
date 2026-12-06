@@ -33,7 +33,7 @@ async function main() {
     const findings: string[] = [];
     for (const r of rows) {
       if (r.serviceUser.deletedAt) continue;
-      const legacy = normalise(r.doorCode);
+      const legacy = normalise(revealKeySafeCode(r.doorCode));
       if (!legacy) continue;
       const addr = r.serviceUser.address;
       // The master code is stored encrypted (RP-41).

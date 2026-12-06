@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { doorCodePresentation, encryptKeySafeCode, logAccessCodeReveal, revealKeySafeCode } from '../service-user-addresses/key-safe.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -57,7 +58,8 @@ function mapRow(serviceUserId: string, row: {
     serviceUserId,
     numberOfCarers: row.numberOfCarers,
     likesToBeKnownAs: row.likesToBeKnownAs,
-    doorCode: row.doorCode,
+    // RP-41: never the code itself; revealed only through revealDoorCode (permission + logs).
+    ...doorCodePresentation(row.doorCode),
     accessRisks: row.accessRisks,
     accessInstruction: row.accessInstruction,
     reasonForAdmission: row.reasonForAdmission,
@@ -148,6 +150,26 @@ export class ServiceUserInitialAssessmentService {
     if (!u) throw new NotFoundException('Service user not found');
   }
 
+  /** The legacy assessment's door code in plain text (RP-41): reveal permission, branch-scoped, logged. */
+  async revealDoorCode(actor: RequestUser, serviceUserId: string, meta?: RequestAuditMeta) {
+    await this.ensureServiceUser(actor, serviceUserId);
+    const row = await this.ia(this.prisma).serviceUserInitialAssessment.findUnique({ where: { serviceUserId } });
+    const code = revealKeySafeCode(row?.doorCode);
+    if (!row || !code) return { data: { accessCode: null } };
+    await logAccessCodeReveal(this.audit, {
+      userId: actor.id,
+      recordType: 'ServiceUserInitialAssessment',
+      recordId: row.id,
+      serviceUserId,
+      field: 'doorCode',
+      action: AuditAction.SERVICE_USER_DOOR_CODE_REVEALED,
+      route: 'service_users.initial_assessment.door_code.reveal',
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+    });
+    return { data: { accessCode: code } };
+  }
+
   async get(actor: RequestUser, serviceUserId: string) {
     await this.ensureServiceUser(actor, serviceUserId);
     const row = await this.ia(this.prisma).serviceUserInitialAssessment.findUnique({
@@ -202,7 +224,7 @@ export class ServiceUserInitialAssessmentService {
             serviceUserId,
             numberOfCarers: dto.numberOfCarers ?? 1,
             likesToBeKnownAs: likes === undefined ? null : likes,
-            doorCode: doorCode === undefined ? null : doorCode,
+            doorCode: doorCode === undefined ? null : encryptKeySafeCode(doorCode),
             accessRisks: dto.accessRisks?.trim() ?? '',
             accessInstruction: dto.accessInstruction?.trim() ?? '',
             reasonForAdmission: dto.reasonForAdmission?.trim() ?? '',
@@ -224,7 +246,7 @@ export class ServiceUserInitialAssessmentService {
           data: {
             ...(dto.numberOfCarers !== undefined ? { numberOfCarers: dto.numberOfCarers } : {}),
             ...(likes !== undefined ? { likesToBeKnownAs: likes } : {}),
-            ...(doorCode !== undefined ? { doorCode } : {}),
+            ...(doorCode !== undefined ? { doorCode: encryptKeySafeCode(doorCode) } : {}),
             ...(dto.accessRisks !== undefined ? { accessRisks: dto.accessRisks.trim() } : {}),
             ...(dto.accessInstruction !== undefined ? { accessInstruction: dto.accessInstruction.trim() } : {}),
             ...(dto.reasonForAdmission !== undefined ? { reasonForAdmission: dto.reasonForAdmission.trim() } : {}),

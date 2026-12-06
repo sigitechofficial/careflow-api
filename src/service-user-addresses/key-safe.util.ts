@@ -1,4 +1,8 @@
+import { DataAccessType } from '@prisma/client';
 import { decryptFieldValue, encryptFieldValue, isEncryptedFieldValue } from '../common/utils/field-encryption.util';
+import type { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AuditModule } from '../audit-logs/enums/audit-module.enum';
+import type { AuditAction } from '../audit-logs/enums/audit-action.enum';
 
 /**
  * Key-safe codes (`ServiceUserAddress.keySafeNumber`) are door codes to vulnerable people's homes
@@ -37,6 +41,57 @@ export function keySafePresentation(stored: string | null | undefined): {
 } {
   const has = Boolean(stored && stored.trim());
   return { hasKeySafeNumber: has, keySafeNumberMasked: has ? KEY_SAFE_MASK : null };
+}
+
+/**
+ * The old DOM Care / legacy initial assessment door code (same secret as the key-safe code, kept until
+ * the office reconciles it): masked presentation for responses.
+ */
+export function doorCodePresentation(stored: string | null | undefined): {
+  hasDoorCode: boolean;
+  doorCodeMasked: string | null;
+} {
+  const has = Boolean(stored && stored.trim());
+  return { hasDoorCode: has, doorCodeMasked: has ? KEY_SAFE_MASK : null };
+}
+
+/** Writes the data access log and audit entry for one reveal of an access code (key safe or door code). */
+export async function logAccessCodeReveal(
+  audit: Pick<AuditLogsService, 'logDataAccess' | 'logAudit'>,
+  p: {
+    userId: string;
+    recordType: string;
+    recordId: string;
+    serviceUserId: string;
+    field: string;
+    action: AuditAction;
+    route: string;
+    ipAddress?: string | null;
+    userAgent?: string | null;
+  },
+) {
+  const metadata = { serviceUserId: p.serviceUserId, field: p.field, route: p.route };
+  await audit.logDataAccess({
+    userId: p.userId,
+    module: AuditModule.SERVICE_USER,
+    recordType: p.recordType,
+    recordId: p.recordId,
+    accessType: DataAccessType.VIEW,
+    reason: 'Access code revealed',
+    ipAddress: p.ipAddress ?? undefined,
+    userAgent: p.userAgent ?? undefined,
+    metadata,
+  });
+  await audit.logAudit({
+    userId: p.userId,
+    module: AuditModule.SERVICE_USER,
+    action: p.action,
+    recordType: p.recordType,
+    recordId: p.recordId,
+    metadata,
+    ipAddress: p.ipAddress ?? undefined,
+    userAgent: p.userAgent ?? undefined,
+  });
 }
 
 /** An address row for an audit snapshot: the code is never written to the audit log, encrypted or not. */

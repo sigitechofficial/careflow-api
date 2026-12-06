@@ -16,7 +16,7 @@ import {
   redactKeySafeForAudit,
   revealKeySafeCode,
 } from './key-safe.util';
-import { encryptPlainKeySafeCodes } from './key-safe-encryption.backfill';
+import { encryptPlainAccessCodes } from './key-safe-encryption.backfill';
 
 @Injectable()
 export class ServiceUserAddressesService implements OnApplicationBootstrap {
@@ -32,8 +32,8 @@ export class ServiceUserAddressesService implements OnApplicationBootstrap {
   async onApplicationBootstrap() {
     if (process.env.NODE_ENV === 'test') return;
     try {
-      const n = await encryptPlainKeySafeCodes(this.prisma);
-      if (n) this.logger.log(`Encrypted ${n} key-safe code(s) held in plain text`);
+      const n = await encryptPlainAccessCodes(this.prisma);
+      if (n) this.logger.log(`Encrypted ${n} key-safe / door code(s) held in plain text`);
     } catch (e) {
       this.logger.error(`Encrypting plain-text key-safe codes failed: ${(e as Error).message}`);
     }

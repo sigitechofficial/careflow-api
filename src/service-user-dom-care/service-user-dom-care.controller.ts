@@ -31,6 +31,8 @@ import { PatchServiceUserDomCareDto } from './dto/patch-service-user-dom-care.dt
 import { DomCareEmployeeSearchQueryDto } from './dto/dom-care-employee-search-query.dto';
 import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { Permissions } from '../common/decorators/permissions.decorator';
+import { KEY_SAFE_REVEAL_PERMISSION } from '../service-user-addresses/key-safe.util';
 import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 function domContractUploadRoot() {
@@ -81,6 +83,14 @@ function domContractMulterOptions() {
 @Controller('service-users/:id/dom-care')
 export class ServiceUserDomCareController {
   constructor(private readonly service: ServiceUserDomCareService) {}
+
+  @Post('door-code/reveal')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(KEY_SAFE_REVEAL_PERMISSION)
+  @ApiOperation({ summary: 'Show the old DOM Care door code in plain text (key-safe reveal permission; logged)' })
+  revealDoorCode(@CurrentUser() user: RequestUser, @Param('id') serviceUserId: string, @Req() req: Request) {
+    return this.service.revealDoorCode(user, serviceUserId, getRequestAuditMeta(req));
+  }
 
   @Get()
   @AnyPermission('service_users.dom_care.read', 'service_users.read')

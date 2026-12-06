@@ -27,6 +27,8 @@ export const SECRET_FIELD_NAMES: ReadonlySet<string> = new Set([
   // ServiceUserAddress: encrypted key-safe (door) code (RP-41). Shown masked (keySafeNumberMasked); read in
   // plain text only through the logged reveal endpoint and the carer's visit-time access path.
   'keySafeNumber',
+  // ServiceUserDomCare / ServiceUserInitialAssessment: the old door code (same secret), encrypted (RP-41).
+  'doorCode',
 ]);
 
 /** Catches renamed or prefixed variants too, e.g. `portalPasswordHash` or `apiSecretHash`. */

@@ -1,7 +1,14 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { revealKeySafeCode } from '../service-user-addresses/key-safe.util';
+import {
+  doorCodePresentation,
+  encryptKeySafeCode,
+  logAccessCodeReveal,
+  revealKeySafeCode,
+} from '../service-user-addresses/key-safe.util';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -57,7 +64,8 @@ function mapDomPayload(
     serviceUserId,
     accessInstruction: row.accessInstruction,
     accessRisks: row.accessRisks,
-    doorCode: row.doorCode,
+    // RP-41: never the code itself; revealed only through revealDoorCode (permission + logs).
+    ...doorCodePresentation(row.doorCode),
     careInstructions: row.careInstructions,
     weeklyContractedHours: row.weeklyContractedHours,
     contractDocumentUrl: row.contractDocumentUrl,
@@ -74,7 +82,7 @@ function defaultPayload(serviceUserId: string) {
     serviceUserId,
     accessInstruction: '',
     accessRisks: '',
-    doorCode: null as string | null,
+    ...doorCodePresentation(null),
     careInstructions: '',
     weeklyContractedHours: null as string | null,
     contractDocumentUrl: null as string | null,
@@ -91,7 +99,34 @@ export class ServiceUserDomCareService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    private readonly orgScope: OrgScopeService,
   ) {}
+
+  /**
+   * The old DOM Care door code in plain text (RP-41): service_users.key_safe.reveal, branch-scoped,
+   * every reveal logged (data access log + audit).
+   */
+  async revealDoorCode(actor: RequestUser, serviceUserId: string, meta?: RequestAuditMeta) {
+    await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), serviceUserId);
+    const row = await this.prisma.serviceUserDomCare.findUnique({
+      where: { serviceUserId },
+      select: { id: true, doorCode: true },
+    });
+    const code = revealKeySafeCode(row?.doorCode);
+    if (!row || !code) return { data: { accessCode: null } };
+    await logAccessCodeReveal(this.audit, {
+      userId: actor.id,
+      recordType: 'ServiceUserDomCare',
+      recordId: row.id,
+      serviceUserId,
+      field: 'doorCode',
+      action: AuditAction.SERVICE_USER_DOOR_CODE_REVEALED,
+      route: 'service_users.dom_care.door_code.reveal',
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+    });
+    return { data: { accessCode: code } };
+  }
 
   filePublicUrl(fileName: string): string {
     return `/uploads/${DOC_SEGMENTS.join('/')}/${fileName}`;
@@ -278,7 +313,7 @@ export class ServiceUserDomCareService {
     return {
       data: {
         ...payload,
-        doorCodeDiffersFromKeySafe: await this.doorCodeDiffersFromKeySafe(serviceUserId, payload.doorCode),
+        doorCodeDiffersFromKeySafe: await this.doorCodeDiffersFromKeySafe(serviceUserId, row.doorCode),
         authorisedWeeklyHours: await this.authorisedHours(serviceUserId),
       },
     };
@@ -289,7 +324,7 @@ export class ServiceUserDomCareService {
    * here because the key-safe code is encrypted and never sent to the office app (RP-41).
    */
   private async doorCodeDiffersFromKeySafe(serviceUserId: string, doorCode: string | null): Promise<boolean> {
-    const legacy = (doorCode ?? '').replace(/\s+/g, '').toLowerCase();
+    const legacy = (revealKeySafeCode(doorCode) ?? '').replace(/\s+/g, '').toLowerCase();
     if (!legacy) return false;
     const address = await this.prisma.serviceUserAddress.findFirst({
       where: { serviceUserId, deletedAt: null },
@@ -369,7 +404,7 @@ export class ServiceUserDomCareService {
             serviceUserId,
             accessInstruction: dto.accessInstruction?.trim() ?? '',
             accessRisks: dto.accessRisks?.trim() ?? '',
-            doorCode: doorCode === undefined ? null : doorCode,
+            doorCode: doorCode === undefined ? null : encryptKeySafeCode(doorCode),
             careInstructions: dto.careInstructions?.trim() ?? '',
             weeklyContractedHours:
               dto.weeklyContractedHours === undefined
@@ -400,7 +435,7 @@ export class ServiceUserDomCareService {
           data: {
             ...(dto.accessInstruction !== undefined ? { accessInstruction: dto.accessInstruction.trim() } : {}),
             ...(dto.accessRisks !== undefined ? { accessRisks: dto.accessRisks.trim() } : {}),
-            ...(doorCode !== undefined ? { doorCode } : {}),
+            ...(doorCode !== undefined ? { doorCode: encryptKeySafeCode(doorCode) } : {}),
             ...(dto.careInstructions !== undefined ? { careInstructions: dto.careInstructions.trim() } : {}),
             ...(dto.weeklyContractedHours !== undefined
               ? {

@@ -21,7 +21,8 @@ import { existsSync, mkdirSync } from 'fs';
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
-import { AnyPermission } from '../common/decorators/permissions.decorator';
+import { AnyPermission, Permissions } from '../common/decorators/permissions.decorator';
+import { KEY_SAFE_REVEAL_PERMISSION } from '../service-user-addresses/key-safe.util';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
@@ -79,6 +80,14 @@ function pictureMulterOptions() {
 @Controller('service-users/:id/initial-assessment')
 export class ServiceUserInitialAssessmentController {
   constructor(private readonly service: ServiceUserInitialAssessmentService) {}
+
+  @Post('door-code/reveal')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(KEY_SAFE_REVEAL_PERMISSION)
+  @ApiOperation({ summary: 'Show the legacy assessment door code in plain text (key-safe reveal permission; logged)' })
+  revealDoorCode(@CurrentUser() user: RequestUser, @Param('id') serviceUserId: string, @Req() req: Request) {
+    return this.service.revealDoorCode(user, serviceUserId, getRequestAuditMeta(req));
+  }
 
   @Get()
   @AnyPermission('service_users.initial_assessment.read', 'service_users.read')
