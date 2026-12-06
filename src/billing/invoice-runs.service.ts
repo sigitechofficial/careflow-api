@@ -63,6 +63,12 @@ import {
   utcDateOnly,
 } from './payment-terms.util';
 import {
+  claimForRun,
+  claimsForRunLines,
+  InvoiceRunClaimConflictException,
+  loadChargedWeekCounts,
+} from './invoice-run-claims.util';
+import {
   CALCULABLE_INVOICE_RUN_STATUSES,
   INVOICE_RUN_CALCULATION_LEASE_MS,
   INVOICE_RUN_CALCULATION_RENEW_AFTER_MS,
@@ -87,6 +93,13 @@ const CLEARED_CALCULATION_LEASE = {
 
 /** Interactive transaction that writes a calculated run (lines can number in the thousands). */
 const CALCULATION_WRITE_TRANSACTION = { timeout: 120_000, maxWait: 15_000 };
+
+/**
+ * RP-22: a calculation that finds, when writing, that another run claimed some of its visits in
+ * the meantime is worked out again (those visits are then left out). Bounded so two runs that keep
+ * racing end in a 409 instead of looping.
+ */
+const CALCULATION_CLAIM_ATTEMPTS = 3;
 
 const MUTABLE_STATUSES: InvoiceRunStatus[] = [...CALCULABLE_INVOICE_RUN_STATUSES];
 
@@ -2243,7 +2256,19 @@ export class InvoiceRunsService {
   async calculate(userId: string, id: string) {
     const lease = await this.startCalculation(id);
     try {
-      await this.calculateUnderLease(userId, id, lease);
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await this.calculateUnderLease(userId, id, lease);
+          break;
+        } catch (err) {
+          if (!(err instanceof InvoiceRunClaimConflictException) || attempt >= CALCULATION_CLAIM_ATTEMPTS) {
+            throw err;
+          }
+          this.logger.warn(
+            `Invoice run ${id}: ${err.conflicts.length} source(s) were claimed by another run while calculating; calculating again (attempt ${attempt + 1})`,
+          );
+        }
+      }
     } catch (err) {
       await this.failCalculation(userId, id, lease, err);
       throw err;
@@ -2432,26 +2457,12 @@ export class InvoiceRunsService {
     const periodStartBound = operationalDayBounds(periodStartIso, timeZone).start;
     const periodEndBound = operationalDayBounds(periodEndIso, timeZone).end;
 
-    // Visit reconciliations already sitting in ANOTHER invoice run's lines (draft or locked) must
-    // not be pulled in here — otherwise an overlapping period would bill the same visit twice.
-    const claimedElsewhere = await this.prisma.invoiceRunLine.findMany({
-      where: { invoiceRunId: { not: id } },
-      select: { visitReconciliationId: true, scheduledJobCancellationId: true },
-    });
-    const claimedReconIds = [
-      ...new Set(
-        claimedElsewhere
-          .map((l) => l.visitReconciliationId)
-          .filter((v): v is string => Boolean(v)),
-      ),
-    ];
-    const claimedCancellationIds = [
-      ...new Set(
-        claimedElsewhere
-          .map((l) => l.scheduledJobCancellationId)
-          .filter((v): v is string => Boolean(v)),
-      ),
-    ];
+    // RP-22: visits another run has claimed (InvoiceRunClaim, any status) are never pulled in here.
+    // The claim is checked again, under the claim lock and the unique constraint, when the lines
+    // are written, so a run that claims them in the meantime still wins.
+    const unclaimedElsewhere = {
+      OR: [{ invoiceRunClaim: { is: null } }, { invoiceRunClaim: { is: { invoiceRunId: id } } }],
+    };
 
     // Late charges: a visit approved after the run for its dates was finished is billed by the next
     // run (before this period). A date still covered by another open run stays with that run.
@@ -2469,7 +2480,7 @@ export class InvoiceRunsService {
         where: {
           status: { in: INVOICE_ELIGIBLE_RECON },
           includedInInvoiceRunId: null,
-          ...(claimedReconIds.length ? { id: { notIn: claimedReconIds } } : {}),
+          ...unclaimedElsewhere,
           approvedBillStart: { lte: periodEndBound },
         },
         orderBy: { approvedBillStart: 'asc' },
@@ -2688,7 +2699,6 @@ export class InvoiceRunsService {
       lineData,
       serviceUserIds,
       funderIds,
-      claimedCancellationIds,
       periodStartBound,
       periodEndBound,
       openWindows,
@@ -2742,10 +2752,20 @@ export class InvoiceRunsService {
         conflictMessage:
           'This calculation no longer holds the invoice run (it took too long or the run was changed). Calculate the run again.',
       });
+      await tx.invoiceRunClaim.deleteMany({ where: { invoiceRunId: id } });
       await tx.invoiceRunLine.deleteMany({ where: { invoiceRunId: id } });
       if (lineData.length) {
         await tx.invoiceRunLine.createMany({ data: lineData });
       }
+      // RP-22: the run claims what its lines bill, in the same transaction. If another run claimed
+      // any of it first, this throws (409, naming them) and nothing above is kept.
+      await claimForRun(
+        tx,
+        id,
+        claimsForRunLines(lineData, await loadChargedWeekCounts(tx, lineData), {
+          claimsExceptions: true,
+        }),
+      );
       await this.syncInvoiceDocuments(
         tx,
         id,
@@ -2828,7 +2848,6 @@ export class InvoiceRunsService {
     lineData: Prisma.InvoiceRunLineCreateManyInput[];
     serviceUserIds: Set<string>;
     funderIds: Set<string>;
-    claimedCancellationIds: string[];
     periodStartBound: Date;
     periodEndBound: Date;
     openWindows: Array<{ start: Date; end: Date }>;
@@ -2841,9 +2860,11 @@ export class InvoiceRunsService {
           chargeDecision: 'CHARGE',
           reinstatedAt: null,
           includedInInvoiceRunId: null,
-          ...(ctx.claimedCancellationIds.length
-            ? { id: { notIn: ctx.claimedCancellationIds } }
-            : {}),
+          // RP-22: not claimed by another run.
+          OR: [
+            { invoiceRunClaim: { is: null } },
+            { invoiceRunClaim: { is: { invoiceRunId: ctx.runId } } },
+          ],
           scheduledJob: {
             deletedAt: null,
             scheduledStartDateTime: { lte: ctx.periodEndBound },
@@ -2990,32 +3011,18 @@ export class InvoiceRunsService {
     return exceptions;
   }
 
+  /**
+   * RP-22: locking makes the run's claims final. Every visit, cancellation and timebank week its
+   * lines bill must be claimed by this run (claims missing from runs calculated before claims
+   * existed are taken now); if another run owns any, the lock fails with a 409 naming them and
+   * nothing changes. Visits and cancellations are then marked as invoiced by this run, all of them.
+   */
   async lock(userId: string, id: string) {
-    const run = await this.prisma.invoiceRun.findUnique({
-      where: { id },
-      include: {
-        lines: { select: { visitReconciliationId: true, scheduledJobCancellationId: true } },
-      },
-    });
+    const run = await this.prisma.invoiceRun.findUnique({ where: { id } });
     if (!run) throw new NotFoundException('Invoice run not found');
     if (run.status !== InvoiceRunStatus.APPROVED) {
       throw new BadRequestException('Approve the invoice run before locking');
     }
-
-    const reconIds = [
-      ...new Set(
-        run.lines
-          .map((l) => l.visitReconciliationId)
-          .filter((v): v is string => Boolean(v)),
-      ),
-    ];
-    const cancellationIds = [
-      ...new Set(
-        run.lines
-          .map((l) => l.scheduledJobCancellationId)
-          .filter((v): v is string => Boolean(v)),
-      ),
-    ];
 
     await this.prisma.$transaction(async (tx) => {
       const lockedAt = new Date();
@@ -3031,20 +3038,24 @@ export class InvoiceRunsService {
           exportStatus: BillingRunExportStatus.EXPORTED,
         },
       });
-      if (reconIds.length) {
-        // Only claim reconciliations not already locked into another run — never steal one.
-        await tx.visitReconciliation.updateMany({
-          where: { id: { in: reconIds }, includedInInvoiceRunId: null },
-          data: { includedInInvoiceRunId: id },
-        });
-      }
-      if (cancellationIds.length) {
-        // Charged cancellations are locked the same way, so the next run never bills them again.
-        await tx.scheduledJobCancellation.updateMany({
-          where: { id: { in: cancellationIds }, includedInInvoiceRunId: null },
-          data: { includedInInvoiceRunId: id },
-        });
-      }
+      const lines = await tx.invoiceRunLine.findMany({
+        where: { invoiceRunId: id },
+        select: {
+          lineType: true,
+          visitReconciliationId: true,
+          scheduledJobCancellationId: true,
+          serviceUserId: true,
+          timebankWeekStart: true,
+          visitRef: true,
+          exceptionMessage: true,
+        },
+      });
+      await claimForRun(
+        tx,
+        id,
+        claimsForRunLines(lines, await loadChargedWeekCounts(tx, lines), { claimsExceptions: true }),
+      );
+      await this.markInvoicedByRun(tx, id, lines);
       // Timebank hours charged and used on this run: recorded so no week or hour is billed twice.
       await this.invoiceTimebank.recordOnLock(tx, id);
       await recordInvoiceRunAuditEvent(tx, {
@@ -3056,6 +3067,69 @@ export class InvoiceRunsService {
     });
 
     return this.getById(id);
+  }
+
+  /**
+   * Sets includedInInvoiceRunId on every visit and cancellation the lines bill. A row another run
+   * already holds fails the lock (409, naming it) instead of being skipped while its line and total
+   * stay on this run.
+   */
+  private async markInvoicedByRun(
+    tx: Prisma.TransactionClient,
+    id: string,
+    lines: Array<{
+      visitReconciliationId: string | null;
+      scheduledJobCancellationId: string | null;
+      visitRef: string | null;
+    }>,
+  ): Promise<void> {
+    const refByRecon = new Map<string, string>();
+    const refByCancellation = new Map<string, string>();
+    for (const l of lines) {
+      if (l.visitReconciliationId) refByRecon.set(l.visitReconciliationId, l.visitRef ?? l.visitReconciliationId);
+      else if (l.scheduledJobCancellationId)
+        refByCancellation.set(l.scheduledJobCancellationId, l.visitRef ?? l.scheduledJobCancellationId);
+    }
+    const reconIds = [...refByRecon.keys()];
+    const cancellationIds = [...refByCancellation.keys()];
+    if (reconIds.length) {
+      await tx.visitReconciliation.updateMany({
+        where: { id: { in: reconIds }, includedInInvoiceRunId: null },
+        data: { includedInInvoiceRunId: id },
+      });
+      const heldElsewhere = await tx.visitReconciliation.findMany({
+        where: { id: { in: reconIds }, NOT: { includedInInvoiceRunId: id } },
+        select: { id: true, includedInInvoiceRunId: true },
+      });
+      if (heldElsewhere.length) {
+        throw new InvoiceRunClaimConflictException(
+          heldElsewhere.map((r) => ({
+            claimKey: `VISIT:${r.id}`,
+            label: `visit ${refByRecon.get(r.id)}`,
+            invoiceRunId: r.includedInInvoiceRunId ?? 'another run',
+          })),
+        );
+      }
+    }
+    if (cancellationIds.length) {
+      await tx.scheduledJobCancellation.updateMany({
+        where: { id: { in: cancellationIds }, includedInInvoiceRunId: null },
+        data: { includedInInvoiceRunId: id },
+      });
+      const heldElsewhere = await tx.scheduledJobCancellation.findMany({
+        where: { id: { in: cancellationIds }, NOT: { includedInInvoiceRunId: id } },
+        select: { id: true, includedInInvoiceRunId: true },
+      });
+      if (heldElsewhere.length) {
+        throw new InvoiceRunClaimConflictException(
+          heldElsewhere.map((c) => ({
+            claimKey: `CANCELLATION:${c.id}`,
+            label: `cancelled visit ${refByCancellation.get(c.id)}`,
+            invoiceRunId: c.includedInInvoiceRunId ?? 'another run',
+          })),
+        );
+      }
+    }
   }
 
   async markSent(userId: string, id: string) {

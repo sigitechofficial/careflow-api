@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { InvoiceRunLineType, InvoiceRunStatus, Prisma } from '@prisma/client';
+import { InvoiceRunClaimKind, InvoiceRunLineType, InvoiceRunStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import { ServiceUserTimebankService } from '../service-user-hours/service-user-timebank.service';
@@ -125,12 +125,13 @@ export class InvoiceTimebankService {
         (!ctx.runCadence ||
           (s.invoiceBillingFrequency ?? 'WEEKLY') === ctx.runCadence),
     );
-    // A week already on another open run stays there.
+    // A week claimed by another run that is not locked yet stays there (RP-22: InvoiceRunClaim; a
+    // locked run's settlement is recorded, so a later run may settle the week again).
     const claimed = new Set(
       (
-        await this.prisma.invoiceRunLine.findMany({
+        await this.prisma.invoiceRunClaim.findMany({
           where: {
-            lineType: InvoiceRunLineType.TIMEBANK_HOURS,
+            kind: InvoiceRunClaimKind.TIMEBANK_WEEK,
             invoiceRunId: { not: ctx.runId },
             invoiceRun: { status: { in: OPEN_RUN_STATUSES } },
           },

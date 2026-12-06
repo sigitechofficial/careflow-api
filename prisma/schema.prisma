@@ -8495,6 +8495,7 @@ model ScheduledJobCancellation {
   updatedAt               DateTime                    @updatedAt
 
   scheduledJob         ScheduledJob     @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
+  invoiceRunClaim      InvoiceRunClaim?
   serviceUser          ServiceUser      @relation(fields: [serviceUserId], references: [id], onDelete: Restrict)
   cancelledBy          User?            @relation("ScheduledJobCancellationBy", fields: [cancelledById], references: [id], onDelete: SetNull)
   reinstatedBy         User?            @relation("ScheduledJobReinstatedBy", fields: [reinstatedById], references: [id], onDelete: SetNull)
@@ -10615,6 +10616,7 @@ model VisitReconciliation {
   exceptions           FinanceException[]
   payrollRunLines      PayrollRunLine[]
   invoiceRunLines      InvoiceRunLine[]
+  invoiceRunClaim      InvoiceRunClaim?
   includedInPayrollRun PayrollRun?        @relation("ReconciliationPayrollRun", fields: [includedInPayrollRunId], references: [id], onDelete: SetNull)
   includedInInvoiceRun InvoiceRun?        @relation("ReconciliationInvoiceRun", fields: [includedInInvoiceRunId], references: [id], onDelete: SetNull)
 
@@ -11300,6 +11302,7 @@ model InvoiceRun {
   lockedCancellations   ScheduledJobCancellation[]  @relation("CancellationInvoiceRun")
   paymentAllocations    PaymentAllocation[]
   timebankCharges       ServiceUserTimebankCharge[]
+  claims                InvoiceRunClaim[]
 
   @@index([status])
   @@index([periodStart, periodEnd])
@@ -11401,6 +11404,43 @@ model InvoiceRunLine {
   @@index([scheduledJobCancellationId])
   @@index([serviceUserId])
   @@index([funderId])
+  @@schema("billing")
+}
+
+/// RP-22: what an invoice run bills, owned by exactly one run. A claim is written in the same
+/// transaction as the run's lines and removed with them when the run is recalculated. The unique
+/// claimKey (and the unique visit / cancellation columns) make it impossible for two runs to bill the
+/// same visit, charged cancellation or timebank week settlement, whatever runs at the same time.
+enum InvoiceRunClaimKind {
+  /// A visit reconciliation billed on the run (VISIT:<reconciliation id>).
+  VISIT
+  /// A late cancellation charged on the run (CANCELLATION:<cancellation id>).
+  LATE_CANCELLATION
+  /// The nth settlement of a service user's timebank week (TIMEBANK_WEEK:<service user>:<Monday>:<n>);
+  /// n is one more than the CHARGED timebank rows already recorded for that week.
+  TIMEBANK_WEEK
+
+  @@schema("billing")
+}
+
+model InvoiceRunClaim {
+  id                         String              @id @default(uuid()) @db.Uuid
+  invoiceRunId               String              @db.Uuid
+  kind                       InvoiceRunClaimKind
+  claimKey                   String              @unique
+  visitReconciliationId      String?             @unique @db.Uuid
+  scheduledJobCancellationId String?             @unique @db.Uuid
+  serviceUserId              String              @db.Uuid
+  /// TIMEBANK_WEEK: Monday of the week.
+  timebankWeekStart          DateTime?           @db.Date
+  createdAt                  DateTime            @default(now())
+
+  invoiceRun               InvoiceRun                @relation(fields: [invoiceRunId], references: [id], onDelete: Cascade)
+  visitReconciliation      VisitReconciliation?      @relation(fields: [visitReconciliationId], references: [id], onDelete: Restrict)
+  scheduledJobCancellation ScheduledJobCancellation? @relation(fields: [scheduledJobCancellationId], references: [id], onDelete: Restrict)
+
+  @@index([invoiceRunId])
+  @@index([serviceUserId])
   @@schema("billing")
 }
 

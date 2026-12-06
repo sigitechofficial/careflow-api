@@ -2950,6 +2950,10 @@ export class VisitReconciliationsService {
       const payrollRunLines = await tx.payrollRunLine.deleteMany(
         lineWhere ? { where: lineWhere } : undefined,
       );
+      // RP-22: invoice run claims on these visits go with their lines.
+      await tx.invoiceRunClaim.deleteMany({
+        where: lineWhere ?? { visitReconciliationId: { not: null } },
+      });
       const invoiceRunLines = await tx.invoiceRunLine.deleteMany(
         lineWhere ? { where: lineWhere } : undefined,
       );

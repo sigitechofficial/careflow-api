@@ -41,6 +41,7 @@ describe('InvoiceTimebankService', () => {
           .mockResolvedValue([{ id: SU, invoiceBillingFrequency: 'WEEKLY' }]),
       },
       invoiceRunLine: { findMany: jest.fn().mockResolvedValue([]) },
+      invoiceRunClaim: { findMany: jest.fn().mockResolvedValue([]) },
       serviceUserTimebankCharge: {
         findMany: jest.fn().mockResolvedValue(
           (opts.charges ?? []).map((c) => ({
