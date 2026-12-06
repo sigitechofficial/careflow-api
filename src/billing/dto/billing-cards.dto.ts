@@ -690,6 +690,20 @@ export class UpdateChargeCardDto {
   @ValidateNested({ each: true })
   @Type(() => ChargeCardRuleDto)
   rules?: ChargeCardRuleDto[];
+
+  @ApiPropertyOptional({
+    description:
+      'RP-07: when the rates change on a card that has priced visits or invoices (or is not a draft), the day the new rates take effect (YYYY-MM-DD, today or later; default today). The change is a new version and needs approval.',
+  })
+  @IsOptional()
+  @IsString()
+  ratesEffectiveFrom?: string;
+
+  @ApiPropertyOptional({ description: 'RP-07: why the rates change (shown to the approver and kept with the version)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  rateChangeNote?: string;
 }
 
 export class BillingCardQueryDto {

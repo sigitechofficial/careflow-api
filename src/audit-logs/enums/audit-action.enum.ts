@@ -774,4 +774,7 @@ export enum AuditAction {
   FINANCIAL_APPROVAL_CANCELLED = 'financial_approval_cancelled',
   FINANCIAL_APPROVAL_SUPERSEDED = 'financial_approval_superseded',
   FINANCIAL_APPROVAL_POLICY_UPDATED = 'financial_approval_policy_updated',
+  // RP-07: charge card and standard quote rate changes
+  CHARGE_CARD_UPDATED = 'charge_card_updated',
+  QUOTE_STANDARD_RATE_VERSION = 'quote_standard_rate_version',
 }

@@ -15,7 +15,8 @@ export const CHARGE_CARD_ASSIGNMENT_LEVEL_PRIORITY: Record<ChargeCardAssignmentL
 };
 
 export const chargeCardListInclude = {
-  rules: { orderBy: { sortOrder: 'asc' as const } },
+  // RP-07: the current rate version (earlier versions are history, read by date when pricing).
+  rules: { where: { supersededAt: null }, orderBy: { sortOrder: 'asc' as const } },
   _count: {
     select: {
       defaultFunders: true,

@@ -26,6 +26,7 @@ import {
   VisitReconciliationStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { chargeRulesInForce } from './charge-card-version.util';
 import { ApprovalsService } from '../approvals/approvals.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
@@ -4489,9 +4490,8 @@ export class VisitReconciliationsService implements OnModuleInit {
         }
       }
     } else if (!keepFrozenBillable && chargeCard && billMinutes) {
-      const chargeRules = await db.chargeCardRule.findMany({
-        where: { chargeCardId: chargeCard.id },
-      });
+      // RP-07: the card's rates in force on the visit's day (an earlier version for an earlier visit).
+      const chargeRules = await chargeRulesInForce(db, chargeCard.id, approvedBillStart ?? row.plannedStartDateTime, timeZone);
       const card = await db.chargeCard.findUnique({
         where: { id: chargeCard.id },
         select: { defaultChargeMethod: true },
@@ -5364,7 +5364,7 @@ export class VisitReconciliationsService implements OnModuleInit {
               where: { id: line.chargeCardId },
               select: { name: true, code: true, defaultChargeMethod: true },
             }),
-            db.chargeCardRule.findMany({ where: { chargeCardId: line.chargeCardId } }),
+            chargeRulesInForce(db, line.chargeCardId, billStart, timeZone),
           ]);
           breakdown = buildChargeRateBreakdown(
             chargeRules,
@@ -5456,7 +5456,7 @@ export class VisitReconciliationsService implements OnModuleInit {
           where: { id: row.chargeCardId },
           select: { name: true, code: true, defaultChargeMethod: true },
         }),
-        db.chargeCardRule.findMany({ where: { chargeCardId: row.chargeCardId } }),
+        chargeRulesInForce(db, row.chargeCardId, billStart, timeZone),
       ]);
       clientCharge = buildChargeRateBreakdown(
         chargeRules,

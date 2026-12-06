@@ -10450,6 +10450,7 @@ model ChargeCard {
 
   sourceQuotationVersion EnquiryQuotationVersion? @relation("QuoteChargeCard", fields: [sourceQuotationVersionId], references: [id], onDelete: SetNull)
   rules               ChargeCardRule[]
+  versions            ChargeCardVersion[]
   defaultFunders      Funder[]             @relation("FunderDefaultChargeCard")
   defaultServiceUsers ServiceUser[]        @relation("ServiceUserDefaultChargeCard")
   defaultFundings     ServiceUserFunding[] @relation("FundingDefaultChargeCard")
@@ -10479,10 +10480,36 @@ model ChargeCardRule {
   chargeableFlag Boolean             @default(true)
   priority       Int                 @default(0)
   sortOrder      Int                 @default(0)
+  /// RP-07: the charge card version these rates belong to; earlier versions keep pricing visits dated before
+  /// the next version's effectiveFrom.
+  version        Int                 @default(1)
+  /// Set when a later version replaced these rates (then they are history: never changed, database trigger).
+  supersededAt   DateTime?
 
   chargeCard ChargeCard @relation(fields: [chargeCardId], references: [id], onDelete: Cascade)
 
   @@index([chargeCardId])
+  @@index([chargeCardId, version])
+  @@schema("billing")
+}
+
+/// RP-07: rate history of a charge card (like PayCardVersion). A rate change to a card that has priced
+/// anything is a new version with an effective date, approved through the RP-37 mechanism.
+model ChargeCardVersion {
+  id                String    @id @default(uuid()) @db.Uuid
+  chargeCardId      String    @db.Uuid
+  version           Int
+  effectiveFrom     DateTime  @db.Date
+  changeNote        String?
+  createdAt         DateTime  @default(now())
+  createdById       String?   @db.Uuid
+  approvedById      String?   @db.Uuid
+  approvedAt        DateTime?
+  approvalRequestId String?   @db.Uuid
+
+  chargeCard ChargeCard @relation(fields: [chargeCardId], references: [id], onDelete: Cascade)
+
+  @@unique([chargeCardId, version])
   @@schema("billing")
 }
 
@@ -19214,12 +19241,25 @@ model QuoteStandardRate {
   /// Other rates in the quotation format (QuoteRates: short visits, weekend, bank holiday, nights).
   rates       Json?
   notes       String?
+  /// True while the version is in force or scheduled (status ACTIVE); readers pick the version in force by effectiveFrom.
   isActive    Boolean  @default(true)
   updatedById String?  @db.Uuid
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  /// RP-07: rates are versions, never edited in place (database trigger). Version per branch (or all branches).
+  version           Int       @default(1)
+  /// The day this version takes effect (organisation calendar).
+  effectiveFrom     DateTime  @db.Date
+  /// ACTIVE (approved; in force from effectiveFrom), PENDING_APPROVAL, REJECTED, WITHDRAWN (rate removed), SUPERSEDED.
+  status            String    @default("ACTIVE") @db.VarChar(20)
+  createdById       String?   @db.Uuid
+  approvedById      String?   @db.Uuid
+  approvedAt        DateTime?
+  approvalRequestId String?   @db.Uuid
+  supersededAt      DateTime?
 
   @@index([locationId])
+  @@index([locationId, status, effectiveFrom])
   @@schema("service_users")
 }
 

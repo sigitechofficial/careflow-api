@@ -157,4 +157,25 @@ d('RP-37 database guards (real database)', () => {
     });
     expect(err).toBeNull();
   });
+
+  it('RP-07: a standard rate version and superseded charge card rates cannot be changed or deleted', async () => {
+    const err = await inRollback(async (tx) => {
+      const row = await tx.quoteStandardRate.create({
+        data: { locationId: null, hourlyRate: new Prisma.Decimal('30.00'), version: 99, effectiveFrom: new Date('2099-01-01'), status: 'PENDING_APPROVAL', isActive: false },
+      });
+      const edit = await savepoint(tx, () => tx.quoteStandardRate.update({ where: { id: row.id }, data: { hourlyRate: new Prisma.Decimal('25.00') } }));
+      expect(String(edit)).toContain('RATE_HISTORY');
+      const del = await savepoint(tx, () => tx.quoteStandardRate.delete({ where: { id: row.id } }));
+      expect(String(del)).toContain('RATE_HISTORY');
+      const approve = await savepoint(tx, () => tx.quoteStandardRate.update({ where: { id: row.id }, data: { status: 'ACTIVE', isActive: true } }));
+      expect(approve).toBeNull();
+      const card = await tx.chargeCard.create({ data: { name: 'Guard test', code: `GUARD-${randomUUID().slice(0, 8)}`, effectiveFrom: new Date('2026-01-01') } });
+      const old = await tx.chargeCardRule.create({ data: { chargeCardId: card.id, amount: new Prisma.Decimal('25'), version: 1, supersededAt: new Date() } });
+      const change = await savepoint(tx, () => tx.chargeCardRule.update({ where: { id: old.id }, data: { amount: new Prisma.Decimal('20') } }));
+      expect(String(change)).toContain('RATE_HISTORY');
+      const remove = await savepoint(tx, () => tx.chargeCardRule.delete({ where: { id: old.id } }));
+      expect(String(remove)).toContain('RATE_HISTORY');
+    });
+    expect(err).toBeNull();
+  });
 });

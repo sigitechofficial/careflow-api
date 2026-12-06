@@ -395,6 +395,7 @@ async function main() {
     'billing.pay_cards.manage',
     'billing.charge_cards.read',
     'billing.charge_cards.manage',
+    'billing.rates.approve',
     'billing.funding_contracts.read',
     'billing.invoice_templates.read',
     'billing.invoice_templates.manage',
@@ -619,6 +620,7 @@ async function main() {
     'billing.pay_cards.manage',
     'billing.charge_cards.read',
     'billing.charge_cards.manage',
+    'billing.rates.approve',
     'billing.funding_contracts.read',
     'billing.invoice_templates.read',
     'billing.invoice_templates.manage',
@@ -707,6 +709,7 @@ async function main() {
     // CRM / Enquiries
     'crm.read',
     'crm.manage',
+    'crm.quotes.approve',
     // RP-05: reopen a lost enquiry (managers, with a reason)
     'crm.enquiries.reopen',
     // Organisation-level: connect/remove referral mailboxes, automation settings for every branch (RP-02)
@@ -857,8 +860,8 @@ async function main() {
 
   // CRM / Enquiries — coordinators read, managers & admins run the pipeline
   await assignPermKeys('Care Coordinator', ['crm.read']);
-  await assignPermKeys('Manager', ['crm.read', 'crm.manage']);
-  await assignPermKeys('Admin', ['crm.read', 'crm.manage', 'crm.mailboxes.manage']);
+  await assignPermKeys('Manager', ['crm.read', 'crm.manage', 'crm.quotes.approve']);
+  await assignPermKeys('Admin', ['crm.read', 'crm.manage', 'crm.mailboxes.manage', 'crm.quotes.approve']);
 
   // Organisation-wide billing (RP-40): invoice runs, payments and organisation billing configuration
   // cover every branch. Admin is company-wide already; the grant keeps the access explicit and visible
@@ -1034,6 +1037,7 @@ async function main() {
     'billing.pay_cards.manage',
     'billing.charge_cards.read',
     'billing.charge_cards.manage',
+    'billing.rates.approve',
     'billing.funding_contracts.read',
     'billing.invoice_templates.read',
     'billing.invoice_templates.manage',

@@ -53,6 +53,8 @@ export type ApplyContext = {
  */
 export interface ApprovalHandler {
   kind: ApprovalKind;
+  /** When one kind covers several records (RATE_CHANGE: charge cards and standard quote rates), the record type this handler serves. */
+  subjectType?: string;
   /** The record as it is now (what would be approved), or null when it no longer exists / can't be approved. */
   currentSnapshot(tx: Prisma.TransactionClient, request: ApprovalRequest): Promise<ApprovalSnapshot | null>;
   /** Carry out what was approved, inside the decision's transaction (refuse with an HTTP exception). */
@@ -125,7 +127,7 @@ function uniqueIds(ids: Array<string | null | undefined>): string[] {
  */
 @Injectable()
 export class ApprovalsService {
-  private readonly handlers = new Map<ApprovalKind, ApprovalHandler>();
+  private readonly handlers = new Map<string, ApprovalHandler>();
   private readonly logger = new Logger(ApprovalsService.name);
 
   constructor(
@@ -136,12 +138,16 @@ export class ApprovalsService {
 
   /** Features register their handler once (in their service constructor or onModuleInit). */
   register(handler: ApprovalHandler): void {
-    this.handlers.set(handler.kind, handler);
+    this.handlers.set(handler.subjectType ? `${handler.kind}:${handler.subjectType}` : handler.kind, handler);
   }
 
-  private handler(kind: ApprovalKind): ApprovalHandler {
-    const h = this.handlers.get(kind);
-    if (!h) throw new Error(`No approval handler registered for ${kind}`);
+  private findHandler(kind: ApprovalKind, subjectType?: string): ApprovalHandler | undefined {
+    return (subjectType ? this.handlers.get(`${kind}:${subjectType}`) : undefined) ?? this.handlers.get(kind);
+  }
+
+  private handler(kind: ApprovalKind, subjectType?: string): ApprovalHandler {
+    const h = this.findHandler(kind, subjectType);
+    if (!h) throw new Error(`No approval handler registered for ${kind}${subjectType ? ` (${subjectType})` : ''}`);
     return h;
   }
 
@@ -218,7 +224,7 @@ export class ApprovalsService {
    *    waits for someone else.
    */
   async request(tx: Prisma.TransactionClient, input: ApprovalRequestInput): Promise<ApprovalOutcome> {
-    const handler = this.handler(input.kind);
+    const handler = this.handler(input.kind, input.subjectType);
     const info = APPROVAL_KIND_INFO[input.kind];
     const line = await this.policyLine(input.kind, tx);
     const measure = input.measure !== undefined ? input.measure : (input.amount ?? null);
@@ -382,7 +388,7 @@ export class ApprovalsService {
         const request = await this.lockPending(tx, id);
         const allowed = this.canDecide(actor, request);
         if (!allowed.ok) throw new ForbiddenException(allowed.reason);
-        const handler = this.handler(request.kind);
+        const handler = this.handler(request.kind, request.subjectType);
         const at = new Date();
         if (decision === 'REJECT') {
           await this.closePending(tx, request, ApprovalRequestStatus.REJECTED, actor.id, reason!.trim(), meta);
@@ -412,7 +418,7 @@ export class ApprovalsService {
   /** Follow-up work after an approval committed (the approval itself stands whatever happens here). */
   async runAfterCommit(request: ApprovalRequest) {
     try {
-      await this.handlers.get(request.kind)?.afterCommit?.(request);
+      await this.findHandler(request.kind, request.subjectType)?.afterCommit?.(request);
     } catch (e) {
       this.logger.warn(`After-approval work for ${request.kind} ${request.subjectId} failed: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -484,7 +490,7 @@ export class ApprovalsService {
     });
     if (!done.count) return;
     const closed = await tx.approvalRequest.findUniqueOrThrow({ where: { id: request.id } });
-    await this.handlers.get(request.kind)?.onClosed?.(tx, closed, status);
+    await this.findHandler(request.kind, request.subjectType)?.onClosed?.(tx, closed, status);
     const action =
       status === 'REJECTED'
         ? AuditAction.FINANCIAL_APPROVAL_REJECTED
@@ -634,7 +640,7 @@ export class ApprovalsService {
         subjectId: r.subjectId,
         serviceUserId: r.serviceUserId,
         locationId: r.locationId,
-        link: this.handlers.get(r.kind)?.link?.(r) ?? null,
+        link: this.findHandler(r.kind, r.subjectType)?.link?.(r) ?? null,
         snapshot: r.snapshot,
         policy: r.policy,
         requestedBy: { id: r.requestedById, name: name(r.requestedById) },

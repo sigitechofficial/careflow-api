@@ -46,6 +46,7 @@ describe('Referral inbox branch scope (RP-02)', () => {
       {} as never,
       {} as never,
       new OrgScopeService(prisma),
+      { inForce: jest.fn(async () => null), overview: jest.fn(async () => ({ inForce: [], scheduled: [], pending: [], history: [] })), propose: jest.fn(async () => []) } as never,
     );
   });
 
