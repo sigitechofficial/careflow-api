@@ -1401,6 +1401,15 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 - **Fix:** catalogue regenerated (tab "Care start readiness" plus three settings). The start-date row moved into its own "People already receiving care" card, so it is grouped correctly in search and on the page. The per-gate rows take their labels from the API, so search finds them through the tab name rather than one entry per gate.
 - **Status (2026-12-06, batch 4): Fixed.** Admin `37f922b2`. Full admin suite: 390 files, 2547 tests pass. From now on every report runs the full suite.
 
+#### RP-61 — Low — The care-start refusal message ran the checks together, and the dialog repeated it above the same list
+- **Where:** API `src/care-start-readiness/care-start-readiness.service.ts` (`notReady`, `assertCanRoster`), `src/scheduled-jobs/scheduled-jobs.service.ts` (`createJobsFromBuild`); admin `CareStartBlockedDialog.tsx`.
+- **Problem:** the 409 `message` joined each unmet check with a space, so a toast read "…care start approved: No initial assessment Funding line in force…". It did not name the person. The blocked dialog put that run-on sentence in its header, directly above the gate list that already showed the same checks.
+- **Fix:**
+  - API: `notReadyMessage(result, action)` writes one sentence. It names the person (the result now carries `personName`), the action, and how many required checks are not met, with each check separated by "; " and no doubled full stops. Example: "Cannot make Aisha Mohammed active yet: 2 required checks are not met (Initial assessment reviewed and care start approved: No initial assessment; Funding line in force and ready to bill: No funding line in force on 6 Dec 2026)."
+  - The rota refusals (`assertCanRoster`, a schedule build) use `rosterRefusalMessage` and are separated the same way.
+  - Admin: the dialog header shows a short summary worked out from the readiness, e.g. "2 required checks are not met; 1 recommended check is also open.". The gates appear only in the list. Terminal-status and status refusals still show the server message, because they have no list.
+- **Status (2026-12-06, batch 4): Fixed.** API `05a6103b`; admin `504391fe`. Tests: `care-start-readiness.util.spec.ts` +3 (sentence with name, count and separators; wording for each action and the no-name fallback; rota reasons separated); admin `care-start.test.tsx` (dialog shows the summary, not the server sentence).
+
 ## 3. Recommended order of work (by capability, not by phase)
 
 1. **Stop wrong, double or lost invoices:** RP-22, RP-23, RP-25, RP-26, RP-18, RP-24.
