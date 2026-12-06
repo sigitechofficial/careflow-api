@@ -28,6 +28,79 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 
 ---
 
+## Status at a glance (7 Dec 2026)
+
+This table summarises the dated Status entries under each item in section 2. Those entries are the history and the detail: read them for how each fix works, its tests and its live checks. "Fixed" means the review's enterprise fix is in place, and "What's left" lists any follow-ups that were found. Items with no Status entry are "Not started", shown with the batch they are planned for. "Not scheduled" means the item is not yet planned into a batch. Commits are on the branch or batch named (API commit / admin commit).
+
+| RP | Severity | Title (short) | Status | Batch or branch | Key commits | What's left |
+|---|---|---|---|---|---|---|
+| RP-01 | High | Two referral and quote systems | Not started | Batch 6 (one referral model) | — | All of it |
+| RP-02 | High | Referral inbox not limited by branch | Fixed | `journey-access` | API `672a18d`; admin `99ae685d` | Triage role for unplaced emails (product decision) |
+| RP-03 | Medium | Inbound emails trusted without sender authentication | Not started | Not scheduled | — | All of it |
+| RP-04 | Medium | Referral automation duplicates and unaudited sends | Not started | Not scheduled | — | All of it |
+| RP-05 | High | Enquiry stage free-form | Fixed | Batch 4 (`journey-readiness`) | API `93aba9c8`; admin `7a60e4d8` | — |
+| RP-06 | High | More than one accepted quote | Fixed | Batch 4 | API `9ad32766`; admin `597e0255` | Billing a re-quote for a person already billed from an earlier version (amendment flow; see RP-19) |
+| RP-07 | High | Quote approval self-service; rates unversioned | Not started | Batch 5 (financial controls) | — | All of it |
+| RP-08 | Medium | Quote expiry, legacy quote writes, client-confirmed funding | Not started | Not scheduled | — | All of it |
+| RP-09 | Medium | Booked assessment counted as assessed | Fixed | Batch 4 | API `9c8beee6`; admin `53d64667` | — |
+| RP-10 | High | Five ways to convert | Fixed | Batch 4 | API `a029d92`, `4315fa53`; admin `d5fe1780`, `89836235` | — |
+| RP-11 | High | Conversion can create two people | Fixed | Batch 4 | API `6497619` | — |
+| RP-12 | Critical | No care-start readiness check | Fixed | Batch 4 | API `f135ef6`, `8def1b0`, `a89cf73` (+ RP-60 to RP-63); admin `3da94379`, `4939e04d`, `9a33d50e` | ON_HOLD / PENDING are still rostered; gates are not re-checked when funding ends mid-care; each evaluation loads all charge cards (cache if volumes grow) |
+| RP-13 | Medium | Conversion side effects fail silently | Fixed | Batch 4 | API `55b1e366` | — |
+| RP-14 | Medium | Two contradicting draft care packages | Fixed | Batch 4 | API `55b1e366`; admin `2029d3a7` | — |
+| RP-15 | Medium | IA journey not linked to the enquiry; legacy IA in nav | Not started | Batch 8 (findability) | — | All of it (the origin link exists since RP-10) |
+| RP-16 | High | No onboarding tracker | Fixed | Batch 4 | API `f459707c`; admin `38e4f001` | Steps after Active (first visit, first invoice, first payment) and billing frequency are not tracker steps yet |
+| RP-17 | Low | Same things named differently | Not started | Batch 8 | — | All of it |
+| RP-18 | Critical | Invoices use today's funding | Fixed | `journey-fixes` | API `e655cc4`, `a548503`, `f471ab5` | — |
+| RP-19 | Critical | Accepted quote never reaches billing | Partly fixed | `journey-pricing` + integration | API `19d7872`, `2db2c07`, `72bb0b6`, `72607aa`, `6eb639a`; admin `9d7be114`, `0708fb57` | See "Current status" under RP-19 |
+| RP-20 | High | Funding status set directly; status changed directly | Not started | Batch 5 | — | All of it (service user status changes are guarded since RP-12 / RP-60 / RP-63) |
+| RP-21 | Medium | Split percentages | Fixed | `journey-pricing` + integration | API `3b0c807`, `9b7dccc`, `2aefe66`; admin `83187195` | — |
+| RP-22 | Critical | Same visit invoiced twice | Fixed | `journey-fixes` | API `55bfcdb`, `7c64e9d` | — |
+| RP-23 | Critical | Exception lines become £0 lines | Fixed | `journey-fixes` | API `d16375d`; admin `be3f968f` | — |
+| RP-24 | High | Invoiced visits can be re-priced | Fixed | `journey-fixes` | API `0815bce`, `58a7021`, `9ffbcd5` | — |
+| RP-25 | High | Run status changes not atomic | Fixed | `journey-fixes` | API `24b7810`; admin `4414f117` | — |
+| RP-26 | High | Runs sent unlocked; resend broken | Fixed | `journey-fixes` | API `24b7810`, `4387763`, `fc756eb`; admin `c2f7abd9` | — |
+| RP-27 | High | Invoices cannot be corrected | Not started | Batch 5 | — | All of it |
+| RP-28 | High | Multi-funder split by name | Fixed | Integration | API `2aefe66` | — |
+| RP-29 | Medium | Run silently leaves out other cadences | Partly fixed | `journey-pricing` + integration | API `6796a37`, `9a0eed8`, `0022ae8`; admin `4d0fbb74`, `fe344c23` | See "Current status" under RP-29 |
+| RP-30 | Medium | Private client invoices as CSV | Not started | Batch 8 | — | All of it |
+| RP-31 | Medium | Billing exceptions not fixable | Not started | Batch 8 | — | All of it |
+| RP-32 | Medium | Invoice reads write; dates fixed at draft | Not started | Not scheduled | — | All of it |
+| RP-33 | Low | Invoice run tidy-ups | Not started | Batch 8 | — | All of it |
+| RP-34 | High | Payments allocated to a whole run | Not started | Batch 5 | — | All of it |
+| RP-35 | High | Payment allocation race; hard delete | Not started | Batch 5 | — | All of it |
+| RP-36 | Medium | Payments pages not in navigation | Not started | Batch 8 | — | All of it |
+| RP-37 | High | No maker/checker on money | Not started | Batch 5 | — | All of it |
+| RP-38 | Critical | IA not branch-scoped | Fixed | `journey-access` | API `ad4e356` | Other per-person modules rely on the route guard only; two-branch e2e (RP-45) |
+| RP-39 | High | Service user writes and funding not branch-limited | Fixed | `journey-access` | API `a79f2d5` | Key worker / named nurse targets not branch-checked; two-branch e2e (portal-accounts list now filtered in the service) |
+| RP-40 | High | Billing has no branch scope | Fixed | Integration | API `d3b29ba`, `780c38f`; admin `1d4fcab3` | — |
+| RP-41 | High | Key-safe codes stored in plain text | Fixed | `journey-access` | API `0705157`; admin `eebf202f` | Legacy DOM Care / legacy IA `doorCode` still plain text; key rotation (RP-44) |
+| RP-42 | High | IA pictures served publicly | Partly fixed (service user files done) | `journey-access` | API `7f32bb1` | Staff and recruitment files behind authenticated downloads; UUID filenames |
+| RP-43 | High | No retention, erasure or lawful basis | Not started | Batch 7 (audit and data protection) | — | All of it |
+| RP-44 | Medium | Platform hardening | Not started | Batch 7 | — | All of it |
+| RP-45 | Critical | No tests prove authorisation and branch scope | Partly fixed | `journey-access` | API `fb8266d`, `efb3ff5` | See "Current status" under RP-45 |
+| RP-46 | High | Lifecycle services have no service-level specs | Not started | Not scheduled | — | All of it (batch 4 added specs for every service it touched) |
+| RP-47 | Medium | Very large services, duplicated logic | Not started | Not scheduled | — | All of it |
+| RP-48 | Low | Dates in UTC / server time; enquiry delete leaves links | Not started | Batch 8 | — | All of it |
+| RP-49 | High | Referral inbox not in the central audit log | Not started | Batch 7 | — | All of it |
+| RP-50 | High | Billing audit outside the central log | Not started | Batch 7 | — | All of it |
+| RP-51 | Medium | Audit log protected only in code | Not started | Batch 7 | — | All of it |
+| RP-52 | Medium | Bulk approve reports skipped visits as approved | Not started | Batch 8 | — | All of it |
+| RP-53 | Medium | Line-level invoice exceptions not visible | Not started | Batch 8 | — | All of it |
+| RP-54 | Low | Out-of-scope "not found" still shows the header | Not started | Batch 8 | — | All of it |
+| RP-55 | Medium | Two specs fail on main | Not started | Not scheduled | — | Both specs still fail (`secret-fields.spec`, `survey-audience-migration.spec`) |
+| RP-56 | High | Referrer treated as family / next of kin | Fixed | Batch 4 | API `0e6f922`; admin `8fd0a17f`, `d5fe1780`, `d3c7565e` (RP-64) | — |
+| RP-57 | Medium | Private payer account not editable | Not started | Not scheduled | — | All of it |
+| RP-58 | High | Private payer accounts readable by ID across branches | Fixed | Integration | API `780c38f` | Edit payer action (RP-57) |
+| RP-59 | Medium | Search catalogue missed care-start settings | Fixed | Batch 4 | admin `37f922b2` (regenerated again in `38e4f001`) | — |
+| RP-60 | High | Edit page status change bypassed the not-ready dialog | Fixed | Batch 4 | API `dfcd11db`; admin `756a1b9a` | — |
+| RP-61 | Low | Run-on refusal message | Fixed | Batch 4 | API `05a6103b`; admin `504391fe` | — |
+| RP-62 | High | Charge card check passed on an organisation default | Fixed | Batch 4 | API `76796856` | Whether billing should refuse a lapsed or draft explicit card |
+| RP-63 | High | Managers could not start care from the record | Fixed | Batch 4 | API `b3a9ef79`; admin `91106243` | — |
+| RP-64 | Low | Professional contacts table missing fields | Fixed | Batch 4 | admin `d3c7565e` | — |
+
+---
+
 ## 1. The journey as built
 
 | # | Stage | Screen / route | How the user gets there | Handoff to next step | Verdict |
@@ -516,6 +589,7 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - **Tests:** `care-start-readiness.util.spec.ts` (15), `care-start-readiness.service.spec.ts` (14), `service-users.care-start.spec.ts` (9), `visit-plan-care-start.spec.ts` (6), `crm.service.spec.ts` RP-12 block (5), `http-exception.filter.spec.ts` (3); admin `care-start.test.tsx` (3).
   - **Live (API :3500, careadmin_integration):** Aisha Mohammed (Pre-admission) → PATCH status Active 409 listing assessment + funding; short override 400; om.greenwich policy PUT 403; admin PUT changed only what was sent; duplicate "dorothy CLARKE" + DOB → 409 with Dorothy Clarke; bulk candidates: all 11 existing plans still ready (care started before the policy) with 1–2 care-start warnings each.
   - **Left / risks:** only Super Admin holds `service_users.status.update`, so the dashboard "Make active" and Re-admit are Super Admin only in today's roles (managers start care through conversion or care package activation, where they can override); the readiness evaluation loads all active charge cards per call (fine at current volumes; cache if it grows); `ON_HOLD`/`PENDING` are still rostered; a person's gates are not re-checked when funding ends mid-care (the rota holds only people whose care started after `enforceFrom`).
+- **Current status (2026-12-07):** Fixed. Two of the 6 Dec "Left / risks" are resolved: managers start care from the record with `service_users.care_start.activate` (RP-63), and the charge card gate needs a payer-specific card (RP-62). Still left: ON_HOLD / PENDING are rostered; a person's gates are not re-checked when funding ends mid-care; each evaluation loads all active charge cards.
 
 #### RP-13 — Medium — Conversion side effects fail silently or leave a claim stuck
 - **Sources:** BE-24, BE-29.
@@ -701,6 +775,7 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
     - `visit-reconciliation-funding-at-date.rp18c.spec.ts` (5): ended-the-day-before gives the issue naming 2026-12-05; funder change at 23:30 / 00:30 BST picks the right line, and an ended line counts as active for its days; no funding keeps "No funding set up"; the charge card comes from the day's line; invoicing flags a visit priced on a line no longer in force.
     - `invoice-run-payer-label.rp18b.spec.ts` (2).
   - Existing reconciliations are re-evaluated by the existing paths (funding change, sync completed visits, evaluate). Rows already charge-locked keep their charge and get no stored funding line.
+- **Current status (2026-12-07):** Fully fixed. The part left open on 6 Dec (visit pricing at completion read today's funding) was fixed at the reconciliation step (`a548503`, see the status update above): each visit is priced on the funding in force on its day, and a day with no funding is flagged. Checked in code: `visit-reconciliations.service.ts` resolves the charge card with the funding line in force on the visit's day (`resolveForServiceUser(…, { fundingId })`), and `visit-reconciliation-funding-at-date.rp18c.spec.ts` covers it.
 
 #### RP-19 — Critical — The accepted quote's price, payers and extras never reach billing; funding and charge card are re-keyed
 - **Sources:** BE-7, UX-6.
@@ -755,6 +830,11 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - Admin: the "Invoice runs do not add these yet" note is gone; the panel says how runs bill extras and marks invoiced one-offs; Invoices tab shows "Agreed charge" / "Discount" lines.
   - Tests: `src/billing/invoice-agreed-charges.rp19b.spec.ts` (13) incl. the acceptance case: a converted quote with a £50 set-up fee and 10% weekly discount gives Set-up fee £50.00 and Discount −£4.50 (10% of £45.00) on the first weekly invoice (total £90.50), not again on recalculation or on the next week's run (which gets −£1.80 on £18.00); weekly mileage on a monthly run; late one-off; claimed elsewhere / covered by another open run; cadence; no payer → exception without claim; primary line; approve guard. Admin `QuoteBillingMatchCard.test.tsx` updated.
   - Left: % discounts do not apply to late-cancellation or timebank lines (the quote's base is visits + extras); a mixed-funding % discount applies to its own payer's share only.
+- **Current status (2026-12-07):** Partly fixed. Done: payers, prices, extras and the client payer carried over in the conversion transaction (`19d7872` and follow-ups), agreed charges billed (`6eb639a`), the bill-to per funder from stored shares (RP-28), and the quote is now the one accepted version (RP-06). Left, checked in code on 7 Dec:
+  1. A % discount does not apply to late-cancellation or timebank lines.
+  2. A person already billed from one accepted version cannot take a later accepted version: carry-over still returns `OTHER_VERSION_APPLIED`. Now that RP-06 supersedes the old acceptance, this needs a billing amendment flow: end the old lines and card, start the new ones from the new version's start date, audited.
+  3. CONFIRMED third-party funding is approved by the converting user, which is waiting on RP-20's maker/checker.
+  4. Quote shapes a charge card cannot represent (total-amount quotes, visits priced over 60 minutes, and the others listed above) are reported by the check rather than guessed. That is by design, not a gap.
 
 #### RP-20 — High — Funding status can be set directly, bypassing approval; service user status can change through a general PATCH
 - **Sources:** SEC-6 (1, 3).
@@ -795,6 +875,7 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 - **Status update (2026-12-06, integration): remainder fixed.** careflow-api `9b7dccc` (allocator, timebank, exact per-funder pricing, preview) and `2aefe66` (visit shares, late cancellations).
   - `allocateFundingSplits` / `allocateLargestRemainder` (`funding-split-allocation.util.ts`): Decimal, largest remainder (ties to the earlier line), shares always sum to the total to the penny. Bills only a complete split for the day (one line; or one primary and no %; or % totalling exactly 100.00); otherwise an issue naming the day, each line's % and the total → exception line on the invoice, and on the visit a blocking FUNDING_SETUP_INCOMPLETE exception at evaluation. Used for visit charge shares, late cancellations and timebank weeks; the old float `splitAmount` "last absorbs" rule is gone (it remains only as a display helper for the visit preview). Per-funder pricing is exact Decimal.
   - Tests: `src/billing/funding-split-allocation.rp21b.spec.ts` (6), `invoice-timebank.service.spec.ts` updated to Decimal.
+- **Current status (2026-12-07):** Fully fixed. The parts left on 6 Dec (largest-remainder Decimal allocation, refusing to bill a split that is not 100%) were done in integration (`9b7dccc`, `2aefe66`). Checked in code: `billing-run.util.ts` allocates to the penny, and `funding-split-coverage.rp21.spec.ts` plus the allocator specs pass in the full suite run on 7 Dec.
 
 ### F. Invoicing
 
@@ -998,6 +1079,9 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - Each calculation of a weekly/monthly run stores `InvoiceRun.cadenceExclusions` (count; per person id, name, number, invoice frequency, approved visits) for people with approved visits dated in the run's period left out for their cadence (late visits not counted; custom-span runs: cleared). Returned by `GET /billing/invoice-runs/:id`; the run page shows a notice listing them with links.
   - Tests: `src/billing/invoice-run-cadence-notice.rp29.spec.ts` (4); admin `InvoiceRunCadenceNotice.test.tsx` (2).
   - Left: frequency on the quote itself; onboarding checklist item (RP-16).
+- **Current status (2026-12-07):** Partly fixed. Done: frequency set at conversion from the main payer (`6796a37`, `9a0eed8`), and the run-level "left out of this run" notice (`0022ae8`). Left:
+  1. A frequency field on the quote itself (the quote model has none).
+  2. Billing frequency as a step of the onboarding tracker. RP-16 tracks the steps up to Active; frequency is shown on the Funding tab, not the stepper.
 
 #### RP-30 — Medium — Invoices to private clients are a CSV attachment with "Dear recipient"
 - **Sources:** UX-8.
@@ -1200,6 +1284,7 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - **Added:** body map (special-category: injury records and photos; also reached from the Care app, incidents and the cross-person queue/analytics/governance routes outside `service-users/:id`): every `/body-map/records/:recordId/**`, `/body-map/markers/:markerId` and `/body-map/audit/:recordId` route runs `RecordScopeGuard` (new `bodyMapRecord` / `bodyMapMarker` rules), creating a record checks the person in the body, and the review queue, analytics and governance alerts are filtered in `BodyMapService`. An alert could be dismissed by id through any person's route; it is now matched to that person (404 otherwise). Care plan and assessment review queues (cross-person lists of special-category data; also called by the set-up checklist and reminder jobs) are filtered in the services. Cross-person methods take `RequestUser`, or `null` for an organisation-level system caller, through `OrgScopeService.serviceUserAudienceWhere`.
   - **Modules that rely on the route guard only, and why that is safe:** medications, MAR / medication events, medication packs, deliveries, schedules, schedule preview, supply, reviews, support profile and charts; medication and general allergies; documents and the document store; contacts; communication notes; privacy; dom care; flash message; inventory; live-in profile; NFC tags; observations; photo; absences; assignments; calendar; visit tasks; care plan instances (per-person routes) and assessment links; referrals (already re-checks), visit plans and date changes (already re-check in the controller), medical history/conditions/alerts/monitoring/usual parameters/adjustments/safety summary (already re-check through `medical-access.util`). Each of these services is called only from its own `service-users/:id/**` controller, which declares `@ServiceUserScope` and is held to it by the RP-45 meta-test; the only other callers are system flows with no user (visit plans from quotations / IA / referral automation / absences, acting on a person those flows already scoped) and the service user portal (allergies, for the signed-in person's own record). So there is no path into them that skips the guard. A module gains a service-level check when it gains such a path.
   - **Tests:** `body-map.scope.spec.ts` (7).
+- **Current status (2026-12-07):** Fixed, with the follow-ups listed under Left (service-level re-checks for other per-person modules; the two-branch e2e fixture, RP-45). Unchanged since 6 Dec.
 
 #### RP-39 — High — Service user writes and funding are not limited by branch; a branch user can move another branch's person into their own branch
 - **Sources:** SEC-2, SEC-3.
@@ -1227,6 +1312,7 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - `GET /service-users/portal-accounts` lists only people in the user's branches (home or assignment); the summary counts are filtered the same way.
   - Key worker and named nurse must be allowed to work in the person's branch by the carer-suggestion / allocation rule (`buildEmployeeEmploymentLocationWhere`: all zones, home branch or a floor branch; the person's branches are home plus active assignments). Checked on create and whenever the key worker, named nurse or branch changes; 400 with a plain message otherwise.
   - **Tests:** `service-users.scope.spec.ts` (+5).
+- **Current status (2026-12-07):** Fixed, with the follow-ups listed under Left. Checked 7 Dec: `GET /service-users/portal-accounts` is declared `ScopedInService` (the service filters by branch), so the first Left item is closed. Key worker / named nurse branch checks and the two-branch e2e remain.
 
 #### RP-40 — High — Invoice runs, payments and funding contracts have no branch scope; the branch filter is optional and chosen by the client
 - **Sources:** SEC-4, MAINT-3.
@@ -1310,6 +1396,7 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - The admin employee form accepts the signed link for an existing photo.
   - **Tests:** `private-media.spec.ts`, `record-scope.guard.spec.ts`, `upload-path.util.spec.ts`, `hr-documents.scope.spec.ts`.
   - **Left:** a staff avatar link in a long-open admin session expires after about an hour until the page reloads `/auth/me`.
+- **Current status (2026-12-07):** Partly fixed. Service user files are behind authenticated downloads. Staff (`employees/`) and recruitment files are still on the explicit pending list. Unchanged since 6 Dec.
 
 #### RP-43 — High — No retention, erasure or lawful-basis capture in the referral journey; AI processing not minimised
 - **Sources:** SEC-16.
@@ -1418,6 +1505,7 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - **What changed:** `src/common/scope/record-scope.routes.spec.ts` loads every `*.controller.ts` and reads Nest's route metadata (same metadata the router uses; no app boot or DB). It asserts: every route under `/service-users`, `/crm`, `/referral-mailbox`, `/billing` has `JwtAuthGuard`, `PermissionsGuard` and a permission decorator unless `@Public` or in `AUTH_EXEMPT` with a reason (two OAuth callbacks, inbound webhook); every such route with `:id` / `:serviceUserId` / `:enquiryId` declares a scope rule and lists the guard that enforces it; `RecordScopeGuard` always follows auth and permissions; every route in the app is guarded or `@Public` (signed-link downloads, health probes and the webhook listed with reasons). 29 billing record routes are listed "RP-40 pending"; the list may only hold billing routes that still exist and still lack a rule. On the code before this batch the scope assertion reported 380 unscoped routes.
   - **Runs in CI** with `npm test` (plain Jest spec).
   - **Left:** the two-branch e2e fixture attacking every route.
+- **Current status (2026-12-07):** Partly fixed. The route meta-test (`src/common/scope/record-scope.routes.spec.ts`) holds every route to a declared rule. The pending list is empty, and batch 4's new routes (activate, reopen, request conversion, assessment outcome, side-effect retry, onboarding, onboarding queue) all declare one. Per-module guard specs exist for RP-58 / RP-40. Left: the two-branch e2e fixture that attacks every route with a user from another branch. No such fixture exists in `src/` (checked 7 Dec).
 
 #### RP-46 — High — The services behind the journey's lifecycles have no service-level specs
 - **Sources:** TEST-2, TEST-3.
@@ -1606,14 +1694,17 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 
 ## 3. Recommended order of work (by capability, not by phase)
 
-1. **Stop wrong, double or lost invoices:** RP-22, RP-23, RP-25, RP-26, RP-18, RP-24.
-2. **Close cross-branch data exposure:** RP-38, RP-39, RP-40, RP-02, RP-42, RP-41, with RP-45 (meta-test) keeping them closed.
-3. **Bill the right payer at the agreed price:** RP-19, RP-28, RP-21, RP-29.
-4. **One conversion and readiness model:** RP-12, RP-10, RP-11, RP-05, RP-06, RP-16.
-5. **Financial controls and receivables:** RP-37, RP-20, RP-07, RP-34, RP-35, RP-27.
-6. **One referral model:** RP-01 (removes a whole parallel pipeline).
-7. **Audit and data protection:** RP-49, RP-50, RP-51, RP-43, RP-44.
-8. **Findability and polish:** RP-36, RP-31, RP-30, RP-15, RP-17, RP-33, RP-48.
+Progress on 7 Dec 2026 (detail in "Status at a glance" and each item's Status entries):
+
+1. **Stop wrong, double or lost invoices** (RP-22, RP-23, RP-25, RP-26, RP-18, RP-24): **done**.
+2. **Close cross-branch data exposure** (RP-38, RP-39, RP-40, RP-02, RP-42, RP-41, with RP-45): **mostly done**. Left: staff and recruitment files (RP-42), the two-branch e2e fixture (RP-45), and the follow-ups listed under RP-38 / RP-39 / RP-41.
+3. **Bill the right payer at the agreed price** (RP-19, RP-28, RP-21, RP-29): **mostly done**. RP-28 and RP-21 are fixed. Left: the RP-19 re-quote amendment and discount scope, and the RP-29 quote frequency field.
+4. **One conversion and readiness model** (RP-12, RP-10, RP-11, RP-05, RP-06, RP-16, with RP-09, RP-13, RP-14, RP-56 and the verification items RP-59 to RP-64): **done** (batch 4).
+5. **Financial controls and receivables** (RP-37, RP-20, RP-07, RP-34, RP-35, RP-27): **to do, next** (batch 5).
+6. **One referral model** (RP-01): **to do** (batch 6).
+7. **Audit and data protection** (RP-49, RP-50, RP-51, RP-43, RP-44): **to do** (batch 7).
+8. **Findability and polish** (RP-36, RP-31, RP-30, RP-15, RP-17, RP-33, RP-48, RP-52, RP-53, RP-54): **to do** (batch 8).
+9. **Not yet scheduled:** RP-03, RP-04, RP-08, RP-32, RP-46, RP-47, RP-55, RP-57.
 
 ## 4. How this was verified
 
