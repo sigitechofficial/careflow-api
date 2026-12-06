@@ -646,3 +646,50 @@ export class ReconcileLegacyQuoteDto {
   @MaxLength(1000)
   note!: string;
 }
+
+/** Who pays the client share: the paying person or family, for invoices (never the referrer). */
+export class SetClientPayerDto {
+  @ApiProperty({ maxLength: 160 })
+  @IsString()
+  @MaxLength(160)
+  name!: string;
+
+  @ApiProperty({ maxLength: 80, description: 'Relationship to the person: Self, Daughter, Son, Deputy, Attorney…' })
+  @IsString()
+  @MaxLength(80)
+  relationship!: string;
+
+  @ApiPropertyOptional({ maxLength: 200 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  email?: string | null;
+
+  @ApiPropertyOptional({ maxLength: 40 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  phone?: string | null;
+
+  @ApiProperty({ maxLength: 200 })
+  @IsString()
+  @MaxLength(200)
+  addressLine1!: string;
+
+  @ApiPropertyOptional({ maxLength: 200 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  addressLine2?: string | null;
+
+  @ApiPropertyOptional({ maxLength: 100 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  town?: string | null;
+
+  @ApiProperty({ maxLength: 12 })
+  @IsString()
+  @MaxLength(12)
+  postcode!: string;
+}

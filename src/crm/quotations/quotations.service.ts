@@ -44,6 +44,11 @@ import {
   type QuoteRates,
 } from './quote-pricing.util';
 import {
+  assessQuoteBillingReadiness,
+  clientPayerOf,
+  suggestedClientPayer,
+} from '../../billing/quote-billing-readiness.util';
+import {
   AWAITING_CLIENT,
   canTransition,
   diffVersions,
@@ -62,6 +67,7 @@ import type {
   ReconcileLegacyQuoteDto,
   SendQuoteDto,
   UpdateFollowUpDto,
+  SetClientPayerDto,
 } from './dto/quotation.dto';
 
 type Tx = Prisma.TransactionClient;
@@ -169,6 +175,7 @@ const QUOTE_TYPE_LABELS = {
   FINAL: 'Final quotation',
 } as const;
 const FOLLOW_UP_PREFIX = 'Quote follow-up';
+const trimOrNull = (v: string | null | undefined) => v?.trim() || null;
 
 @Injectable()
 export class QuotationsService {
@@ -629,6 +636,20 @@ export class QuotationsService {
   }
 
   /**
+   * Whether the version can become someone's billing (RP-19): a named payer for any client share.
+   */
+  private billingReadiness(v: VersionRow) {
+    const snap = this.snapshotOf(v);
+    return assessQuoteBillingReadiness({
+      fundings: v.fundings,
+      fundingCategory: v.fundingCategory,
+      weeklyTotal: snap?.pricing?.weeklyTotal ?? v.weeklyTotal,
+      clientWeeklyLiability: snap?.pricing?.clientWeeklyLiability ?? v.clientWeeklyLiability,
+      clientPayer: clientPayerOf(v),
+    });
+  }
+
+  /**
    * Branch, assessment, funding and agreement — shown as pending after acceptance (nothing is
    * auto-completed). A submitted or reviewed full initial assessment counts as the assessment.
    */
@@ -906,6 +927,10 @@ export class QuotationsService {
               )
             : null,
         serviceUserId: enquiry.convertedServiceUserId,
+        clientPayer: clientPayerOf(v),
+        billingReadiness: this.billingReadiness(v),
+        /** A family / self enquiry's contact as a starting point for the payer form; never a referrer. */
+        suggestedClientPayer: suggestedClientPayer(enquiry),
         enquiryStage: enquiry.stage,
         emailAvailable: this.emailAvailable(),
         defaultRecipient: {
@@ -2663,6 +2688,70 @@ export class QuotationsService {
       message: 'Funding confirmed',
       data: (await this.getVersion(actor, enquiryId, quotationId, versionId))
         .data,
+    };
+  }
+
+  /* ─── who pays the client share ─────────────────────────────────────── */
+
+  /**
+   * The paying person or family for the client share (invoice contact). Not a price term, so it can be
+   * recorded on any live version, including an accepted one, until billing has been set up from it.
+   */
+  async setClientPayer(
+    actor: RequestUser,
+    enquiryId: string,
+    quotationId: string,
+    versionId: string,
+    dto: SetClientPayerDto,
+    meta?: RequestAuditMeta,
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      const v = await this.version(actor, enquiryId, quotationId, versionId, tx);
+      if (v.status === 'SUPERSEDED' || v.status === 'CANCELLED' || v.status === 'DECLINED') {
+        throw new ConflictException('This version is closed; record who pays on the current version');
+      }
+      const carried = await tx.quoteBillingCarryOver.findUnique({ where: { quotationVersionId: v.id } });
+      if (carried) {
+        throw new ConflictException(
+          "Billing has already been set up from this quote; change the payer on the service user's Funding tab",
+        );
+      }
+      const next = {
+        clientPayerName: dto.name.trim(),
+        clientPayerRelationship: dto.relationship.trim(),
+        clientPayerEmail: trimOrNull(dto.email),
+        clientPayerPhone: trimOrNull(dto.phone),
+        clientPayerAddressLine1: dto.addressLine1.trim(),
+        clientPayerAddressLine2: trimOrNull(dto.addressLine2),
+        clientPayerTown: trimOrNull(dto.town),
+        clientPayerPostcode: dto.postcode.trim().toUpperCase(),
+      };
+      if (!next.clientPayerEmail && !next.clientPayerPhone) {
+        throw new BadRequestException('Add an email or phone number for the person who pays');
+      }
+      await tx.enquiryQuotationVersion.update({ where: { id: v.id }, data: { ...next, updatedById: actor.id } });
+      await this.event(
+        tx,
+        enquiryId,
+        'Payer recorded',
+        `${v.quotation.quotationNumber} V${v.versionNumber} — ${next.clientPayerName} (${next.clientPayerRelationship})`,
+        actor.id,
+        v.id,
+      );
+      await this.logAudit(
+        tx,
+        actor.id,
+        AuditAction.ENQUIRY_QUOTE_UPDATED,
+        AuditEventType.UPDATE,
+        v.id,
+        'Who pays the client share recorded',
+        meta,
+        { oldValues: clientPayerOf(v), newValues: next },
+      );
+    });
+    return {
+      message: 'Payer recorded',
+      data: (await this.getVersion(actor, enquiryId, quotationId, versionId)).data,
     };
   }
 

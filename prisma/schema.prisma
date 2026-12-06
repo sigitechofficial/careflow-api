@@ -17574,6 +17574,17 @@ model EnquiryQuotationVersion {
   agreementReceivedAt   DateTime?
   agreementRecordedById String?   @db.Uuid
   agreementNote         String?   @db.Text
+  /// Who pays the client share (the paying person or family), for invoices. Never taken from a referrer.
+  clientPayerName         String?
+  /// Their relationship to the person (Self, Daughter, Son, Deputy…).
+  clientPayerRelationship String?
+  clientPayerEmail        String?
+  clientPayerPhone        String?
+  /// Invoice address of the paying person / family.
+  clientPayerAddressLine1 String?
+  clientPayerAddressLine2 String?
+  clientPayerTown         String?
+  clientPayerPostcode     String?
   /// Draft care package created from this version (service_users.ServiceUserVisitPlan).
   convertedVisitPlanId  String?   @db.Uuid
   convertedAt           DateTime?

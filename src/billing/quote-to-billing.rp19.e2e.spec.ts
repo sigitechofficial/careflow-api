@@ -52,6 +52,9 @@ function setup() {
   t('fundingType', { id: 'ft-private', code: 'PRIVATE', name: 'Private', isActive: true, deletedAt: null });
   t('fundingType', { id: 'ft-la', code: 'LOCAL_AUTHORITY', name: 'Local Authority', isActive: true, deletedAt: null });
   t('serviceUserStatus', { id: 'st-active', code: 'ACTIVE', isActive: true });
+  t('fundingType', { id: 'ft-self', code: 'SELF_FUNDED', name: 'Self-Funded', isActive: true, deletedAt: null });
+  t('serviceUserFundingType', { id: 'route-la', code: 'LA_SPOT_PURCHASE', name: 'Local authority — spot purchase', billingFundingTypeId: 'ft-la' });
+  t('serviceUserFundingType', { id: 'route-self', code: 'SELF_FULL', name: 'Self-funded — full cost', billingFundingTypeId: 'ft-self' });
   t('bankHoliday', { id: 'bh1', holidayDate: day(BANK_HOLIDAY), region: 'UK', isActive: true });
   // The branch card a new person would otherwise be billed on (the RP-19 bug: £28.50/h, monthly).
   t('chargeCard', {
@@ -92,9 +95,39 @@ type QuoteSpec = {
   extras: QuoteExtraInput[];
   fundingCategory: 'PRIVATE' | 'MIXED';
   start: string;
+  /** Who pays the client share, as recorded on the quote; null = not recorded. */
+  payer?: Partial<typeof DEFAULT_PAYER> | null;
+  enquiryKind?: 'ENQUIRY' | 'REFERRAL';
+  /** ServiceUserFundingType id on the enquiry (see setup(): route-la, route-self). */
+  fundingRouteId?: string | null;
+};
+
+/** The paying son — deliberately not the enquiry contact (Susan), so the spec proves where billing details come from. */
+const DEFAULT_PAYER = {
+  name: 'David Hughes',
+  relationship: 'Son',
+  email: 'david.hughes@example.test',
+  phone: null as string | null,
+  addressLine1: '5 Oak Road',
+  addressLine2: null as string | null,
+  town: 'Ashford',
+  postcode: 'TN23 1AB',
 };
 
 /** An enquiry with an ACCEPTED quotation version, priced and frozen the way QuotationsService issues it. */
+function payerColumns(p: Partial<typeof DEFAULT_PAYER> | null) {
+  return {
+    clientPayerName: p?.name ?? null,
+    clientPayerRelationship: p?.relationship ?? null,
+    clientPayerEmail: p?.email ?? null,
+    clientPayerPhone: p?.phone ?? null,
+    clientPayerAddressLine1: p?.addressLine1 ?? null,
+    clientPayerAddressLine2: p?.addressLine2 ?? null,
+    clientPayerTown: p?.town ?? null,
+    clientPayerPostcode: p?.postcode ?? null,
+  };
+}
+
 function seedAcceptedQuote(db: InMemoryPrisma, spec: QuoteSpec, n = 1) {
   const enquiryId = `enq-${n}`;
   const quotationId = `quo-${n}`;
@@ -119,13 +152,13 @@ function seedAcceptedQuote(db: InMemoryPrisma, spec: QuoteSpec, n = 1) {
   db.table('enquiry').set(enquiryId, {
     id: enquiryId,
     referenceNumber: `ENQ-2027-000${n}`,
-    kind: 'ENQUIRY',
+    kind: spec.enquiryKind ?? 'ENQUIRY',
     stage: 'QUOTE_SENT',
     firstName: 'Margaret',
     lastName: `Hughes${n}`,
     dateOfBirth: null,
     locationId: 'loc-1',
-    fundingTypeId: null,
+    fundingTypeId: spec.fundingRouteId ?? null,
     contactName: 'Susan Hughes',
     contactRelationship: 'Daughter',
     contactEmail: 'susan@example.test',
@@ -150,6 +183,7 @@ function seedAcceptedQuote(db: InMemoryPrisma, spec: QuoteSpec, n = 1) {
     id: versionId,
     quotationId,
     versionNumber: 2,
+    ...payerColumns(spec.payer === undefined ? DEFAULT_PAYER : spec.payer),
     status: 'ACCEPTED',
     clientLayout: 'DETAILED',
     manualWeeklyTotal: null,
@@ -297,7 +331,16 @@ describe('RP-19 accepted quote → service user → billing at the quoted price'
     // Payer: a person / family funder with the enquiry contact as billing contact.
     const funders = db.rows('funder').filter((f) => f.privateClientServiceUserId === suId);
     expect(funders).toHaveLength(1);
-    expect(funders[0]).toMatchObject({ contactName: 'Susan Hughes', email: 'susan@example.test', fundingTypeId: 'ft-private' });
+    // The payer named on the quote (the son), not the enquiry contact (Susan).
+    expect(funders[0]).toMatchObject({
+      name: 'David Hughes (paying for Margaret Hughes1)',
+      contactName: 'David Hughes',
+      email: 'david.hughes@example.test',
+      addressLine1: '5 Oak Road',
+      town: 'Ashford',
+      postcode: 'TN23 1AB',
+      fundingTypeId: 'ft-private',
+    });
 
     // One funding line, sole payer, approved (start is in the future), linked to the version.
     const lines = db.rows('serviceUserFunding').filter((l) => l.serviceUserId === suId);
@@ -309,7 +352,10 @@ describe('RP-19 accepted quote → service user → billing at the quoted price'
       isPrimary: true,
       sourceQuotationVersionId: versionId,
       sourceQuotationPayerKey: 'client-remainder',
-      billingContactName: 'Susan Hughes',
+      billingContactName: 'David Hughes',
+      billingContactEmail: 'david.hughes@example.test',
+      billingAddressLine1: '5 Oak Road',
+      billingPostcode: 'TN23 1AB',
       startDate: day('2027-04-05'),
     });
     expect(lines[0]!.approvedById).toBe(admin.id);
@@ -554,7 +600,56 @@ describe('RP-19 accepted quote → service user → billing at the quoted price'
   });
 });
 
-describe('RP-19 private payer accounts stay on their own person', () => {
+describe('RP-19 who pays the client share is named on the quote, never taken from the referrer', () => {
+  const simple: QuoteSpec = {
+    hourlyRate: 24,
+    rates: null,
+    patterns: [{ label: 'Visit', startTime: '09:00', endTime: '10:00', durationMinutes: 60, daysOfWeek: [1], frequency: 'WEEKLY', carersPerVisit: 1, nightDuty: 'NONE' }],
+    fundings: [],
+    extras: [],
+    fundingCategory: 'PRIVATE',
+    start: '2027-04-05',
+  };
+  const billingRows = (db: InMemoryPrisma) =>
+    ['serviceUserFunding', 'chargeCard', 'serviceUserAgreedCharge', 'quoteBillingCarryOver'].map((m) => db.rows(m).filter((r) => r.sourceQuotationVersionId || r.quotationVersionId).length)
+      .concat(db.rows('funder').filter((f) => f.privateClientServiceUserId).length);
+
+  it('a referral whose quote names no payer cannot be converted: 409 listing what is missing, and nothing is set up', async () => {
+    const { db, crm } = setup();
+    // On a referral the enquiry contact (Susan here) is the referring professional.
+    const { enquiryId, versionId } = seedAcceptedQuote(db, { ...simple, enquiryKind: 'REFERRAL', payer: null, fundingRouteId: 'route-self' }, 11);
+    const err = await crm.activateServiceUser(admin, enquiryId, { serviceStartDate: null, quotationVersionId: versionId }).catch((e) => e);
+    expect(err.getStatus()).toBe(409);
+    expect(err.getResponse()).toMatchObject({ code: 'QUOTE_BILLING_NOT_READY', blockers: [expect.objectContaining({ code: 'CLIENT_PAYER_MISSING' })] });
+    expect(err.getResponse().blockers[0].missing).toEqual([
+      'name of the person or family who pays',
+      'their relationship to the person (Self if they pay themselves)',
+      'an email or phone number',
+      'an invoice address with postcode',
+    ]);
+    expect(billingRows(db)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('a family enquiry also needs the payer confirmed on the quote; the enquiry contact is only a suggestion', async () => {
+    const { db, crm } = setup();
+    const { enquiryId, versionId } = seedAcceptedQuote(db, { ...simple, payer: { name: 'Susan Hughes', relationship: 'Daughter', email: 'susan@example.test' } }, 12);
+    const err = await crm.activateServiceUser(admin, enquiryId, { serviceStartDate: null, quotationVersionId: versionId }).catch((e) => e);
+    expect(err.getResponse().blockers[0].missing).toEqual(['an invoice address with postcode']);
+    expect(billingRows(db)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('a person paying for themselves is recorded as Self with their own invoice address', async () => {
+    const { db, crm } = setup();
+    const { enquiryId, versionId } = seedAcceptedQuote(
+      db,
+      { ...simple, enquiryKind: 'REFERRAL', payer: { name: 'Margaret Hughes', relationship: 'Self', phone: '01233 000000', addressLine1: '1 High Street', postcode: 'CT1 1AA' } },
+      13,
+    );
+    const res = await crm.activateServiceUser(admin, enquiryId, { serviceStartDate: null, quotationVersionId: versionId });
+    const line = db.rows('serviceUserFunding').find((l) => l.serviceUserId === res.serviceUserId)!;
+    expect(line).toMatchObject({ billingContactName: 'Margaret Hughes', billingContactPhone: '01233 000000', billingContactEmail: null });
+  });
+
   it("another person's private payer account is never matched by name for a quote payer", async () => {
     const { db, crm } = setup();
     db.table('funder').set('other-private', {
@@ -562,15 +657,7 @@ describe('RP-19 private payer accounts stay on their own person', () => {
     });
     const { enquiryId, versionId } = seedAcceptedQuote(
       db,
-      {
-        hourlyRate: 24,
-        rates: null,
-        patterns: [{ label: 'Visit', startTime: '09:00', endTime: '10:00', durationMinutes: 60, daysOfWeek: [1], frequency: 'WEEKLY', carersPerVisit: 1, nightDuty: 'NONE' }],
-        fundings: [{ payerType: 'LOCAL_AUTHORITY', payerName: 'Some Other Council', method: 'PERCENTAGE', amount: 100, status: 'CONFIRMED' }],
-        extras: [],
-        fundingCategory: 'MIXED',
-        start: '2027-04-05',
-      },
+      { ...simple, fundingCategory: 'MIXED', fundings: [{ payerType: 'LOCAL_AUTHORITY', payerName: 'Some Other Council', method: 'PERCENTAGE', amount: 100, status: 'CONFIRMED' }], payer: null },
       17,
     );
     const res = await crm.activateServiceUser(admin, enquiryId, { serviceStartDate: null, quotationVersionId: versionId });

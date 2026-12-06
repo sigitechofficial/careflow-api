@@ -38,6 +38,7 @@ const RELATIONS: Record<string, Record<string, Rel>> = {
     fundingType: one('fundingType', 'fundingTypeId'),
     defaultChargeCard: one('chargeCard', 'defaultChargeCardId'),
   },
+  serviceUserFundingType: { billingFundingType: one('fundingType', 'billingFundingTypeId') },
   funder: {
     defaultChargeCard: one('chargeCard', 'defaultChargeCardId'),
     defaultInvoiceTemplate: one('invoiceTemplate', 'defaultInvoiceTemplateId'),

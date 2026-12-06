@@ -6,6 +6,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -28,6 +29,7 @@ import {
   QuoteDraftDto,
   QuoteNoteDto,
   ConfirmFundingDto,
+  SetClientPayerDto,
   CreateServiceUserFromQuoteDto,
   ReconcileLegacyQuoteDto,
   RecordResponseDto,
@@ -435,6 +437,22 @@ export class QuotationsController {
       dto,
       getRequestAuditMeta(req),
     );
+  }
+
+  @Put('quotations/:quotationId/versions/:versionId/client-payer')
+  @Permissions('crm.manage')
+  @ApiOperation({
+    summary: 'Record who pays the client share (paying person or family, invoice contact) — never the referrer',
+  })
+  setClientPayer(
+    @CurrentUser() user: RequestUser,
+    @Param('enquiryId', uuid) enquiryId: string,
+    @Param('quotationId', uuid) quotationId: string,
+    @Param('versionId', uuid) versionId: string,
+    @Body() dto: SetClientPayerDto,
+    @Req() req: Request,
+  ) {
+    return this.service.setClientPayer(user, enquiryId, quotationId, versionId, dto, getRequestAuditMeta(req));
   }
 
   @Post('quotations/:quotationId/versions/:versionId/service-user')

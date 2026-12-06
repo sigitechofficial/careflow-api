@@ -97,6 +97,8 @@ async function newEnquiry(stage: 'NEW' | 'CONTACTED' | 'OFFER' = 'CONTACTED', lo
 }
 
 const key = () => randomUUID();
+// RP-19: the client share's payer is recorded on the quote before conversion (never taken from the enquiry contact).
+const PAYER = { name: 'Family Payer', relationship: 'Daughter', email: 'payer@example.test', addressLine1: '2 Payer Road', postcode: 'CR0 2BB' };
 
 beforeAll(async () => {
   branchA = (await prisma.location.create({ data: { name: `Quote branch A ${tag}` } })).id;
@@ -394,6 +396,9 @@ describe('enquiry quotations (database)', () => {
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     await service.recordResponse(admin, e.id, v.quotationId, v.id, { responseType: 'ACCEPTED' });
 
+    await service.setClientPayer(admin, e.id, v.quotationId, v.id, PAYER);
+
+
     const res = await service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: true });
     serviceUsers.push(res.data.serviceUserId);
     expect(res.data).toMatchObject({ created: true, carePackage: { created: true, error: null } });
@@ -444,6 +449,8 @@ describe('enquiry quotations (database)', () => {
     await service.approve(admin, e.id, v.quotationId, v.id, undefined);
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     await service.recordResponse(admin, e.id, v.quotationId, v.id, { responseType: 'ACCEPTED' });
+    await service.setClientPayer(admin, e.id, v.quotationId, v.id, PAYER);
+
     const res = await service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: false });
     expect(res.data).toMatchObject({ serviceUserId: su.id, created: false });
   });
@@ -457,6 +464,8 @@ describe('enquiry quotations (database)', () => {
       await service.approve(admin, enquiryId, v.quotationId, v.id, undefined);
       await service.send(admin, enquiryId, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
       await service.recordResponse(admin, enquiryId, v.quotationId, v.id, { responseType: 'ACCEPTED' });
+      await service.setClientPayer(admin, enquiryId, v.quotationId, v.id, PAYER);
+
       const res = await service.createServiceUserFromQuote(admin, enquiryId, v.quotationId, v.id, { createCarePackage: false });
       serviceUsers.push(res.data.serviceUserId);
       return prisma.serviceUserContact.findFirstOrThrow({
@@ -504,6 +513,8 @@ describe('enquiry quotations (database)', () => {
     await service.approve(admin, e.id, v.quotationId, v.id, undefined);
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     await service.recordResponse(admin, e.id, v.quotationId, v.id, { responseType: 'ACCEPTED' });
+    await service.setClientPayer(admin, e.id, v.quotationId, v.id, PAYER);
+
     const res = await service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: true });
     serviceUsers.push(res.data.serviceUserId);
     expect(res.data.carePackage).toEqual({ created: true, error: null });

@@ -40,6 +40,7 @@ import {
   type PlannedFundingLine,
   type QuoteSnapshotLike,
 } from './quote-billing-carry-over.util';
+import { assessQuoteBillingReadiness, clientPayerOf, type QuoteBillingReadiness } from './quote-billing-readiness.util';
 
 type Tx = Prisma.TransactionClient;
 
@@ -196,6 +197,17 @@ export class QuoteBillingCarryOverService {
     const snapshot = (version.pricingSnapshot ?? null) as QuoteSnapshotLike | null;
     const frozen = frozenQuoteRates(version);
     const patterns = quotePatternInputs(version.patterns);
+
+    /* ready to bill? (a named payer for any client share) */
+    const readiness = this.readinessFor(version);
+    if (!readiness.ready) {
+      throw new ConflictException({
+        message: `Billing cannot be set up from ${label} yet. ${readiness.blockers.map((b) => b.message).join(' ')}`,
+        code: 'QUOTE_BILLING_NOT_READY',
+        blockers: readiness.blockers,
+      });
+    }
+    const payer = clientPayerOf(version);
 
     /* who pays */
     const fundingPlan = planQuoteFundingLines({
@@ -369,20 +381,20 @@ export class QuoteBillingCarryOverService {
         privateFunder = { id: existing.id, name: existing.name, created: false };
       } else {
         const privateType = typeByCode.get('PRIVATE') ?? typeByCode.get('SELF_FUNDED') ?? null;
-        const contactName = enquiry.contactName?.trim() || suName;
+        // The payer named on the quote (readiness above guarantees it), never the enquiry contact.
         const f = await tx.funder.create({
           data: {
-            name: `${suName} (private client)`,
+            name: `${payer.name!.trim()} (paying for ${suName})`,
             fundingTypeId: privateType,
-            contactName,
-            email: enquiry.contactEmail?.trim() || null,
-            phone: enquiry.contactPhone?.trim() || null,
-            addressLine1: enquiry.addressLine?.trim() || null,
-            postcode: enquiry.postcode?.trim() || null,
-            country: enquiry.addressLine || enquiry.postcode ? 'United Kingdom' : null,
-            notes: `Person / family payer created from enquiry ${enquiry.referenceNumber} (${label}).${
-              enquiry.contactRelationship ? ` Contact: ${enquiry.contactRelationship}.` : ''
-            }`,
+            contactName: payer.name!.trim(),
+            email: payer.email?.trim() || null,
+            phone: payer.phone?.trim() || null,
+            addressLine1: payer.addressLine1?.trim() || null,
+            addressLine2: payer.addressLine2?.trim() || null,
+            town: payer.town?.trim() || null,
+            postcode: payer.postcode?.trim() || null,
+            country: 'United Kingdom',
+            notes: `Person / family payer for ${suName} (${payer.relationship?.trim()}), from accepted quotation ${label}. Visible only on ${suName}'s record.`,
             privateClientServiceUserId: su.id,
             createdById: actorId,
           },
@@ -459,11 +471,13 @@ export class QuoteBillingCarryOverService {
               splitPercent: l.splitPercent,
               splitPriority: l.splitPriority,
               authorisedWeeklyHours: this.weeklyCarerHours(version),
-              billingContactName: isPrivate ? enquiry.contactName?.trim() || suName : null,
-              billingContactEmail: isPrivate ? enquiry.contactEmail?.trim() || null : null,
-              billingContactPhone: isPrivate ? enquiry.contactPhone?.trim() || null : null,
-              billingAddressLine1: isPrivate ? enquiry.addressLine?.trim() || null : null,
-              billingPostcode: isPrivate ? enquiry.postcode?.trim() || null : null,
+              billingContactName: isPrivate ? payer.name?.trim() || null : null,
+              billingContactEmail: isPrivate ? payer.email?.trim() || null : null,
+              billingContactPhone: isPrivate ? payer.phone?.trim() || null : null,
+              billingAddressLine1: isPrivate ? payer.addressLine1?.trim() || null : null,
+              billingAddressLine2: isPrivate ? payer.addressLine2?.trim() || null : null,
+              billingTown: isPrivate ? payer.town?.trim() || null : null,
+              billingPostcode: isPrivate ? payer.postcode?.trim() || null : null,
               isPrimary: l.isPrimary,
               isActive: true,
               approvedAt: l.agreed ? now : null,
@@ -639,6 +653,18 @@ export class QuoteBillingCarryOverService {
       carryOverId: record.id,
       summary,
     };
+  }
+
+  /** Readiness of an accepted version to become billing (see quote-billing-readiness.util). */
+  readinessFor(version: VersionRow): QuoteBillingReadiness {
+    const snapshot = (version.pricingSnapshot ?? null) as QuoteSnapshotLike | null;
+    return assessQuoteBillingReadiness({
+      fundings: version.fundings,
+      fundingCategory: version.fundingCategory,
+      weeklyTotal: snapshot?.pricing?.weeklyTotal ?? version.weeklyTotal,
+      clientWeeklyLiability: snapshot?.pricing?.clientWeeklyLiability ?? version.clientWeeklyLiability,
+      clientPayer: clientPayerOf(version),
+    });
   }
 
   /** Carer hours a week on the quote (visit time × carers), for the lines' authorised hours. */
@@ -897,6 +923,7 @@ export class QuoteBillingCarryOverService {
           addedToInvoicesAutomatically: false,
         })),
         splitViolations,
+        readiness: carried ? null : this.readinessFor(version),
         issues: summary?.issues ?? [],
       },
     };
