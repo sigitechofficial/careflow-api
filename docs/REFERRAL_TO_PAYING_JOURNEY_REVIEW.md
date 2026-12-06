@@ -504,6 +504,21 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - What changed: one dated resolver, `invoiceFundingOn(lines, dayKey, dayOf)`, in `src/billing/funding-at-date.util.ts` beside carer pay's `payFunderOn`; both now share `lineCoversDay` (a line's start/end read as local days in the organisation timezone), so pay and invoicing agree on who funded a day. Rules: a visit on day D is billed only to lines whose dates contain D, whatever their status today (an ENDED council line still bills its March days); REJECTED never bills; a dated line that is SUSPENDED or stopped with no end date, or an undated line created after D, makes the visit an exception (`Funding on D is unclear (…) Add the dates to the funding line`); no line gives `No funding in force on D`. `invoice-runs.service.ts` uses it for visit lines (local day of `approvedBillStart`), late-cancellation lines (planned start), and passes the in-force line ids to `loadPerFunderChargeCalculation` (`fundingLineIds`); `invoice-timebank.service.ts` uses it for timebank week lines (the week's Monday). `buildFundingSplits(…, { inForce: true })` skips the today-status filter for already-resolved lines. A frozen pricing-snapshot share naming a funder not in force on the day is no longer trusted (the stored total is split between the in-force lines). Bill-to now prefers the funding line the run's lines were billed to (`fundingLinesUsedOnRun`), and invoice payment terms come from the funder the invoice bills most (falls back to the old current-funding rule for direct/family invoices).
   - Tests: `src/billing/invoice-funding-at-date.rp18.spec.ts` (13: resolver mid-period change, late charge on an ended line, 23:30 BST on 31 Mar → council and 00:30 BST on 1 Apr → private with the private start stored as local midnight, new line added before the old one ended, undated/rejected lines, no funding; calculation-level tests for the same cases through `calculateUnderLease`; snapshot share for a funder not in force; bill-to from the billed line; payment terms from the funder billed most). `funding-at-date.pc10.spec.ts` still passes (pay behaviour unchanged).
   - Left: (1) storing `serviceUserFundingId` on the reconciliation at pricing time and visit pricing (`visit-reconciliations.service` evaluate / `loadPerFunderChargeCalculation` callers there, `chargeCards.resolveForServiceUser` for late cancellations) still use today's funding and charge card — the invoice now re-resolves by day, but the stored `billableAmount` of a multi-funder visit may have been priced on today's lines; (2) the per-funder charge path is still float arithmetic (RP-28).
+- **Status update (2026-12-06, after the coordinator's UI check):** Now fixed at the reconciliation step too.
+  - Commits: careflow-api `a548503` (reconciliation by date, stored priced funding), `f471ab5` (payer label). Migration `20270301000600_visit_reconciliation_priced_funding`.
+  - Found in UI testing: Robert Chen's funding ended 2026-12-04, but his 2026-12-05 visits showed "Approved For Both" in Visit reconciliation with no exception. The problem only showed up at invoicing ("No funding in force on 2026-12-05"), because evaluation read the client's current funding.
+  - What changed:
+    - `loadFundingSnapshot` in `visit-reconciliations.service.ts` now resolves funding for the visit's local day with `invoiceFundingOn`. Readiness checks use the line in force that day.
+    - When the client has funding but none covers the day, the blocking FUNDING_SETUP_INCOMPLETE exception reads "No funding in force on <day> — the visit cannot be charged until the funding covers that day (Funding tab)". An approved visit therefore goes back to review.
+    - The charge card is resolved from that day's line: `ChargeCardsService.resolveForServiceUser(serviceUserId, { fundingId })`. Multi-funder pricing gets `fundingLineIds` for the lines in force that day.
+    - The priced line is stored as `VisitReconciliation.serviceUserFundingId`. It is part of the frozen charge (CHARGE_FIELDS, and the trigger redefined in 000600).
+    - Invoicing reuses it: a visit priced on a line that no longer covers its day becomes an exception asking for re-evaluation.
+    - Late-cancellation charge cards use the funding of the cancelled visit's day.
+    - Run lines with no funding show "No funding on <day>" ("Funding unclear on <day>"), not "Direct / family", and are grouped apart from real direct lines.
+  - Tests:
+    - `visit-reconciliation-funding-at-date.rp18c.spec.ts` (5): ended-the-day-before gives the issue naming 2026-12-05; funder change at 23:30 / 00:30 BST picks the right line, and an ended line counts as active for its days; no funding keeps "No funding set up"; the charge card comes from the day's line; invoicing flags a visit priced on a line no longer in force.
+    - `invoice-run-payer-label.rp18b.spec.ts` (2).
+  - Existing reconciliations are re-evaluated by the existing paths (funding change, sync completed visits, evaluate). Rows already charge-locked keep their charge and get no stored funding line.
 
 #### RP-19 — Critical — The accepted quote's price, payers and extras never reach billing; funding and charge card are re-keyed
 - **Sources:** BE-7, UX-6.
@@ -588,6 +603,13 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - What changed: new table `billing.InvoiceRunClaim` (enum `InvoiceRunClaimKind`: VISIT, LATE_CANCELLATION, TIMEBANK_WEEK) with unique `claimKey`, unique `visitReconciliationId`, unique `scheduledJobCancellationId` (FKs Restrict; run FK Cascade). Keys: `VISIT:<reconciliation>`, `CANCELLATION:<cancellation>`, `TIMEBANK_WEEK:<service user>:<Monday>:<n>` where n = CHARGED timebank rows already recorded for the week + 1 (a locked week can still be credited later; two open runs can never settle the same week). Claims are written in the calculation's write transaction, after `pg_advisory_xact_lock(hashtext('invoice-run-claims'))` (`src/billing/invoice-run-claims.util.ts`, `claimForRun`), and replaced with the lines on recalculation. Calculate excludes anything claimed by another run (relation filter) and, if another run claimed some visits while it was calculating, works the run out again (up to 3 attempts) or ends with 409 `InvoiceRunClaimConflictException` naming them (the run is restored per RP-25). P2002 from the unique index is reported the same way. Lock takes missing claims (runs calculated before this change), fails with 409 naming visits/cancellations/weeks owned by another run, and no longer silently skips a visit another run already has in `includedInInvoiceRunId` (`markInvoicedByRun`). Timebank "week on another open run" now reads claims. Test-reset `clearAll` deletes claims with lines. Migration backfills claims from locked runs, recorded timebank weeks and open run lines (earliest run wins; a later duplicate fails to lock until recalculated).
   - Tests: `src/billing/invoice-run-claims.rp22.spec.ts` (12: claim building incl. funder lines sharing a claim and timebank settlement numbers; second run refused with names; idempotent re-claim; race past the check refused by the unique constraint; advisory lock taken before reading; Lock marks all visits; Lock 409 on a visit claimed elsewhere and on one invoiced elsewhere; Calculate retry then success; Calculate gives up after 3 and restores). Database check run against `careadmin_journey`: a second claim with the same key is refused with P2002 on `claimKey` (rolled back).
   - Left: the timebank USED pool (hours already charged used by visits) is not claimed per pool, only per visit; two runs for the same service user at once could each use the same remaining pool hours (only possible with overlapping custom-span runs, as weekly and monthly runs split service users by cadence).
+- **Status update (2026-12-06):** Backfill corrected.
+  - Commit: careflow-api `55bfcdb`. Migration `20270301000400_invoice_run_claims_drop_exception_claims`.
+  - Problem: step 2 of the claim backfill claimed visits from exception lines too, contradicting RP-23.
+  - Migration: on runs not yet locked (DRAFT..APPROVED), deletes visit and cancellation claims with no exception-free line on that run. It also releases any charge lock held by a run that does not claim the visit.
+  - Code: Lock now gives up claims the run does not bill, and the charge locks it put on those visits (`releaseUnbilledClaims`, via the database's sanctioned release path). The code can no longer leave such a claim.
+  - Claim clashes now name the other run's invoice number, with a next step for where it happened (see RP-24 status update on messages).
+  - Test: `invoice-run-exceptions.rp23.spec.ts`, "locking a run that still claims (and charge-locks) an exception visit gives it up through the release path".
 
 #### RP-23 — Critical — Exception lines become £0 lines; approving and locking marks those visits as billed, so the revenue is lost
 - **Sources:** BE-3.
@@ -633,6 +655,21 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - What changed: `VisitReconciliation.chargeLockedByInvoiceRunId` (FK to InvoiceRun, SetNull) and `chargeLockedAt`, set for every visit the run claims inside the approval transaction (`lockChargesOfRun`; Lock repeats it for runs approved earlier). `src/billing/charge-lock.util.ts` defines the charge columns (billable minutes/amount, bill start/end, charge card and source, overrun bill basis, currency) and the charge-approved statuses (APPROVED_FOR_INVOICE, APPROVED_FOR_BOTH, LOCKED). In `visit-reconciliations.service.ts`: `evaluateInternal` treats a locked row as frozen billable even on forced recalculation, skips the per-funder repair, and writes through `withoutChargeChanges` (charge columns dropped; pay-side status kept charge-approved: PENDING_REVIEW/REQUIRES_MANAGER_APPROVAL/REJECTED_FOR_PAY → APPROVED_FOR_INVOICE, APPROVED_FOR_PAY → APPROVED_FOR_BOTH); the evidence-changed "back to review" write, `flagPayStepFailed`, `approve`, `reject` (pay) and both overrun decisions write through it too; `update` with bill-window fields, `setBillableAmount`, `reject` with scope INVOICE and charge-only overrun decisions (including on settled visits) are refused with 409 naming the invoice (`assertChargeEditable`); a locked removed-carer row is not superseded. Funding changes reach this through `reEvaluateForServiceUser` → `evaluateInternal`, so they no longer rewrite invoiced charges. Backstop: Postgres trigger `billing.visit_reconciliation_charge_lock_guard` rejects (check_violation, `CHARGE_LOCKED: …`) any update of a locked row that changes those columns or moves status out of the charge-approved set; releasing the lock (run deleted, test reset only) is allowed. `ChargeLockable` requires the column so a row loaded without it cannot be judged unlocked by mistake. Backfill locks visits claimed by runs already APPROVED or later.
   - Tests: `src/billing/charge-lock.rp24.spec.ts` (10: an evaluation payload for a funding change / forced recalculation / attendance correction keeps the charge and maps status; unlocked untouched; status mapping; missing column refused; approve sets the lock inside the transaction; 409 for billable amount, bill window, charge rejection and charge-only overrun; pay-only edit still allowed; unlocked visit unaffected). Database check run against `careadmin_journey` in a rolled-back transaction: changing `billableAmount` of a locked row and moving it to PENDING_REVIEW are refused by the trigger; a pay change with APPROVED_FOR_INVOICE is accepted; deleting the run releases the lock.
   - Left: the bill part of `pricingSnapshot` can still be rebuilt for display by a forced evaluation of a locked visit (the invoiced figures themselves cannot change); corrections need credit notes (RP-27).
+- **Status update (2026-12-06):** Trigger bypass closed; messages fixed.
+  - Commits: careflow-api `58a7021` (trigger), `9ffbcd5` (messages). Migration `20270301000500_charge_lock_release_guard` (redefined again in 000600 to add `serviceUserFundingId`).
+  - Found by the coordinator: `UPDATE ... SET "chargeLockedByInvoiceRunId"=null, "billableAmount"=1` succeeded, because the guard only checked rows whose new lock was still set.
+  - The trigger now:
+    - checks the charge columns and status on every row that was locked, whatever the new lock;
+    - lets the lock change only when the run it names no longer exists (the ON DELETE SET NULL path, test reset only), or through the release path: `careflow.charge_lock_release` set to that run, for a visit that run no longer claims.
+  - `prisma/scripts/verify-charge-lock-trigger.js` checks this in rolled-back transactions. Run on careadmin_journey with these results:
+    - refused: clearing the lock together with a charge change; clearing it while the run exists; the release path while the run still claims the visit; the release path with a charge change;
+    - accepted: the release path for an unclaimed visit, and deleting the run.
+  - Spec `charge-lock-trigger.rp24b.spec.ts` (3) pins the rules in the latest trigger definition.
+  - Messages: every frozen-charge and claim refusal now comes from `invoice-lock-messages.util.ts` and names the invoice (number and period). The old texts sent people to things that do not exist ("credit note instead", "unlock or remove", "Delete or re-run"). Now:
+    - a frozen visit or cancellation charge says finance must correct that invoice, issuing the credit note in the accounts system, since CareAdmin has no credit notes yet, and says where to note the reason;
+    - a claim clash while calculating says to calculate again;
+    - a clash at lock says nothing changed and to contact CareAdmin support quoting the run and visits.
+  - These refusals are 409s. Spec: `invoice-lock-messages.spec.ts` (3).
 
 #### RP-25 — High — Invoice run status changes are not atomic, and CALCULATING has no way out
 - **Sources:** BE-5, SEC-9 (part).
@@ -678,6 +715,15 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - What changed: `markSent` accepts only LOCKED (guarded transition with `lockedAt` not null), so a run cannot be issued without the lock's claims and timebank records. Single-invoice email (`emailToServiceUser`) refuses runs that are not LOCKED/SENT/PART_PAID/PAID, and only offers "mark sent" on LOCKED. New `GET /billing/invoice-runs/:id/email-recipients` (one row per service user and payer with billing contact email, amount, last sent at/to from EMAIL_SENT audit) and `POST /billing/invoice-runs/:id/email-invoices` `{ recipients?: [{ serviceUserId, funderId? | "direct" }], markSent? }` which sends or resends through the existing per-service-user email path (attachment, document `lastSentAt`, `EMAIL_SENT` audit per email), reports skipped (no email) and failed recipients without stopping, and records a Locked run as sent once at least one email went out (never calls markSent on a Sent run). Admin: the broken "Resend" (it called markSent on SENT runs) is gone; Locked/Sent/Part paid/Paid runs show "Email invoices" / "Resend invoices" opening a recipient picker (all with an email ticked, last sent shown, optional "record as sent" on Locked); "Mark sent" is now "Record as sent" (Locked only, status only); single-invoice email buttons appear only once locked.
   - Tests: `src/billing/invoice-run-email.rp26.spec.ts` (9: refuses Approved; Locked sends to all with an email, skips the rest, records sent once; Sent resends to the selected recipient and never calls markSent; one-payer recipient without funder and direct lines; unknown recipient refused before sending; one failure does not stop the others; markSent false keeps Locked; single email refused on Approved; recipients list with last sent per payer). Mark-sent rules are in `invoice-run-lifecycle.rp25.spec.ts`.
   - Left: the email body is still the CSV attachment with "Dear recipient" (RP-30); sends are sequential inside the request (fine for a run's size; a queue would be needed for very large runs).
+- **Status update (2026-12-06):** Blocker fixed. Email invoices now reaches the standard council setup.
+  - Commit: careflow-api `4387763`.
+  - Root cause: `getServiceUserEmailPreview`, which feeds the recipient list and single and bulk email, read only `ServiceUserFunding.billingContactEmail` and never fell back to the funder. Meanwhile `invoice-bill-to.util` (the run page bill-to) used the funder's billing details when the line has none of its own.
+  - Fix: one resolver, `loadBillToResolver`, behind the run page / PDF / CSV bill-to, the email preview, the recipient list and both email paths.
+    - Per payer share it takes the funding line the run billed (else the line live in the period): its own billing details if any, otherwise the funder's (`resolveInvoiceBillTo`).
+    - Direct / family lines use the line's own details (`resolveDirectBillTo`).
+    - A recipient's email is the resolved bill-to email.
+    - Exception lines are left out of email amounts; share totals are summed exactly.
+  - Spec `invoice-run-recipients.rp26b.spec.ts` (4): a line without own details plus a funder with an email gives the funder's email; a line with its own contact gives the line's; direct lines; the run page and the email agree.
 
 #### RP-27 — High — Invoices cannot be corrected (no void, credit note, adjustment or dispute)
 - **Sources:** BE-12.
@@ -781,6 +827,43 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - A PAID run shows every step complete.
   - Coverage shows no dead pricing paths.
   - An approved reconciliation with null charge fields appears as an exception.
+
+#### RP-52 — Medium — "Bulk approve" in Visit reconciliation reports approving visits it skipped
+- **Sources:** Coordinator UI check, 2026-12-06 (batch 1 verification).
+- **Where:**
+  - API `visit-reconciliations.service.ts` `bulkApprove` (~:2636): returns `{ approved, skipped: [{ id, reason }] }`. Visits with blocking exceptions (for example FUNDING_SETUP_INCOMPLETE), locked visits and visits needing a manager are skipped.
+  - Admin `BillingVisitReconciliationPanel.tsx` `handleApproveConfirm` (~:285-300): ignores the response and toasts `Approved ${pendingApprove.ids.length} visit(s)` using the number requested.
+- **Current behaviour:**
+  - Selecting visits whose funding setup is incomplete and clicking "Approve all" approves none of them.
+  - The office still sees "Approved N visit(s)" and no reason. They assume the visits will be invoiced, and find out only when the invoice run leaves them out.
+- **Root cause:** The UI reports the request instead of the outcome, and the API's skip reasons are codes ("Blocking exceptions present: FUNDING_SETUP_INCOMPLETE") rather than what to fix.
+- **Enterprise fix:**
+  - The toast and a result panel report approved and skipped counts.
+  - Skipped visits are grouped by reason, in plain words with the fix (for example "No funding in force on 5 Dec — add funding on the Funding tab"), each linking to the visit or to the service user's funding.
+  - Skipped visits stay selected so the office can act on them.
+  - The skip reasons in the API come from the exception messages, not the codes.
+- **Acceptance criteria:**
+  - Bulk-approving 5 visits of which 3 have funding exceptions shows "2 approved, 3 not approved" with each reason and a link.
+  - The 3 stay selected.
+  - No toast ever states more approvals than the API returned.
+
+#### RP-53 — Medium — Line-level invoice exceptions are not visible in the run UI
+- **Sources:** Coordinator UI check, 2026-12-06 (batch 1 verification). Related: RP-31.
+- **Where:**
+  - Admin `InvoiceRunDetailPage.tsx` shows an "N exceptions" chip and banner only.
+  - `InvoiceRunServiceUserSection` and the line tables do not render `exceptionMessage`, although `GET /billing/invoice-runs/:id` returns it on every line.
+- **Current behaviour:**
+  - A run in Exception found says "3 exceptions" but not which visits or why (for example "No funding in force on 2026-12-05", or "Priced on X, which no longer covers <day>").
+  - To approve with exceptions the manager must give a reason (RP-23) without being able to see what is being left out. The lines then disappear from the run, and their messages survive only in the audit metadata.
+- **Root cause:** The run detail UI was built for clean runs. Exception lines are counted but never listed, and there is no exceptions view on the run.
+- **Enterprise fix:**
+  - An "Exceptions" section on the run lists each exception line with person, visit, day, amount and message, and a link to the visit reconciliation or the funding tab.
+  - The approve-with-exceptions dialog shows the same list.
+  - After approval, the audit trail entry "Exceptions left for the next run" expands to the lines recorded in its metadata.
+  - Per-exception fix actions remain RP-31.
+- **Acceptance criteria:**
+  - A run with exception lines shows every exception message on the run page and in the approval dialog, each linking to where it is fixed.
+  - After approval, the excluded lines and the reason are readable from the audit trail.
 
 ### G. Payments and receivables
 
