@@ -28,12 +28,12 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 12 | 31 | 21 | 5 | 69 |
+| **JRY** | 14 | 32 | 23 | 5 | 74 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 23 | 67 | 47 | 7 | 144 |
+| **All** | 25 | 68 | 49 | 7 | 149 |
 
-Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69).
+Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74).
 
 ### Critical items
 
@@ -49,6 +49,8 @@ Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquir
 - **JRY-54** — End care, visits and carer access when a death is recorded
 - **JRY-66** — Refuse to allocate visits for a person who has died or left the service
 - **JRY-67** — Block allocation when legally required pre-employment checks are missing
+- **JRY-70** — Turn a carer's safeguarding concern into an alert and a case, and stop telling the carer the office knows when it does not
+- **JRY-72** — Review portal changes to identity, address and home-access details before they reach carers
 - **SSOT-04** — Stop stale enquiry coordinates being attached to the service user's address, and keep an address history
 - **SSOT-07** — Stop draft initial-assessment answers writing straight into live, carer-facing records
 - **SSOT-10** — Model commissioned hours once, effective-dated and typed, instead of as seven loosely synced copies
@@ -1062,6 +1064,83 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 - **Evidence for JRY-36:** the reconciliation and invoice address for Margaret is "14 Hilltop Road, Greenwich, London **Little Woodhouse**"; "Little Woodhouse" is `QA_DEMO_ADDRESS_LINE2` from the assessment demo autofill (`dev-tools/ia-autofill-build.util.ts:136`), so the demo filler's data now reaches billing.
 - **Invoice runs:** a draft run that has never been sent is labelled "Not sent"; recalculating INV-1001 again gave 0 lines and £0.00 with no explanation (JRY-45).
 - **Servers:** the earlier API and admin processes ended when the previous session closed (no crash in the logs). Another session's API runs from `wt/pricing-api` on port 3300 with its own database, so it does not affect these results, but two TypeScript compilers at about 3.8 GB each made start-up take several minutes.
+
+### JRY-70 — Turn a carer's safeguarding concern into an alert and a case, and stop telling the carer the office knows when it does not
+- **Severity:** Critical
+- **Journey stage:** visit delivery
+- **Where:** carer app `POST /employee-app/visits/:jobId/log/concerns` → `employee-app-visits.service.ts` `createLogConcern` (writes into the visit's `metadata.employeeApp.concerns` JSON and a timeline event only); `newAuditRecordId()` (`employee-app-contract.util.ts:73`, a random UUID); `/safeguarding`
+- **Current behaviour:** As Chloe Mensah, on Doris Clarke's 17:00 visit, I raised a concern of type "safeguarding", severity "high": "unexplained bruising on both forearms; person said a relative grabbed her". The API replied `officeNotified: true` with an `auditRecordId`. Afterwards there were **0 new notifications** (127 before and after), **0 safeguarding cases**, and the Safeguarding page showed "Open cases 0". The `auditRecordId` matches no audit row. A second concern with severity "catastrophic" was accepted (the DTO documents low/medium/high but validates any string up to 16 characters) and shown with a milder "warning" tone. The only trace is a timeline entry on that one visit.
+- **Root cause:** Concerns are stored as visit log entries; nothing routes them to the safeguarding module, notifications or a manager; the response flags are hard-coded rather than reporting what happened.
+- **Why it matters:** A disclosure of abuse can sit unseen while the carer believes the office has it. Under the Care Act 2014 safeguarding duties and CQC Regulation 13, the provider must act on concerns promptly; a false "office notified" receipt removes the carer's reason to phone in.
+- **Enterprise fix:** A carer concern of a safeguarding type creates a safeguarding case (status RAISED) linked to the visit, person and carer, and alerts the safeguarding lead and on-call manager with acknowledgement tracking and escalation. The response reports the real case reference and notification outcome. Severity and type are validated against catalogues. Audit ids returned to clients are real audit rows.
+- **Acceptance criteria:**
+  - [ ] A safeguarding concern from the carer app creates a case and an acknowledged alert within the configured time.
+  - [ ] `officeNotified` is true only when a notification was actually delivered.
+  - [ ] Unknown severities and types are rejected.
+- **Related:** QM-NOT (statutory notifications), `VisitSafeguardingBanner` false "Reviewed" message (earlier finding)
+- **Verified:** observed via the carer API, DB counts and the running app; code read
+
+### JRY-71 — Give each portal user their own identity, set their own password, and audit portal administration
+- **Severity:** High
+- **Journey stage:** family portal
+- **Where:** `ServiceUserPortalAccount` (`serviceUserId @unique`, one account per person); `PUT /service-users/:id/portal-account`, `POST /service-users/:id/portal-account/set-password` (`service-user-portal-accounts.service.ts` `upsertAdmin`, `setPassword`); `POST /auth/service-user/login` (no forgot-password or invite route)
+- **Current behaviour:** A person has at most one portal login, so the person and every family member share it. Office staff type the password (`set-password`), so staff know it, and there is no invite, self-set or reset flow. Creating the account, enabling it and setting its password wrote **no audit entry**; portal logins are audited with `user: null`.
+- **Root cause:** The portal was modelled as "the service user logs in" rather than as named people (the person, relatives, attorneys) with their own credentials and permissions.
+- **Why it matters:** Nobody can tell which relative did what; access cannot be withdrawn from one relative without locking out everyone; staff-known passwords undermine any audit; there is no way to reflect lasting power of attorney or the person's consent about who sees what (UK GDPR, Caldicott principles).
+- **Enterprise fix:** Portal users as separate identities linked to a person with a relationship, legal basis (self, LPA health and welfare, consent) and permission set; invitation by email with self-set password and MFA; self-service reset; every administrative action and portal action audited against the named user.
+- **Acceptance criteria:**
+  - [ ] Two relatives can have separate logins with different permissions for the same person.
+  - [ ] Staff cannot see or set a portal user's password.
+  - [ ] Every portal account change and portal login is audited with the named user.
+- **Related:** JRY-72
+- **Verified:** observed via the admin API and audit log; code read
+
+### JRY-72 — Review portal changes to identity, address and home-access details before they reach carers
+- **Severity:** Critical
+- **Journey stage:** family portal
+- **Where:** `PATCH /portal/profile` (`PatchPortalProfileDto`: first/last name, date of birth, address lines, postcode, key safe number, access instructions and more); `POST /portal/allergies` → `allergiesService.create(null, …)` (`service-user-portal.service.ts:667`); carer `GET /employee-app/visits/:jobId`
+- **Current behaviour:** Through Doris's portal login I changed the key safe code and access instructions. Within seconds Chloe's visit detail showed `keySafe.code: "9999"` and the new note. No notification was created, no audit entry was written, and the service user's `updatedById` is null. The same endpoint accepts a new name, date of birth and address; allergies added in the portal go straight into the clinical record with no author.
+- **Root cause:** Portal writes call the same services staff use, with no change-request, review or provenance layer.
+- **Why it matters:** Anyone holding the shared login (JRY-71), including someone the person is being protected from, can change how carers enter the home, where carers go, or who the person is on record, without the office knowing. Unattributed allergy entries are unreliable clinical data.
+- **Enterprise fix:** Portal edits to identity, address, access and clinical fields become change requests that staff review (with the old and new values) before they apply; low-risk preference fields can apply directly; every change is attributed to the named portal user and audited; carers are told when access details change.
+- **Acceptance criteria:**
+  - [ ] A portal change to address, key safe, name, date of birth or allergies is pending until a staff member approves it.
+  - [ ] The office is notified of each pending change.
+  - [ ] Every applied change records who requested and who approved it.
+- **Related:** JRY-36, JRY-71, SSOT-07
+- **Verified:** observed via the portal API, carer API, DB and audit log; code read
+
+### JRY-73 — Refuse portal access for a person who has died or left the service
+- **Severity:** Medium
+- **Journey stage:** family portal
+- **Where:** `PUT /service-users/:id/portal-account` for Margaret Okafor-Test (recorded deceased, date of death 05/12/2026)
+- **Current behaviour:** Portal access was created and enabled for Margaret with no warning (I disabled it again afterwards). By contrast, *deleting* a service user disables the portal, cancels future visits and ends plans in one transaction (`service-users.service.ts:1085-1105`), which is the cascade a death never triggers (JRY-54).
+- **Root cause:** No lifecycle model; status is a plain field (SSOT-18).
+- **Why it matters:** Bereaved relatives may be sent invitations or messages for the person who has died; records stay reachable after the relationship has ended.
+- **Enterprise fix:** Part of the lifecycle workflow in JRY-54: death or discharge ends portal access (with a defined read-only period for the family if policy allows) and blocks new access.
+- **Acceptance criteria:**
+  - [ ] Portal access cannot be enabled for a person after their date of death or discharge without an authorised exception.
+- **Related:** JRY-54, JRY-66, SSOT-18
+- **Verified:** observed via the admin API; code read
+
+### JRY-74 — Show the family visits that were missed or are running late
+- **Severity:** Medium
+- **Journey stage:** family portal
+- **Where:** `GET /portal/dashboard` (`upcomingVisits`, `upcomingEvents`, `carePlans`), `GET /portal/completed-visits`
+- **Current behaviour:** Doris's 08:00 visit had no check-in five hours later (still `ALLOCATED`, listed under "Missed visits to review" in Safeguarding). The portal showed no trace of it: upcoming visits start at 17:00 and completed visits are empty.
+- **Root cause:** The portal lists only future and completed visits; there is no state for late or missed.
+- **Why it matters:** Families are often the first safety net for a missed visit; hiding it removes that net and erodes trust when they find out later.
+- **Enterprise fix:** The portal shows today's visits with live status (on the way, arrived, late, missed, cancelled with reason), driven by the same call-monitoring state the office sees, with optional family alerts.
+- **Acceptance criteria:**
+  - [ ] A visit with no check-in past its tolerance shows as late or missed in the portal.
+- **Related:** JRY-40
+- **Verified:** observed via the portal API and DB
+
+### Walkthrough notes (6 Dec 2026, round 5)
+
+- **Works as intended:** the carer's safeguarding concern text did not appear in any portal response (dashboard, profile, visit plans, completed visits, contacts, medications); portal upcoming visits show carer names only, not carer contact details.
+- **Seed data, not product defects:** Doris Clarke sits in the "Merton" branch with a Wembley (HA0) address, and George and Enid Morrison share "2 Rose Cottage, Chingford" across different service users; seeded visits today have no check-ins, so "Missed visits to review" lists 30.
+- **Local test data:** portal account `doris.family.test@example.net` enabled for Doris (test password in the reviewer's scratchpad, not in this log), her key safe set to 9999 with a test access note, two test concerns on visit 22637ab6; Margaret's portal account created and disabled.
 
 ---
 
