@@ -1186,6 +1186,9 @@ model OrganisationGeneralSettings {
   /// RP-12: care-start readiness policy ({ gates: { ASSESSMENT|FUNDING|CHARGE_CARD|CARE_PLAN|AGREEMENT: BLOCK|WARN|OFF },
   /// overrideReasonMinLength, overrideValidDays }). Empty = the defaults in care-start-readiness.policy.ts.
   careStartReadinessPolicy             Json                       @default("{}")
+  /// RP-37: financial approval policy (maker / checker). Per approval kind: { requireSecondPerson, threshold }.
+  /// Empty = the defaults in src/approvals/approval-policy.ts (every kind needs a second person, no threshold).
+  financialApprovalPolicy              Json                       @default("{}")
   /// Settings → Supervision (see supervision-settings.util.ts for keys and defaults).
   supervisionSettings                  Json                       @default("{}")
   /// Settings → Reviews & reminders: review/expiry windows, assessment intervals and the
@@ -11749,6 +11752,97 @@ model PaymentAllocation {
   @@unique([paymentId, invoiceRunId])
   @@index([paymentId])
   @@index([invoiceRunId])
+  @@schema("billing")
+}
+
+/// RP-37: what a financial approval request is for. Each kind has its own approve permission
+/// (src/approvals/approval-kinds.ts) and its own line in the organisation's approval policy.
+enum ApprovalKind {
+  /// Approving a calculated invoice run (it can then be locked and sent).
+  INVOICE_RUN
+  /// Approving a funding line (it becomes Approved / Active and billable).
+  FUNDING
+  /// A manual change to a visit's client charge (billable amount).
+  BILLABLE_OVERRIDE
+  /// Approving a quotation version before it is sent to the client.
+  QUOTE
+  /// A new version of a rate (standard quote rates, charge card rates).
+  RATE_CHANGE
+  /// A credit note against an issued invoice.
+  CREDIT_NOTE
+
+  @@schema("billing")
+}
+
+enum ApprovalRequestStatus {
+  /// Waiting for someone other than the maker to decide.
+  PENDING
+  APPROVED
+  REJECTED
+  /// Withdrawn by the maker (or a manager) before a decision.
+  CANCELLED
+  /// The record changed after the request was made (recalculated, edited); decide again on a new request.
+  SUPERSEDED
+
+  @@schema("billing")
+}
+
+/// How an APPROVED request was authorised.
+enum ApprovalDecisionMode {
+  /// A second person (not the maker, not anyone who prepared the record) approved it.
+  SECOND_PERSON
+  /// The organisation's policy did not require a second person for this kind or amount; the maker's
+  /// own action was enough (recorded so the history is complete).
+  POLICY_SINGLE_PERSON
+  /// An automatic approval by the system, only within the policy's limits (e.g. an automatic quote at
+  /// standard rates).
+  SYSTEM
+
+  @@schema("billing")
+}
+
+/// RP-37: one maker / checker request. The snapshot is exactly what was asked for; the checker approves
+/// that and nothing else (a record that changed since is refused and the request superseded). Never
+/// deleted: decided, cancelled and superseded requests stay as the approval history.
+model ApprovalRequest {
+  id                String                @id @default(uuid()) @db.Uuid
+  kind              ApprovalKind
+  status            ApprovalRequestStatus @default(PENDING)
+  /// The record the request is about, e.g. InvoiceRun, ServiceUserFunding, VisitReconciliation.
+  subjectType       String
+  subjectId         String                @db.Uuid
+  /// One line for the queue, e.g. "Invoice run INV-0042 · 1–30 Nov 2026".
+  title             String
+  /// Money at stake (net total, new charge, credit), to the penny; null when the kind has no amount.
+  amount            Decimal?              @db.Decimal(12, 2)
+  /// What the policy threshold is compared with (£ for most kinds, % for quotes and rate changes).
+  measure           Decimal?              @db.Decimal(14, 4)
+  /// What was asked for (the values the checker approves).
+  snapshot          Json
+  /// SHA-256 of the canonical snapshot; the subject's current state must still hash to it at decision.
+  snapshotHash      String
+  /// The policy line in force when the request was made ({ requireSecondPerson, threshold }).
+  policy            Json
+  /// Branch of the record (null = organisation-wide, e.g. an invoice run). Drives who sees it in the queue.
+  locationId        String?               @db.Uuid
+  serviceUserId     String?               @db.Uuid
+  requestedById     String                @db.Uuid
+  requestedAt       DateTime              @default(now())
+  requestReason     String?
+  /// Everyone who prepared the record (the maker, the drafter, the last editor, who calculated it):
+  /// none of them may approve it.
+  preparedByIds     String[]              @db.Uuid
+  decidedById       String?               @db.Uuid
+  decidedAt         DateTime?
+  decisionMode      ApprovalDecisionMode?
+  decisionReason    String?
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  @@index([status, kind])
+  @@index([subjectType, subjectId])
+  @@index([locationId, status])
+  @@index([requestedById])
   @@schema("billing")
 }
 

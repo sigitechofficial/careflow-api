@@ -91,7 +91,8 @@ export class RecordScopeGuard implements CanActivate {
       case 'funder':
       case 'chargeCard':
       case 'payCard':
-      case 'employeeFunderPayAssignment': {
+      case 'employeeFunderPayAssignment':
+      case 'approvalRequest': {
         // Company-wide users are never restricted; skip the lookups (existence is the service's job).
         if (scope.locationIds === null) return;
         const source = rule.source ?? 'params';
@@ -112,6 +113,7 @@ export class RecordScopeGuard implements CanActivate {
         if (rule.kind === 'funder') return this.orgScope.assertFunderInScope(scope, raw, rule.access);
         if (rule.kind === 'chargeCard') return this.orgScope.assertChargeCardInScope(scope, raw, rule.access);
         if (rule.kind === 'payCard') return this.orgScope.assertPayCardInScope(scope, raw, rule.access);
+        if (rule.kind === 'approvalRequest') return this.orgScope.assertApprovalRequestInScope(scope, raw);
         if (rule.kind === 'employeeFunderPayAssignment') {
           return this.orgScope.assertEmployeeFunderPayAssignmentInScope(scope, raw);
         }

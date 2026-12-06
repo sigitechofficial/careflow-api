@@ -5,9 +5,11 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
+  ApprovalKind,
   BillingFrequency,
   BillingRunExportStatus,
   InvoiceRunAuditAction,
@@ -33,7 +35,7 @@ import {
 } from './billing-run.util';
 import { allocateFundingSplits } from './funding-split-allocation.util';
 import { sumShares } from './visit-charge-shares.util';
-import { assertFinancialResetEnvironment } from './financial-controls.util';
+import { allowFinancialResetInTransaction, assertFinancialResetEnvironment } from './financial-controls.util';
 import {
   formatInvoiceAuditActorName,
   recordInvoiceRunAuditEvent,
@@ -75,6 +77,10 @@ import {
 import { formatOrganisationIsoDate } from '../common/utils/organisation-display-format.util';
 import { serviceUserIdsInBranches } from './billing-location-scope.util';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import { ApprovalsService, hasPermission } from '../approvals/approvals.service';
+import { APPROVAL_KIND_INFO } from '../approvals/approval-policy';
+import type { ApprovalSnapshot } from '../approvals/approval-snapshot.util';
+import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { BILLING_ORGANISATION_SCOPE_PERMISSION } from '../common/scope/organisation-scope-permissions';
 import { operationalDayBounds, operationalTodayIso } from '../common/utils/operational-day.util';
@@ -289,7 +295,7 @@ export type InvoiceRunRow = {
 type RunListBranch = { locationId: string; serviceUserIds: Set<string> };
 
 @Injectable()
-export class InvoiceRunsService {
+export class InvoiceRunsService implements OnModuleInit {
   private readonly logger = new Logger(InvoiceRunsService.name);
 
   constructor(
@@ -299,7 +305,13 @@ export class InvoiceRunsService {
     private readonly chargeCards: ChargeCardsService,
     private readonly invoiceTimebank: InvoiceTimebankService,
     private readonly orgScope: OrgScopeService,
+    private readonly approvals: ApprovalsService,
   ) {}
+
+  /** RP-37: registers this service's approval handler with the maker / checker mechanism. */
+  onModuleInit() {
+    this.registerApprovalHandler();
+  }
 
   /**
    * RP-40: a branch-limited user without `billing.scope.organisation` must name one of their own
@@ -2721,6 +2733,13 @@ export class InvoiceRunsService {
       }
     }
 
+    // RP-37: a visit whose charge change is waiting for a second approver is not billed at the old
+    // or the new amount until the change is decided: it is an exception line, left for the next run.
+    const pendingOverrides = await this.approvals?.pendingForMany(
+      ApprovalKind.BILLABLE_OVERRIDE,
+      eligibleRecons.map((r) => r.id),
+    );
+
     for (const recon of eligibleRecons) {
       await lease.renew();
       const billMins = recon.billableMinutes ?? 0;
@@ -2738,6 +2757,9 @@ export class InvoiceRunsService {
         issues.push('Approved billable time missing');
       }
       if (!recon.chargeCardId) issues.push('Charge card missing');
+      if (pendingOverrides?.has(recon.id)) {
+        issues.push("A change to this visit's charge is waiting for approval");
+      }
 
       serviceUserIds.add(recon.serviceUserId);
       const chargeLabel =
@@ -2876,6 +2898,8 @@ export class InvoiceRunsService {
         conflictMessage:
           'This calculation no longer holds the invoice run (it took too long or the run was changed). Calculate the run again.',
       });
+      // RP-37: an approval asked for the previous lines can no longer be given.
+      await this.approvals?.supersedePending(tx, ApprovalKind.INVOICE_RUN, id, userId, 'The run was calculated again');
       await tx.invoiceRunClaim.deleteMany({ where: { invoiceRunId: id } });
       await tx.invoiceRunLine.deleteMany({ where: { invoiceRunId: id } });
       if (lineData.length) {
@@ -3152,46 +3176,195 @@ export class InvoiceRunsService {
    * has any needs a reason; the lines taken off, with their messages, and the reason are recorded
    * (EXCEPTIONS_EXCLUDED). The run's totals and invoice documents are worked out again without them.
    */
-  async approve(userId: string, id: string, dto?: ApproveInvoiceRunDto) {
-    const run = await this.prisma.invoiceRun.findUnique({ where: { id } });
-    if (!run) throw new NotFoundException('Invoice run not found');
-    if (
-      run.status !== InvoiceRunStatus.READY_FOR_REVIEW &&
-      run.status !== InvoiceRunStatus.EXCEPTION_FOUND
-    ) {
-      throw new BadRequestException(
-        'Only runs ready for review can be approved',
-      );
-    }
-
-    const reason = dto?.exceptionsReason?.trim() || null;
-    const approvedAt = new Date();
-    await this.prisma.$transaction(async (tx) => {
-      await transitionInvoiceRun(tx, {
-        id,
-        from: [InvoiceRunStatus.READY_FOR_REVIEW, InvoiceRunStatus.EXCEPTION_FOUND],
-        to: InvoiceRunStatus.APPROVED,
-        data: { approvedAt, approvedById: userId },
-      });
-      const excluded = await this.excludeExceptionLines(tx, id, userId, reason, approvedAt);
-      // RP-24: from approval on, the charge of every visit the run bills is frozen.
-      await this.lockChargesOfRun(tx, id, approvedAt);
-      // RP-19: a one-off agreed charge the run bills is now invoiced (never billed again).
-      await this.markOneOffAgreedChargesInvoiced(tx, id, approvedAt);
-      await recordInvoiceRunAuditEvent(tx, {
-        invoiceRunId: id,
-        action: InvoiceRunAuditAction.APPROVED,
-        actorUserId: userId,
-        occurredAt: approvedAt,
-        ...(excluded
-          ? {
-              detail: `${excluded} exception line${excluded === 1 ? '' : 's'} left for the next run`,
-              metadata: { exceptionsExcluded: excluded, reason },
-            }
-          : {}),
+  /**
+   * RP-37: approving a run goes through the maker / checker mechanism (ApprovalsService). Pressing
+   * Approve:
+   *  - by someone who did not prepare the run (calculate it, or create it) and holds
+   *    billing.invoice_runs.approve: the run is approved now (recorded as a second-person approval);
+   *  - by someone who prepared it (or without the approve permission): a request waits in the
+   *    Approvals queue for someone else; the run stays Ready for review;
+   *  - when the organisation's policy needs no second person for this run's total: approved now and
+   *    recorded as a single-person approval.
+   * The checker approves exactly the lines and total that were asked for: recalculating the run
+   * supersedes the request.
+   */
+  async approve(actor: RequestUser, id: string, dto?: ApproveInvoiceRunDto, meta?: RequestAuditMeta) {
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      const run = await tx.invoiceRun.findUnique({ where: { id } });
+      if (!run) throw new NotFoundException('Invoice run not found');
+      if (run.status !== InvoiceRunStatus.READY_FOR_REVIEW && run.status !== InvoiceRunStatus.EXCEPTION_FOUND) {
+        throw new BadRequestException('Only runs ready for review can be approved');
+      }
+      const reason = dto?.exceptionsReason?.trim() || null;
+      if (run.exceptionCount > 0 && (!reason || reason.length < 5)) {
+        throw new BadRequestException(
+          `This run has ${run.exceptionCount} exception line${run.exceptionCount === 1 ? '' : 's'}. ` +
+            'Approving takes them off the run and leaves their visits for the next run: give a reason (at least 5 characters).',
+        );
+      }
+      const snapshot = await this.approvalSnapshot(tx, run, reason);
+      return this.approvals.request(tx, {
+        kind: ApprovalKind.INVOICE_RUN,
+        subjectType: 'InvoiceRun',
+        subjectId: id,
+        title: `Invoice run ${run.invoiceNumber ?? ''} · ${run.periodLabel}`.replace(/\s+/g, ' ').trim(),
+        amount: run.netTotal,
+        snapshot,
+        locationId: null,
+        actor,
+        preparedByIds: await this.runPreparers(tx, run),
+        reason,
+        actorApproves: true,
+        meta,
       });
     });
-    return this.getById(id);
+    const view = await this.getById(id);
+    return {
+      ...view,
+      message:
+        outcome.outcome === 'APPLIED'
+          ? 'Invoice run approved'
+          : 'Sent for approval: someone other than the people who prepared this run must approve it',
+      approval: { outcome: outcome.outcome, requestId: outcome.request.id },
+    };
+  }
+
+  /**
+   * RP-37: who prepared the run (none of them may approve it): whoever calculated it last, and who
+   * created it. Latest first.
+   */
+  private async runPreparers(
+    tx: Prisma.TransactionClient,
+    run: { id: string; createdById: string | null },
+  ): Promise<string[]> {
+    const calculated = await tx.invoiceRunAuditEvent.findFirst({
+      where: { invoiceRunId: run.id, action: InvoiceRunAuditAction.CALCULATED, actorUserId: { not: null } },
+      orderBy: { occurredAt: 'desc' },
+      select: { actorUserId: true },
+    });
+    return [calculated?.actorUserId, run.createdById].filter((v): v is string => Boolean(v));
+  }
+
+  /**
+   * RP-37: what a checker approves on a run: its number, period, status, total, counts and a
+   * fingerprint of every line (id, amount, exception), plus the reason given for leaving exception
+   * lines off. Recalculating rewrites the lines, so the fingerprint changes.
+   */
+  private async approvalSnapshot(
+    tx: Prisma.TransactionClient,
+    run: {
+      id: string;
+      invoiceNumber: string | null;
+      periodStart: Date;
+      periodEnd: Date;
+      status: InvoiceRunStatus;
+      netTotal: Prisma.Decimal;
+      exceptionCount: number;
+    },
+    exceptionsReason: string | null,
+  ): Promise<ApprovalSnapshot> {
+    const lines = await tx.invoiceRunLine.findMany({
+      where: { invoiceRunId: run.id },
+      select: { id: true, amount: true, exceptionMessage: true },
+    });
+    const fingerprint = createHash('sha256')
+      .update(
+        lines
+          .map((l) => `${l.id}|${l.amount.toFixed(2)}|${l.exceptionMessage ?? ''}`)
+          .sort()
+          .join('\n'),
+      )
+      .digest('hex');
+    return {
+      invoiceRunId: run.id,
+      invoiceNumber: run.invoiceNumber,
+      periodStart: run.periodStart.toISOString().slice(0, 10),
+      periodEnd: run.periodEnd.toISOString().slice(0, 10),
+      status: run.status,
+      netTotal: run.netTotal.toFixed(2),
+      lineCount: lines.length,
+      exceptionCount: run.exceptionCount,
+      linesFingerprint: fingerprint,
+      exceptionsReason,
+    };
+  }
+
+  /** RP-37: the run's approval requests (pending one first) and whether this user can decide. */
+  async approvalState(actor: RequestUser, id: string) {
+    const run = await this.prisma.invoiceRun.findUnique({ where: { id }, select: { id: true, createdById: true } });
+    if (!run) throw new NotFoundException('Invoice run not found');
+    const history = await this.approvals.historyFor(actor, ApprovalKind.INVOICE_RUN, id);
+    const preparedByIds = await this.runPreparers(this.prisma as unknown as Prisma.TransactionClient, run);
+    const policy = await this.approvals.policyLine(ApprovalKind.INVOICE_RUN);
+    return {
+      data: {
+        pending: history.find((h) => h.status === 'PENDING') ?? null,
+        history,
+        preparedByMe: preparedByIds.includes(actor.id),
+        canApprovePermission: hasPermission(actor, APPROVAL_KIND_INFO.INVOICE_RUN.approvePermission),
+        policy,
+      },
+    };
+  }
+
+  /** RP-37 handler: the invoice run approval kind. */
+  private registerApprovalHandler() {
+    this.approvals.register({
+      kind: ApprovalKind.INVOICE_RUN,
+      currentSnapshot: async (tx, request) => {
+        const run = await tx.invoiceRun.findUnique({ where: { id: request.subjectId } });
+        if (!run) return null;
+        if (run.status !== InvoiceRunStatus.READY_FOR_REVIEW && run.status !== InvoiceRunStatus.EXCEPTION_FOUND) return null;
+        const asked = request.snapshot as { exceptionsReason?: string | null };
+        return this.approvalSnapshot(tx, run, asked.exceptionsReason ?? null);
+      },
+      apply: async (tx, request, ctx) => {
+        const asked = request.snapshot as { exceptionsReason?: string | null };
+        await this.approveRun(tx, request.subjectId, ctx.approverId ?? request.requestedById, asked.exceptionsReason ?? null, ctx.at, request.id);
+      },
+      link: (request) => `/billing/invoice-runs/${request.subjectId}`,
+    });
+  }
+
+  /**
+   * The approval itself, inside the decision's transaction (called by the RP-37 handler only):
+   * Ready for review / Exception found -> Approved, exception lines taken off (reason required),
+   * charges frozen (RP-24), one-off agreed charges invoiced (RP-19), audited.
+   */
+  async approveRun(
+    tx: Prisma.TransactionClient,
+    id: string,
+    approverId: string,
+    exceptionsReason: string | null,
+    approvedAt: Date,
+    approvalRequestId?: string,
+  ) {
+    const reason = exceptionsReason?.trim() || null;
+    await transitionInvoiceRun(tx, {
+      id,
+      from: [InvoiceRunStatus.READY_FOR_REVIEW, InvoiceRunStatus.EXCEPTION_FOUND],
+      to: InvoiceRunStatus.APPROVED,
+      data: { approvedAt, approvedById: approverId },
+    });
+    const excluded = await this.excludeExceptionLines(tx, id, approverId, reason, approvedAt);
+    // RP-24: from approval on, the charge of every visit the run bills is frozen.
+    await this.lockChargesOfRun(tx, id, approvedAt);
+    // RP-19: a one-off agreed charge the run bills is now invoiced (never billed again).
+    await this.markOneOffAgreedChargesInvoiced(tx, id, approvedAt);
+    const metadata = {
+      ...(excluded ? { exceptionsExcluded: excluded, reason } : {}),
+      ...(approvalRequestId ? { approvalRequestId } : {}),
+    };
+    await recordInvoiceRunAuditEvent(tx, {
+      invoiceRunId: id,
+      action: InvoiceRunAuditAction.APPROVED,
+      actorUserId: approverId,
+      occurredAt: approvedAt,
+      ...(excluded
+        ? { detail: `${excluded} exception line${excluded === 1 ? '' : 's'} left for the next run` }
+        : {}),
+      ...(Object.keys(metadata).length ? { metadata } : {}),
+    });
   }
 
   /**
@@ -3353,6 +3526,8 @@ export class InvoiceRunsService {
     // Test reset only: refused in production and unless the server opts in (SI-06).
     assertFinancialResetEnvironment();
     const deleted = await this.prisma.$transaction(async (tx) => {
+      // RP-37: issued runs are protected by database triggers; a test reset opens the switch.
+      await allowFinancialResetInTransaction(tx);
       // RP-19: one-off agreed charges invoiced by the deleted runs are owed again.
       await tx.serviceUserAgreedCharge.updateMany({
         where: { status: 'INVOICED', invoiceRunId: { not: null } },

@@ -1,10 +1,18 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
-import { FundingStatus, Prisma } from '@prisma/client';
+import { ApprovalKind, FundingStatus, Prisma } from '@prisma/client';
+import { ApprovalsService } from '../approvals/approvals.service';
+import {
+  FUNDING_APPROVABLE_FROM,
+  assertFundingApprovable,
+  fundingApprovalSnapshot,
+} from './funding-transitions.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
@@ -59,7 +67,7 @@ const fundingInclude = {
 type Tx = Prisma.TransactionClient;
 
 @Injectable()
-export class ServiceUserFundingService {
+export class ServiceUserFundingService implements OnModuleInit {
   private readonly logger = new Logger(ServiceUserFundingService.name);
 
   constructor(
@@ -67,6 +75,7 @@ export class ServiceUserFundingService {
     private readonly audit: AuditLogsService,
     private readonly visitReconciliations: VisitReconciliationsService,
     private readonly orgScope: OrgScopeService,
+    private readonly approvals: ApprovalsService,
   ) {}
 
   /**
@@ -601,6 +610,14 @@ export class ServiceUserFundingService {
     return result;
   }
 
+  /**
+   * RP-37 / RP-20: approving a funding line goes through the maker / checker mechanism. Only a
+   * Pending (or Unknown) line can be approved. Pressing Approve:
+   *  - by someone who did not set the line up or last change it, holding service_users.funding.approve:
+   *    the line is approved now (Approved if it starts later, otherwise Active);
+   *  - by the person who set it up or last changed it: a request waits in the Approvals queue;
+   *  - when the organisation's policy needs no second person: approved now, recorded as such.
+   */
   async approveFunding(
     actor: RequestUser,
     serviceUserId: string,
@@ -608,54 +625,111 @@ export class ServiceUserFundingService {
     dto: ApproveServiceUserFundingDto,
     meta?: RequestAuditMeta,
   ) {
-    const userId = actor.id;
     await this.assertActorInScope(actor, serviceUserId);
     const existing = await this.loadFundingOrThrow(serviceUserId, fundingId);
-    const now = new Date();
-    const start = existing.startDate ? new Date(existing.startDate) : null;
-    const newStatus =
-      start && start.getTime() > now.getTime() ? FundingStatus.APPROVED : FundingStatus.ACTIVE;
-
-    const result = await this.prisma.$transaction(async (tx) => {
-      const approvalRef =
-        dto.approvalReference !== undefined ? dto.approvalReference?.trim() || null : existing.approvalReference;
-      const notePatch =
-        dto.notes !== undefined && dto.notes.trim()
-          ? existing.notes
-            ? `${existing.notes}\n${dto.notes.trim()}`
-            : dto.notes.trim()
-          : undefined;
-      await lockServiceUserFunding(tx, serviceUserId);
-      const updated = await tx.serviceUserFunding.update({
-        where: { id: fundingId },
-        data: {
-          status: newStatus,
-          approvedAt: now,
-          approvedById: userId,
-          approvalReference: approvalRef,
-          ...(notePatch !== undefined ? { notes: notePatch } : {}),
-          updatedById: userId,
-        },
-        include: fundingInclude,
-      });
-      await assertFundingSplitCoverage(tx, serviceUserId, [existing]);
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.SERVICE_USER,
-        action: AuditAction.SERVICE_USER_FUNDING_APPROVED,
-        recordType: 'ServiceUserFunding',
-        recordId: fundingId,
-        oldValues: auditSnapshot(existing),
-        newValues: auditSnapshot(updated),
-        metadata: { serviceUserId },
-        ipAddress: meta?.ipAddress,
-        userAgent: meta?.userAgent,
-      });
-      return { message: 'Funding approved', data: updated };
+    assertFundingApprovable(existing.status as FundingStatus);
+    const asked = {
+      approvalReference: dto.approvalReference !== undefined ? dto.approvalReference?.trim() || null : null,
+      notes: dto.notes?.trim() || null,
+    };
+    const su = await this.prisma.serviceUser.findFirst({
+      where: { id: serviceUserId },
+      select: { locationId: true, firstName: true, lastName: true },
     });
-    await this.refreshVisitReconciliations(serviceUserId);
-    return result;
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      await lockServiceUserFunding(tx, serviceUserId);
+      const row = await tx.serviceUserFunding.findUniqueOrThrow({ where: { id: fundingId }, include: { funder: { select: { name: true } } } });
+      assertFundingApprovable(row.status as FundingStatus);
+      return this.approvals.request(tx, {
+        kind: ApprovalKind.FUNDING,
+        subjectType: 'ServiceUserFunding',
+        subjectId: fundingId,
+        title: `Funding · ${[su?.firstName, su?.lastName].filter(Boolean).join(' ')} · ${row.funder?.name ?? row.packageName ?? 'funding line'}${row.weeklyBudget ? ` · £${row.weeklyBudget.toFixed(2)} a week` : ''}`,
+        amount: row.weeklyBudget ?? null,
+        snapshot: fundingApprovalSnapshot(row, asked),
+        locationId: su?.locationId ?? null,
+        serviceUserId,
+        actor,
+        preparedByIds: [row.updatedById, row.createdById],
+        reason: asked.notes,
+        actorApproves: true,
+        meta,
+      });
+    });
+    if (outcome.outcome === 'APPLIED') await this.refreshVisitReconciliations(serviceUserId);
+    const data = await this.loadFundingOrThrow(serviceUserId, fundingId);
+    return {
+      message:
+        outcome.outcome === 'APPLIED'
+          ? 'Funding approved'
+          : 'Sent for approval: someone other than the person who set up or last changed this funding line must approve it',
+      data,
+      approval: { outcome: outcome.outcome, requestId: outcome.request.id },
+    };
+  }
+
+  /** RP-37 handler: funding approval. */
+  onModuleInit() {
+    this.approvals.register({
+      kind: ApprovalKind.FUNDING,
+      currentSnapshot: async (tx, request) => {
+        const row = await tx.serviceUserFunding.findFirst({ where: { id: request.subjectId, deletedAt: null } });
+        if (!row || !FUNDING_APPROVABLE_FROM.includes(row.status as FundingStatus)) return null;
+        const asked = request.snapshot as { approvalReference: string | null; notes: string | null };
+        return fundingApprovalSnapshot(row, { approvalReference: asked.approvalReference ?? null, notes: asked.notes ?? null });
+      },
+      apply: async (tx, request, ctx) => {
+        await this.applyFundingApproval(tx, request.subjectId, ctx.approverId ?? request.requestedById, request.snapshot as {
+          approvalReference: string | null;
+          notes: string | null;
+        }, ctx.at, request.id);
+      },
+      afterCommit: async (request) => {
+        if (request.serviceUserId) await this.refreshVisitReconciliations(request.serviceUserId);
+      },
+      link: (request) => (request.serviceUserId ? `/service-users/${request.serviceUserId}?tab=funding` : null),
+    });
+  }
+
+  /** The approval itself (inside the decision's transaction): Pending -> Approved / Active, audited. */
+  private async applyFundingApproval(
+    tx: Prisma.TransactionClient,
+    fundingId: string,
+    approverId: string,
+    asked: { approvalReference: string | null; notes: string | null },
+    at: Date,
+    approvalRequestId: string,
+  ) {
+    const existing = await tx.serviceUserFunding.findUniqueOrThrow({ where: { id: fundingId }, include: fundingInclude });
+    assertFundingApprovable(existing.status as FundingStatus);
+    await lockServiceUserFunding(tx, existing.serviceUserId);
+    const start = existing.startDate ? new Date(existing.startDate) : null;
+    const newStatus = start && start.getTime() > at.getTime() ? FundingStatus.APPROVED : FundingStatus.ACTIVE;
+    const notePatch = asked.notes ? (existing.notes ? `${existing.notes}\n${asked.notes}` : asked.notes) : undefined;
+    const moved = await tx.serviceUserFunding.updateMany({
+      where: { id: fundingId, status: existing.status },
+      data: {
+        status: newStatus,
+        approvedAt: at,
+        approvedById: approverId,
+        approvalReference: asked.approvalReference ?? existing.approvalReference,
+        ...(notePatch !== undefined ? { notes: notePatch } : {}),
+      },
+    });
+    if (!moved.count) throw new ConflictException('This funding line changed while it was being approved. Reload it and try again.');
+    const updated = await tx.serviceUserFunding.findUniqueOrThrow({ where: { id: fundingId }, include: fundingInclude });
+    await assertFundingSplitCoverage(tx, existing.serviceUserId, [existing]);
+    await this.audit.logAudit({
+      tx,
+      userId: approverId,
+      module: AuditModule.SERVICE_USER,
+      action: AuditAction.SERVICE_USER_FUNDING_APPROVED,
+      recordType: 'ServiceUserFunding',
+      recordId: fundingId,
+      oldValues: auditSnapshot(existing),
+      newValues: auditSnapshot(updated),
+      metadata: { serviceUserId: existing.serviceUserId, approvalRequestId },
+    });
   }
 
   async endFunding(

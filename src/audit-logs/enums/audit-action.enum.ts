@@ -766,4 +766,12 @@ export enum AuditAction {
 
   VISIT_CREATION_SCRIPT_STARTED = 'visit_creation_script_started',
   VISIT_CREATION_SCRIPT_FINISHED = 'visit_creation_script_finished',
+
+  // RP-37: financial approvals (maker / checker)
+  FINANCIAL_APPROVAL_REQUESTED = 'financial_approval_requested',
+  FINANCIAL_APPROVAL_APPROVED = 'financial_approval_approved',
+  FINANCIAL_APPROVAL_REJECTED = 'financial_approval_rejected',
+  FINANCIAL_APPROVAL_CANCELLED = 'financial_approval_cancelled',
+  FINANCIAL_APPROVAL_SUPERSEDED = 'financial_approval_superseded',
+  FINANCIAL_APPROVAL_POLICY_UPDATED = 'financial_approval_policy_updated',
 }

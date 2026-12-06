@@ -187,6 +187,11 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
   return { db, state };
 }
 
+/** RP-37: the approval itself runs inside the decision's transaction (ApprovalsService decides). */
+function approveRun(db: any, s: InvoiceRunsService, reason: string | null = null) {
+  return db.$transaction((tx: any) => s.approveRun(tx, 'run-1', 'u1', reason, new Date()));
+}
+
 function service(db: any) {
   const s = Object.create(InvoiceRunsService.prototype) as InvoiceRunsService;
   Object.assign(s as any, {
@@ -218,7 +223,7 @@ describe('RP-23 approving a run with exceptions', () => {
 
   it('is refused without a reason, and nothing changes', async () => {
     const { db, state } = makeDb(InvoiceRunStatus.EXCEPTION_FOUND, lines());
-    const err = await service(db).approve('u1', 'run-1', {}).catch((e) => e);
+    const err = await approveRun(db, service(db)).catch((e) => e);
     expect(err).toBeInstanceOf(BadRequestException);
     expect(err.message).toContain('1 exception line');
     expect(state.run.status).toBe(InvoiceRunStatus.EXCEPTION_FOUND);
@@ -227,7 +232,7 @@ describe('RP-23 approving a run with exceptions', () => {
 
   it('with a reason: takes the exception lines off, recomputes totals exactly, and audits it', async () => {
     const { db, state } = makeDb(InvoiceRunStatus.EXCEPTION_FOUND, lines());
-    await service(db).approve('u1', 'run-1', { exceptionsReason: 'Funding for su-2 is being set up' });
+    await approveRun(db, service(db), 'Funding for su-2 is being set up');
     expect(state.run.status).toBe(InvoiceRunStatus.APPROVED);
     expect(state.lines.map((l) => l.id)).toEqual(['l1', 'l2']);
     expect((state.run.netTotal as Prisma.Decimal).toFixed(2)).toBe('70.30');
@@ -256,7 +261,7 @@ describe('RP-23 approving a run with exceptions', () => {
 
   it('a run with no exceptions approves without a reason and keeps every line', async () => {
     const { db, state } = makeDb(InvoiceRunStatus.READY_FOR_REVIEW, lines().slice(0, 2));
-    await service(db).approve('u1', 'run-1');
+    await approveRun(db, service(db));
     expect(state.run.status).toBe(InvoiceRunStatus.APPROVED);
     expect(state.lines).toHaveLength(2);
     expect(state.audits.map((a) => a.action)).toEqual([InvoiceRunAuditAction.APPROVED]);
@@ -265,7 +270,7 @@ describe('RP-23 approving a run with exceptions', () => {
   it('after approve and lock, the exception visit is not invoiced and is free for the next run', async () => {
     const { db, state } = makeDb(InvoiceRunStatus.EXCEPTION_FOUND, lines());
     const s = service(db);
-    await s.approve('u1', 'run-1', { exceptionsReason: 'Funding to follow' });
+    await approveRun(db, s, 'Funding to follow');
     await s.lock('u1', 'run-1');
     expect(state.run.status).toBe(InvoiceRunStatus.LOCKED);
     expect(state.recons.get('r1')!.includedInInvoiceRunId).toBe('run-1');

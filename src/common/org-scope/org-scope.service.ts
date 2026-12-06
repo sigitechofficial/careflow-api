@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { APPROVAL_KIND_INFO } from '../../approvals/approval-policy';
 import type { RequestUser } from '../decorators/current-user.decorator';
 import {
   isCompanyWideRoles,
@@ -383,6 +384,28 @@ export class OrgScopeService {
     });
     if (!doc) throw new NotFoundException('Document not found');
     await this.assertEmployeeInScope(scope, doc.employeeId);
+  }
+
+  /**
+   * RP-37: an approval request follows its record: a person's request -> that person's branches; a
+   * branch's (e.g. a quote) -> that branch (404 outside); an organisation-wide one (invoice run, rate,
+   * credit note) -> company-wide users or holders of the kind's organisation permission (403).
+   */
+  async assertApprovalRequestInScope(scope: OrgScope, requestId: string): Promise<void> {
+    const request = await this.prisma.approvalRequest.findUnique({
+      where: { id: requestId },
+      select: { kind: true, locationId: true, serviceUserId: true },
+    });
+    if (!request) throw new NotFoundException('Approval request not found');
+    if (scope.locationIds === null) return;
+    if (request.serviceUserId) return this.assertServiceUserInScope(scope, request.serviceUserId);
+    if (request.locationId) return this.assertLocationAccess(scope, request.locationId);
+    const permission = APPROVAL_KIND_INFO[request.kind].organisationPermission;
+    this.assertOrganisationAccess(
+      scope,
+      permission ? [permission] : [],
+      'This approval covers every branch. Your access is limited to your own branches.',
+    );
   }
 
   async assertServiceUserInScope(scope: OrgScope, serviceUserId: string): Promise<void> {

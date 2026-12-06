@@ -145,6 +145,7 @@ import { DevToolsModule } from './dev-tools/dev-tools.module';
 import { BillingModule } from './billing/billing.module';
 import { ServiceUserBillingSetupModule } from './billing/service-user-billing-setup.module';
 import { CareStartReadinessModule } from './care-start-readiness/care-start-readiness.module';
+import { ApprovalsModule } from './approvals/approvals.module';
 import { EmployeeAppModule } from './employee-app/employee-app.module';
 import { EcmModule } from './ecm/ecm.module';
 import { PayrollModule } from './payroll/payroll.module';
@@ -322,6 +323,7 @@ import { JobsModule } from './jobs/jobs.module';
     BillingModule,
     ServiceUserBillingSetupModule,
     CareStartReadinessModule,
+    ApprovalsModule,
     EmployeeAppModule,
     EcmModule,
     PayrollModule,

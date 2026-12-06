@@ -98,7 +98,8 @@ describe('RP-24 approving a run sets the charge lock in the approval transaction
     const s = Object.create(InvoiceRunsService.prototype) as InvoiceRunsService;
     (s as any).prisma = db;
     jest.spyOn(s as any, 'getById').mockResolvedValue({ data: {} });
-    await s.approve('u1', 'run-1');
+    // RP-37: the approval itself runs inside the decision's transaction (ApprovalsService).
+    await db.$transaction((tx: any) => s.approveRun(tx, 'run-1', 'u1', null, new Date()));
     expect(run.status).toBe(InvoiceRunStatus.APPROVED);
     expect(reconUpdateMany).toHaveBeenCalledWith({
       where: { invoiceRunClaim: { is: { invoiceRunId: 'run-1' } }, chargeLockedByInvoiceRunId: null },
@@ -127,6 +128,7 @@ describe('RP-24 visit reconciliation writers refuse charge edits on a locked vis
       },
       invoiceRun: { findUnique: jest.fn(async () => ({ invoiceNumber: 'INV-1042', periodLabel: 'Week ending 08 Mar 2026' })) },
       invoiceRunLine: { findFirst: jest.fn(async () => null) },
+      serviceUser: { findUnique: jest.fn(async () => ({ locationId: 'loc-1', firstName: 'A', lastName: 'B' })) },
       $transaction: jest.fn(async () => {
         throw new Error('REACHED_WRITE');
       }),
@@ -137,7 +139,7 @@ describe('RP-24 visit reconciliation writers refuse charge edits on a locked vis
 
   it('setting the billable amount by hand: 409 naming the invoice', async () => {
     const { s } = service({ chargeLockedByInvoiceRunId: 'run-1' });
-    const err = await s.setBillableAmount('u1', 'vr-1', { billableAmount: 55 } as any).catch((e) => e);
+    const err = await s.setBillableAmount({ id: 'u1' } as any, 'vr-1', { billableAmount: 55 } as any).catch((e) => e);
     expect(err).toBeInstanceOf(ConflictException);
     expect(err.message).toContain('INV-1042');
   });
@@ -164,6 +166,6 @@ describe('RP-24 visit reconciliation writers refuse charge edits on a locked vis
 
   it('an unlocked visit is not affected', async () => {
     const { s } = service({ chargeLockedByInvoiceRunId: null });
-    await expect(s.setBillableAmount('u1', 'vr-1', { billableAmount: 55 } as any)).rejects.toThrow('REACHED_WRITE');
+    await expect(s.setBillableAmount({ id: 'u1' } as any, 'vr-1', { billableAmount: 55 } as any)).rejects.toThrow('REACHED_WRITE');
   });
 });
