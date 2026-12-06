@@ -290,6 +290,9 @@ async function main() {
     'service_users.update',
     'service_users.delete',
     'service_users.status.update',
+    // RP-12 / RP-63: start care before a readiness check is met (with a reason); make active and re-admit.
+    'service_users.care_start.override',
+    'service_users.care_start.activate',
     'service_users.contacts.read',
     'service_users.contacts.create',
     'service_users.contacts.update',
@@ -788,6 +791,10 @@ async function main() {
   await assignPermKeys('Senior Carer/Nurse', incidentFrontlineKeys);
   await assignPermKeys('Care Coordinator', [...incidentFrontlineKeys, 'incidents.manage_actions', 'incidents.view_analytics']);
   await assignPermKeys('Manager', incidentManagerKeys);
+  // Care start (RP-12, RP-63): managers decide when care starts — make active, re-admit, override a missing check.
+  for (const role of ['Admin', 'Manager', 'Registered Manager']) {
+    await assignPermKeys(role, ['service_users.care_start.activate', 'service_users.care_start.override']);
+  }
   // Complaints & compliments — coordinators see them, managers and admins record and manage them
   await assignPermKeys('Care Coordinator', ['complaints.read']);
   await assignPermKeys('Manager', ['complaints.read', 'complaints.manage']);

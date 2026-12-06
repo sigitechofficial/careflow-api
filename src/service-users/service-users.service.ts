@@ -1328,6 +1328,16 @@ export class ServiceUsersService implements OnModuleInit {
     await syncServiceUserActiveFlag(tx, id);
   }
 
+  /**
+   * RP-63: make the person Active — the care-start decision managers take (`service_users.care_start.activate`),
+   * separate from editing any status (`service_users.status.update`). Same checks as any change to Active.
+   */
+  async activate(actor: RequestUser, id: string, dto: { reason?: string; overrideReason?: string }, meta?: RequestAuditMeta) {
+    const active = await this.prisma.serviceUserStatus.findFirst({ where: { code: 'ACTIVE', isActive: true }, select: { id: true } });
+    if (!active) throw new BadRequestException('The Active status is not set up');
+    return this.updateStatus(actor, id, { statusId: active.id, reason: dto.reason, overrideReason: dto.overrideReason }, meta);
+  }
+
   async updateStatus(actor: RequestUser, id: string, dto: UpdateServiceUserStatusDto, meta?: RequestAuditMeta) {
     const userId = actor.id;
     await this.assertActorInScope(actor, id);

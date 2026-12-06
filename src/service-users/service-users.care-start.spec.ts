@@ -67,6 +67,19 @@ describe('RP-12 service user status changes and duplicates', () => {
     expect(careStart.guardStatusChange).toHaveBeenCalledWith(expect.anything(), admin, 'su1', expect.objectContaining({ toStatusId: 'st-active' }));
   });
 
+  it('RP-63: activate changes the status to Active through the same locked, checked, audited path', async () => {
+    const { service, careStart, prisma, audit } = setup();
+    prisma.serviceUserStatus.findFirst.mockImplementationOnce(async () => ({ id: 'st-active' }));
+    await service.activate(branchA, 'su1', { overrideReason: 'Hospital discharge today, funding agreed by phone', reason: 'Started by OM' });
+    expect(careStart.lockServiceUser).toHaveBeenCalled();
+    expect(careStart.guardStatusChange).toHaveBeenCalledWith(prisma, branchA, 'su1', expect.objectContaining({
+      toStatusId: 'st-active',
+      override: { reason: 'Hospital discharge today, funding agreed by phone' },
+    }));
+    expect(prisma.serviceUser.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ statusId: 'st-active' }) }));
+    expect(audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ metadata: { reason: 'Started by OM' } }));
+  });
+
   it('create runs the rule for the chosen status (a new Active person is checked like any other)', async () => {
     const { service, careStart } = setup();
     await service.create(admin, { firstName: 'Ann', lastName: 'Lee', statusId: 'st-active', locationId: 'loc-a' } as never);
@@ -132,5 +145,18 @@ describe('RP-12 service user status changes and duplicates', () => {
       careStart.lockServiceUser.mockResolvedValueOnce({ id: 'su1', statusCode: 'ACTIVE' });
       await expect(service.readmit(admin, 'su1', { reason: 'Returned home after hospital stay' })).rejects.toBeInstanceOf(ConflictException);
     });
+  });
+});
+
+describe('RP-63 who may start care', () => {
+  const { PERMISSIONS_KEY } = jest.requireActual('../common/decorators/permissions.decorator');
+  const { ServiceUsersController } = jest.requireActual('./service-users.controller');
+  const perms = (method: string) => Reflect.getMetadata(PERMISSIONS_KEY, ServiceUsersController.prototype[method]);
+
+  it('make active and re-admit need service_users.care_start.activate; any other status stays with service_users.status.update', () => {
+    expect(perms('activate')).toEqual(['service_users.care_start.activate']);
+    expect(perms('readmit')).toEqual(['service_users.care_start.activate']);
+    expect(perms('updateStatus')).toEqual(['service_users.status.update']);
+    expect(perms('update')).toEqual(['service_users.update']);
   });
 });

@@ -11,7 +11,7 @@ import { ServiceUsersService } from './service-users.service';
 import { ServiceUserQueryDto } from './dto/service-user-query.dto';
 import { CreateServiceUserDto } from './dto/create-service-user.dto';
 import { UpdateServiceUserDto } from './dto/update-service-user.dto';
-import { ReadmitServiceUserDto, UpdateServiceUserStatusDto } from './dto/update-service-user-status.dto';
+import { ActivateServiceUserDto, ReadmitServiceUserDto, UpdateServiceUserStatusDto } from './dto/update-service-user-status.dto';
 import { PatchServiceUserFundingRefsDto } from './dto/patch-service-user-funding-refs.dto';
 import { ServiceUserPortalAccountsService } from '../service-user-portal/service-user-portal-accounts.service';
 import {
@@ -158,9 +158,27 @@ export class ServiceUsersController {
     return this.serviceUsersService.updateStatus(user, id, dto, getRequestAuditMeta(req));
   }
 
+  /**
+   * RP-63: starting care and re-admission are care-start decisions for managers
+   * (`service_users.care_start.activate`); changing to any other status stays with
+   * `service_users.status.update`.
+   */
+  @Post(':id/activate')
+  @ServiceUserScope('id')
+  @Permissions('service_users.care_start.activate')
+  @ApiOperation({ summary: 'Make a person active (care-start readiness checks; manager override with a reason)' })
+  activate(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: ActivateServiceUserDto,
+    @Req() req: Request,
+  ) {
+    return this.serviceUsersService.activate(user, id, dto, getRequestAuditMeta(req));
+  }
+
   @Post(':id/readmit')
   @ServiceUserScope('id')
-  @Permissions('service_users.status.update')
+  @Permissions('service_users.care_start.activate')
   @ApiOperation({ summary: 'Re-admit a discharged person as Pre-admission (reason required, audited)' })
   readmit(
     @CurrentUser() user: RequestUser,
