@@ -2889,6 +2889,8 @@ export class InvoiceRunsService {
         data: { approvedAt, approvedById: userId },
       });
       const excluded = await this.excludeExceptionLines(tx, id, userId, reason, approvedAt);
+      // RP-24: from approval on, the charge of every visit the run bills is frozen.
+      await this.lockChargesOfRun(tx, id, approvedAt);
       await recordInvoiceRunAuditEvent(tx, {
         invoiceRunId: id,
         action: InvoiceRunAuditAction.APPROVED,
@@ -3275,6 +3277,8 @@ export class InvoiceRunsService {
         claimsForRunLines(billable, await loadChargedWeekCounts(tx, billable), { claimsExceptions: false }),
       );
       await this.markInvoicedByRun(tx, id, billable);
+      // RP-24: runs approved before the charge lock existed get it now (no-op otherwise).
+      await this.lockChargesOfRun(tx, id, lockedAt);
       // Timebank hours charged and used on this run: recorded so no week or hour is billed twice.
       await this.invoiceTimebank.recordOnLock(tx, id);
       await recordInvoiceRunAuditEvent(tx, {
@@ -3308,6 +3312,21 @@ export class InvoiceRunsService {
     for (const row of rows) bySu.set(row.serviceUserId, [...(bySu.get(row.serviceUserId) ?? []), row]);
     const dayOf = (d: Date) => dayKeyInTimeZone(d, timeZone);
     return (serviceUserId, at) => invoiceFundingOn(bySu.get(serviceUserId) ?? [], dayOf(at), dayOf);
+  }
+
+  /**
+   * RP-24: freezes the charge side of every visit the run has claimed (chargeLockedByInvoiceRunId),
+   * inside the approval / lock transaction. Visit-reconciliation writers then leave the charge alone
+   * and a database trigger refuses any change to it.
+   */
+  private async lockChargesOfRun(tx: Prisma.TransactionClient, id: string, at: Date): Promise<void> {
+    await tx.visitReconciliation.updateMany({
+      where: {
+        invoiceRunClaim: { is: { invoiceRunId: id } },
+        chargeLockedByInvoiceRunId: null,
+      },
+      data: { chargeLockedByInvoiceRunId: id, chargeLockedAt: at },
+    });
   }
 
   /**

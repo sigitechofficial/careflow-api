@@ -64,8 +64,13 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
     claims: [] as Array<{ claimKey: string; invoiceRunId: string; visitReconciliationId: string | null }>,
     documents: [...new Set(lines.map((l) => l.serviceUserId))].map((su) => ({ serviceUserId: su })),
     audits: [] as Array<Record<string, any>>,
-    recons: new Map<string, { id: string; includedInInvoiceRunId: string | null }>(
-      lines.filter((l) => l.visitReconciliationId).map((l) => [l.visitReconciliationId!, { id: l.visitReconciliationId!, includedInInvoiceRunId: null }]),
+    recons: new Map<string, { id: string; includedInInvoiceRunId: string | null; chargeLockedByInvoiceRunId: string | null }>(
+      lines
+        .filter((l) => l.visitReconciliationId)
+        .map((l) => [
+          l.visitReconciliationId!,
+          { id: l.visitReconciliationId!, includedInInvoiceRunId: null, chargeLockedByInvoiceRunId: null },
+        ]),
     ),
   };
   const withException = (where: any) => (l: Line) =>
@@ -111,6 +116,18 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
     visitReconciliation: {
       updateMany: jest.fn(async ({ where, data }: any) => {
         let count = 0;
+        if (where.invoiceRunClaim) {
+          // RP-24 charge lock: every visit the run claims.
+          const runId = where.invoiceRunClaim.is.invoiceRunId;
+          for (const c of state.claims.filter((c) => c.invoiceRunId === runId && c.visitReconciliationId)) {
+            const r = state.recons.get(c.visitReconciliationId!);
+            if (r && r.chargeLockedByInvoiceRunId === null) {
+              Object.assign(r, data);
+              count += 1;
+            }
+          }
+          return { count };
+        }
         for (const id of where.id.in) {
           const r = state.recons.get(id);
           if (r && r.includedInInvoiceRunId === null) {

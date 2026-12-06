@@ -10610,6 +10610,11 @@ model VisitReconciliation {
   /// cannot be paid again and its pay snapshot is frozen.
   paidByUkPayrollRunId   String?                   @db.Uuid
   includedInInvoiceRunId String?                   @db.Uuid
+  /// RP-24: the approved invoice run whose charge this visit is (set in the approval transaction).
+  /// While set, the charge columns and an approved-for-invoice status cannot change (application
+  /// guard and database trigger); corrections go through credit notes.
+  chargeLockedByInvoiceRunId String?               @db.Uuid
+  chargeLockedAt         DateTime?
   createdAt              DateTime                  @default(now())
   updatedAt              DateTime                  @updatedAt
 
@@ -10619,6 +10624,7 @@ model VisitReconciliation {
   invoiceRunClaim      InvoiceRunClaim?
   includedInPayrollRun PayrollRun?        @relation("ReconciliationPayrollRun", fields: [includedInPayrollRunId], references: [id], onDelete: SetNull)
   includedInInvoiceRun InvoiceRun?        @relation("ReconciliationInvoiceRun", fields: [includedInInvoiceRunId], references: [id], onDelete: SetNull)
+  chargeLockedByInvoiceRun InvoiceRun?    @relation("ReconciliationChargeLockRun", fields: [chargeLockedByInvoiceRunId], references: [id], onDelete: SetNull)
 
   @@unique([scheduledVisitId, jobAllocationId])
   @@index([scheduledVisitId])
@@ -10631,6 +10637,7 @@ model VisitReconciliation {
   @@index([includedInPayrollRunId])
   @@index([paidByUkPayrollRunId])
   @@index([includedInInvoiceRunId])
+  @@index([chargeLockedByInvoiceRunId])
   @@schema("billing")
 }
 
@@ -11302,6 +11309,7 @@ model InvoiceRun {
   documents             InvoiceDocument[]
   auditEvents           InvoiceRunAuditEvent[]
   lockedReconciliations VisitReconciliation[]       @relation("ReconciliationInvoiceRun")
+  chargeLockedReconciliations VisitReconciliation[] @relation("ReconciliationChargeLockRun")
   lockedCancellations   ScheduledJobCancellation[]  @relation("CancellationInvoiceRun")
   paymentAllocations    PaymentAllocation[]
   timebankCharges       ServiceUserTimebankCharge[]
