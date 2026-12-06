@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { computeReassessmentFlags } from './care-plan-reassessment.util';
 import { CarePlanReassessmentService } from './care-plan-reassessment.service';
 import { InitialAssessmentsService } from './initial-assessments.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { CarePlanRiskLinkService } from '../service-user-care-plans/care-plan-risk-link.service';
 import type { CarePlanRecommendation } from './initial-assessment-care-plan.util';
 import type { PrismaService } from '../prisma/prisma.service';
@@ -675,6 +676,7 @@ describe('existing risk update endpoint', () => {
       Object.create(InitialAssessmentsService.prototype) as object,
       {
         getSubmissionOrThrow: jest.fn(() => Promise.resolve({ id: 'ia-1' })),
+        orgScope: new OrgScopeService({} as never),
         logDataAccess: jest.fn(() => Promise.resolve()),
         mapRiskRecord: (r: unknown) => r,
         prisma: {
@@ -703,7 +705,7 @@ describe('existing risk update endpoint', () => {
       InitialAssessmentsService.prototype.updateRiskRecord as (
         ...a: unknown[]
       ) => Promise<unknown>
-    ).call(self, 'mgr', SU, 'ia-1', 'r1', dto);
+    ).call(self, { id: 'mgr', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null }, SU, 'ia-1', 'r1', dto);
     return { run, updates, linkUpdates };
   }
   const base = {

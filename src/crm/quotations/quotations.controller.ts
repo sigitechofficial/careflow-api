@@ -35,12 +35,16 @@ import {
   UpdateFollowUpDto,
 } from './dto/quotation.dto';
 
+import { RecordScopeGuard } from '../../common/scope/record-scope.guard';
+import { EnquiryScope } from '../../common/scope/record-scope.decorator';
+
 const uuid = new ParseUUIDPipe({ version: '4' });
 
 /** Quotations on an enquiry. Only ids in URLs; every route checks the enquiry's branch scope. */
 @ApiTags('CRM / Enquiry quotations')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@EnquiryScope('enquiryId')
 @Controller('crm/enquiries/:enquiryId')
 export class QuotationsController {
   constructor(private readonly service: QuotationsService) {}

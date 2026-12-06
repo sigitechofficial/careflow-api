@@ -1,5 +1,20 @@
 import { join, resolve } from 'path';
-import { safeUploadPath } from './upload-path.util';
+import { safeUploadPath, uuidUploadFileName } from './upload-path.util';
+
+describe('uuidUploadFileName (RP-42)', () => {
+  it('is a random UUID with a cleaned lower-case extension; nothing from the original name or time', () => {
+    const a = uuidUploadFileName('Mrs Smith DNACPR 2026.PDF');
+    expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.pdf$/);
+    expect(a).not.toContain('Smith');
+    expect(uuidUploadFileName('Mrs Smith DNACPR 2026.PDF')).not.toBe(a);
+  });
+
+  it('drops odd extensions (or uses the fallback)', () => {
+    expect(uuidUploadFileName('x.ph p')).toMatch(/^[0-9a-f-]{36}$/);
+    expect(uuidUploadFileName('noext', '.jpg')).toMatch(/^[0-9a-f-]{36}\.jpg$/);
+    expect(uuidUploadFileName('../../etc/passwd')).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
 
 describe('safeUploadPath', () => {
   const base = resolve('/srv/careflow/uploads');

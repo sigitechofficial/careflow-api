@@ -12,6 +12,8 @@ import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { listCarePathwayAssessmentCatalogForms } from './assessment-catalogue.util';
 import { IA_ASSESSMENT_TOOL_CATALOGUE } from './assessment-tool-registry';
 import {
@@ -73,6 +75,7 @@ export class ServiceUserAssessmentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    private readonly orgScope: OrgScopeService,
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() private readonly orgSettings?: OrganisationGeneralSettingsService,
   ) {}
@@ -535,7 +538,11 @@ export class ServiceUserAssessmentsService {
     });
   }
 
-  async reviewQueue(opts?: {
+  /**
+   * Assessment review queue. `actor` limits it to people in the user's branches; `null` is an
+   * organisation-level system caller (set-up checklist, review reminders).
+   */
+  async reviewQueue(actor: RequestUser | null, opts?: {
     serviceUserId?: string;
     locationId?: string;
     overdueOnly?: boolean;
@@ -547,7 +554,7 @@ export class ServiceUserAssessmentsService {
     const items: AssessmentReviewQueueItem[] = [];
     let cursor: string | undefined;
     for (;;) {
-      const page = await this.reviewQueuePage(opts, cursor);
+      const page = await this.reviewQueuePage(opts, cursor, this.orgScope.serviceUserAudienceWhere(actor));
       items.push(...page.map((row) => this.toQueueItem(row, assessmentIntervals, opts?.now)));
       if (page.length < REVIEW_QUEUE_PAGE) break;
       cursor = page[page.length - 1]!.id;
@@ -581,6 +588,7 @@ export class ServiceUserAssessmentsService {
   private reviewQueuePage(
     opts: { serviceUserId?: string; locationId?: string } | undefined,
     cursor: string | undefined,
+    audience?: Prisma.ServiceUserWhereInput,
   ) {
     return this.prisma.serviceUserAssessment.findMany({
       where: {
@@ -589,6 +597,7 @@ export class ServiceUserAssessmentsService {
           deletedAt: null,
           isActive: true,
           ...(opts?.locationId ? { locationId: opts.locationId } : {}),
+          ...(audience ? { AND: [audience] } : {}),
         },
       },
       include: {
@@ -656,7 +665,7 @@ export class ServiceUserAssessmentsService {
   }) {
     const now = params.now ?? new Date();
     const settings = await this.reviewSettings();
-    const queue = await this.reviewQueue({
+    const queue = await this.reviewQueue(null, {
       serviceUserId: params.serviceUserId,
       alertsOnly: true,
       settings,

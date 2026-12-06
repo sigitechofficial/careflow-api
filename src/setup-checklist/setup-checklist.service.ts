@@ -754,8 +754,9 @@ export class SetupChecklistService {
       }),
       // Same rows as the Compliance board (no actor → no report-view audit entry).
       this.complianceReports.board({}),
-      this.carePlans.reviewQueue({ status: 'overdue' }),
-      this.assessments.reviewQueue({ alertsOnly: true }),
+      // Organisation-wide set-up counts (system caller, not a user's list).
+      this.carePlans.reviewQueue(null, { status: 'overdue' }),
+      this.assessments.reviewQueue(null, { alertsOnly: true }),
       this.prisma.location.findMany({
         where: { deletedAt: null, isActive: true },
         select: {

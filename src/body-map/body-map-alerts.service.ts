@@ -1,5 +1,5 @@
-import { Injectable } from '@nestjs/common';
-import { BodyMapAlertSeverity, BodyMapRecordStatus } from '@prisma/client';
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { BodyMapAlertSeverity, BodyMapRecordStatus, type Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { computeBodyMapOutstandingGaps } from './body-map-gaps.util';
 
@@ -123,10 +123,12 @@ export class BodyMapAlertsService {
     }));
   }
 
-  async listBranchGovernanceAlerts(limit = 100) {
+  /** Open governance alerts; `audience` limits them (and the refresh) to the user's branches. */
+  async listBranchGovernanceAlerts(audience?: Prisma.ServiceUserWhereInput, limit = 100) {
     const openRecords = await this.prisma.bodyMapRecord.findMany({
       where: {
         isArchived: false,
+        ...(audience ? { AND: [{ serviceUser: audience }] } : {}),
         status: { notIn: [BodyMapRecordStatus.CLOSED, BodyMapRecordStatus.RESOLVED] },
       },
       select: { serviceUserId: true },
@@ -138,7 +140,7 @@ export class BodyMapAlertsService {
     );
 
     const rows = await this.prisma.bodyMapAlert.findMany({
-      where: { dismissedAt: null },
+      where: { dismissedAt: null, ...(audience ? { AND: [{ serviceUser: audience }] } : {}) },
       orderBy: [{ severity: 'desc' }, { createdAt: 'desc' }],
       take: limit,
       include: {
@@ -177,9 +179,10 @@ export class BodyMapAlertsService {
     };
   }
 
-  async dismiss(alertId: string, userId: string) {
-    const alert = await this.prisma.bodyMapAlert.findUnique({ where: { id: alertId } });
-    if (!alert) return null;
+  /** Dismiss an alert of this service user (an alert id of another person is not found). */
+  async dismiss(serviceUserId: string, alertId: string, userId: string) {
+    const alert = await this.prisma.bodyMapAlert.findFirst({ where: { id: alertId, serviceUserId } });
+    if (!alert) throw new NotFoundException('Alert not found');
     if (alert.dismissedAt) return { id: alert.id, dismissedAt: alert.dismissedAt.toISOString() };
     const updated = await this.prisma.bodyMapAlert.update({
       where: { id: alertId },

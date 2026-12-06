@@ -152,6 +152,13 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - A branch user sees only their branches' emails.
   - Cross-branch `:id` routes return 404.
   - Editing rates for a branch the user does not hold returns 403.
+- **Status (2026-12-06):** Fixed in API commit `672a18d` (mechanism `e95be5d`, meta-test `fb8266d`) and admin commit `99ae685d` (branch `journey-access`).
+  - **What changed:** `OrgScopeService.referralEmailScopeWhere` / `assertReferralEmailInScope`: an email belongs to its `locationId` or, while unplaced, its mailbox's `defaultLocationId`; unplaced emails with neither are company-wide only (no separate triage role was introduced; company-wide users are the triage group). The list is filtered with it; every `emails/:id/**` route (detail, attachment, attachment text, read again, check again, reply, create enquiry, dismiss) declares `@ReferralEmailScope` (404 across branches) and the services check again (`readEmailForUser`, `sendReplyForUser`, `processForUser`, `get/attachmentFile/attachmentText/createEnquiry/dismiss(actor, …)`). Create enquiry also checks the chosen `locationId`.
+  - **Settings:** `GET /referral-mailbox/settings` shows a branch user only their branches' coverage and standard rates plus the all-branches default. `POST` refuses (403, message lists what) changes to another branch's rate or coverage, to the all-branches rate, or to the automation settings that apply to every branch; unchanged values the screen re-sends are not counted (`referral-settings-scope.util.ts`).
+  - **Permission:** new organisation-level `crm.mailboxes.manage` (migration `20270302090000_referral_mailbox_manage_permission`, seed, "Manage referral mailboxes" responsibility) now guards connect (Gmail, Microsoft), add IMAP / webhook, change, folders, test, on/off, webhook address, remove, turn all off and label; given to Admin and Super Admin. Holders (or company-wide users) may also change the all-branch automation. The admin shows the Mailboxes controls only to holders (referral and recruitment inbox).
+  - **Tests:** `referral-mailbox.scope.spec.ts` (14 cases) — list filter incl. no-branch and company-wide; six per-email paths 404 with nothing read or written; reply / check again 404; settings filtering; 403 for other branches' rates and coverage, all-branches rate and automation; unchanged screen save allowed; `crm.mailboxes.manage` allowed.
+  - **Left:** a nominated triage role for unplaced emails (if wanted) is a product decision; the background pipeline (auto-reply, auto-enquiry) runs without a user, as before (RP-04).
+- **Status update (2026-12-06, second pass):** admin commit `fb06206b`: the settings dialog offers a branch user only their own branches' rates and coverage (everything else read-only with a note) and saves only those rows.
 
 #### RP-03 — Medium — Inbound emails trusted without sender authentication; follow-ups linked by headers alone
 - **Sources:** SEC-13.
@@ -962,6 +969,16 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 - **Acceptance criteria:**
   - A branch-limited user gets 404 on every IA route for a person outside their branches.
   - Company-wide users are unaffected.
+- **Status (2026-12-06):** Fixed in API commit `ad4e356` (mechanism `e95be5d`, meta-test `fb8266d`).
+  - **Mechanism:** one declarative route rule, `@RecordScope(...)` with shortcuts `@ServiceUserScope`, `@EnquiryScope`, `@ReferralEmailScope`, `@OrganisationScope`, `@ScopedInService` (`src/common/scope/record-scope.decorator.ts`), enforced by `RecordScopeGuard` listed after `JwtAuthGuard, PermissionsGuard` and backed by `OrgScopeService` (company-wide users pass; branch users get 404; a branch role with no branches sees nothing; carer and portal sessions are refused). Rule kinds: serviceUser, enquiry, referralEmail, location, serviceUserArea, branchList, organisation, filteredInService. The `PayrollScopeGuard` pattern is generalised; RP-40 adds billing kinds to the same guard.
+  - **Applied:** at class level to every `service-users/:id/**` controller (initial assessments and the legacy IA record, plus medications, MAR, packs, schedules, supply, reviews, documents and the document store, contacts, care plans, visit plans and date changes, privacy, body map, calendar, absences, allergies, assignments, communication notes, dom care, flash message, inventory, live-in profile, NFC tags, observations, photo, referrals, visit tasks, medical history/conditions/alerts/monitoring/usual parameters/adjustments/safety summary). Multer uploads run after the guard, so nothing is written for an out-of-scope person.
+  - **Defence in depth:** `InitialAssessmentsService` (all ~35 public methods), the conversation-files service (recordings, attachment download), AI fill and the legacy IA service now take `RequestUser` and assert the person's branch themselves. The manager review queue is limited to the user's branches (home or assignment) and ignores a requested branch they do not hold.
+  - **Tests:** `record-scope.guard.spec.ts` (17), `initial-assessments.scope.spec.ts` (26: every IA path incl. PDF/HTML/CQC exports, attachments, reveal-secure, AI fill, transcription check 404 before the assessment is read; own branch allowed; company-wide unaffected; review queue filtering; legacy IA).
+  - **Left:** service-level re-checks for the other per-person modules (medications etc.) rely on the route guard only; the two-branch e2e fixture from RP-45 is not built.
+- **Status update (2026-12-06, second pass):** service-level re-checks extended in API commit `7801d5d`.
+  - **Added:** body map (special-category: injury records and photos; also reached from the Care app, incidents and the cross-person queue/analytics/governance routes outside `service-users/:id`): every `/body-map/records/:recordId/**`, `/body-map/markers/:markerId` and `/body-map/audit/:recordId` route runs `RecordScopeGuard` (new `bodyMapRecord` / `bodyMapMarker` rules), creating a record checks the person in the body, and the review queue, analytics and governance alerts are filtered in `BodyMapService`. An alert could be dismissed by id through any person's route; it is now matched to that person (404 otherwise). Care plan and assessment review queues (cross-person lists of special-category data; also called by the set-up checklist and reminder jobs) are filtered in the services. Cross-person methods take `RequestUser`, or `null` for an organisation-level system caller, through `OrgScopeService.serviceUserAudienceWhere`.
+  - **Modules that rely on the route guard only, and why that is safe:** medications, MAR / medication events, medication packs, deliveries, schedules, schedule preview, supply, reviews, support profile and charts; medication and general allergies; documents and the document store; contacts; communication notes; privacy; dom care; flash message; inventory; live-in profile; NFC tags; observations; photo; absences; assignments; calendar; visit tasks; care plan instances (per-person routes) and assessment links; referrals (already re-checks), visit plans and date changes (already re-check in the controller), medical history/conditions/alerts/monitoring/usual parameters/adjustments/safety summary (already re-check through `medical-access.util`). Each of these services is called only from its own `service-users/:id/**` controller, which declares `@ServiceUserScope` and is held to it by the RP-45 meta-test; the only other callers are system flows with no user (visit plans from quotations / IA / referral automation / absences, acting on a person those flows already scoped) and the service user portal (allergies, for the signed-in person's own record). So there is no path into them that skips the guard. A module gains a service-level check when it gains such a path.
+  - **Tests:** `body-map.scope.spec.ts` (7).
 
 #### RP-39 — High — Service user writes and funding are not limited by branch; a branch user can move another branch's person into their own branch
 - **Sources:** SEC-2, SEC-3.
@@ -980,6 +997,15 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - Cross-branch write, read or funding calls return 404.
   - Re-pointing to a branch outside the user's scope returns 403 or 404.
   - Two-branch e2e tests cover these.
+- **Status (2026-12-06):** Fixed in API commit `a79f2d5`.
+  - **What changed:** service user detail, update, delete, status, NHS / social services refs and portal-account routes, and every funding route, declare `@ServiceUserScope('id')` (404 across branches). Create and update also declare target rules for `locationId` and `serviceUserAreaId` (the area's schedule-area branch), so moving a person into or out of a branch the user does not hold is 404; leaving a person with no branch is 403 for a branch user; a one-branch user's new people default to their branch and a several-branch user must choose.
+  - **Defence in depth:** `ServiceUsersService.create/update/softDelete/updateStatus/patchFundingRefs` and every `ServiceUserFundingService` read/write take `RequestUser` and run the same `OrgScopeService` checks.
+  - **Tests:** `service-users.scope.spec.ts` (21): cross-branch writes and funding 404 with nothing written; re-pointing to another branch or area 404; clearing the branch 403; create defaults and limits; company-wide unaffected.
+  - **Left:** `GET /service-users/portal-accounts` (no record id) is not branch-filtered; key worker / named nurse targets are not branch-checked; the two-branch e2e tests are not built.
+- **Status update (2026-12-06, second pass):** remaining items fixed in API commit `6460e82`.
+  - `GET /service-users/portal-accounts` lists only people in the user's branches (home or assignment); the summary counts are filtered the same way.
+  - Key worker and named nurse must be allowed to work in the person's branch by the carer-suggestion / allocation rule (`buildEmployeeEmploymentLocationWhere`: all zones, home branch or a floor branch; the person's branches are home plus active assignments). Checked on create and whenever the key worker, named nurse or branch changes; 400 with a plain message otherwise.
+  - **Tests:** `service-users.scope.spec.ts` (+5).
 
 #### RP-40 — High — Invoice runs, payments and funding contracts have no branch scope; the branch filter is optional and chosen by the client
 - **Sources:** SEC-4, MAINT-3.
@@ -999,6 +1025,7 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - A branch-limited user without organisation finance scope gets 403 on run detail, export, approve, lock and send.
   - That user must give a branch they hold on list calls.
   - That user gets 404 on another branch's per-person invoices.
+- **Status (2026-12-06):** Not in this batch (billing is being changed on another branch). How to apply the shared mechanism: list `RecordScopeGuard` after `JwtAuthGuard, PermissionsGuard` on the billing controllers; use `@OrganisationScope('billing.scope.organisation')` on run detail/export/calculate/approve/lock/send, `@RecordScope({ kind: 'branchList' })` on lists, `@ServiceUserScope('serviceUserId')` on per-person invoices and charge-card resolution, and add billing kinds (invoice run, payment) to `RecordScopeGuard.check` backed by `OrgScopeService` assertions the services also call. The RP-45 meta-test lists the 29 billing record routes as "RP-40 pending" and fails as soon as one gains a rule without being removed from the list, or a new billing record route appears without one.
 
 #### RP-41 — High — Key-safe codes are decrypted from the encrypted IA field and stored and served in plain text
 - **Sources:** SEC-7.
@@ -1016,6 +1043,18 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - The database holds `enc:v1:` values.
   - The detail response is masked.
   - Every reveal is logged.
+- **Status (2026-12-06):** Fixed in API commit `0705157` and admin commit `eebf202f`.
+  - **At rest:** `ServiceUserAddress.keySafeNumber` is written as `enc:v1:` by Home & access saves, the portal and the IA review sync (which now decrypts the master before comparing). Existing plain-text values are encrypted by an idempotent, guarded, batched backfill that runs at API start-up and as `npm run security:encrypt-key-safe-codes` (the key is app configuration, so not SQL).
+  - **In responses:** `keySafeNumber` is on the response safety net's secret list (stripped at any depth, every endpoint); service user detail, address and portal responses carry `keySafeNumberMasked` ("••••") and `hasKeySafeNumber`. Care plans no longer print the code. Audit snapshots record "[recorded]".
+  - **Reveal:** `POST /service-users/:id/address/key-safe/reveal` (returns `keySafeCode`) needs the new `service_users.key_safe.reveal` (migration `20270302110000_key_safe_reveal_permission`, given to every role that can already change addresses; seed; "See key-safe codes" responsibility), is branch-scoped, and writes a data access log plus a `service_user_key_safe_revealed` audit entry.
+  - **Carer path:** the Care app visit `keySafe.code` and client `access.keySafeCode` decrypt in `employee-app-access.util.ts`. DOM Care tab gets `doorCodeDiffersFromKeySafe` from the server; the reconciliation report decrypts.
+  - **Admin:** Home & access shows "•••• saved — type to replace" with Reveal and "Remove saved code"; a save without a new code leaves the stored code alone; dashboards show the masked code with Reveal (permission-gated); portal profile never pre-fills the code.
+  - **Tests:** `key-safe.spec.ts` (10).
+  - **Left:** the legacy DOM Care `doorCode` and `ServiceUserInitialAssessment.doorCode` still hold the old code in plain text (shown behind an eye toggle); they should be encrypted or cleared after reconciliation. Key rotation / per-purpose keys remain RP-44.
+- **Status update (2026-12-06, second pass):** legacy door codes fixed in API commit `ce6f3b9` and admin commit `779d2036`.
+  - `ServiceUserDomCare.doorCode` and `ServiceUserInitialAssessment.doorCode` are written encrypted; the start-up backfill / `npm run security:encrypt-key-safe-codes` now encrypts all three access-code columns. Responses carry `doorCodeMasked` / `hasDoorCode`; `doorCode` is on the response safety net's secret list (so the legacy assessment audit snapshot no longer records it). `POST /service-users/:id/dom-care/door-code/reveal` and `POST /service-users/:id/initial-assessment/door-code/reveal` need `service_users.key_safe.reveal`, are branch-scoped and write a data access log plus a `service_user_door_code_revealed` audit entry. The Care app never read these columns. The admin DOM Care and legacy assessment tabs show the masked code with Reveal.
+  - **Tests:** `door-code.spec.ts` (6).
+  - **Left:** key rotation / per-purpose keys remain RP-44.
 
 #### RP-42 — High — Service user IA pictures are served publicly (no auth, any origin, cached for 24 hours)
 - **Sources:** SEC-8.
@@ -1028,6 +1067,19 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 - **Acceptance criteria:**
   - `GET /uploads/service-users/...` returns 404.
   - A test of static serving asserts the allow-list.
+- **Status (2026-12-06):** Fixed for service user files in API commit `7f32bb1`; staff and recruitment files remain on an explicit pending list.
+  - **What changed:** static `/uploads` and `/files/uploads` now follow an allow-list (`private-media.util.ts`, `public-uploads.middleware.ts`, also enforced in `FilesController`): `company/`, `care-pathway/`, `gallery-images/` are public; `employees/` and `recruitment/` are listed as still public pending their own move; everything else is 404 after decoding/normalising (encoding, case and `..` tricks refused). The old deny-list is gone.
+  - **Service user files** (`service-users/**`, `body-map/**`, `employee-app-observations/**`, `employee-app-incidents/**`) are reached only through short-lived signed links `/files/private/<path>?exp=&sig=` (HMAC over path+expiry, ~1 h, bound to the file), written into API responses by `PrivateMediaInterceptor` in place of the stored `/uploads/...` value, so only a caller who passed the route's permission and branch scope receives one; links sent back in request bodies are turned back into the stored path. Served with `Cache-Control: private, no-store`, `nosniff`, no wildcard CORS; bad/expired/missing link = 404. This follows the repo's existing signed-link pattern (body map videos, learning files) so <img> tags in the admin, portal and Care app keep working without changes.
+  - **Stored paths:** files stay where they are; migration `20270302100000_service_user_files_private_paths` normalises any stored absolute or `/files/uploads/` form to `/uploads/...` for every service user file column.
+  - **Tests:** `private-media.spec.ts` (28): allow-list incl. traversal/encoding/case tricks; link binding, expiry, forgery and area limits; response signing / request unsigning; private stream headers and 404s.
+  - **Left:** UUID filenames (moot for access now that names are not public, but still recommended); `employees/` and `recruitment/` (CVs, staff documents) should move behind authenticated downloads in their own change; a long-lived offline cache in the Care app would hold expired links (re-fetch needed).
+- **Status update (2026-12-06, second pass):** fully fixed in API commit `56edd54` and admin commit `fc207725`.
+  - `employees/` and `recruitment/` are private too; the allow-list now holds only `company/`, `care-pathway/`, `gallery-images/` and the "pending" list is gone. Staff and candidate files are reached only through signed links in authorised responses.
+  - The routes that hand out staff file links check branch as well as permission: new `employee` and `employeeDocument` rules (`OrgScopeService.assertEmployeeInScope`, the same rule employee records already use) on `employees/:id/documents|compliance|personal-details|skills|certifications|reviews`, `hr/employees/:employeeId/documents` and `hr/documents/:id`; the HR expiring-documents list is filtered to staff of the user's branches. Candidate routes keep the recruitment scope the service already applies (hiring-manager scope, `loadScoped` / `candidateScopeWhere`).
+  - New uploads in every private area (service user, body map, staff, recruitment, Care app documents) get a random UUID name with a cleaned extension (`uuidUploadFileName`); existing files keep their names.
+  - The admin employee form accepts the signed link for an existing photo.
+  - **Tests:** `private-media.spec.ts`, `record-scope.guard.spec.ts`, `upload-path.util.spec.ts`, `hr-documents.scope.spec.ts`.
+  - **Left:** a staff avatar link in a long-open admin session expires after about an hour until the page reloads `/auth/me`.
 
 #### RP-43 — High — No retention, erasure or lawful-basis capture in the referral journey; AI processing not minimised
 - **Sources:** SEC-16.
@@ -1132,6 +1184,10 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 - **Acceptance criteria:**
   - The meta-test fails on the current code until RP-38 to RP-40 are fixed.
   - It runs in CI.
+- **Status (2026-12-06):** Partly fixed in API commits `fb8266d` and `efb3ff5` (meta-test); two-branch e2e fixture not built.
+  - **What changed:** `src/common/scope/record-scope.routes.spec.ts` loads every `*.controller.ts` and reads Nest's route metadata (same metadata the router uses; no app boot or DB). It asserts: every route under `/service-users`, `/crm`, `/referral-mailbox`, `/billing` has `JwtAuthGuard`, `PermissionsGuard` and a permission decorator unless `@Public` or in `AUTH_EXEMPT` with a reason (two OAuth callbacks, inbound webhook); every such route with `:id` / `:serviceUserId` / `:enquiryId` declares a scope rule and lists the guard that enforces it; `RecordScopeGuard` always follows auth and permissions; every route in the app is guarded or `@Public` (signed-link downloads, health probes and the webhook listed with reasons). 29 billing record routes are listed "RP-40 pending"; the list may only hold billing routes that still exist and still lack a rule. On the code before this batch the scope assertion reported 380 unscoped routes.
+  - **Runs in CI** with `npm test` (plain Jest spec).
+  - **Left:** the two-branch e2e fixture attacking every route.
 
 #### RP-46 — High — The services behind the journey's lifecycles have no service-level specs
 - **Sources:** TEST-2, TEST-3.
@@ -1194,6 +1250,22 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - No open follow-up or SENT quote belongs to a deleted enquiry.
 
 ---
+
+### K. Found while fixing (2026-12-06)
+
+#### RP-54 — Low — The "not found" view for an out-of-scope service user still renders the person header
+- **Where:** admin service user pages (e.g. `/service-users/<id>/view` for a person outside the user's branches).
+- **Current behaviour:** the API now answers 404 and the page says "Service user not found", but the person header still renders with the placeholder name "Service user" and a red "DOB —", as if a record had loaded.
+- **Enterprise fix:** when the detail query fails with 404 (or 403), render a dedicated not-found state (no person header, no tabs, a link back to the list) shared by every service user route.
+- **Acceptance criteria:** a branch user opening another branch's person sees only the not-found state; no person chrome is shown.
+- **Status (2026-12-06):** Not fixed (logged only).
+
+#### RP-55 — Medium — Two specs fail on main
+- **Where:** `src/surveys/survey-audience-migration.spec.ts` (expects `audienceServiceUserIds String[] @default([]) @db.Uuid` on the `Survey` model; the schema no longer matches) and `src/common/security/secret-fields.spec.ts` ("every credential-looking column … is stripped": `CqcMockInspectionTemplate.contentHash` and `QualityAuditTemplate.contentHash` look like secrets to the schema guard).
+- **Current behaviour:** both fail identically on `main` and on every branch, so the suite is never green and new failures are easy to miss.
+- **Enterprise fix:** bring the survey migration test in line with the current schema (or the schema with the migration), and decide whether `contentHash` is a credential: if not, teach the guard to exclude content digests explicitly with a reason; if so, add it to `SECRET_FIELD_NAMES`.
+- **Acceptance criteria:** `npx jest` is green on main.
+- **Status (2026-12-06):** Not fixed (logged only; not caused by the branch-access batch).
 
 ## 3. Recommended order of work (by capability, not by phase)
 

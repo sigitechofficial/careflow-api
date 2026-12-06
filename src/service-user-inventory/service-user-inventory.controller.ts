@@ -29,7 +29,9 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserInventoryService } from './service-user-inventory.service';
 import { CreateServiceUserInventoryItemDto } from './dto/create-service-user-inventory-item.dto';
 import { UpdateServiceUserInventoryItemDto } from './dto/update-service-user-inventory-item.dto';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 function photoUploadRoot() {
   return uploadPath('service-users', 'inventory', 'photos');
@@ -50,7 +52,8 @@ function ensurePhotoDir() {
 
 @ApiTags('Service User Inventory')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/inventory')
 export class ServiceUserInventoryController {
   constructor(private readonly service: ServiceUserInventoryService) {}
@@ -119,8 +122,7 @@ export class ServiceUserInventoryController {
           cb(null, ensurePhotoDir());
         },
         filename: (_req, file, cb) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-          cb(null, `${unique}${extname(file.originalname)}`);
+          cb(null, uuidUploadFileName(file.originalname));
         },
       }),
       limits: { fileSize: photoMaxBytes() },

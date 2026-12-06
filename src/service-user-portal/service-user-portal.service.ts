@@ -36,6 +36,7 @@ import {
 } from '../visit-tasks/visit-task-window.util';
 
 import { sortTitlesByUse } from '../common/utils/titles-by-use.util';
+import { encryptKeySafeCode, keySafePresentation } from '../service-user-addresses/key-safe.util';
 const ABOUT_ME_REF_TYPE = 'SU_ABOUT_ME_V1';
 
 const portalFullInclude = {
@@ -137,7 +138,8 @@ export class ServiceUserPortalService {
             postcode: user.address.postcode,
             country: user.address.country,
             accessInstructions: user.address.accessInstructions,
-            keySafeNumber: user.address.keySafeNumber,
+            // RP-41: masked here too; the stored code is encrypted and never returned.
+            ...keySafePresentation(user.address.keySafeNumber),
           }
         : null,
       photos: user.photos.map(p => ({
@@ -486,7 +488,7 @@ export class ServiceUserPortalService {
         dto.postcode !== undefined ||
         dto.country !== undefined ||
         dto.accessInstructions !== undefined ||
-        dto.keySafeNumber !== undefined;
+        Boolean(dto.keySafeNumber?.trim());
 
       if (addressTouch) {
         const existing = await tx.serviceUserAddress.findFirst({
@@ -500,7 +502,8 @@ export class ServiceUserPortalService {
           ...(dto.postcode !== undefined ? { postcode: dto.postcode } : {}),
           ...(dto.country !== undefined ? { country: dto.country } : {}),
           ...(dto.accessInstructions !== undefined ? { accessInstructions: dto.accessInstructions } : {}),
-          ...(dto.keySafeNumber !== undefined ? { keySafeNumber: dto.keySafeNumber } : {}),
+          // An empty value from the portal form means "unchanged" (the code is never sent to the form).
+          ...(dto.keySafeNumber?.trim() ? { keySafeNumber: encryptKeySafeCode(dto.keySafeNumber) } : {}),
         };
         if (existing) {
           await tx.serviceUserAddress.update({ where: { id: existing.id }, data: addressData });

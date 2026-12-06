@@ -40,10 +40,13 @@ import {
   ServiceUserMedicationListResponseDto,
   ServiceUserMedicationStatusPatchResponseDto,
 } from './dto/service-user-medication-response.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Medications')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medications')
 export class ServiceUserMedicationsController {
   constructor(private readonly service: ServiceUserMedicationsService) {}

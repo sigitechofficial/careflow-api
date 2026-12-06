@@ -26,10 +26,13 @@ import { UpdateCalendarEventDto } from './dto/update-calendar-event.dto';
 import { CalendarEventQueryDto } from './dto/calendar-event-query.dto';
 import { CalendarViewQueryDto } from './dto/calendar-view-query.dto';
 import { UpdateCalendarEventStatusDto } from './dto/update-calendar-event-status.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Calendar')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/calendar')
 export class ServiceUserCalendarController {
   constructor(private readonly service: ServiceUserCalendarService) {}

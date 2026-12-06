@@ -23,11 +23,14 @@ import {
   MedicationSupplyBundleResponseDto,
   MedicationSupplyDeliveryDto,
 } from './dto/medication-supply-response.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Medication Supply')
 @ApiBearerAuth()
 @ApiExtraModels(MedicationSupplyBundleResponseDto)
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medication-supply')
 export class MedicationSupplyController {
   constructor(private readonly service: MedicationSupplyService) {}

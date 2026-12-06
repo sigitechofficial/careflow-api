@@ -9,10 +9,13 @@ import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserAssignmentsService } from './service-user-assignments.service';
 import { UpdateServiceUserAssignmentDto } from './dto/update-service-user-assignment.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Assignments')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/assignments')
 export class ServiceUserAssignmentsController {
   constructor(private readonly service: ServiceUserAssignmentsService) {}

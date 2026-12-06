@@ -19,10 +19,18 @@ import {
   UpsertServiceUserPortalAccountDto,
 } from '../service-user-portal/dto/service-user-portal.dto';
 import { ServiceUserPortalAccountQueryDto } from '../service-user-portal/dto/service-user-portal-account-query.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { RecordScope, ScopedInService, ServiceUserScope } from '../common/scope/record-scope.decorator';
+
+/** Where a person is placed or moved to: both must be branches the user holds (RP-39). */
+const TARGET_BRANCH_RULES = [
+  { kind: 'location', source: 'body', key: 'locationId', optional: true },
+  { kind: 'serviceUserArea', source: 'body', key: 'serviceUserAreaId', optional: true },
+] as const;
 
 @ApiTags('Service Users')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
 @Controller('service-users')
 export class ServiceUsersController {
   constructor(
@@ -32,6 +40,7 @@ export class ServiceUsersController {
 
   @Get()
   @Permissions('service_users.read')
+  @ScopedInService("ServiceUsersService.list intersects the requested branches with the user's scope")
   @ApiOperation({ summary: 'List service users' })
   list(@CurrentUser() user: RequestUser, @Query() query: ServiceUserQueryDto) {
     return this.serviceUsersService.list(query, user);
@@ -39,12 +48,14 @@ export class ServiceUsersController {
 
   @Get('portal-accounts')
   @Permissions('service_users.portal.read')
+  @ScopedInService("ServiceUserPortalAccountsService.listAdmin filters people by the user's branches")
   @ApiOperation({ summary: 'List service user portal accounts for admin management' })
-  listPortalAccounts(@Query() query: ServiceUserPortalAccountQueryDto) {
-    return this.portalAccountsService.listAdmin(query);
+  listPortalAccounts(@CurrentUser() user: RequestUser, @Query() query: ServiceUserPortalAccountQueryDto) {
+    return this.portalAccountsService.listAdmin(query, user);
   }
 
   @Patch(':id/funding')
+  @ServiceUserScope('id')
   @AnyPermission('service_users.funding.update', 'service_users.update')
   @ApiOperation({ summary: 'Update Social Services ref and/or NHS number (funding tab)' })
   patchFunding(
@@ -53,10 +64,11 @@ export class ServiceUsersController {
     @Body() dto: PatchServiceUserFundingRefsDto,
     @Req() req: Request,
   ) {
-    return this.serviceUsersService.patchFundingRefs(user.id, id, dto, getRequestAuditMeta(req));
+    return this.serviceUsersService.patchFundingRefs(user, id, dto, getRequestAuditMeta(req));
   }
 
   @Get(':id/portal-account')
+  @ServiceUserScope('id')
   @Permissions('service_users.portal.read')
   @ApiOperation({ summary: 'Portal account status for a service user' })
   getPortalAccount(@Param('id') id: string) {
@@ -64,6 +76,7 @@ export class ServiceUsersController {
   }
 
   @Put(':id/portal-account')
+  @ServiceUserScope('id')
   @Permissions('service_users.portal.manage')
   @ApiOperation({ summary: 'Enable/disable portal access and set portal email' })
   upsertPortalAccount(
@@ -75,6 +88,7 @@ export class ServiceUsersController {
   }
 
   @Post(':id/portal-account/set-password')
+  @ServiceUserScope('id')
   @HttpCode(HttpStatus.OK)
   @Permissions('service_users.portal.manage')
   @ApiOperation({ summary: 'Set or reset portal password (admin)' })
@@ -87,6 +101,7 @@ export class ServiceUsersController {
   }
 
   @Get(':id')
+  @ServiceUserScope('id')
   @Permissions('service_users.read')
   @ApiOperation({ summary: 'Service user detail (sensitive — audit logged)' })
   @ApiResponse({ status: 200 })
@@ -98,12 +113,14 @@ export class ServiceUsersController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @Permissions('service_users.create')
+  @RecordScope(...TARGET_BRANCH_RULES)
   @ApiOperation({ summary: 'Create service user' })
   create(@CurrentUser() user: RequestUser, @Body() dto: CreateServiceUserDto, @Req() req: Request) {
-    return this.serviceUsersService.create(user.id, dto, getRequestAuditMeta(req));
+    return this.serviceUsersService.create(user, dto, getRequestAuditMeta(req));
   }
 
   @Patch(':id')
+  @RecordScope({ kind: 'serviceUser', key: 'id' }, ...TARGET_BRANCH_RULES)
   @Permissions('service_users.update')
   @ApiOperation({ summary: 'Update service user' })
   update(
@@ -112,10 +129,11 @@ export class ServiceUsersController {
     @Body() dto: UpdateServiceUserDto,
     @Req() req: Request,
   ) {
-    return this.serviceUsersService.update(user.id, id, dto, getRequestAuditMeta(req));
+    return this.serviceUsersService.update(user, id, dto, getRequestAuditMeta(req));
   }
 
   @Delete(':id')
+  @ServiceUserScope('id')
   @Permissions('service_users.delete')
   @ApiOperation({ summary: 'Soft-delete service user' })
   remove(
@@ -124,10 +142,11 @@ export class ServiceUsersController {
     @Req() req: Request,
     @Query('reason') reason?: string,
   ) {
-    return this.serviceUsersService.softDelete(user.id, id, getRequestAuditMeta(req), reason?.slice(0, 500));
+    return this.serviceUsersService.softDelete(user, id, getRequestAuditMeta(req), reason?.slice(0, 500));
   }
 
   @Patch(':id/status')
+  @ServiceUserScope('id')
   @Permissions('service_users.status.update')
   @ApiOperation({ summary: 'Update service user status' })
   updateStatus(
@@ -136,6 +155,6 @@ export class ServiceUsersController {
     @Body() dto: UpdateServiceUserStatusDto,
     @Req() req: Request,
   ) {
-    return this.serviceUsersService.updateStatus(user.id, id, dto, getRequestAuditMeta(req));
+    return this.serviceUsersService.updateStatus(user, id, dto, getRequestAuditMeta(req));
   }
 }

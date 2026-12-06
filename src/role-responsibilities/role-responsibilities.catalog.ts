@@ -358,6 +358,22 @@ export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
     act: ['crm.manage'],
   },
   {
+    key: 'key-safe-codes',
+    label: 'See key-safe codes',
+    description:
+      'See a service user’s key-safe (door) code in plain text in the office app. Every reveal is logged; carers get the code at the visit in the Care app.',
+    view: ['service_users.address.read'],
+    act: ['service_users.key_safe.reveal'],
+  },
+  {
+    key: 'referral-mailboxes',
+    label: 'Manage referral mailboxes',
+    description:
+      'Connect, change and remove the referral and recruitment mailboxes, and change the referral automation settings that apply to every branch. Branch managers can still edit the rates and coverage of their own branches.',
+    view: ['crm.read'],
+    act: ['crm.mailboxes.manage'],
+  },
+  {
     key: 'supervision',
     label: 'Supervision & appraisals',
     description:

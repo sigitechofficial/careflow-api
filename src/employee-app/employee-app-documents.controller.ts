@@ -13,6 +13,7 @@ import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { EmployeeAppAuthGuard } from './guards/employee-app-auth.guard';
 import { EmployeeAppDocumentsService } from './employee-app-documents.service';
+import { uuidUploadFileName } from '../common/utils/upload-path.util';
 
 // Same folder, size and file types as the office upload (employees/:id/documents).
 const UPLOAD_ROOT = join(process.cwd(), 'uploads', 'employees', 'documents');
@@ -68,8 +69,7 @@ export class EmployeeAppDocumentsController {
           cb(null, UPLOAD_ROOT);
         },
         filename: (_req, file, cb) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-          cb(null, `${unique}${extname(file.originalname)}`);
+          cb(null, uuidUploadFileName(file.originalname));
         },
       }),
       limits: { fileSize: 10 * 1024 * 1024 },

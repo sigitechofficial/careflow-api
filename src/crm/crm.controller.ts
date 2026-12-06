@@ -29,10 +29,12 @@ import { EnquiryNoteDto } from './dto/note-enquiry.dto';
 import { ListEnquiriesQueryDto } from './dto/list-enquiries-query.dto';
 import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
 import { LinkServiceUserDto } from './dto/link-service-user.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { EnquiryScope, RecordScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('CRM / Enquiries')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
 @Controller('crm/enquiries')
 export class CrmController {
   constructor(private readonly service: CrmService) {}
@@ -88,6 +90,7 @@ export class CrmController {
   }
 
   @Get(':id')
+  @EnquiryScope('id')
   @AnyPermission('crm.read', 'crm.manage')
   @ApiOperation({ summary: 'Get an enquiry with its timeline' })
   getById(@CurrentUser() user: RequestUser, @Param('id') id: string) {
@@ -106,6 +109,7 @@ export class CrmController {
   }
 
   @Patch(':id')
+  @EnquiryScope('id')
   @Permissions('crm.manage')
   @ApiOperation({ summary: 'Update enquiry details' })
   update(
@@ -118,6 +122,7 @@ export class CrmController {
   }
 
   @Post(':id/move')
+  @EnquiryScope('id')
   @Permissions('crm.manage')
   @ApiOperation({ summary: 'Move an enquiry to another pipeline stage (LOST needs a reason)' })
   move(
@@ -130,6 +135,7 @@ export class CrmController {
   }
 
   @Post(':id/link-service-user')
+  @RecordScope({ kind: 'enquiry', key: 'id' }, { kind: 'serviceUser', source: 'body', key: 'serviceUserId' })
   @Permissions('crm.manage')
   @ApiOperation({ summary: 'Link the service user created from this enquiry and mark it Won' })
   linkServiceUser(
@@ -142,6 +148,7 @@ export class CrmController {
   }
 
   @Post(':id/initial-assessment')
+  @EnquiryScope('id')
   @Permissions('crm.manage', 'service_users.create')
   @AnyPermission('service_users.initial_assessment.create', 'service_users.update')
   @ApiOperation({
@@ -152,6 +159,7 @@ export class CrmController {
   }
 
   @Post(':id/pre-admission')
+  @EnquiryScope('id')
   @Permissions('crm.manage', 'service_users.create')
   @ApiOperation({
     summary: 'Link a Pre-admission service user made from the enquiry (no assessment), to add its details',
@@ -161,6 +169,7 @@ export class CrmController {
   }
 
   @Post(':id/activate-service-user')
+  @EnquiryScope('id')
   @Permissions('crm.manage', 'service_users.create')
   @ApiOperation({
     summary: 'Mark the enquiry Won and make its person an active service user (created from the enquiry if needed)',
@@ -170,6 +179,7 @@ export class CrmController {
   }
 
   @Post(':id/notes')
+  @EnquiryScope('id')
   @Permissions('crm.manage')
   @ApiOperation({ summary: 'Add a timeline note to an enquiry' })
   addNote(
@@ -182,6 +192,7 @@ export class CrmController {
   }
 
   @Delete(':id')
+  @EnquiryScope('id')
   @Permissions('crm.manage')
   @ApiOperation({ summary: 'Soft-delete an enquiry' })
   remove(

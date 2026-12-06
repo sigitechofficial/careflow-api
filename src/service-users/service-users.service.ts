@@ -1,11 +1,15 @@
 import { DataAccessType, ServiceUserCarePlanInstanceStatus, type Prisma } from '@prisma/client';
-import { Injectable, Logger, NotFoundException, BadRequestException, OnModuleInit, Optional } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import {
+  buildEmployeeEmploymentLocationWhere,
+  resolveServiceUserLocationIds,
+} from '../service-user-visit-plans/visit-plan-carer-suggest.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
@@ -133,6 +137,29 @@ export class ServiceUsersService implements OnModuleInit {
     if (!loc) throw new BadRequestException(`Location ${id} not found or inactive`);
   }
 
+  /**
+   * Branch scope (RP-39), checked again behind the route's RecordScopeGuard: a branch-limited actor
+   * may only change people in their branches (404 otherwise, so other branches' records stay hidden).
+   */
+  private async assertActorInScope(actor: RequestUser, serviceUserId: string) {
+    await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), serviceUserId);
+  }
+
+  /**
+   * The branch a person is being placed in or moved to must be one of the actor's (404 otherwise), so
+   * a branch user cannot move another branch's person into theirs, nor theirs out of sight. A branch
+   * user may not leave a person with no branch at all: nobody but company-wide staff could see them.
+   */
+  private assertTargetBranchInScope(actor: RequestUser, locationId: string | null | undefined) {
+    if (locationId === undefined) return;
+    const scope = this.orgScope.fromRequestUser(actor);
+    if (scope.locationIds === null) return;
+    if (locationId === null) {
+      throw new ForbiddenException('Choose one of your branches for this person: your access is limited to your own branches.');
+    }
+    this.orgScope.assertLocationAccess(scope, locationId);
+  }
+
   /** When an area is set, derive the branch locationId from that area’s schedule area. */
   private async resolveLocationFromServiceUserArea(
     serviceUserAreaId: string | null | undefined,
@@ -153,6 +180,38 @@ export class ServiceUsersService implements OnModuleInit {
       );
     }
     return { serviceUserAreaId: area.id, locationId: area.scheduleArea.locationId };
+  }
+
+  /**
+   * RP-39: a key worker or named nurse must be allowed to work in the person's branch, by the same rule
+   * carer suggestions and allocation use (buildEmployeeEmploymentLocationWhere: all zones, home branch or
+   * a floor branch). A person with no branch yet has nothing to check against.
+   */
+  private async assertStaffServeBranches(
+    staff: Array<{ id: string | null | undefined; role: 'Key worker' | 'Named nurse' }>,
+    locationIds: string[],
+  ): Promise<void> {
+    const employment = buildEmployeeEmploymentLocationWhere(locationIds);
+    if (!employment) return;
+    for (const { id, role } of staff) {
+      if (!id) continue;
+      const ok = await this.prisma.employee.findFirst({
+        where: { id, deletedAt: null, employment: { is: employment as Prisma.EmployeeEmploymentWhereInput } },
+        select: { id: true },
+      });
+      if (!ok) {
+        throw new BadRequestException(`${role} does not work in this person's branch. Choose someone who covers the branch.`);
+      }
+    }
+  }
+
+  /** The person's branches (home and active assignments), for the key worker / named nurse rule. */
+  private async serviceUserBranchIds(serviceUserId: string): Promise<string[]> {
+    const su = await this.prisma.serviceUser.findFirst({
+      where: { id: serviceUserId, deletedAt: null },
+      select: { locationId: true, assignments: { where: { deletedAt: null }, select: { locationId: true } } },
+    });
+    return su ? resolveServiceUserLocationIds(su) : [];
   }
 
   async validateAssignments(dto: {
@@ -689,9 +748,21 @@ export class ServiceUsersService implements OnModuleInit {
     return { data: mapServiceUserDetail(user, scheduleAreaByLocation) };
   }
 
-  async create(userId: string, dto: CreateServiceUserDto, meta?: RequestAuditMeta) {
+  async create(actor: RequestUser, dto: CreateServiceUserDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
     const fromArea = await this.resolveLocationFromServiceUserArea(dto.serviceUserAreaId);
-    const locationId = fromArea?.locationId ?? dto.locationId;
+    const scope = this.orgScope.fromRequestUser(actor);
+    // A branch user with one branch places new people there by default; with several they must choose.
+    const locationId =
+      fromArea?.locationId ?? dto.locationId ?? (scope.locationIds?.length === 1 ? scope.locationIds[0] : dto.locationId);
+    this.assertTargetBranchInScope(actor, locationId ?? null);
+    await this.assertStaffServeBranches(
+      [
+        { id: dto.keyWorkerId, role: 'Key worker' },
+        { id: dto.namedNurseId, role: 'Named nurse' },
+      ],
+      locationId ? [locationId] : [],
+    );
     const serviceUserAreaId = fromArea?.serviceUserAreaId ?? null;
     await this.validateAssignments({
       keyWorkerId: dto.keyWorkerId,
@@ -842,7 +913,9 @@ export class ServiceUsersService implements OnModuleInit {
     });
   }
 
-  async update(userId: string, id: string, dto: UpdateServiceUserDto, meta?: RequestAuditMeta) {
+  async update(actor: RequestUser, id: string, dto: UpdateServiceUserDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, id);
     await this.ensureExists(id);
     const areaFieldProvided = dto.serviceUserAreaId !== undefined;
     const fromArea = areaFieldProvided
@@ -853,6 +926,23 @@ export class ServiceUsersService implements OnModuleInit {
       : dto.locationId !== undefined
         ? dto.locationId
         : undefined;
+    this.assertTargetBranchInScope(actor, resolvedLocationId);
+    // Key worker / named nurse must cover the branch: checked when either of them or the branch changes.
+    if (dto.keyWorkerId !== undefined || dto.namedNurseId !== undefined || resolvedLocationId !== undefined) {
+      const current = await this.prisma.serviceUser.findFirst({
+        where: { id, deletedAt: null },
+        select: { keyWorkerId: true, namedNurseId: true },
+      });
+      const branches =
+        resolvedLocationId !== undefined ? (resolvedLocationId ? [resolvedLocationId] : []) : await this.serviceUserBranchIds(id);
+      await this.assertStaffServeBranches(
+        [
+          { id: dto.keyWorkerId !== undefined ? dto.keyWorkerId : current?.keyWorkerId, role: 'Key worker' },
+          { id: dto.namedNurseId !== undefined ? dto.namedNurseId : current?.namedNurseId, role: 'Named nurse' },
+        ],
+        branches,
+      );
+    }
     await this.validateAssignments({
       keyWorkerId: dto.keyWorkerId,
       namedNurseId: dto.namedNurseId,
@@ -1000,7 +1090,9 @@ export class ServiceUsersService implements OnModuleInit {
     });
   }
 
-  async softDelete(userId: string, id: string, meta?: RequestAuditMeta, reason?: string) {
+  async softDelete(actor: RequestUser, id: string, meta?: RequestAuditMeta, reason?: string) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, id);
     await this.ensureExists(id);
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {
@@ -1154,7 +1246,9 @@ export class ServiceUsersService implements OnModuleInit {
     await syncServiceUserActiveFlag(tx, id);
   }
 
-  async updateStatus(userId: string, id: string, dto: UpdateServiceUserStatusDto, meta?: RequestAuditMeta) {
+  async updateStatus(actor: RequestUser, id: string, dto: UpdateServiceUserStatusDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, id);
     await this.ensureExists(id);
     return this.prisma.$transaction(async (tx) => {
       const before = await tx.serviceUser.findFirst({ where: { id, deletedAt: null } });
@@ -1190,11 +1284,13 @@ export class ServiceUsersService implements OnModuleInit {
   }
 
   async patchFundingRefs(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     dto: PatchServiceUserFundingRefsDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureExists(serviceUserId);
     if (dto.socialServicesRef === undefined && dto.nhsNumber === undefined) {
       throw new BadRequestException('Provide socialServicesRef and/or nhsNumber to update');

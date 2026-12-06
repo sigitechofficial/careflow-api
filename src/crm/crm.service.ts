@@ -190,14 +190,8 @@ export class CrmService {
     const ids = this.orgScope.resolveListLocationIds(scope, requestedLocationId);
     const where: Prisma.EnquiryWhereInput = { deletedAt: null };
     if (!ids) return where;
-    if (scope.locationIds === null) {
-      // Unrestricted user filtering by the header branch.
-      andWhereFragment(where, { locationId: { in: ids } });
-      return where;
-    }
-    andWhereFragment(where, {
-      OR: [...(ids.length ? [{ locationId: { in: ids } }] : []), { recordedById: actor.id }],
-    });
+    // One definition of enquiry scope, shared with the route guard (OrgScopeService.enquiryScopeWhere).
+    andWhereFragment(where, this.orgScope.enquiryScopeWhere({ ...scope, userId: actor.id }, ids));
     return where;
   }
 
@@ -1118,7 +1112,7 @@ export class CrmService {
       return { message: 'Enquiry already has a service user', data: { serviceUserId: linked.serviceUserId } };
     }
     try {
-      await this.initialAssessments.createSubmission(userId, linked.serviceUserId, {}, meta);
+      await this.initialAssessments.createSubmission(actor, linked.serviceUserId, {}, meta);
     } catch {
       // The link is made; the assessment page offers "Start new assessment" if the draft failed.
     }

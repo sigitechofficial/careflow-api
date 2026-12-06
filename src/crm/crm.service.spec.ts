@@ -306,7 +306,7 @@ describe('CrmService', () => {
     const update = prisma.enquiry.update.mock.calls[0][0].data;
     expect(update.convertedServiceUserId).toBe('su-new');
     expect(update.stage).toBeUndefined();
-    expect(initialAssessments.createSubmission).toHaveBeenCalledWith('u1', 'su-new', {}, undefined);
+    expect(initialAssessments.createSubmission).toHaveBeenCalledWith(expect.objectContaining({ id: 'u1' }), 'su-new', {}, undefined);
   });
 
   it('opens the linked service user instead of creating another one', async () => {
