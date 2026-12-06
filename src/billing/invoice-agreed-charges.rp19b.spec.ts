@@ -147,7 +147,7 @@ describe('invoice run calculation bills agreed charges', () => {
     periodStart: string,
     periodEnd: string,
     recons: any[],
-    opts: { cadence?: string; openRuns?: Array<{ periodStart: Date; periodEnd: Date }> } = {},
+    opts: { cadence?: string; openRuns?: Array<{ periodStart: Date; periodEnd: Date }>; shares?: any[] } = {},
   ) {
     const written: any[] = [];
     const db: any = {
@@ -162,6 +162,8 @@ describe('invoice run calculation bills agreed charges', () => {
         updateMany: jest.fn(async () => ({ count: 1 })),
       },
       visitReconciliation: { findMany: jest.fn(async () => recons) },
+      // RP-28: stored charge shares (none unless a case sets them).
+      visitChargeShare: { findMany: jest.fn(async () => opts.shares ?? []) },
       serviceUser: { findMany: jest.fn(async () => [{ id: 'su-1', invoiceBillingFrequency: opts.cadence ?? 'WEEKLY' }]) },
       serviceUserFunding: { findMany: jest.fn(async () => w.fundings) },
       serviceUserAgreedCharge: {

@@ -78,6 +78,7 @@ import { buildFundingSplits, buildFunderSplitPreview, formatMoney } from './bill
 import {
   loadPerFunderChargeCalculation,
 } from './multi-funder-charge.util';
+import { planVisitChargeShares, sumShares, type PlannedChargeShare } from './visit-charge-shares.util';
 import {
   calculateBillableAmount,
   calculatePayableAmount,
@@ -332,6 +333,16 @@ export type VisitReconciliationListRow = {
 };
 
 type DbClient = PrismaService | Prisma.TransactionClient;
+
+/** RP-28: a funding line in force on a visit's day, as charge shares need it. */
+type InForceShareLine = {
+  id: string;
+  funderId: string | null;
+  funderName: string | null;
+  splitPercent: Prisma.Decimal | null;
+  splitPriority: number;
+  isPrimary: boolean;
+};
 
 /** Starts the evidence-changed reason of a visit whose corrected times have not reached its pay yet. */
 const PAY_STEP_FAILED = 'Attendance times were corrected but carer pay could not be recalculated';
@@ -2019,10 +2030,17 @@ export class VisitReconciliationsService {
     // recalculated, so editing the amount would desync the reconciliation and invoice.
     await this.assertBillableNotOnApprovedInvoice(id);
 
-    const amount = Math.round(Number(dto.billableAmount) * 100) / 100;
-    if (!Number.isFinite(amount) || amount < 0) {
+    const amountDecimal = (() => {
+      try {
+        return new Prisma.Decimal(String(dto.billableAmount)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      } catch {
+        return null;
+      }
+    })();
+    if (!amountDecimal || !amountDecimal.isFinite() || amountDecimal.isNegative()) {
       throw new BadRequestException('Billable amount must be a valid non-negative number');
     }
+    const amount = amountDecimal.toNumber();
 
     const approveForInvoice = dto.approveForInvoice !== false;
     const note = dto.notes?.trim() || null;
@@ -2034,7 +2052,7 @@ export class VisitReconciliationsService {
       .slice(0, 2000);
 
     const data: Prisma.VisitReconciliationUpdateInput = {
-      billableAmount: amount,
+      billableAmount: amountDecimal,
       approvalNotes: combinedNotes || null,
       pricingSnapshot: this.patchManualAmountSnapshot(existing.pricingSnapshot, 'bill', amount),
     };
@@ -2062,6 +2080,8 @@ export class VisitReconciliationsService {
     // not at all. Carer pay is not touched.
     await this.prisma.$transaction(async (tx) => {
       await tx.visitReconciliation.update({ where: { id }, data });
+      // RP-28: the new amount is shared between the payers again, in the same write.
+      await this.reshareCharge(tx, existing, amountDecimal);
       await this.auditVisit(
         AuditAction.VISIT_RECONCILIATION_BILLABLE_AMOUNT_SET,
         userId,
@@ -4444,6 +4464,25 @@ export class VisitReconciliationsService {
       }
     }
 
+    // RP-28: who pays this charge and how much, worked out now and stored with it (not for a
+    // charge-locked visit, whose shares are frozen). A split that is not complete for the visit's day
+    // (RP-21) means the visit cannot be charged: a blocking funding exception.
+    const chargeSharePlan = chargeLocked
+      ? null
+      : planVisitChargeShares({
+          total: billableAmount,
+          inForce: fundingOnDay.inForceLines,
+          dayKey: fundingOnDay.dayKey,
+          perFunder: perFunderCharges?.lines ?? null,
+          chargeCardId: chargeCard?.id ?? row.chargeCardId,
+        });
+    if (chargeSharePlan?.issue && fundingOnDay.hasFunding && !fundingOnDay.issue) {
+      activeExceptions.push({
+        code: FinanceExceptionCode.FUNDING_SETUP_INCOMPLETE,
+        message: `${chargeSharePlan.issue} — the visit cannot be charged until then`,
+      });
+    }
+
     await db.financeException.deleteMany({ where: { visitReconciliationId: id } });
     if (activeExceptions.length) {
       await db.financeException.createMany({
@@ -4549,6 +4588,7 @@ export class VisitReconciliationsService {
       // RP-24: nothing an evaluation works out may change an invoiced charge.
       data: withoutChargeChanges(row, paySettled ? withoutPaySnapshotFields(evaluated) : evaluated),
     });
+    if (chargeSharePlan) await this.replaceChargeShares(db, id, chargeSharePlan.shares);
 
     // Freeze the pricing breakdown the moment a completed visit is priced (fresh or
     // force-recalculated). The detail view replays this snapshot, so later pay/charge
@@ -4661,6 +4701,7 @@ export class VisitReconciliationsService {
             funderId: true,
             isPrimary: true,
             splitPriority: true,
+            splitPercent: true,
             startDate: true,
             endDate: true,
             createdAt: true,
@@ -4674,10 +4715,18 @@ export class VisitReconciliationsService {
         },
       },
     });
-    const empty = { snapshot: null, fundingLineId: null as string | null, inForceIds: [] as string[], issue: null as string | null, hasFunding: false };
+    const dayOf = (d: Date) => dayKeyInTimeZone(d, timeZone);
+    const empty = {
+      snapshot: null,
+      fundingLineId: null as string | null,
+      inForceIds: [] as string[],
+      inForceLines: [] as InForceShareLine[],
+      dayKey: dayOf(at),
+      issue: null as string | null,
+      hasFunding: false,
+    };
     if (!su || !su.fundings.length) return empty;
 
-    const dayOf = (d: Date) => dayKeyInTimeZone(d, timeZone);
     const onDay = invoiceFundingOn(su.fundings, dayOf(at), dayOf);
     if (!onDay.inForce.length) {
       const reason = invoiceFundingIssue(onDay, (l) => l.funder?.name ?? l.packageName ?? 'a funding line');
@@ -4709,9 +4758,78 @@ export class VisitReconciliationsService {
       },
       fundingLineId: line.id,
       inForceIds: onDay.inForce.map((l) => l.id),
+      inForceLines: onDay.inForce.map((l) => ({
+        id: l.id,
+        funderId: l.funderId,
+        funderName: l.funder?.name ?? l.packageName ?? null,
+        splitPercent: l.splitPercent,
+        splitPriority: l.splitPriority,
+        isPrimary: l.isPrimary,
+      })),
+      dayKey: dayOf(at),
       issue: null,
       hasFunding: true,
     };
+  }
+
+  /**
+   * RP-28: stores a visit's charge shares (replacing the previous ones) in the caller's write. A
+   * charge-locked visit is never touched (its shares are frozen with its charge; the database refuses
+   * it too).
+   */
+  private async replaceChargeShares(db: DbClient, reconciliationId: string, shares: PlannedChargeShare[]): Promise<void> {
+    await db.visitChargeShare.deleteMany({ where: { visitReconciliationId: reconciliationId } });
+    if (!shares.length) return;
+    await db.visitChargeShare.createMany({
+      data: shares.map((s) => ({
+        visitReconciliationId: reconciliationId,
+        serviceUserFundingId: s.serviceUserFundingId,
+        funderId: s.funderId,
+        amount: s.amount,
+        chargeCardId: s.chargeCardId,
+        splitPercent: s.splitPercent,
+      })),
+    });
+  }
+
+  /**
+   * RP-28: after a charge is set without a fresh pricing (a manual amount), shares it again: in
+   * proportion to the visit's current shares when they still name payers in force on its day (a
+   * per-funder priced visit keeps its proportions), else by the split in force (RP-21). Returns the
+   * issue when the split is not complete (the visit then has no shares and cannot be invoiced).
+   */
+  private async reshareCharge(
+    db: DbClient,
+    row: { id: string; serviceUserId: string; approvedBillStart: Date | null; plannedStartDateTime: Date; chargeCardId: string | null },
+    total: Prisma.Decimal,
+  ): Promise<string | null> {
+    const onDay = await this.loadFundingSnapshot(
+      db,
+      row.serviceUserId,
+      row.approvedBillStart ?? row.plannedStartDateTime,
+      await this.orgSettings.getOperationalTimezone(),
+    );
+    const current = await db.visitChargeShare.findMany({ where: { visitReconciliationId: row.id } });
+    const inForce = new Set(onDay.inForceIds);
+    const keepProportions = current.length > 0 && current.every((s) => inForce.has(s.serviceUserFundingId)) && sumShares(current).gt(0);
+    const plan = planVisitChargeShares({
+      total,
+      inForce: onDay.inForceLines,
+      dayKey: onDay.dayKey,
+      perFunder: keepProportions
+        ? current.map((s) => ({
+            fundingId: s.serviceUserFundingId,
+            funderId: s.funderId,
+            chargeCardId: s.chargeCardId,
+            splitPercent: s.splitPercent == null ? null : Number(s.splitPercent),
+            amount: Number(s.amount),
+            included: true,
+          }))
+        : null,
+      chargeCardId: row.chargeCardId,
+    });
+    await this.replaceChargeShares(db, row.id, plan.shares);
+    return plan.issue;
   }
 
   private async scheduledVisitIdsForNightDutyFilter(
@@ -5017,6 +5135,8 @@ export class VisitReconciliationsService {
 
     let carerPay = null;
     let clientCharge = null;
+    /** The client charge as a number (the preview's split uses it; never parsed from `clientCharge.amount`). */
+    let clientChargeValue: number | null = null;
     let funderClientCharges: Array<{
       funderName: string;
       splitPercent: number | null;
@@ -5218,6 +5338,17 @@ export class VisitReconciliationsService {
         nightDuty,
         plannedMinutes,
       );
+      clientChargeValue =
+        calculateBillableAmount(
+          chargeRules,
+          billRateAnchor,
+          billMinutes,
+          chargeCard?.defaultChargeMethod ?? 'HOURLY_PRO_RATA',
+          isBankHoliday,
+          { start: billStart, end: billEnd, isBankHolidayFn: (d) => bankHolidayDates.has(dayKeyInTimeZone(d, timeZone)), timeZone },
+          nightDuty,
+          plannedMinutes,
+        )?.amount ?? null;
       if (freezeBillable && frozenBillable != null && clientCharge) {
         const manual = hasManualBillableOverride(row);
         clientCharge = {
@@ -5395,12 +5526,8 @@ export class VisitReconciliationsService {
         })),
       };
     } else if (fundingSplits.length >= 2) {
-      const totalCharge =
-        row.billableAmount != null
-          ? Number(row.billableAmount)
-          : clientCharge?.amount != null
-            ? Number(String(clientCharge.amount).replace(/[^0-9.-]+/g, ''))
-            : 0;
+      // RP-28: never read money back from display text; an unpriced visit previews from its live price.
+      const totalCharge = row.billableAmount != null ? Number(row.billableAmount) : (clientChargeValue ?? 0);
       const fundingChargeCardById = new Map<
         string,
         { id: string; name: string } | null

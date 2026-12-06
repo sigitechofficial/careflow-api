@@ -142,6 +142,8 @@ describe('RP-18 invoicing reuses the funding line the visit was priced on', () =
         updateMany: jest.fn(async () => ({ count: 1 })),
       },
       visitReconciliation: { findMany: jest.fn(async () => [recon('ok', 'council'), recon('moved', 'private')]) },
+      // RP-28: priced before shares were kept (a sole payer in force is billed the whole charge).
+      visitChargeShare: { findMany: jest.fn(async () => []) },
       serviceUser: { findMany: jest.fn(async () => [{ id: 'su-1', invoiceBillingFrequency: 'WEEKLY' }]) },
       serviceUserFunding: { findMany: jest.fn(async () => fundings) },
       scheduledJobCancellation: { findMany: jest.fn(async () => []) },

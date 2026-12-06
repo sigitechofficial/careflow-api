@@ -137,7 +137,7 @@ describe('RP-18 invoice run calculation bills each visit by its day', () => {
     pricingSnapshot: snapshot,
   });
 
-  async function calculate(periodStart: string, periodEnd: string, recons: Recon[], fundings: Funding[]) {
+  async function calculate(periodStart: string, periodEnd: string, recons: Recon[], fundings: Funding[], shares?: any[]) {
     const written: any[] = [];
     const db: any = {
       invoiceRun: {
@@ -151,6 +151,8 @@ describe('RP-18 invoice run calculation bills each visit by its day', () => {
         updateMany: jest.fn(async () => ({ count: 1 })),
       },
       visitReconciliation: { findMany: jest.fn(async () => recons) },
+      // RP-28: stored charge shares (none unless a case sets them).
+      visitChargeShare: { findMany: jest.fn(async () => shares ?? []) },
       serviceUser: { findMany: jest.fn(async () => [{ id: 'su-1', invoiceBillingFrequency: 'WEEKLY' }]) },
       serviceUserFunding: { findMany: jest.fn(async () => fundings) },
       scheduledJobCancellation: { findMany: jest.fn(async () => []) },

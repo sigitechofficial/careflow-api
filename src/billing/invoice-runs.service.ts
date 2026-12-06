@@ -30,15 +30,15 @@ import {
   formatMoney,
   formatPeriodLabel,
   parseBillingDateOnly,
-  splitAmount,
 } from './billing-run.util';
+import { allocateFundingSplits } from './funding-split-allocation.util';
+import { sumShares } from './visit-charge-shares.util';
 import { assertFinancialResetEnvironment } from './financial-controls.util';
 import {
   formatInvoiceAuditActorName,
   recordInvoiceRunAuditEvent,
   type InvoiceRunAuditTrailItem,
 } from './invoice-run-audit.util';
-import { loadPerFunderChargeCalculation } from './multi-funder-charge.util';
 import {
   invoiceFundingIssue,
   invoiceFundingOn,
@@ -118,6 +118,9 @@ const CLEARED_CALCULATION_LEASE = {
   calculationLeaseExpiresAt: null,
   calculationPreviousStatus: null,
 } as const;
+
+/** RP-28: a stored charge share of a visit. */
+type VisitChargeShareRow = Prisma.VisitChargeShareGetPayload<Record<string, never>>;
 
 /** A client funding line with its funder, as invoicing reads it (RP-18). */
 type InvoiceFundingLine = Prisma.ServiceUserFundingGetPayload<{
@@ -2681,6 +2684,15 @@ export class InvoiceRunsService {
       eligibleRecons.map((r) => r.serviceUserId),
       timeZone,
     );
+    // RP-28: the charge shares stored when each visit was priced.
+    const sharesByRecon = new Map<string, VisitChargeShareRow[]>();
+    if (eligibleRecons.length) {
+      for (const share of await this.prisma.visitChargeShare.findMany({
+        where: { visitReconciliationId: { in: eligibleRecons.map((r) => r.id) } },
+      })) {
+        sharesByRecon.set(share.visitReconciliationId, [...(sharesByRecon.get(share.visitReconciliationId) ?? []), share]);
+      }
+    }
 
     for (const recon of eligibleRecons) {
       await lease.renew();
@@ -2700,8 +2712,6 @@ export class InvoiceRunsService {
       }
       if (!recon.chargeCardId) issues.push('Charge card missing');
 
-      const total =
-        recon.billableAmount != null ? Number(recon.billableAmount) : 0;
       serviceUserIds.add(recon.serviceUserId);
       const chargeLabel =
         recon.approvedBillStart && recon.approvedBillStart < periodStartBound
@@ -2712,21 +2722,15 @@ export class InvoiceRunsService {
         recon.serviceUserId,
         recon.approvedBillStart ?? recon.plannedStartDateTime,
       );
-      // RP-18: the visit was priced on the funding line in force on its day; if that line no longer
-      // covers the day (funding edited since), the price may be wrong: re-evaluate before billing.
-      const pricedOn = recon.serviceUserFundingId
-        ? onDay.all.find((l) => l.id === recon.serviceUserFundingId)
-        : undefined;
-      const pricedOnStillInForce =
-        !recon.serviceUserFundingId || onDay.inForce.some((l) => l.id === recon.serviceUserFundingId);
-      const splits = pricedOnStillInForce ? buildFundingSplits(onDay.inForce, { inForce: true }) : [];
+      // RP-28: the visit's charge is billed as the typed charge shares stored when it was priced (one per
+      // payer: funding line, funder, exact amount, card), copied as they are. RP-18: every share must name
+      // a funding line in force on the visit's day; zero tolerance: the shares must add up to the charge.
+      const shareCheck = issues.length
+        ? null
+        : this.invoiceSharesForVisit(recon, sharesByRecon.get(recon.id) ?? [], onDay);
+      if (shareCheck?.issue) issues.push(shareCheck.issue);
 
-      if (!splits.length) {
-        issues.push(
-          pricedOnStillInForce
-            ? (invoiceFundingIssue(onDay, fundingLineName) ?? 'No funding in force')
-            : `Priced on ${pricedOn ? fundingLineName(pricedOn) : 'a funding line that has since been removed'}, which no longer covers ${onDay.dayKey}. Re-evaluate the visit in Visit reconciliation so it is priced on the funding in force that day`,
-        );
+      if (issues.length || !shareCheck) {
         exceptionCount += 1;
         lineData.push({
           invoiceRunId: id,
@@ -2745,130 +2749,24 @@ export class InvoiceRunsService {
         continue;
       }
 
-      if (issues.length) exceptionCount += 1;
-
-      // Prefer the reconciliation's stored billable total for invoicing.
-      // Manual overrides and frozen visit totals must not be repriced from charge cards.
-      const useStoredBillableTotal = recon.billableAmount != null && !issues.length;
-      const snapshotFunderLines = useStoredBillableTotal
-        ? this.funderChargeLinesFromSnapshot(recon.pricingSnapshot, total, splits)
-        : null;
-
-      if (useStoredBillableTotal) {
-        const allocatedFromStored =
-          snapshotFunderLines ??
-          splitAmount(total, splits).map((split) => ({
-            id: split.id,
-            funderId: split.funderId,
-            funderName: split.funderName,
-            splitPercent: split.splitPercent,
-            amount: split.amount,
-            chargeCardId: recon.chargeCardId as string | null,
-          }));
-
-        for (const split of allocatedFromStored) {
-          if (split.amount <= 0) continue;
-          if (split.funderId) funderIds.add(split.funderId);
-
-          lineData.push({
-            invoiceRunId: id,
-            visitReconciliationId: recon.id,
-            serviceUserId: recon.serviceUserId,
-            serviceUserFundingId: split.id,
-            funderId: split.funderId,
-            lineType: InvoiceRunLineType.VISIT_CHARGE,
-            description: split.funderName
-              ? `${chargeLabel} (${split.funderName})`
-              : chargeLabel,
-            minutes: recon.billableMinutes,
-            splitPercent: split.splitPercent,
-            amount: split.amount,
-            chargeCardId: split.chargeCardId ?? recon.chargeCardId,
-            visitRef: recon.visitRef,
-            exceptionMessage: issues.length ? issues.join('; ') : null,
-          });
-        }
-        continue;
-      }
-
-      const perFunderCharges =
-        !issues.length &&
-        recon.approvedBillStart &&
-        recon.approvedBillEnd &&
-        billMins > 0
-          ? await loadPerFunderChargeCalculation(this.prisma, {
-              serviceUserId: recon.serviceUserId,
-              billMinutes: billMins,
-              billRateAnchor: recon.approvedBillStart,
-              approvedBillStart: recon.approvedBillStart,
-              approvedBillEnd: recon.approvedBillEnd,
-              isBankHoliday: false,
-              isBankHolidayFn: () => false,
-              nightDuty: null,
-              fundingLineIds: onDay.inForce.map((l) => l.id),
-            })
-          : null;
-
-      const allocated = perFunderCharges
-        ? perFunderCharges.lines
-            .filter((line) => line.included && line.amount > 0)
-            .map((line) => ({
-              id: line.fundingId,
-              funderId: line.funderId,
-              funderName: line.funderName,
-              splitPercent: line.splitPercent,
-              splitPriority: line.splitPriority,
-              isPrimary: line.isPrimary,
-              amount: line.amount,
-              chargeCardId: line.chargeCardId,
-            }))
-        : [];
-
-      if (!perFunderCharges) {
-        const legacyAllocated = splitAmount(issues.length ? 0 : total, splits);
-        for (const split of legacyAllocated) {
-          if (split.funderId) funderIds.add(split.funderId);
-
-          lineData.push({
-            invoiceRunId: id,
-            visitReconciliationId: recon.id,
-            serviceUserId: recon.serviceUserId,
-            serviceUserFundingId: split.id,
-            funderId: split.funderId,
-            lineType: InvoiceRunLineType.VISIT_CHARGE,
-            description: split.funderName
-              ? `${chargeLabel} (${split.funderName})`
-              : chargeLabel,
-            minutes: recon.billableMinutes,
-            splitPercent: split.splitPercent,
-            amount: split.amount,
-            chargeCardId: recon.chargeCardId,
-            visitRef: recon.visitRef,
-            exceptionMessage: issues.length ? issues.join('; ') : null,
-          });
-        }
-        continue;
-      }
-
-      for (const split of allocated) {
-        if (split.funderId) funderIds.add(split.funderId);
-
+      for (const share of shareCheck.shares) {
+        if (share.amount.isZero()) continue;
+        if (share.funderId) funderIds.add(share.funderId);
+        const funderName = onDay.all.find((l) => l.id === share.serviceUserFundingId)?.funder?.name ?? null;
         lineData.push({
           invoiceRunId: id,
           visitReconciliationId: recon.id,
           serviceUserId: recon.serviceUserId,
-          serviceUserFundingId: split.id,
-          funderId: split.funderId,
+          serviceUserFundingId: share.serviceUserFundingId,
+          funderId: share.funderId,
           lineType: InvoiceRunLineType.VISIT_CHARGE,
-          description: split.funderName
-            ? `${chargeLabel} (${split.funderName})`
-            : chargeLabel,
+          description: funderName ? `${chargeLabel} (${funderName})` : chargeLabel,
           minutes: recon.billableMinutes,
-          splitPercent: split.splitPercent,
-          amount: split.amount,
-          chargeCardId: split.chargeCardId ?? recon.chargeCardId,
+          splitPercent: share.splitPercent,
+          amount: share.amount,
+          chargeCardId: share.chargeCardId ?? recon.chargeCardId,
           visitRef: recon.visitRef,
-          exceptionMessage: issues.length ? issues.join('; ') : null,
+          exceptionMessage: null,
         });
       }
     }
@@ -3571,6 +3469,9 @@ export class InvoiceRunsService {
       if (!splits.length) {
         issues.push(invoiceFundingIssue(onDay, fundingLineName) ?? 'No funding in force');
       }
+      // RP-21: exact shares (largest remainder), and only when the split is complete for the day.
+      const allocation = splits.length && !issues.length ? allocateFundingSplits(amount ?? 0, splits, onDay.dayKey) : null;
+      if (allocation?.issue) issues.push(allocation.issue);
 
       if (issues.length) {
         exceptions += 1;
@@ -3585,16 +3486,17 @@ export class InvoiceRunsService {
         continue;
       }
 
-      for (const split of splitAmount(amount ?? 0, splits)) {
-        if (split.amount <= 0) continue;
+      for (const share of allocation?.shares ?? []) {
+        if (!share.amount.gt(0)) continue;
+        const split = share.line;
         if (split.funderId) ctx.funderIds.add(split.funderId);
         ctx.lineData.push({
           ...base,
           serviceUserFundingId: split.id,
           funderId: split.funderId,
           description: split.funderName ? `${description} (${split.funderName})` : description,
-          splitPercent: split.splitPercent,
-          amount: split.amount,
+          splitPercent: share.splitPercent,
+          amount: share.amount,
           exceptionMessage: null,
         });
       }
@@ -4329,68 +4231,71 @@ export class InvoiceRunsService {
    * stored visit total. Manual overrides clear funderClientCharges, so callers
    * fall back to funding-% splits of the stored total.
    */
-  private funderChargeLinesFromSnapshot(
-    pricingSnapshot: Prisma.JsonValue | null,
-    expectedTotal: number,
-    splits: ReturnType<typeof buildFundingSplits>,
-  ): Array<{
-    id: string;
-    funderId: string | null;
-    funderName: string | null;
-    splitPercent: number | null;
-    amount: number;
-    chargeCardId: string | null;
-  }> | null {
-    if (
-      pricingSnapshot == null ||
-      typeof pricingSnapshot !== 'object' ||
-      Array.isArray(pricingSnapshot)
-    ) {
-      return null;
+  /**
+   * RP-28: the lines a visit is invoiced as: its stored charge shares, checked, or why it cannot be.
+   * - Shares must exist, name funding lines in force on the visit's day (RP-18), and add up exactly to
+   *   the visit's charge (no tolerance).
+   * - A visit priced before shares were kept, with a single payer in force (its priced line, or none
+   *   recorded), bills that payer the whole charge; any other visit without shares must be re-evaluated.
+   */
+  private invoiceSharesForVisit(
+    recon: { billableAmount: Prisma.Decimal | null; serviceUserFundingId: string | null; chargeCardId: string | null },
+    shares: VisitChargeShareRow[],
+    onDay: InvoiceFundingOnDay<InvoiceFundingLine> & { all: InvoiceFundingLine[] },
+  ): { shares: Array<{ serviceUserFundingId: string; funderId: string | null; amount: Prisma.Decimal; chargeCardId: string | null; splitPercent: Prisma.Decimal | null }>; issue: string | null } {
+    const total = new Prisma.Decimal(recon.billableAmount ?? 0);
+    const inForceIds = new Set(onDay.inForce.map((l) => l.id));
+    const reEvaluate = 'Re-evaluate the visit in Visit reconciliation (or Recalculate amounts) so its charge is shared between the payers in force that day';
+    if (!shares.length) {
+      // RP-18: priced on a line that no longer covers the day: the price may be wrong.
+      if (recon.serviceUserFundingId && !inForceIds.has(recon.serviceUserFundingId)) {
+        const pricedOn = onDay.all.find((l) => l.id === recon.serviceUserFundingId);
+        return {
+          shares: [],
+          issue: onDay.inForce.length
+            ? `Priced on ${pricedOn ? fundingLineName(pricedOn) : 'a funding line that has since been removed'}, which no longer covers ${onDay.dayKey}. Re-evaluate the visit in Visit reconciliation so it is priced on the funding in force that day`
+            : (invoiceFundingIssue(onDay, fundingLineName) ?? `No funding in force on ${onDay.dayKey}`),
+        };
+      }
+      const sole = onDay.inForce.length === 1 ? onDay.inForce[0]! : null;
+      if (sole && (!recon.serviceUserFundingId || recon.serviceUserFundingId === sole.id)) {
+        return {
+          shares: [{ serviceUserFundingId: sole.id, funderId: sole.funderId, amount: total, chargeCardId: recon.chargeCardId, splitPercent: null }],
+          issue: null,
+        };
+      }
+      return {
+        shares: [],
+        issue: onDay.inForce.length
+          ? `This visit was priced before each payer's share was kept and ${onDay.inForce.length} funding lines are in force on ${onDay.dayKey}. ${reEvaluate}`
+          : (invoiceFundingIssue(onDay, fundingLineName) ?? `No funding in force on ${onDay.dayKey}`),
+      };
     }
-    const snap = pricingSnapshot as Record<string, unknown>;
-    const raw = snap.funderClientCharges;
-    if (!Array.isArray(raw) || raw.length === 0) return null;
-
-    const byFunderName = new Map(splits.map((s) => [s.funderName?.trim().toLowerCase() ?? '', s]));
-    const lines: Array<{
-      id: string;
-      funderId: string | null;
-      funderName: string | null;
-      splitPercent: number | null;
-      amount: number;
-      chargeCardId: string | null;
-    }> = [];
-
-    for (const entry of raw) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-      const row = entry as Record<string, unknown>;
-      const funderName = typeof row.funderName === 'string' ? row.funderName : null;
-      const shareRaw = typeof row.shareAmount === 'string' ? row.shareAmount : '';
-      const amount = Number(String(shareRaw).replace(/[^0-9.-]/g, ''));
-      if (!Number.isFinite(amount) || amount <= 0) continue;
-      const key = funderName?.trim().toLowerCase() ?? '';
-      // RP-18: a share for a funder not in force on the visit's day is not trusted: the stored
-      // total is then split between the funding in force instead.
-      const split = funderName ? byFunderName.get(key) : splits.find((s) => s.isPrimary) ?? splits[0];
-      if (!split) return null;
-      lines.push({
-        id: split.id,
-        funderId: split.funderId,
-        funderName: funderName ?? split.funderName,
-        splitPercent:
-          typeof row.splitPercent === 'number'
-            ? row.splitPercent
-            : split.splitPercent,
-        amount: Math.round(amount * 100) / 100,
-        chargeCardId: null,
-      });
+    const notInForce = shares.find((s) => !inForceIds.has(s.serviceUserFundingId));
+    if (notInForce) {
+      const line = onDay.all.find((l) => l.id === notInForce.serviceUserFundingId);
+      return {
+        shares: [],
+        issue: `Priced for ${line ? fundingLineName(line) : 'a funding line that has since been removed'}, which has no funding in force on ${onDay.dayKey}. ${reEvaluate}`,
+      };
     }
-
-    if (!lines.length) return null;
-    const sum = Math.round(lines.reduce((s, l) => s + l.amount, 0) * 100) / 100;
-    if (Math.abs(sum - expectedTotal) > 0.05) return null;
-    return lines;
+    const sum = sumShares(shares);
+    if (!sum.eq(total)) {
+      return {
+        shares: [],
+        issue: `The payers' shares (${formatMoney(sum.toFixed(2))}) do not add up to the visit's charge (${formatMoney(total.toFixed(2))}). ${reEvaluate}`,
+      };
+    }
+    return {
+      shares: shares.map((s) => ({
+        serviceUserFundingId: s.serviceUserFundingId,
+        funderId: s.funderId,
+        amount: new Prisma.Decimal(s.amount),
+        chargeCardId: s.chargeCardId,
+        splitPercent: s.splitPercent,
+      })),
+      issue: null,
+    };
   }
 
   /**

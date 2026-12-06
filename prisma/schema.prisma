@@ -3463,6 +3463,7 @@ model Funder {
   privateClientServiceUser ServiceUser?       @relation("PrivateClientFunder", fields: [privateClientServiceUserId], references: [id], onDelete: SetNull)
   fundingType            FundingType?         @relation(fields: [fundingTypeId], references: [id])
   serviceUserFundings    ServiceUserFunding[]
+  visitChargeShares      VisitChargeShare[]
   defaultChargeCard      ChargeCard?          @relation("FunderDefaultChargeCard", fields: [defaultChargeCardId], references: [id], onDelete: SetNull)
   defaultInvoiceTemplate InvoiceTemplate?     @relation("FunderDefaultInvoiceTemplate", fields: [defaultInvoiceTemplateId], references: [id], onDelete: SetNull)
   invoiceTemplates       InvoiceTemplate[]    @relation("FunderScopedInvoiceTemplate")
@@ -3528,6 +3529,7 @@ model ServiceUserFunding {
   serviceUser             ServiceUser             @relation("FundingLines", fields: [serviceUserId], references: [id])
   sourceQuotationVersion  EnquiryQuotationVersion? @relation("QuoteFundingLines", fields: [sourceQuotationVersionId], references: [id], onDelete: SetNull)
   agreedCharges           ServiceUserAgreedCharge[]
+  visitChargeShares       VisitChargeShare[]
   fundingType             FundingType             @relation(fields: [fundingTypeId], references: [id])
   funder                  Funder?                 @relation(fields: [funderId], references: [id])
   fundingRoute            ServiceUserFundingType? @relation(fields: [fundingRouteId], references: [id])
@@ -10400,6 +10402,7 @@ model ChargeCard {
   defaultFunders      Funder[]             @relation("FunderDefaultChargeCard")
   defaultServiceUsers ServiceUser[]        @relation("ServiceUserDefaultChargeCard")
   defaultFundings     ServiceUserFunding[] @relation("FundingDefaultChargeCard")
+  visitChargeShares   VisitChargeShare[]
 
   @@index([deletedAt])
   @@index([status])
@@ -10741,6 +10744,7 @@ model VisitReconciliation {
   payrollRunLines      PayrollRunLine[]
   invoiceRunLines      InvoiceRunLine[]
   invoiceRunClaim      InvoiceRunClaim?
+  chargeShares         VisitChargeShare[]
   includedInPayrollRun PayrollRun?        @relation("ReconciliationPayrollRun", fields: [includedInPayrollRunId], references: [id], onDelete: SetNull)
   includedInInvoiceRun InvoiceRun?        @relation("ReconciliationInvoiceRun", fields: [includedInInvoiceRunId], references: [id], onDelete: SetNull)
   chargeLockedByInvoiceRun InvoiceRun?    @relation("ReconciliationChargeLockRun", fields: [chargeLockedByInvoiceRunId], references: [id], onDelete: SetNull)
@@ -11548,6 +11552,33 @@ model InvoiceRunLine {
   @@index([visitReconciliationId])
   @@index([scheduledJobCancellationId])
   @@index([serviceUserId])
+  @@index([funderId])
+  @@schema("billing")
+}
+
+/// RP-28: who pays a visit's charge, and how much, decided when the visit is priced. One row per payer
+/// (funding line in force on the visit's day): its funder, its exact share (Decimal, to the penny) and the
+/// charge card it was priced on. The shares of a visit sum exactly to its billableAmount; invoicing copies
+/// them as they are (no names, no money read from text). Frozen with the charge: a database trigger refuses
+/// any change to the shares of a charge-locked reconciliation (RP-24).
+model VisitChargeShare {
+  id                    String   @id @default(uuid()) @db.Uuid
+  visitReconciliationId String   @db.Uuid
+  serviceUserFundingId  String   @db.Uuid
+  funderId              String?  @db.Uuid
+  amount                Decimal  @db.Decimal(12, 2)
+  chargeCardId          String?  @db.Uuid
+  /// The funding line's split % when the share was worked out (display; the amount is what counts).
+  splitPercent          Decimal? @db.Decimal(5, 2)
+  createdAt             DateTime @default(now())
+
+  visitReconciliation VisitReconciliation @relation(fields: [visitReconciliationId], references: [id], onDelete: Cascade)
+  serviceUserFunding  ServiceUserFunding  @relation(fields: [serviceUserFundingId], references: [id], onDelete: Restrict)
+  funder              Funder?             @relation(fields: [funderId], references: [id], onDelete: Restrict)
+  chargeCard          ChargeCard?         @relation(fields: [chargeCardId], references: [id], onDelete: SetNull)
+
+  @@unique([visitReconciliationId, serviceUserFundingId])
+  @@index([serviceUserFundingId])
   @@index([funderId])
   @@schema("billing")
 }
