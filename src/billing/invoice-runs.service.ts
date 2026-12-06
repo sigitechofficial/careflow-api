@@ -119,6 +119,19 @@ const CLEARED_CALCULATION_LEASE = {
   calculationPreviousStatus: null,
 } as const;
 
+/** RP-29: the people a cadence run left out (InvoiceRun.cadenceExclusions). */
+export type InvoiceRunCadenceExclusions = {
+  runCadence: 'WEEKLY' | 'MONTHLY';
+  count: number;
+  serviceUsers: Array<{
+    serviceUserId: string;
+    name: string;
+    serviceUserNumber: string | null;
+    invoiceBillingFrequency: BillingFrequency;
+    approvedVisits: number;
+  }>;
+};
+
 /** RP-28: a stored charge share of a visit. */
 type VisitChargeShareRow = Prisma.VisitChargeShareGetPayload<Record<string, never>>;
 
@@ -1894,6 +1907,8 @@ export class InvoiceRunsService {
         netTotalValue: netTotal,
         lines,
         funderSummaries,
+        // RP-29: people with approved visits in the period left out for their invoice cadence.
+        cadenceExclusions: (row.cadenceExclusions as InvoiceRunCadenceExclusions | null) ?? null,
         serviceUserSummaries: await this.withBillTo(
           serviceUserSummaries,
           row.periodStart,
@@ -2658,6 +2673,8 @@ export class InvoiceRunsService {
 
     const runCadence = resolveInvoiceRunCadence(run.periodStart, run.periodEnd);
     let eligibleRecons = reconciliations;
+    // RP-29: who this run leaves out because they are invoiced on another cadence (shown on the run).
+    let cadenceExclusions: InvoiceRunCadenceExclusions | null = null;
     if (runCadence) {
       const reconSuIds = [...new Set(reconciliations.map((r) => r.serviceUserId))];
       const suCadenceRows = reconSuIds.length
@@ -2673,6 +2690,16 @@ export class InvoiceRunsService {
         const freq = cadenceBySu.get(r.serviceUserId) ?? BillingFrequency.WEEKLY;
         return freq === runCadence;
       });
+      cadenceExclusions = await this.describeCadenceExclusions(
+        reconciliations.filter(
+          (r) =>
+            (cadenceBySu.get(r.serviceUserId) ?? BillingFrequency.WEEKLY) !== runCadence &&
+            r.approvedBillStart! >= periodStartBound &&
+            r.approvedBillStart! <= periodEndBound,
+        ),
+        cadenceBySu,
+        runCadence,
+      );
     }
 
     const lineData: Prisma.InvoiceRunLineCreateManyInput[] = [];
@@ -2842,6 +2869,9 @@ export class InvoiceRunsService {
           netTotal,
           exceptionCount,
           exportStatus,
+          cadenceExclusions: cadenceExclusions
+            ? (cadenceExclusions as unknown as Prisma.InputJsonValue)
+            : Prisma.DbNull,
         },
         conflictMessage:
           'This calculation no longer holds the invoice run (it took too long or the run was changed). Calculate the run again.',
@@ -2879,6 +2909,35 @@ export class InvoiceRunsService {
         },
       });
     }, CALCULATION_WRITE_TRANSACTION);
+  }
+
+  /**
+   * RP-29: the people a weekly / monthly run leaves out because their invoice frequency is another
+   * cadence, from their approved visits dated in the run's period: name, frequency and visit count.
+   */
+  private async describeCadenceExclusions(
+    excluded: Array<{ serviceUserId: string }>,
+    cadenceBySu: Map<string, BillingFrequency>,
+    runCadence: 'WEEKLY' | 'MONTHLY',
+  ): Promise<InvoiceRunCadenceExclusions> {
+    const visits = new Map<string, number>();
+    for (const r of excluded) visits.set(r.serviceUserId, (visits.get(r.serviceUserId) ?? 0) + 1);
+    const people = visits.size
+      ? await this.prisma.serviceUser.findMany({
+          where: { id: { in: [...visits.keys()] } },
+          select: { id: true, firstName: true, lastName: true, preferredName: true, serviceUserNumber: true },
+        })
+      : [];
+    const serviceUsers = people
+      .map((p) => ({
+        serviceUserId: p.id,
+        name: p.preferredName?.trim() || `${p.firstName} ${p.lastName}`.trim(),
+        serviceUserNumber: p.serviceUserNumber ?? null,
+        invoiceBillingFrequency: cadenceBySu.get(p.id) ?? BillingFrequency.WEEKLY,
+        approvedVisits: visits.get(p.id) ?? 0,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { runCadence, count: serviceUsers.length, serviceUsers };
   }
 
   /**

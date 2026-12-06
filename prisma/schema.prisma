@@ -11427,6 +11427,10 @@ model InvoiceRun {
   /// RP-25: why the last calculation did not finish (cleared by the next successful calculation).
   lastCalculationError      String?
   lastCalculationErrorAt    DateTime?
+  /// RP-29: people with approved visits in the run's period who were left out because they are invoiced
+  /// on another cadence (InvoiceRunCadenceExclusions JSON: count + per person id, name, frequency, visits).
+  /// Written by each calculation; null for a custom-span run (no cadence filter).
+  cadenceExclusions         Json?
   /// Run-level QBO-style number assigned on create (kept even when the run has no lines yet).
   invoiceNumber    String?                @unique
   sequenceValue    Int?
