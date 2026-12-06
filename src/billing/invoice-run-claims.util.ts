@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { InvoiceRunClaimKind, InvoiceRunLineType, Prisma } from '@prisma/client';
+import { claimConflictMessage } from './invoice-lock-messages.util';
 
 /**
  * RP-22: what an invoice run bills is owned by exactly one run.
@@ -112,23 +113,43 @@ export function claimsForRunLines(
   return [...out.values()];
 }
 
-export type ClaimConflict = { claimKey: string; label: string; invoiceRunId: string };
+export type ClaimConflict = {
+  claimKey: string;
+  label: string;
+  invoiceRunId: string | null;
+  /** The other run's invoice number, to name it. */
+  invoiceNumber: string | null;
+};
 
-/** 409 naming what another run already owns. */
+/** 409 naming what another run already owns, with the next step for where it happened. */
 export class InvoiceRunClaimConflictException extends ConflictException {
-  constructor(readonly conflicts: ClaimConflict[]) {
-    const named = conflicts.slice(0, 10).map((c) => c.label).join(', ');
-    const more = conflicts.length > 10 ? ` and ${conflicts.length - 10} more` : '';
+  constructor(
+    readonly conflicts: ClaimConflict[],
+    readonly context: 'calculate' | 'lock' = 'calculate',
+  ) {
     super({
       statusCode: 409,
       error: 'Conflict',
-      message: `Another invoice run already bills ${named}${more}. Recalculate this run to leave them out.`,
+      message: claimConflictMessage(conflicts, context),
       conflicts,
     });
   }
 }
 
-type ClaimDb = Pick<Prisma.TransactionClient, 'invoiceRunClaim' | '$executeRaw'>;
+/** Adds the other runs' invoice numbers to conflicts (for the message). */
+export async function nameConflictingRuns(
+  tx: Pick<Prisma.TransactionClient, 'invoiceRun'>,
+  conflicts: Array<Omit<ClaimConflict, 'invoiceNumber'>>,
+): Promise<ClaimConflict[]> {
+  const ids = [...new Set(conflicts.map((c) => c.invoiceRunId).filter((v): v is string => Boolean(v)))];
+  const runs = ids.length
+    ? await tx.invoiceRun.findMany({ where: { id: { in: ids } }, select: { id: true, invoiceNumber: true } })
+    : [];
+  const numberById = new Map(runs.map((r) => [r.id, r.invoiceNumber]));
+  return conflicts.map((c) => ({ ...c, invoiceNumber: c.invoiceRunId ? (numberById.get(c.invoiceRunId) ?? null) : null }));
+}
+
+type ClaimDb = Pick<Prisma.TransactionClient, 'invoiceRunClaim' | '$executeRaw' | 'invoiceRun'>;
 
 /** How many CHARGED timebank rows each (service user, week) already has, for the settlement number. */
 export async function loadChargedWeekCounts(
@@ -166,6 +187,7 @@ export async function claimForRun(
   tx: ClaimDb,
   runId: string,
   claims: InvoiceRunClaimInput[],
+  context: 'calculate' | 'lock' = 'calculate',
 ): Promise<void> {
   if (!claims.length) return;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${INVOICE_RUN_CLAIM_LOCK}))`;
@@ -178,7 +200,9 @@ export async function claimForRun(
   const conflicts = held
     .filter((h) => h.invoiceRunId !== runId)
     .map((h) => ({ claimKey: h.claimKey, invoiceRunId: h.invoiceRunId, label: labelByKey.get(h.claimKey) ?? h.claimKey }));
-  if (conflicts.length) throw new InvoiceRunClaimConflictException(conflicts);
+  if (conflicts.length) {
+    throw new InvoiceRunClaimConflictException(await nameConflictingRuns(tx, conflicts), context);
+  }
   const mine = new Set(held.map((h) => h.claimKey));
   const toCreate = claims.filter((c) => !mine.has(c.claimKey));
   if (!toCreate.length) return;
@@ -197,7 +221,8 @@ export async function claimForRun(
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
       throw new InvoiceRunClaimConflictException(
-        toCreate.map((c) => ({ claimKey: c.claimKey, label: c.label, invoiceRunId: 'another run' })),
+        toCreate.map((c) => ({ claimKey: c.claimKey, label: c.label, invoiceRunId: null, invoiceNumber: null })),
+        context,
       );
     }
     throw err;

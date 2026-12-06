@@ -30,8 +30,14 @@ function makeClaimStore() {
       code: 'P2002',
       clientVersion: 'test',
     });
+  const runNumbers: Record<string, string> = { weekly: 'INV-1001', 'run-A': 'INV-1002' };
   const tx: any = {
     $executeRaw: jest.fn(async () => 1),
+    invoiceRun: {
+      findMany: jest.fn(async ({ where }: any) =>
+        where.id.in.map((id: string) => ({ id, invoiceNumber: runNumbers[id] ?? null })),
+      ),
+    },
     invoiceRunClaim: {
       findMany: jest.fn(async ({ where }: any) =>
         rows.filter((r) => where.claimKey.in.includes(r.claimKey)).map((r) => ({ ...r })),
@@ -136,8 +142,12 @@ describe('RP-22 claiming for a run', () => {
     const err = await claimForRun(tx, 'monthly', claimsFor('r2', 'r3')).catch((e) => e);
     expect(err).toBeInstanceOf(InvoiceRunClaimConflictException);
     expect(err).toBeInstanceOf(ConflictException);
-    expect(err.conflicts).toEqual([{ claimKey: 'VISIT:r2', invoiceRunId: 'weekly', label: 'visit V-r2' }]);
-    expect(err.message).toContain('visit V-r2');
+    expect(err.conflicts).toEqual([
+      { claimKey: 'VISIT:r2', invoiceRunId: 'weekly', label: 'visit V-r2', invoiceNumber: 'INV-1001' },
+    ]);
+    expect(err.message).toBe(
+      'visit V-r2 is already billed on invoice run INV-1001. Calculate this run again to leave it out.',
+    );
     expect(rows.map((r) => [r.claimKey, r.invoiceRunId])).toEqual([
       ['VISIT:r1', 'weekly'],
       ['VISIT:r2', 'weekly'],
@@ -199,6 +209,7 @@ describe('RP-22 calculate and lock', () => {
     const db: any = {
       ...store.tx,
       invoiceRun: {
+        ...store.tx.invoiceRun,
         findUnique: jest.fn(async () => ({ ...run })),
         updateMany: jest.fn(async ({ where, data }: any) => {
           if (!where.status.in.includes(run.status)) return { count: 0 };
@@ -241,7 +252,8 @@ describe('RP-22 calculate and lock', () => {
     const { db } = lockDb({ claimHeldBy: 'run-A' });
     const err = await service(db).lock('u1', 'run-B').catch((e) => e);
     expect(err).toBeInstanceOf(InvoiceRunClaimConflictException);
-    expect(err.message).toContain('visit V-r1');
+    expect(err.message).toContain('This run cannot be locked: visit V-r1 is already billed on invoice run INV-1002');
+    expect(err.message).toContain('Contact CareAdmin support');
     expect(db.visitReconciliation.updateMany).not.toHaveBeenCalled();
   });
 
@@ -249,7 +261,8 @@ describe('RP-22 calculate and lock', () => {
     const { db } = lockDb({ reconHeldBy: 'run-A' });
     const err = await service(db).lock('u1', 'run-B').catch((e) => e);
     expect(err).toBeInstanceOf(InvoiceRunClaimConflictException);
-    expect(err.conflicts[0]).toMatchObject({ label: 'visit V-r1', invoiceRunId: 'run-A' });
+    expect(err.conflicts[0]).toMatchObject({ label: 'visit V-r1', invoiceRunId: 'run-A', invoiceNumber: 'INV-1002' });
+    expect(err.context).toBe('lock');
   });
 
   it('Calculate works the run out again when another run claimed some visits while it ran', async () => {
@@ -269,7 +282,7 @@ describe('RP-22 calculate and lock', () => {
     db.$transaction = jest.fn(async (fn: any) => fn(db));
     const s = service(db);
     const conflict = new InvoiceRunClaimConflictException([
-      { claimKey: 'VISIT:r1', label: 'visit V-r1', invoiceRunId: 'run-2' },
+      { claimKey: 'VISIT:r1', label: 'visit V-r1', invoiceRunId: 'run-2', invoiceNumber: 'INV-1003' },
     ]);
     const under = jest
       .spyOn(s as any, 'calculateUnderLease')
@@ -299,7 +312,7 @@ describe('RP-22 calculate and lock', () => {
     db.$transaction = jest.fn(async (fn: any) => fn(db));
     const s = service(db);
     const conflict = new InvoiceRunClaimConflictException([
-      { claimKey: 'VISIT:r1', label: 'visit V-r1', invoiceRunId: 'run-2' },
+      { claimKey: 'VISIT:r1', label: 'visit V-r1', invoiceRunId: 'run-2', invoiceNumber: 'INV-1003' },
     ]);
     const under = jest.spyOn(s as any, 'calculateUnderLease').mockRejectedValue(conflict);
     await expect(s.calculate('u1', 'run-1')).rejects.toBeInstanceOf(InvoiceRunClaimConflictException);

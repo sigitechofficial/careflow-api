@@ -4,6 +4,7 @@ import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpException,
   Injectable,
@@ -135,6 +136,7 @@ import {
   operationalDayBounds,
 } from '../common/utils/operational-day.util';
 import { payFunderOn } from './funding-at-date.util';
+import { chargeFrozenMessage } from './invoice-lock-messages.util';
 import {
   chargeLockedConflict,
   isChargeLocked,
@@ -1978,14 +1980,7 @@ export class VisitReconciliationsService {
     });
     if (!line) return;
 
-    const run = line.invoiceRun;
-    const ref = run.invoiceNumber ? ` ${run.invoiceNumber}` : '';
-    throw new BadRequestException(
-      `This visit's charge is already on an approved invoice run${ref} (${run.periodLabel}). ` +
-        'The invoice amount is locked and cannot be recalculated, so the client charge cannot be ' +
-        'changed here — it would no longer match the issued invoice. Delete or re-run that invoice ' +
-        'run first if the charge must change.',
-    );
+    throw new ConflictException(chargeFrozenMessage(line.invoiceRun, 'visit'));
   }
 
   /**
@@ -1998,9 +1993,7 @@ export class VisitReconciliationsService {
       where: { id: row.chargeLockedByInvoiceRunId! },
       select: { invoiceNumber: true, periodLabel: true },
     });
-    throw chargeLockedConflict(
-      run ? [run.invoiceNumber, run.periodLabel].filter(Boolean).join(', ') : null,
-    );
+    throw chargeLockedConflict(run);
   }
 
   /**
@@ -2014,9 +2007,11 @@ export class VisitReconciliationsService {
       throw new BadRequestException('Reconciliation is locked');
     }
     if (existing.includedInInvoiceRunId) {
-      throw new BadRequestException(
-        'Visit is already included in an invoice run — unlock or remove it before changing the amount',
-      );
+      const run = await this.prisma.invoiceRun.findUnique({
+        where: { id: existing.includedInInvoiceRunId },
+        select: { invoiceNumber: true, periodLabel: true },
+      });
+      throw new ConflictException(chargeFrozenMessage(run, 'visit'));
     }
 
     // Approved (but not yet locked) invoice runs do not set includedInInvoiceRunId,

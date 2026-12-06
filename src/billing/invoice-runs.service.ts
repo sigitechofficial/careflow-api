@@ -81,6 +81,7 @@ import {
   claimsForRunLines,
   InvoiceRunClaimConflictException,
   loadChargedWeekCounts,
+  nameConflictingRuns,
 } from './invoice-run-claims.util';
 import {
   CALCULABLE_INVOICE_RUN_STATUSES,
@@ -3292,7 +3293,7 @@ export class InvoiceRunsService {
       const claims = claimsForRunLines(billable, await loadChargedWeekCounts(tx, billable), {
         claimsExceptions: false,
       });
-      await claimForRun(tx, id, claims);
+      await claimForRun(tx, id, claims, 'lock');
       await this.releaseUnbilledClaims(tx, id, claims.map((c) => c.claimKey));
       await this.markInvoicedByRun(tx, id, billable);
       // RP-24: runs approved before the charge lock existed get it now (no-op otherwise).
@@ -3410,11 +3411,15 @@ export class InvoiceRunsService {
       });
       if (heldElsewhere.length) {
         throw new InvoiceRunClaimConflictException(
-          heldElsewhere.map((r) => ({
-            claimKey: `VISIT:${r.id}`,
-            label: `visit ${refByRecon.get(r.id)}`,
-            invoiceRunId: r.includedInInvoiceRunId ?? 'another run',
-          })),
+          await nameConflictingRuns(
+            tx,
+            heldElsewhere.map((r) => ({
+              claimKey: `VISIT:${r.id}`,
+              label: `visit ${refByRecon.get(r.id)}`,
+              invoiceRunId: r.includedInInvoiceRunId,
+            })),
+          ),
+          'lock',
         );
       }
     }
@@ -3429,11 +3434,15 @@ export class InvoiceRunsService {
       });
       if (heldElsewhere.length) {
         throw new InvoiceRunClaimConflictException(
-          heldElsewhere.map((c) => ({
-            claimKey: `CANCELLATION:${c.id}`,
-            label: `cancelled visit ${refByCancellation.get(c.id)}`,
-            invoiceRunId: c.includedInInvoiceRunId ?? 'another run',
-          })),
+          await nameConflictingRuns(
+            tx,
+            heldElsewhere.map((c) => ({
+              claimKey: `CANCELLATION:${c.id}`,
+              label: `cancelled visit ${refByCancellation.get(c.id)}`,
+              invoiceRunId: c.includedInInvoiceRunId,
+            })),
+          ),
+          'lock',
         );
       }
     }

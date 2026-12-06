@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { VisitReconciliationStatus } from '@prisma/client';
+import { chargeFrozenMessage, type InvoiceRef } from './invoice-lock-messages.util';
 
 /**
  * RP-24: once an invoice run is approved, the charge side of each visit it bills is frozen.
@@ -7,7 +8,8 @@ import { VisitReconciliationStatus } from '@prisma/client';
  * Approving the run (and locking it, for runs approved before this existed) sets
  * `chargeLockedByInvoiceRunId` / `chargeLockedAt` on the visit reconciliation in the approval
  * transaction. From then on no code path may change what was invoiced: the billable columns below,
- * or a status that says the charge is not approved. Corrections go through credit notes (RP-27).
+ * or a status that says the charge is not approved. Until credit notes exist (RP-27) finance corrects
+ * a wrong invoiced charge in the accounts system (see invoice-lock-messages.util).
  *
  * Enforced twice: writers strip or refuse charge changes on a locked row (this file), and a database
  * trigger (migration 20270301000300_visit_reconciliation_charge_lock) rejects any update that would
@@ -94,11 +96,8 @@ export function withoutChargeChanges<T extends Record<string, unknown>>(
 }
 
 /** 409 for a person's edit to the charge of a visit that is on an approved invoice run. */
-export function chargeLockedConflict(invoiceLabel: string | null): ConflictException {
-  return new ConflictException(
-    `This visit's charge is on an approved invoice${invoiceLabel ? ` (${invoiceLabel})` : ''} and is ` +
-      'frozen: it cannot be changed here. Correct the invoice with a credit note instead.',
-  );
+export function chargeLockedConflict(ref: InvoiceRef): ConflictException {
+  return new ConflictException(chargeFrozenMessage(ref, 'visit'));
 }
 
 /** True when `data` would change any charge column. */

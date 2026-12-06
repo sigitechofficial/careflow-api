@@ -1,5 +1,6 @@
 import { existsSync } from 'fs';
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { chargeFrozenMessage } from '../billing/invoice-lock-messages.util';
 import {
   AllocationStatus,
   CallOffVisitStatus as PrismaCallOffStatus,
@@ -1899,13 +1900,17 @@ export class ScheduledJobsHousekeepingService {
       throw new NotFoundException('This visit has no active cancellation');
     }
     if (cancellation.includedInInvoiceRunId) {
-      throw new BadRequestException(
-        `The charge is on a locked invoice (${
-          cancellation.includedInInvoiceRun?.documents.find((d) => d.serviceUserId === cancellation.serviceUserId)
-            ?.invoiceNumber ??
-          cancellation.includedInInvoiceRun?.invoiceNumber ??
-          'invoice run'
-        }) and can no longer be changed`,
+      throw new ConflictException(
+        chargeFrozenMessage(
+          {
+            invoiceNumber:
+              cancellation.includedInInvoiceRun?.documents.find((d) => d.serviceUserId === cancellation.serviceUserId)
+                ?.invoiceNumber ??
+              cancellation.includedInInvoiceRun?.invoiceNumber ??
+              null,
+          },
+          'cancellation',
+        ),
       );
     }
     const note = dto.note.trim();
