@@ -3616,6 +3616,9 @@ model ServiceUser {
   careAgreementRecordedAt      DateTime?
   careAgreementRecordedById    String?   @db.Uuid
   careAgreementReference       String?
+  /// RP-11: the enquiry this person was converted from (one person per enquiry, enforced here and by a
+  /// partial unique index on Enquiry.convertedServiceUserId).
+  sourceEnquiryId              String?   @unique @db.Uuid
   locationId                   String?   @db.Uuid
   serviceUserAreaId            String?   @db.Uuid
   keyWorkerId                  String?   @db.Uuid
@@ -3714,6 +3717,7 @@ model ServiceUser {
   agreedCharges                  ServiceUserAgreedCharge[]
   quoteBillingCarryOvers         QuoteBillingCarryOver[]
   careStartOverrides             CareStartReadinessOverride[]
+  sourceEnquiry                  Enquiry?                         @relation("ServiceUserSourceEnquiry", fields: [sourceEnquiryId], references: [id], onDelete: SetNull)
 
   @@index([deletedAt])
   @@index([statusId])
@@ -17481,6 +17485,9 @@ model Enquiry {
 
   events     EnquiryEvent[]
   quotations EnquiryQuotation[]
+  /// RP-11: the person converted from this enquiry (ServiceUser.sourceEnquiryId).
+  convertedPerson    ServiceUser?                @relation("ServiceUserSourceEnquiry")
+  conversionRequests EnquiryConversionRequest[]
 
   @@index([stage])
   @@index([kind])
@@ -17488,6 +17495,27 @@ model Enquiry {
   @@index([ownerId])
   @@index([locationId])
   @@index([deletedAt])
+  @@schema("service_users")
+}
+
+/// RP-11: a conversion request made with an Idempotency-Key header. A retry or double click with the
+/// same key gets the first request's result instead of converting again; the key is unique, so two
+/// concurrent requests with one key cannot both run.
+model EnquiryConversionRequest {
+  id             String   @id @default(uuid()) @db.Uuid
+  idempotencyKey String   @unique @db.VarChar(128)
+  enquiryId      String   @db.Uuid
+  actorId        String   @db.Uuid
+  /// CONVERT, ACTIVATE, PRE_ADMISSION, INITIAL_ASSESSMENT, LINK.
+  action         String   @db.VarChar(40)
+  serviceUserId  String?  @db.Uuid
+  /// The response returned the first time (replayed for a retry with the same key).
+  response       Json?
+  createdAt      DateTime @default(now())
+
+  enquiry Enquiry @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+
+  @@index([enquiryId])
   @@schema("service_users")
 }
 

@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -155,8 +156,13 @@ export class CrmController {
   @ApiOperation({
     summary: 'Link a Pre-admission service user (made from the enquiry if needed) for the full initial assessment',
   })
-  startInitialAssessment(@CurrentUser() user: RequestUser, @Param('id') id: string, @Req() req: Request) {
-    return this.service.startInitialAssessment(user, id, getRequestAuditMeta(req));
+  startInitialAssessment(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.service.startInitialAssessment(user, id, getRequestAuditMeta(req), idempotencyKey);
   }
 
   @Post(':id/pre-admission')
@@ -165,8 +171,13 @@ export class CrmController {
   @ApiOperation({
     summary: 'Link a Pre-admission service user made from the enquiry (no assessment), to add its details',
   })
-  createPreAdmission(@CurrentUser() user: RequestUser, @Param('id') id: string, @Req() req: Request) {
-    return this.service.createPreAdmissionServiceUser(user, id, getRequestAuditMeta(req));
+  createPreAdmission(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.service.createPreAdmissionServiceUser(user, id, getRequestAuditMeta(req), idempotencyKey);
   }
 
   @Post(':id/activate-service-user')
@@ -180,8 +191,9 @@ export class CrmController {
     @Param('id') id: string,
     @Body() dto: CareStartOverrideDto,
     @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.service.activateServiceUserFromEnquiry(user, id, getRequestAuditMeta(req), { reason: dto.overrideReason });
+    return this.service.activateServiceUserFromEnquiry(user, id, getRequestAuditMeta(req), { reason: dto.overrideReason }, idempotencyKey);
   }
 
   @Post(':id/notes')

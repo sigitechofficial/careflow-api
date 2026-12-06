@@ -72,6 +72,8 @@ describe('CrmService', () => {
     initialAssessmentSubmission: { findMany: jest.fn() },
     enquiryNumberSequence: { upsert: jest.fn() },
     enquiryEvent: { create: jest.fn() },
+    enquiryConversionRequest: { findUnique: jest.fn(), create: jest.fn() },
+    $queryRaw: jest.fn().mockResolvedValue([]),
     $transaction: jest.fn(),
   };
 
@@ -297,10 +299,13 @@ describe('CrmService', () => {
   /* ─── link + duplicates ─── */
 
   it('links the created service user and marks the enquiry Won', async () => {
-    prisma.enquiry.findFirst.mockResolvedValue(row({ stage: 'OFFER' }));
-    prisma.serviceUser.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs' });
+    prisma.enquiry.findFirst.mockResolvedValueOnce(row({ stage: 'OFFER' })).mockResolvedValueOnce(null);
+    prisma.serviceUser.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs', sourceEnquiryId: null });
     prisma.enquiry.update.mockResolvedValue(row({ stage: 'WON', convertedServiceUserId: 'su-1' }));
     const res = await service.linkServiceUser(admin, 'e1', { serviceUserId: 'su-1' });
+    // RP-11: the enquiry row is locked first, and the person records the enquiry they came from.
+    expect(prisma.$queryRaw).toHaveBeenCalled();
+    expect(prisma.serviceUser.update).toHaveBeenCalledWith({ where: { id: 'su-1' }, data: { sourceEnquiryId: 'e1' } });
     expect(prisma.enquiry.update.mock.calls[0][0].data).toEqual(
       expect.objectContaining({ convertedServiceUserId: 'su-1', stage: 'WON' }),
     );
@@ -419,7 +424,41 @@ describe('CrmService', () => {
     prisma.serviceUser.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs' });
     await expect(
       service.linkServiceUser(admin, 'e1', { serviceUserId: 'su-new' }),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('RP-11: refuses to link a person converted from another enquiry, or linked to one', async () => {
+    prisma.enquiry.findFirst.mockResolvedValueOnce(row());
+    prisma.serviceUser.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs', sourceEnquiryId: 'e-other' });
+    await expect(service.linkServiceUser(admin, 'e1', { serviceUserId: 'su-1' })).rejects.toBeInstanceOf(ConflictException);
+    prisma.enquiry.findFirst.mockResolvedValueOnce(row()).mockResolvedValueOnce({ referenceNumber: 'ENQ-2026-0099' });
+    prisma.serviceUser.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs', sourceEnquiryId: null });
+    await expect(service.linkServiceUser(admin, 'e1', { serviceUserId: 'su-1' })).rejects.toThrow('ENQ-2026-0099');
+    expect(prisma.enquiry.update).not.toHaveBeenCalled();
+  });
+
+  it('RP-11: an Idempotency-Key replays the first response and is refused for another request', async () => {
+    prisma.enquiry.findFirst.mockResolvedValue(row({ locationId: 'loc-a' }));
+    prisma.enquiryConversionRequest.findUnique.mockResolvedValueOnce({
+      enquiryId: 'e1', action: 'ACTIVATE', response: { serviceUserId: 'su-first', created: true },
+    });
+    const res = await service.activateServiceUser(admin, 'e1', { serviceStartDate: null, idempotencyKey: 'k1' });
+    expect(res).toEqual({ serviceUserId: 'su-first', created: true });
+    expect(prisma.serviceUser.create).not.toHaveBeenCalled();
+    prisma.enquiryConversionRequest.findUnique.mockResolvedValueOnce({ enquiryId: 'e-other', action: 'ACTIVATE', response: {} });
+    await expect(service.activateServiceUser(admin, 'e1', { serviceStartDate: null, idempotencyKey: 'k1' })).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('RP-11: the first request with a key stores its response in the same transaction', async () => {
+    prisma.enquiry.findFirst.mockResolvedValue(row({ locationId: 'loc-a' }));
+    prisma.enquiryConversionRequest.findUnique.mockResolvedValueOnce(null);
+    prisma.serviceUserStatus.findFirst.mockResolvedValue({ id: 'st' });
+    prisma.serviceUser.create.mockResolvedValue({ id: 'su-new', firstName: 'Jo', lastName: 'Bloggs', statusId: 'st', locationId: 'loc-a' });
+    await service.startInitialAssessment(admin, 'e1', undefined, 'k2');
+    expect(prisma.serviceUser.create.mock.calls[0][0].data.sourceEnquiryId).toBe('e1');
+    expect(prisma.enquiryConversionRequest.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ idempotencyKey: 'k2', enquiryId: 'e1', action: 'INITIAL_ASSESSMENT', serviceUserId: 'su-new' }),
+    });
   });
 
   it('finds duplicates by name + date of birth and by phone, ignoring a different DOB', async () => {

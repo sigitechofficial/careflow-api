@@ -211,6 +211,57 @@ export class CrmService {
     return row;
   }
 
+  /**
+   * RP-11: claim the enquiry before deciding anything about its person. Takes the row lock, then reads
+   * the enquiry (in scope) as committed after any conversion that held the lock first, so two
+   * conversions of one enquiry run one after the other and the second sees the first's person.
+   */
+  async lockInScope(actor: RequestUser, id: string, tx: Prisma.TransactionClient) {
+    await tx.$queryRaw`SELECT "id" FROM "service_users"."Enquiry" WHERE "id" = ${id}::uuid AND "deletedAt" IS NULL FOR UPDATE`;
+    return this.getInScope(actor, id, tx);
+  }
+
+  /**
+   * RP-11: Idempotency-Key replay for the conversion endpoints. Call inside the transaction, after
+   * `lockInScope`: a key already used for this enquiry and action returns the first response; a key
+   * used for something else is refused. Returns a `save` to store the response once the work is done
+   * (in the same transaction, so a failed conversion leaves no key behind).
+   */
+  async idempotent<T>(
+    tx: Prisma.TransactionClient,
+    actor: RequestUser,
+    enquiryId: string,
+    action: string,
+    key: string | null | undefined,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const k = key?.trim();
+    if (!k) return work();
+    if (k.length > 128) throw new BadRequestException('Idempotency-Key is at most 128 characters');
+    const seen = await tx.enquiryConversionRequest.findUnique({ where: { idempotencyKey: k } });
+    if (seen) {
+      if (seen.enquiryId !== enquiryId || seen.action !== action) {
+        throw new ConflictException('This Idempotency-Key was already used for a different request');
+      }
+      return seen.response as T;
+    }
+    const result = await work();
+    const serviceUserId = (result as { serviceUserId?: string; data?: { serviceUserId?: string } })?.serviceUserId
+      ?? (result as { data?: { serviceUserId?: string } })?.data?.serviceUserId
+      ?? null;
+    await tx.enquiryConversionRequest.create({
+      data: {
+        idempotencyKey: k,
+        enquiryId,
+        actorId: actor.id,
+        action,
+        serviceUserId,
+        response: JSON.parse(JSON.stringify(result ?? null)) as Prisma.InputJsonValue,
+      },
+    });
+    return result;
+  }
+
   /** Validate a requested branch; default to the actor's only branch when none is given. */
   private resolveLocationId(actor: RequestUser, requested: string | null | undefined): string | null | undefined {
     const scope = this.orgScope.fromRequestUser(actor);
@@ -810,15 +861,28 @@ export class CrmService {
     await this.orgScope.assertServiceUserInScope(scope, dto.serviceUserId);
 
     return this.prisma.$transaction(async tx => {
-      const before = await this.getInScope(actor, id, tx);
+      const before = await this.lockInScope(actor, id, tx);
       if (before.convertedServiceUserId && before.convertedServiceUserId !== dto.serviceUserId) {
-        throw new BadRequestException('This enquiry is already linked to another service user');
+        throw new ConflictException('This enquiry is already linked to another service user');
       }
       const su = await tx.serviceUser.findFirst({
         where: { id: dto.serviceUserId, deletedAt: null },
-        select: { firstName: true, lastName: true },
+        select: { firstName: true, lastName: true, sourceEnquiryId: true },
       });
       if (!su) throw new NotFoundException('Service user not found');
+      if (su.sourceEnquiryId && su.sourceEnquiryId !== id) {
+        throw new ConflictException('This service user was converted from another enquiry');
+      }
+      const otherEnquiry = await tx.enquiry.findFirst({
+        where: { convertedServiceUserId: dto.serviceUserId, deletedAt: null, id: { not: id } },
+        select: { referenceNumber: true },
+      });
+      if (otherEnquiry) {
+        throw new ConflictException(`This service user is already linked to enquiry ${otherEnquiry.referenceNumber}`);
+      }
+      if (!su.sourceEnquiryId) {
+        await tx.serviceUser.update({ where: { id: dto.serviceUserId }, data: { sourceEnquiryId: id } });
+      }
 
       const becomesWon = before.stage !== EnquiryStage.WON;
       const updated = await tx.enquiry.update({
@@ -886,6 +950,8 @@ export class CrmService {
         locationId,
         fundingTypeId: enquiry.fundingTypeId,
         serviceStartDate,
+        // RP-11: unique — a second person for the same enquiry cannot be stored.
+        sourceEnquiryId: enquiry.id,
         createdById: actor.id,
       },
     });
@@ -981,153 +1047,160 @@ export class CrmService {
   async activateServiceUser(
     actor: RequestUser,
     id: string,
-    opts: { serviceStartDate: Date | null; quotationVersionId?: string | null; override?: CareStartOverrideRequest },
+    opts: {
+      serviceStartDate: Date | null;
+      quotationVersionId?: string | null;
+      override?: CareStartOverrideRequest;
+      idempotencyKey?: string | null;
+    },
     meta?: RequestAuditMeta,
   ) {
     const userId = actor.id;
     return this.prisma.$transaction(async tx => {
-      const before = await this.getInScope(actor, id, tx);
-      if (!before.locationId) throw new BadRequestException('Set the branch on the enquiry first');
-      if (before.stage === EnquiryStage.LOST) {
-        throw new ConflictException('This enquiry is marked Lost. Reopen it before starting care.');
-      }
-      const active = await tx.serviceUserStatus.findFirst({
-        where: { code: 'ACTIVE', isActive: true },
-        select: { id: true },
-      });
-      if (!active) throw new BadRequestException('The Active service user status is not set up');
-      let serviceUserId = before.convertedServiceUserId;
-      let created = false;
-      let statusBefore: string | null = null;
-      if (serviceUserId) {
-        const locked = await this.careStart.lockServiceUser(tx, serviceUserId);
-        statusBefore = locked.statusCode;
-        if (CareStartReadinessService.isTerminalStatus(statusBefore)) {
-          throw new ConflictException({
-            code: 'CARE_START_TERMINAL_STATUS',
-            message: 'The linked person is deceased or discharged and cannot be made active from the enquiry. Re-admit them first.',
-          });
+      const before = await this.lockInScope(actor, id, tx);
+      return this.idempotent(tx, actor, id, 'ACTIVATE', opts.idempotencyKey, async () => {
+        if (!before.locationId) throw new BadRequestException('Set the branch on the enquiry first');
+        if (before.stage === EnquiryStage.LOST) {
+          throw new ConflictException('This enquiry is marked Lost. Reopen it before starting care.');
         }
-        const su = await tx.serviceUser.findFirst({
-          where: { id: serviceUserId, deletedAt: null },
-          select: { statusId: true, dateOfBirth: true, locationId: true, fundingTypeId: true, serviceStartDate: true },
+        const active = await tx.serviceUserStatus.findFirst({
+          where: { code: 'ACTIVE', isActive: true },
+          select: { id: true },
         });
-        if (!su) throw new NotFoundException('The linked service user no longer exists');
-        await tx.serviceUser.update({
-          where: { id: serviceUserId },
-          data: {
-            dateOfBirth: su.dateOfBirth ?? before.dateOfBirth,
-            locationId: su.locationId ?? before.locationId,
-            fundingTypeId: su.fundingTypeId ?? before.fundingTypeId,
-            serviceStartDate: su.serviceStartDate ?? opts.serviceStartDate,
-            updatedById: userId,
-          },
-        });
-        const address = await tx.serviceUserAddress.findUnique({
-          where: { serviceUserId },
-          select: { id: true, latitude: true },
-        });
-        if (!address && (before.addressLine || before.postcode)) {
-          await tx.serviceUserAddress.create({
+        if (!active) throw new BadRequestException('The Active service user status is not set up');
+        let serviceUserId = before.convertedServiceUserId;
+        let created = false;
+        let statusBefore: string | null = null;
+        if (serviceUserId) {
+          const locked = await this.careStart.lockServiceUser(tx, serviceUserId);
+          statusBefore = locked.statusCode;
+          if (CareStartReadinessService.isTerminalStatus(statusBefore)) {
+            throw new ConflictException({
+              code: 'CARE_START_TERMINAL_STATUS',
+              message: 'The linked person is deceased or discharged and cannot be made active from the enquiry. Re-admit them first.',
+            });
+          }
+          const su = await tx.serviceUser.findFirst({
+            where: { id: serviceUserId, deletedAt: null },
+            select: { statusId: true, dateOfBirth: true, locationId: true, fundingTypeId: true, serviceStartDate: true },
+          });
+          if (!su) throw new NotFoundException('The linked service user no longer exists');
+          await tx.serviceUser.update({
+            where: { id: serviceUserId },
             data: {
-              serviceUserId,
-              addressLine1: before.addressLine,
-              postcode: before.postcode,
-              latitude: before.latitude,
-              longitude: before.longitude,
+              dateOfBirth: su.dateOfBirth ?? before.dateOfBirth,
+              locationId: su.locationId ?? before.locationId,
+              fundingTypeId: su.fundingTypeId ?? before.fundingTypeId,
+              serviceStartDate: su.serviceStartDate ?? opts.serviceStartDate,
+              updatedById: userId,
             },
           });
-        } else if (address && address.latitude == null && before.latitude != null) {
-          // An address kept without a map position gets the enquiry's.
-          await tx.serviceUserAddress.update({
-            where: { id: address.id },
-            data: { latitude: before.latitude, longitude: before.longitude },
+          const address = await tx.serviceUserAddress.findUnique({
+            where: { serviceUserId },
+            select: { id: true, latitude: true },
+          });
+          if (!address && (before.addressLine || before.postcode)) {
+            await tx.serviceUserAddress.create({
+              data: {
+                serviceUserId,
+                addressLine1: before.addressLine,
+                postcode: before.postcode,
+                latitude: before.latitude,
+                longitude: before.longitude,
+              },
+            });
+          } else if (address && address.latitude == null && before.latitude != null) {
+            // An address kept without a map position gets the enquiry's.
+            await tx.serviceUserAddress.update({
+              where: { id: address.id },
+              data: { latitude: before.latitude, longitude: before.longitude },
+            });
+          }
+          await this.copyEnquiryContact(tx, actor, before, serviceUserId);
+        } else {
+          const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', opts.serviceStartDate);
+          serviceUserId = su.id;
+          created = true;
+          statusBefore = 'PRE_ADMISSION';
+          await this.audit.logAudit({
+            tx,
+            userId,
+            module: AuditModule.SERVICE_USER,
+            action: AuditAction.SERVICE_USER_CREATED,
+            recordType: 'ServiceUser',
+            recordId: su.id,
+            description: `Service user created from enquiry ${before.referenceNumber}`,
+            newValues: auditSnapshot({ id: su.id, firstName: su.firstName, lastName: su.lastName, statusId: su.statusId, locationId: su.locationId }),
+            ipAddress: meta?.ipAddress ?? undefined,
+            userAgent: meta?.userAgent ?? undefined,
           });
         }
-        await this.copyEnquiryContact(tx, actor, before, serviceUserId);
-      } else {
-        const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', opts.serviceStartDate);
-        serviceUserId = su.id;
-        created = true;
-        statusBefore = 'PRE_ADMISSION';
+
+        const becomesWon = before.stage !== EnquiryStage.WON;
+        await tx.enquiry.update({
+          where: { id },
+          data: {
+            convertedServiceUserId: serviceUserId,
+            ...(becomesWon ? { stage: EnquiryStage.WON, stageChangedAt: new Date() } : {}),
+            events: {
+              create: {
+                action: 'Converted to service user',
+                note: `${before.firstName} ${before.lastName} — ${created ? 'created as active' : 'made active'}`,
+                userId,
+              },
+            },
+          },
+        });
         await this.audit.logAudit({
           tx,
           userId,
-          module: AuditModule.SERVICE_USER,
-          action: AuditAction.SERVICE_USER_CREATED,
-          recordType: 'ServiceUser',
-          recordId: su.id,
-          description: `Service user created from enquiry ${before.referenceNumber}`,
-          newValues: auditSnapshot({ id: su.id, firstName: su.firstName, lastName: su.lastName, statusId: su.statusId, locationId: su.locationId }),
+          module: AuditModule.CRM,
+          action: AuditAction.ENQUIRY_CONVERTED,
+          eventType: AuditEventType.UPDATE,
+          recordType: 'Enquiry',
+          recordId: id,
+          description: `Enquiry ${before.referenceNumber} converted to an active service user`,
+          newValues: auditSnapshot({ convertedServiceUserId: serviceUserId, stage: EnquiryStage.WON }),
           ipAddress: meta?.ipAddress ?? undefined,
           userAgent: meta?.userAgent ?? undefined,
         });
-      }
-
-      const becomesWon = before.stage !== EnquiryStage.WON;
-      await tx.enquiry.update({
-        where: { id },
-        data: {
-          convertedServiceUserId: serviceUserId,
-          ...(becomesWon ? { stage: EnquiryStage.WON, stageChangedAt: new Date() } : {}),
-          events: {
-            create: {
-              action: 'Converted to service user',
-              note: `${before.firstName} ${before.lastName} — ${created ? 'created as active' : 'made active'}`,
-              userId,
-            },
-          },
-        },
-      });
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.CRM,
-        action: AuditAction.ENQUIRY_CONVERTED,
-        eventType: AuditEventType.UPDATE,
-        recordType: 'Enquiry',
-        recordId: id,
-        description: `Enquiry ${before.referenceNumber} converted to an active service user`,
-        newValues: auditSnapshot({ convertedServiceUserId: serviceUserId, stage: EnquiryStage.WON }),
-        ipAddress: meta?.ipAddress ?? undefined,
-        userAgent: meta?.userAgent ?? undefined,
-      });
-      // RP-19: the accepted quote's payers, rates and extras become the person's billing, in this transaction.
-      const billing = await this.quoteBilling.applyInTx(tx, {
-        actorId: userId,
-        serviceUserId: serviceUserId!,
-        enquiryId: id,
-        quotationVersionId: opts.quotationVersionId ?? null,
-        meta,
-      });
-
-      // RP-12: Active only when care-start readiness is met (the quote's funding and charge card count),
-      // or a manager overrides the unmet hard gates with a reason. Otherwise the whole conversion rolls back.
-      let readiness = null;
-      if (statusBefore !== 'ACTIVE') {
-        readiness = await this.careStart.assertCanStartCare(tx, actor, serviceUserId!, {
-          context: 'ACTIVATION',
-          override: opts.override,
+        // RP-19: the accepted quote's payers, rates and extras become the person's billing, in this transaction.
+        const billing = await this.quoteBilling.applyInTx(tx, {
+          actorId: userId,
+          serviceUserId: serviceUserId!,
+          enquiryId: id,
+          quotationVersionId: opts.quotationVersionId ?? null,
           meta,
         });
-        const prev = await tx.serviceUser.findUniqueOrThrow({ where: { id: serviceUserId! }, select: { statusId: true } });
-        await tx.serviceUser.update({ where: { id: serviceUserId! }, data: { statusId: active.id, updatedById: userId } });
-        await syncServiceUserActiveFlag(tx, serviceUserId!);
-        await this.audit.logAudit({
-          tx,
-          userId,
-          module: AuditModule.SERVICE_USER,
-          action: AuditAction.SERVICE_USER_STATUS_CHANGED,
-          recordType: 'ServiceUser',
-          recordId: serviceUserId!,
-          description: `Service user made active from enquiry ${before.referenceNumber}`,
-          oldValues: auditSnapshot({ statusId: prev.statusId }),
-          newValues: auditSnapshot({ statusId: active.id }),
-          ipAddress: meta?.ipAddress ?? undefined,
-          userAgent: meta?.userAgent ?? undefined,
-        });
-      }
-      return { serviceUserId: serviceUserId!, created, billing, readiness };
+
+        // RP-12: Active only when care-start readiness is met (the quote's funding and charge card count),
+        // or a manager overrides the unmet hard gates with a reason. Otherwise the whole conversion rolls back.
+        let readiness = null;
+        if (statusBefore !== 'ACTIVE') {
+          readiness = await this.careStart.assertCanStartCare(tx, actor, serviceUserId!, {
+            context: 'ACTIVATION',
+            override: opts.override,
+            meta,
+          });
+          const prev = await tx.serviceUser.findUniqueOrThrow({ where: { id: serviceUserId! }, select: { statusId: true } });
+          await tx.serviceUser.update({ where: { id: serviceUserId! }, data: { statusId: active.id, updatedById: userId } });
+          await syncServiceUserActiveFlag(tx, serviceUserId!);
+          await this.audit.logAudit({
+            tx,
+            userId,
+            module: AuditModule.SERVICE_USER,
+            action: AuditAction.SERVICE_USER_STATUS_CHANGED,
+            recordType: 'ServiceUser',
+            recordId: serviceUserId!,
+            description: `Service user made active from enquiry ${before.referenceNumber}`,
+            oldValues: auditSnapshot({ statusId: prev.statusId }),
+            newValues: auditSnapshot({ statusId: active.id }),
+            ipAddress: meta?.ipAddress ?? undefined,
+            userAgent: meta?.userAgent ?? undefined,
+          });
+        }
+        return { serviceUserId: serviceUserId!, created, billing, readiness };
+      });
     });
   }
 
@@ -1137,12 +1210,13 @@ export class CrmService {
     id: string,
     meta?: RequestAuditMeta,
     override?: CareStartOverrideRequest,
+    idempotencyKey?: string | null,
   ) {
     const enquiry = await this.getInScope(actor, id);
     const result = await this.activateServiceUser(
       actor,
       id,
-      { serviceStartDate: enquiry.requestedStartDate ?? null, override },
+      { serviceStartDate: enquiry.requestedStartDate ?? null, override, idempotencyKey },
       meta,
     );
     return {
@@ -1157,14 +1231,14 @@ export class CrmService {
    * stage (it is not marked Won), and the new service user gets a draft assessment to fill in.
    * Returns the existing link when there is one.
    */
-  async startInitialAssessment(actor: RequestUser, id: string, meta?: RequestAuditMeta) {
-    const userId = actor.id;
+  async startInitialAssessment(actor: RequestUser, id: string, meta?: RequestAuditMeta, idempotencyKey?: string | null) {
     const linked = await this.linkPreAdmissionServiceUser(
       actor,
       id,
       'Initial assessment started',
       'for the initial assessment',
       meta,
+      { action: 'INITIAL_ASSESSMENT', idempotencyKey },
     );
 
     if (!linked.created) {
@@ -1183,13 +1257,14 @@ export class CrmService {
    * service user holds (title, GP, NHS number…) can be added before it is made active.
    * Returns the existing link when there is one.
    */
-  async createPreAdmissionServiceUser(actor: RequestUser, id: string, meta?: RequestAuditMeta) {
+  async createPreAdmissionServiceUser(actor: RequestUser, id: string, meta?: RequestAuditMeta, idempotencyKey?: string | null) {
     const linked = await this.linkPreAdmissionServiceUser(
       actor,
       id,
       'Pre-admission service user created',
       'to add their details',
       meta,
+      { action: 'PRE_ADMISSION', idempotencyKey },
     );
     return {
       message: linked.created ? 'Pre-admission service user created' : 'Enquiry already has a service user',
@@ -1204,59 +1279,62 @@ export class CrmService {
     eventAction: string,
     purpose: string,
     meta?: RequestAuditMeta,
+    replay: { action: string; idempotencyKey?: string | null } = { action: 'PRE_ADMISSION' },
   ) {
     const userId = actor.id;
     return this.prisma.$transaction(async tx => {
-      const before = await this.getInScope(actor, id, tx);
-      if (before.convertedServiceUserId) return { serviceUserId: before.convertedServiceUserId, created: false };
-      const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', null);
-      await tx.enquiry.update({
-        where: { id },
-        data: {
-          convertedServiceUserId: su.id,
-          events: {
-            create: {
-              action: eventAction,
-              note: `Pre-admission service user created for ${su.firstName} ${su.lastName}`,
-              userId,
+      const before = await this.lockInScope(actor, id, tx);
+      return this.idempotent(tx, actor, id, replay.action, replay.idempotencyKey, async () => {
+        if (before.convertedServiceUserId) return { serviceUserId: before.convertedServiceUserId, created: false };
+        const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', null);
+        await tx.enquiry.update({
+          where: { id },
+          data: {
+            convertedServiceUserId: su.id,
+            events: {
+              create: {
+                action: eventAction,
+                note: `Pre-admission service user created for ${su.firstName} ${su.lastName}`,
+                userId,
+              },
             },
           },
-        },
-      });
+        });
 
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.SERVICE_USER,
-        action: AuditAction.SERVICE_USER_CREATED,
-        recordType: 'ServiceUser',
-        recordId: su.id,
-        description: `Pre-admission service user created from enquiry ${before.referenceNumber}`,
-        newValues: auditSnapshot({
-          id: su.id,
-          firstName: su.firstName,
-          lastName: su.lastName,
-          statusId: su.statusId,
-          locationId: su.locationId,
-        }),
-        ipAddress: meta?.ipAddress ?? undefined,
-        userAgent: meta?.userAgent ?? undefined,
-      });
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.CRM,
-        action: AuditAction.ENQUIRY_CONVERTED,
-        eventType: AuditEventType.UPDATE,
-        recordType: 'Enquiry',
-        recordId: id,
-        description: `Enquiry ${before.referenceNumber} linked to a pre-admission service user ${purpose}`,
-        newValues: auditSnapshot({ convertedServiceUserId: su.id, stage: before.stage }),
-        ipAddress: meta?.ipAddress ?? undefined,
-        userAgent: meta?.userAgent ?? undefined,
-      });
+        await this.audit.logAudit({
+          tx,
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_CREATED,
+          recordType: 'ServiceUser',
+          recordId: su.id,
+          description: `Pre-admission service user created from enquiry ${before.referenceNumber}`,
+          newValues: auditSnapshot({
+            id: su.id,
+            firstName: su.firstName,
+            lastName: su.lastName,
+            statusId: su.statusId,
+            locationId: su.locationId,
+          }),
+          ipAddress: meta?.ipAddress ?? undefined,
+          userAgent: meta?.userAgent ?? undefined,
+        });
+        await this.audit.logAudit({
+          tx,
+          userId,
+          module: AuditModule.CRM,
+          action: AuditAction.ENQUIRY_CONVERTED,
+          eventType: AuditEventType.UPDATE,
+          recordType: 'Enquiry',
+          recordId: id,
+          description: `Enquiry ${before.referenceNumber} linked to a pre-admission service user ${purpose}`,
+          newValues: auditSnapshot({ convertedServiceUserId: su.id, stage: before.stage }),
+          ipAddress: meta?.ipAddress ?? undefined,
+          userAgent: meta?.userAgent ?? undefined,
+        });
 
-      return { serviceUserId: su.id, created: true };
+        return { serviceUserId: su.id, created: true };
+      });
     });
   }
 
