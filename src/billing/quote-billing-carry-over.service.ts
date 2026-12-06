@@ -5,8 +5,10 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { AuditEventType, BillingFrequency, FundingStatus, Prisma } from '@prisma/client';
+import { ApprovalKind, AuditEventType, BillingFrequency, FundingStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { ApprovalsService } from '../approvals/approvals.service';
+import { fundingApprovalSnapshot } from '../service-user-funding/funding-transitions.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
@@ -105,6 +107,7 @@ export class QuoteBillingCarryOverService {
     private readonly orgSettings: OrganisationGeneralSettingsService,
     private readonly chargeCards: ChargeCardsService,
     private readonly visitReconciliations: VisitReconciliationsService,
+    private readonly approvals: ApprovalsService,
   ) {}
 
   /* ─── which version ─────────────────────────────────────────────────── */
@@ -444,7 +447,13 @@ export class QuoteBillingCarryOverService {
       } else {
         for (const l of missing) {
           const isPrivate = l.payerType === 'PRIVATE_CLIENT';
-          const status: FundingStatus = l.agreed
+          // RP-20 / RP-37: a third-party line confirmed on the quote is still a funding approval: it is
+          // created Pending and asked for approval (below), so someone other than the person converting
+          // approves it (or the organisation's policy lets it through as a single-person approval). The
+          // client's own share was approved with the quote itself (quote approval, RP-07), so it starts
+          // in force, recorded as approved by the quote's approver.
+          const approvedWithQuote = isPrivate && l.agreed;
+          const status: FundingStatus = approvedWithQuote
             ? startIso > todayIso
               ? FundingStatus.APPROVED
               : FundingStatus.ACTIVE
@@ -480,14 +489,14 @@ export class QuoteBillingCarryOverService {
               billingPostcode: isPrivate ? payer.postcode?.trim() || null : null,
               isPrimary: l.isPrimary,
               isActive: true,
-              approvedAt: l.agreed ? now : null,
-              approvedById: l.agreed ? actorId : null,
+              approvedAt: approvedWithQuote ? now : null,
+              approvedById: approvedWithQuote ? (version.approvedById ?? actorId) : null,
               notes: [
                 `Carried over from accepted quotation ${label}.`,
                 l.agreed
                   ? isPrivate
                     ? 'Agreed by the client accepting the quote.'
-                    : 'Funding was confirmed on the quote.'
+                    : 'Funding was confirmed on the quote; it is waiting for approval by someone other than the person who converted the enquiry.'
                   : 'Funding was pending approval on the quote — approve it here once the funder confirms.',
                 l.approximateSplit ? 'Split worked out from a £ amount on the quote.' : null,
               ]
@@ -501,6 +510,24 @@ export class QuoteBillingCarryOverService {
             },
           });
           createdLines.push({ id: row.id, line: l, status });
+          if (!isPrivate && l.agreed) {
+            // RP-37: ask for the funding approval in the same transaction (maker = the person converting).
+            await this.approvals.request(tx, {
+              kind: ApprovalKind.FUNDING,
+              subjectType: 'ServiceUserFunding',
+              subjectId: row.id,
+              title: `Funding · ${[su.firstName, su.lastName].filter(Boolean).join(' ')} · ${l.payerName?.trim() || 'funder'}${l.weeklyAmount ? ` · £${new Prisma.Decimal(l.weeklyAmount).toFixed(2)} a week` : ''}`,
+              amount: l.weeklyAmount ? new Prisma.Decimal(l.weeklyAmount) : null,
+              snapshot: fundingApprovalSnapshot(row, { approvalReference: row.approvalReference, notes: null }),
+              locationId: su.locationId ?? null,
+              serviceUserId: su.id,
+              actor: { id: actorId },
+              preparedByIds: [actorId],
+              reason: `Carried over from accepted quotation ${label}; funding confirmed on the quote`,
+              actorApproves: false,
+              meta: input.meta,
+            });
+          }
         }
         created = true;
         const primary = createdLines.find((c) => c.line.isPrimary);

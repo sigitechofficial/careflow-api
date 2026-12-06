@@ -15,7 +15,6 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { FundingStatus } from '../enums/funding-status.enum';
 
 export class CreateServiceUserFundingDto {
   @ApiProperty()
@@ -33,10 +32,6 @@ export class CreateServiceUserFundingDto {
   @IsUUID()
   fundingRouteId?: string | null;
 
-  @ApiPropertyOptional({ enum: FundingStatus })
-  @IsOptional()
-  @IsEnum(FundingStatus)
-  status?: FundingStatus;
 
   @ApiPropertyOptional({ maxLength: 150 })
   @IsOptional()

@@ -53,7 +53,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-17 | Low | Same things named differently | Not started | Batch 8 | — | All of it |
 | RP-18 | Critical | Invoices use today's funding | Fixed | `journey-fixes` | API `e655cc4`, `a548503`, `f471ab5` | — |
 | RP-19 | Critical | Accepted quote never reaches billing | Partly fixed | `journey-pricing` + integration | API `19d7872`, `2db2c07`, `72bb0b6`, `72607aa`, `6eb639a`; admin `9d7be114`, `0708fb57` | See "Current status" under RP-19 |
-| RP-20 | High | Funding status set directly; status changed directly | Not started | Batch 5 | — | All of it (service user status changes are guarded since RP-12 / RP-60 / RP-63) |
+| RP-20 | High | Funding status set directly; status changed directly | Fixed | Batch 5 (`journey-financial-controls`) | API `(RP-20 commit)`; admin `35003647` | Approved lines' terms still editable without approval (RP-65) |
 | RP-21 | Medium | Split percentages | Fixed | `journey-pricing` + integration | API `3b0c807`, `9b7dccc`, `2aefe66`; admin `83187195` | — |
 | RP-22 | Critical | Same visit invoiced twice | Fixed | `journey-fixes` | API `55bfcdb`, `7c64e9d` | — |
 | RP-23 | Critical | Exception lines become £0 lines | Fixed | `journey-fixes` | API `d16375d`; admin `be3f968f` | — |
@@ -70,7 +70,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-34 | High | Payments allocated to a whole run | Not started | Batch 5 | — | All of it |
 | RP-35 | High | Payment allocation race; hard delete | Not started | Batch 5 | — | All of it |
 | RP-36 | Medium | Payments pages not in navigation | Not started | Batch 8 | — | All of it |
-| RP-37 | High | No maker/checker on money | Fixed | Batch 5 (`journey-financial-controls`) | API `(RP-37 commit)`; admin `eb64dbaf` | — |
+| RP-37 | High | No maker/checker on money | Fixed | Batch 5 (`journey-financial-controls`) | API `4eccec05`; admin `eb64dbaf` | — |
 | RP-38 | Critical | IA not branch-scoped | Fixed | `journey-access` | API `ad4e356` | Other per-person modules rely on the route guard only; two-branch e2e (RP-45) |
 | RP-39 | High | Service user writes and funding not branch-limited | Fixed | `journey-access` | API `a79f2d5` | Key worker / named nurse targets not branch-checked; two-branch e2e (portal-accounts list now filtered in the service) |
 | RP-40 | High | Billing has no branch scope | Fixed | Integration | API `d3b29ba`, `780c38f`; admin `1d4fcab3` | — |
@@ -98,6 +98,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-62 | High | Charge card check passed on an organisation default | Fixed | Batch 4 | API `76796856` | Whether billing should refuse a lapsed or draft explicit card |
 | RP-63 | High | Managers could not start care from the record | Fixed | Batch 4 | API `b3a9ef79`; admin `91106243` | — |
 | RP-64 | Low | Professional contacts table missing fields | Fixed | Batch 4 | admin `d3c7565e` | — |
+| RP-65 | High | Approved funding terms editable without approval | Not started | Not scheduled (found in batch 5) | — | All of it |
 
 ---
 
@@ -862,6 +863,21 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Acceptance criteria:**
   - Sending `status` / `statusId` on create or patch returns 400.
   - Funding reaches ACTIVE only via `/approve`, and the approver differs from the creator.
+- **Status (2026-12-07, batch 5): Fixed.** API `(RP-20 commit)`; admin `35003647`. No migration (uses RP-37's `20270306000000_financial_approvals`).
+  - **Service user status** was already closed in batch 4 and re-checked here: `UpdateServiceUserDto` refuses a different `statusId` with 400 `STATUS_CHANGE_SEPARATE` (RP-60); status moves through `PATCH /service-users/:id/status` (`service_users.status.update`), `POST …/activate` and `POST …/readmit` (`service_users.care_start.activate`, care-start checks, RP-63). The edit form sends the unchanged status back, which is accepted. Recording a date of death still sets Deceased in the same save (one fact, audited); that is deliberate and not a bypass of the status permission's purpose.
+  - **Funding status is no longer a field.** `status` is gone from `CreateServiceUserFundingDto` (so from the update DTO too); with the global `forbidNonWhitelisted` pipe, sending it on create or PATCH is a 400. A new line always starts **Pending** (it was Unknown, or whatever the client sent).
+  - **`PATCH …/funding/:id/status` (set any status) is removed.** Status moves only through commands with a transition table (`src/service-user-funding/funding-transitions.util.ts`):
+    - approve (RP-37 maker / checker): Pending / Unknown → Approved (starts later) or Active; an Ended, Rejected, Active or Suspended line cannot be "approved" (409);
+    - reject (`PATCH …/reject`, reason ≥ 5 characters, `service_users.funding.status.update`): Pending / Unknown → Rejected, no longer primary;
+    - suspend (`PATCH …/suspend`, reason, same permission): Approved / Active → Suspended (not billable);
+    - resume (`PATCH …/resume`): Suspended → Approved / Active **through RP-37 approval** (it makes the line billable again, so whoever suspended or last changed it cannot resume it alone);
+    - end (`PATCH …/end`): anything not Ended or Rejected → Ended (an Ended line can no longer be ended again).
+    - Each command is a guarded write (`updateMany where status = what was read`, 409 if someone changed it), writes the reason on the line, supersedes any waiting approval for the line, and is audited with from / to / reason. Editing or deleting a line supersedes its waiting approval too (the RP-37 snapshot check would refuse it anyway; this shows it at once).
+  - **Funding carried over from an accepted quote** (`QuoteBillingCarryOverService`) no longer starts third-party lines Approved / Active on the converter's say-so. A council / NHS / other third-party line confirmed on the quote is created Pending and asked for approval in the same transaction (maker = the person converting); under the default policy someone else approves it in Approvals or on the Funding tab, and if the organisation turns the funding kind off it is applied as a single-person approval. The client's own share starts in force as before, recorded as approved by the quote version's approver (quote approval is itself maker / checker from RP-07).
+  - **Admin:** the funding form no longer has a Status picker (it shows the status and says how to change it). Lines show Approve (Pending / Unknown), Reject, Suspend, Resume, End according to their status, with a reason dialog; a line waiting for approval shows "Waiting for approval (asked by …)" with Approve / Reject / Withdraw for whoever may decide. A line dropped from a mixed-funding edit is ended through End (it used to be PATCHed to ENDED). Add Service User no longer creates the first funding line as Active: it starts Pending and is approved on the Funding tab.
+  - Tests: `src/service-user-funding/funding-status.rp20.spec.ts` (9: status on create / update is a 400 through the real validation pipe; the transition table for approve, reject, suspend, resume, end; the refusal wording; suspend writes the reason, audits from / to and supersedes a waiting approval; reject of an Active line is 409 with nothing written; approve of an Ended line is 409 before anything is asked; approve of a Pending line is asked with the line's preparers and the snapshot; resume is asked for approval and never written directly; the snapshot changes with any approved field). `service-users.scope.spec.ts` covers reject / suspend / resume for another branch's person (404). `quote-to-billing.rp19.e2e.spec.ts`: the council share of a mixed quote is Pending and asked for approval with the converter as maker; the client share is Approved.
+  - Live data to review (not changed by any migration): funding lines that are Approved / Active with no approver recorded were made so through the removed status route or the old create path. They stay as they are (they bill today); the list for the main database is in the batch 5 report so an approver can confirm them.
+  - Left: changing the billing terms of a line that is already Approved / Active (funder, dates, amounts, split, card) still takes effect without approval — new item **RP-65**.
 
 #### RP-21 — Medium — Split percentages: totals below 100% allowed, dates ignored, the last funder absorbs any difference
 - **Sources:** BE-15.
@@ -1257,7 +1273,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - Self-approval returns 403 in each flow (the Super Admin exception is documented).
   - An override leaves the visit awaiting approval.
   - A database UPDATE or DELETE on a LOCKED or SENT run or line is refused.
-- **Status (2026-12-07, batch 5): Fixed.** API `(RP-37 commit)`; admin `eb64dbaf`. Migration `20270306000000_financial_approvals`. Branch `journey-financial-controls`.
+- **Status (2026-12-07, batch 5): Fixed.** API `4eccec05`; admin `eb64dbaf`. Migration `20270306000000_financial_approvals`. Branch `journey-financial-controls`.
   - **One mechanism for every kind of money approval** (`src/approvals/`), reused by RP-20, RP-07 and RP-27:
     - `billing.ApprovalRequest`: kind (INVOICE_RUN, FUNDING, BILLABLE_OVERRIDE, QUOTE, RATE_CHANGE, CREDIT_NOTE), the record (subject type and id), a one-line title, the amount at stake, the measure compared with the policy, a canonical snapshot of exactly what is asked for with its SHA-256, the policy line in force, the branch / person it belongs to, maker (`requestedById`) and everyone who prepared the record (`preparedByIds`), checker, decision mode (SECOND_PERSON, POLICY_SINGLE_PERSON, SYSTEM), decision reason and timestamps.
     - Database rules: at most one PENDING request per kind and record (partial unique index); a decided request names its checker, mode and time (check constraint); a second-person approval is never by the maker or anyone who prepared the record (check constraint `ApprovalRequest_checker_not_maker_check`); requests are never deleted and a decided one, or what was asked for, never changes (trigger `protect_approval_request`, open only to the test-reset switch).
@@ -1718,6 +1734,14 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Problem:** RP-56 added organisation, role and professional reference, but the Professional Contacts section used the compact GP layout (Name, Phone, Other Phone, Portal Access). The new fields were only rendered in the personal layout, which never lists professionals.
 - **Fix:** the professional layout now has Name, Organisation, Role (falls back to the relationship type), Their reference, Phone, Other Phone, Portal Access and Action. GP stays compact. The personal layout's third column is now "Notes" (it only ever showed notes for family). The empty row spans the right number of columns.
 - **Status (2026-12-06, batch 4): Fixed.** Admin `d3c7565e`. Tests: `ServiceUserContactsTab.table.test.tsx` (3: headers and values for a referrer; role falls back to the relationship, dash when not recorded; empty row spans 8). Live: Margaret Okafor-Test (`f433af6b-5960-4701-b0cb-2a34ce46aacc`) › Contacts shows Priya Shah with RBG Adult Social Care / Social worker / ASC-77812.
+
+#### RP-65 — High — The billing terms of an approved funding line can be changed without approval
+- **Found:** batch 5, while closing RP-20.
+- **Where:** `service-user-funding.service.ts` `updateForServiceUser` (`PATCH /service-users/:id/funding/:fundingId`, `service_users.funding.update`); `funding-splits.service.ts` (`PUT …/funding-splits`).
+- **Problem:** RP-20 and RP-37 put the status of a funding line behind maker / checker approval, but once a line is Approved or Active, one person can still change what it bills: the funder, start and end dates, weekly budget, hourly rate, contribution, split percentage and default charge card. The change re-prices unlocked visits at once (`reEvaluateForServiceUser`). Approval of the original terms therefore does not cover what is billed later.
+- **Fix:** treat a change to the billing terms of an Approved / Active line as an amendment: an RP-37 FUNDING request (snapshot = the proposed terms and the date they take effect) that a second person approves; until then the line keeps its approved terms. Non-billing fields (contact, notes, references) stay directly editable. Splits changed together across lines (RP-21) go as one request. Apply the same policy threshold (weekly budget).
+- **Acceptance:** an edit of the weekly budget, split, dates, funder or card on an Active line by its preparer leaves the line unchanged and creates a pending request; the checker's approval applies it with an audit entry naming both; a contact or note edit applies at once.
+- **Status:** Not started (found in batch 5; outside this batch's brief).
 
 ## 3. Recommended order of work (by capability, not by phase)
 

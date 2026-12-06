@@ -38,6 +38,8 @@ function setup() {
   const orgSettings = { getOperationalTimezone: async () => TZ };
   const chargeCards = new ChargeCardsService(db as never, orgScope);
   const recon = { reEvaluateForServiceUser: jest.fn() };
+  // RP-20 / RP-37: a third-party line confirmed on the quote is asked for approval (default policy: waits).
+  const approvals = { request: jest.fn(async () => ({ outcome: 'PENDING', request: { id: 'req-1' } })) };
   const carryOver = new QuoteBillingCarryOverService(
     db as never,
     audit as never,
@@ -45,6 +47,7 @@ function setup() {
     orgSettings as never,
     chargeCards,
     recon as never,
+    approvals as never,
   );
   // Care-start readiness (RP-12) has its own specs; here it lets the conversion through so billing is tested.
   const careStart = {
@@ -93,7 +96,7 @@ function setup() {
     isActive: true,
     deletedAt: null,
   });
-  return { db, audit, crm, carryOver, chargeCards, recon };
+  return { db, audit, crm, carryOver, chargeCards, recon, approvals };
 }
 
 type QuoteSpec = {
@@ -459,7 +462,7 @@ describe('RP-19 accepted quote → service user → billing at the quoted price'
   });
 
   it('mixed council + client quote: two lines with the quoted split, council invoice frequency, and split billing that adds up to the quoted visit', async () => {
-    const { db, crm, carryOver } = setup();
+    const { db, crm, carryOver, approvals } = setup();
     const mixed: QuoteSpec = {
       hourlyRate: 25,
       rates: null,
@@ -482,9 +485,17 @@ describe('RP-19 accepted quote → service user → billing at the quoted price'
         .sort((a, b) => a.splitPriority - b.splitPriority)
         .map((l) => [l.funderId === 'funder-kcc' ? 'KCC' : 'Client', l.splitPercent?.toFixed(2), l.status, l.isPrimary, l.fundingReference]),
     ).toEqual([
-      ['KCC', '60.00', 'APPROVED', true, 'KCC-123'],
+      // RP-20 / RP-37: the council's share waits for a second person's approval; the client's share was
+      // approved with the quote.
+      ['KCC', '60.00', 'PENDING', true, 'KCC-123'],
       ['Client', '40.00', 'APPROVED', false, null],
     ]);
+    const kcc = lines.find((l) => l.funderId === 'funder-kcc')!;
+    expect(kcc.approvedById ?? null).toBeNull();
+    expect(approvals.request).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ kind: 'FUNDING', subjectId: kcc.id, actorApproves: false, preparedByIds: [admin.id] }),
+    );
     expect(db.table('serviceUser').get(suId)!.invoiceBillingFrequency).toBe('FOUR_WEEKLY');
 
     // Visit reconciliation's per-funder pricing (2+ lines with a split) uses each line's card.

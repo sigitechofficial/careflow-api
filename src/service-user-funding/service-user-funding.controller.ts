@@ -24,7 +24,7 @@ import { ServiceUserFundingService } from './service-user-funding.service';
 import { ServiceUserFundingQueryDto } from './dto/service-user-funding-query.dto';
 import { CreateServiceUserFundingDto } from './dto/create-service-user-funding.dto';
 import { UpdateServiceUserFundingDto } from './dto/update-service-user-funding.dto';
-import { UpdateServiceUserFundingStatusDto } from './dto/update-service-user-funding-status.dto';
+import { FundingStatusReasonDto, ResumeServiceUserFundingDto } from './dto/update-service-user-funding-status.dto';
 import { ApproveServiceUserFundingDto } from './dto/approve-service-user-funding.dto';
 import { EndServiceUserFundingDto } from './dto/end-service-user-funding.dto';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
@@ -91,17 +91,45 @@ export class ServiceUserFundingController {
     return this.funding.softDeleteForServiceUser(user, serviceUserId, fundingId, getRequestAuditMeta(req));
   }
 
-  @Patch(':id/funding/:fundingId/status')
+  @Patch(':id/funding/:fundingId/reject')
   @Permissions('service_users.funding.status.update')
-  @ApiOperation({ summary: 'Update funding status' })
-  updateStatus(
+  @ApiOperation({ summary: 'RP-20: reject a Pending / Unknown funding line (reason required)' })
+  reject(
     @CurrentUser() user: RequestUser,
     @Param('id') serviceUserId: string,
     @Param('fundingId') fundingId: string,
-    @Body() dto: UpdateServiceUserFundingStatusDto,
+    @Body() dto: FundingStatusReasonDto,
     @Req() req: Request,
   ) {
-    return this.funding.updateStatus(user, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
+    return this.funding.rejectFunding(user, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
+  }
+
+  @Patch(':id/funding/:fundingId/suspend')
+  @Permissions('service_users.funding.status.update')
+  @ApiOperation({ summary: 'RP-20: suspend an Approved / Active funding line (reason required; not billable while suspended)' })
+  suspend(
+    @CurrentUser() user: RequestUser,
+    @Param('id') serviceUserId: string,
+    @Param('fundingId') fundingId: string,
+    @Body() dto: FundingStatusReasonDto,
+    @Req() req: Request,
+  ) {
+    return this.funding.suspendFunding(user, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
+  }
+
+  @Patch(':id/funding/:fundingId/resume')
+  // RP-37: resuming makes the line billable again, so it is approved by someone other than whoever
+  // suspended or last changed it (preparers send it for approval with the status permission).
+  @AnyPermission('service_users.funding.approve', 'service_users.funding.status.update')
+  @ApiOperation({ summary: 'RP-20 / RP-37: resume a Suspended funding line (maker / checker approval)' })
+  resume(
+    @CurrentUser() user: RequestUser,
+    @Param('id') serviceUserId: string,
+    @Param('fundingId') fundingId: string,
+    @Body() dto: ResumeServiceUserFundingDto,
+    @Req() req: Request,
+  ) {
+    return this.funding.resumeFunding(user, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
   }
 
   @Patch(':id/funding/:fundingId/set-primary')
