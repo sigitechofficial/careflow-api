@@ -28,12 +28,12 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 14 | 32 | 23 | 5 | 74 |
+| **JRY** | 15 | 34 | 23 | 5 | 77 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 25 | 68 | 49 | 7 | 149 |
+| **All** | 26 | 70 | 49 | 7 | 152 |
 
-Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74).
+Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77).
 
 ### Critical items
 
@@ -51,6 +51,7 @@ Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquir
 - **JRY-67** — Block allocation when legally required pre-employment checks are missing
 - **JRY-70** — Turn a carer's safeguarding concern into an alert and a case, and stop telling the carer the office knows when it does not
 - **JRY-72** — Review portal changes to identity, address and home-access details before they reach carers
+- **JRY-75** — Never withhold planned care to fit a weekly-hours figure; treat over-hours as a funding exception
 - **SSOT-04** — Stop stale enquiry coordinates being attached to the service user's address, and keep an address history
 - **SSOT-07** — Stop draft initial-assessment answers writing straight into live, carer-facing records
 - **SSOT-10** — Model commissioned hours once, effective-dated and typed, instead of as seven loosely synced copies
@@ -1141,6 +1142,62 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 - **Works as intended:** the carer's safeguarding concern text did not appear in any portal response (dashboard, profile, visit plans, completed visits, contacts, medications); portal upcoming visits show carer names only, not carer contact details.
 - **Seed data, not product defects:** Doris Clarke sits in the "Merton" branch with a Wembley (HA0) address, and George and Enid Morrison share "2 Rose Cottage, Chingford" across different service users; seeded visits today have no check-ins, so "Missed visits to review" lists 30.
 - **Local test data:** portal account `doris.family.test@example.net` enabled for Doris (test password in the reviewer's scratchpad, not in this log), her key safe set to 9999 with a test access note, two test concerns on visit 22637ab6; Margaret's portal account created and disabled.
+
+### JRY-75 — Never withhold planned care to fit a weekly-hours figure; treat over-hours as a funding exception
+- **Severity:** Critical
+- **Journey stage:** rota generation
+- **Where:** rolling rota job (`VisitPlanRollingRotaJob`, 17:00 run on 6 Dec) → `EmployeeHoursApproval` rows of type `SERVICE_USER_VISIT_OVER_HOURS`; Doris Clarke's plan `ae7a22cc` (morning 08:00–09:30 and evening 17:00–18:00, every day = 17.5 h a week) against "Weekly contracted hours 10.5" on the DOM Care tab; `/service-users/:id/visit-plan` summary "Planned (busiest week): 12h 30m"
+- **Current behaviour:** From 12 Dec to 3 Jan, Doris has **no visits at all on Fridays, Saturdays and Sundays**: neither the morning personal-care call nor the evening call exists on the rota. The rota job created **22 separate pending approvals**, one per withheld visit, including Christmas Day and New Year's Day. Nothing marks those days as a care gap: they do not appear under Safeguarding → missed visits, in call monitoring, or in the portal. The plan was activated and saved with 17.5 h planned against a 10.5 h contract ("The plan can be saved"), and the plan page's "busiest week 12h 30m" figure counts only the visits that were made.
+- **Root cause:** The service user's weekly contracted hours are enforced as a cap on care delivery at rota time, rather than checked when the plan is agreed or treated as a funding and billing exception; withheld visits leave the rota and live only as approval requests.
+- **Why it matters:** A person assessed as needing two visits a day goes without care three days a week unless a manager clears 22 requests. That is neglect by configuration (Regulations 9 and 12, Care Act 2014 duties), and nobody responsible for the person's safety is told.
+- **Enterprise fix:** The plan cannot be activated when planned hours exceed commissioned hours without a recorded decision (funder uplift requested, private top-up, or reduce the plan with a reviewed care rationale). At rota time the agreed plan is always delivered; hours above commission become one funding exception per week for finance and the commissioner, never missing visits. Any day without planned care that the plan says should have it raises a care-gap alert to the registered manager.
+- **Acceptance criteria:**
+  - [ ] An active plan's visits are all on the rota regardless of the contracted-hours figure.
+  - [ ] Planned hours above commissioned hours produce a single weekly funding exception, not withheld visits.
+  - [ ] A plan cannot be activated over commissioned hours without a recorded decision.
+- **Related:** SSOT-10, SSOT-11, JRY-30
+- **Verified:** observed via DB queries of visits and approvals, and in the running app
+
+### JRY-76 — Make live package amendments effective-dated, apply them as previewed, and separate request from approval
+- **Severity:** High
+- **Journey stage:** care package change
+- **Where:** `/service-users/:id/visit-plan` → Edit visit (Evening) → end time 18:30 → Step 4 "Record amendment" → "Confirm rota impact" → over-hours dialog ("Send for approval" / "Approve now")
+- **Current behaviour:**
+  - The visit editor has no effective-from date; the change edits the slot that has run since 01/06/2025.
+  - The preview said "18 upcoming visits will be moved" (and "18 visits rescheduled" before applying). The toast after applying said "Rota updated: 4 rescheduled". Only the first evening visit of each week (6, 14, 21, 28 Dec) now ends at 18:30; the other 14 still end at 18:00 pending hours approval, so the person gets 90 minutes some evenings and 60 on others.
+  - The rescheduled visits end at 18:30 but keep `estimatedDurationMinutes: 60`.
+  - The person who made the change is offered "Approve now" with an optional reason.
+  - The preview did not mention the extra hours against an already over-contract package, the absence of a funder authorisation, or carer impact.
+- **Root cause:** Amendments rewrite the slot in place and then apply per visit through the weekly-hours gate (JRY-75); the preview counts candidate visits rather than simulating the gate; duration is stored separately from start and end; no segregation between requester and approver.
+- **Why it matters:** The care actually delivered differs from the plan that was approved and audited; managers act on a preview that is wrong; a coordinator can approve their own over-commission change.
+- **Enterprise fix:** Amendments carry an effective-from date and create a new plan version; the preview is produced by the same code that applies the change; duration is derived from start and end; over-commission changes go to a different approver with a required reason.
+- **Acceptance criteria:**
+  - [ ] Every amendment has an effective date and leaves visits before it unchanged.
+  - [ ] The number of visits the preview says will change equals the number that changes.
+  - [ ] A visit's stored duration always equals its end minus its start.
+  - [ ] The person requesting an over-commission change cannot approve it.
+- **Related:** JRY-75, SSOT-10
+- **Verified:** observed in the running app and DB
+
+### JRY-77 — Tell allocated carers when their visit changes
+- **Severity:** High
+- **Journey stage:** care package change
+- **Where:** plan amendment at 13:43 UTC changing Doris's 6 Dec visit (allocated to Chloe Mensah) from 17:00–18:00 to 17:00–18:30; notifications table; API log (no push attempt, no "FCM skipped" line)
+- **Current behaviour:** The only notification created was the managers' over-hours alert. Chloe, whose visit started in under four hours and now runs 30 minutes longer, received nothing; the API did not attempt a push. The family portal did show the new end time.
+- **Root cause:** Plan amendment and visit reschedule paths do not emit carer-facing change events; only allocation and unallocation do.
+- **Why it matters:** The carer plans the evening round on the old times; the person's visit is cut short or the next person's visit is late.
+- **Enterprise fix:** Any change to an allocated visit's time, duration, tasks or address sends the carer a change notice that they must acknowledge, with escalation to the coordinator when it is not acknowledged before the visit.
+- **Acceptance criteria:**
+  - [ ] Changing an allocated visit notifies its carers and records their acknowledgement.
+- **Related:** JRY-64, JRY-76
+- **Verified:** observed via DB, API log and the portal API
+
+### Walkthrough notes (6 Dec 2026, round 6)
+
+- **Works as intended:** a live plan change requires an amendment reason, is stored as a `VisitPlanAmendment` with before and after snapshots, shows an impact preview, and the portal shows the new end time.
+- **Seed data, not product defects:** Doris's two active medications have no dose schedules, so the missing Friday–Sunday visits could not be traced to missed doses; her plan notes shown to the family read "[PERSONA:SU-P01] Test persona for scheduling QA".
+- **Funding context:** Doris's funding row is "APPROVED" with no funder, rate or authorised weekly hours; the 10.5 h used to withhold visits comes from the DOM Care profile, a separate copy of commissioned hours (SSOT-10).
+- **Local test data:** Doris's evening slot now ends at 18:30; 23 pending hours approvals for her (22 from the rota run, 1 from the amendment).
 
 ---
 
