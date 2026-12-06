@@ -28,12 +28,12 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 18 | 38 | 24 | 5 | 85 |
+| **JRY** | 22 | 62 | 39 | 10 | 133 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 29 | 74 | 50 | 7 | 160 |
+| **All** | 33 | 98 | 65 | 12 | 208 |
 
-Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81). Round 8 added carer observations and complaints (JRY-82..84). Round 9 added access control for carers and branch-scoped office staff, and clock-out gates (JRY-85).
+Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81). Round 8 added carer observations and complaints (JRY-82..84). Round 9 added access control for carers and branch-scoped office staff, and clock-out gates (JRY-85). Round 10 added leavers (JRY-86) and three parallel testers: workforce (JRY-87..99), finance (JRY-100..120) and scheduling operations (JRY-121..133).
 
 ### Critical items
 
@@ -55,6 +55,10 @@ Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquir
 - **JRY-78** — Record every medication administration as its own entry; never overwrite a dose
 - **JRY-82** — Judge observations on the server against the person's ranges and escalate deterioration
 - **JRY-85** — Enforce branch scope on every person sub-record endpoint, read and write
+- **JRY-87** — Enforce branch scope on every employee sub-record endpoint, read and write
+- **JRY-100** — Freeze a visit's billing once it is on an approved or locked invoice run, and never lock a visit whose invoice approval was withdrawn
+- **JRY-121** — Never let a delivered visit be reopened or cancelled by a later allocation change
+- **JRY-122** — Never let a two-carer visit start or close with one carer without an exception and an alert
 - **SSOT-04** — Stop stale enquiry coordinates being attached to the service user's address, and keep an address history
 - **SSOT-07** — Stop draft initial-assessment answers writing straight into live, carer-facing records
 - **SSOT-10** — Model commissioned hours once, effective-dated and typed, instead of as seven loosely synced copies
@@ -1343,6 +1347,970 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 - **Works as intended:** the carer app is correctly scoped. Amina got 403 "You are not allocated to this visit" on six endpoints of Chloe's visit and 403 "Client is not on your round" on eight client endpoints for a person not on her round; Chloe got 403 on a visit she had been unallocated from. Clock-out is gated on the server: completion was refused with "Outstanding medication (0/1)" while a scheduled dose was unresolved, and refused without a check-in ("Actual start and end times are required").
 - **Repeat evidence for JRY-78:** recording Metformin again as "G" overwrote the earlier "ZZ" outcome on the same record.
 - **Local test data:** test allergy "Walkthrough test cross-branch write" on Doris, added by the Greenwich manager.
+
+### JRY-86 — Make a leaving date end the carer's visits, access and deployability in one place
+- **Severity:** High
+- **Journey stage:** workforce (leavers)
+- **Where:** `PATCH /employees/:id/employment` (`employee-employment.service.ts` ~line 287: ends sign-ins only if the date has passed, otherwise `StaffLeaversAccessJob`); `employees.service.ts` `updateStatus` (cascade only when the status is named exactly "Inactive"); allocation `checkHrStatus` (`allocation-checks.service.ts:641`, reads `EmployeeHRProfile.employeeLifecycleStatus`); statuses available: Active, Inactive only
+- **Current behaviour:** I set Liam Walsh's leaving date to 08/12/2026. Afterwards: a leaving record exists for 8 Dec, his status is still **Active**, he has **no HR profile** (so the allocation "has left" block cannot fire), his Care app account is **enabled**, and his **12 visits from 8 Dec onwards stay CONFIRMED**. Allocating him to a visit on 10 Dec was refused only for a time clash and "another run"; no warning mentioned that he will have left. Tester A repeated this with a leaving date in the past: sign-ins ended at once, but 4 future visits stayed allocated, a new 22 Dec allocation was accepted and a "You have been allocated" push went to the leaver. Suspension exists in two places that behave differently: the incident "Suspend carer" action (sets Inactive, frees all future visits) and HR deployment "Red" (blocks new allocations only; see JRY-95).
+- **Root cause:** "Has this person left" is held in four places (personal status, employment end date, leaving record, HR lifecycle status) with different consumers; the leaving date drives sign-in removal but not the rota or allocation.
+- **Why it matters:** Visits after a carer's last day stay assigned to someone who will not come; leavers can be given new work and are sent visit notifications.
+- **Enterprise fix:** One employee lifecycle (active, suspended, notice period, left) with an effective date; entering a leaving or suspension date frees visits from that date (with a cover list for the coordinator), blocks allocation from that date, and schedules access removal; one source that every consumer reads.
+- **Acceptance criteria:**
+  - [ ] Setting a leaving date unallocates every visit after it and lists them for cover.
+  - [ ] Allocation after a leaving date is refused.
+  - [ ] Suspension has one behaviour wherever it is started, and frees visits in its window.
+- **Related:** JRY-62, JRY-63, JRY-83
+- **Verified:** observed via the admin API and DB (Liam Walsh); repeated by tester A via UI (Employment tab), API, DB and log; code read
+
+### JRY-87 — Enforce branch scope on every employee sub-record endpoint, read and write
+- **Severity:** Critical
+- **Journey stage:** cross-stage (access control, workforce records)
+- **Where:** `employees.service.ts:149-152`: only `getById` calls `orgScope.assertEmployeeInScope`. No scope check in the employee sub-record controllers: `employees/:id/employment`, `/personal-details`, `/compliance` (+ checklist and verify), `/emergency-contacts`, `/holidays`, `/reviews`, `/leaving-records`, `/portal-account` (GET/PUT), `/sign-in-access`, `/visits`, `/schedule-impact-preview`, `PATCH /employees/:id/status`, `PATCH /employees/:id`, `DELETE /employees/:id`, `/hr/employees/:employeeId/hr-profile`, `/supervision/employees/:employeeId/summary`. Grep of `assertEmployeeInScope` finds it only in employees `getById`, payroll-scope guard, incidents, ECM, search, surveys and scripts. Contrast `/payroll/employees/:id/*`, which returns 404 (scoped).
+- **Current behaviour:** Test employee AgentA-Test Marcus Merton (`ccaf7b38-…`) works in **Merton** (`dbf37b86`). Results by user, all scoped to Greenwich only:
+  - **`sa.greenwich` (Staff Allocation):** `GET /employees/E2` → **404**. But `GET …/employment` → 200 (with **National Insurance number QQ123456C**), `…/personal-details` → 200 (**date of birth 1990-01-01, home address, mobile, email**), `…/emergency-contacts`, `…/holidays`, `…/reviews`, `…/leaving-records`, `…/portal-account`, `…/sign-in-access`, `…/visits?month=2026-12` and `…/schedule-impact-preview` → all 200.
+  - **`om.greenwich` (Manager):** the same reads, plus `…/compliance`, `…/compliance/checklist` (DBS record and notes), `/hr/employees/E2/hr-profile` and `/supervision/employees/E2/summary` → 200. Payroll profile and leave → 404, which is correct.
+  - **`rm.greenwich` (Branch Admin) changed the Merton carer's records:**
+    - `PATCH …/personal-details` (address) → 200 "Personal details updated".
+    - `PATCH …/employment` (NI number changed to QQ123456D) → 200.
+    - `PATCH /employees/E2/status` to **Inactive** → 200 "Employee status updated". This is the cascade that unassigns all future visits and ends sign-ins (`employees.service.ts:401-466`).
+    - `PUT …/portal-account {"isEnabled":true}` → 200, which switched on Care app access.
+- **Root cause:** Branch scope is checked per handler, not by a guard on every route that takes an employee id. The employee sub-record modules were added without the check. This is the same pattern as JRY-85, here on employee records.
+- **Why it matters:**
+  - Office staff can read and change another branch's employees' identity, address, NI number, DBS details and access. This is a UK GDPR Article 5(1)(f) / Article 32 risk.
+  - A branch admin can deactivate another branch's carer, which silently unassigns that branch's visits (see JRY-92). That is a direct care-delivery risk.
+- **Enterprise fix:**
+  - A route-level employee-scope guard. It resolves any `:id` / `:employeeId` that names an employee and applies `assertEmployeeInScope` for every HTTP method, before any handler runs.
+  - Out-of-scope attempts are audited.
+  - A contract test enumerates every employee-id route and asserts that an out-of-scope caller gets 404.
+- **Acceptance criteria:**
+  - [ ] Every endpoint that takes an employee id returns 404 to a caller whose location scope excludes that employee, for GET, POST, PATCH, PUT and DELETE.
+  - [ ] A test fails the build when a new employee-scoped route lacks the guard.
+- **Related:** JRY-85 (same gap on person sub-records), SSOT-33
+- **Verified:** API (3 seeded office roles), DB (E2 address/NI/status changed), code read. UI not used, because the browser is signed in as Super Admin.
+
+### JRY-88 — Do not deploy people who have not started or are not cleared: apply start date and HR lifecycle to allocation, the Care app and visit notifications
+- **Severity:** High
+- **Journey stage:** onboarding → allocation
+- **Where:**
+  - `allocation-checks.service.ts:167-205` (`checkEmployeeAvailability`) ignores `employment.startDate`.
+  - `hr/utils/hr-deployment-allocation.util.ts:8-27` blocks only `LEFT`/`ALUMNI` and Red. `PRE_EMPLOYMENT`, `CLEARED`, `ONBOARDING` and `ACTIVE_PAUSED` pass with no warning.
+  - `staff-access.service.ts:641` `blockedReason` checks only a passed end date.
+  - Lifecycle is never set by any event (grep: the only writer is recruitment conversion setting `ONBOARDING`, `candidates.service.ts:1202`).
+- **Current behaviour:**
+  - **Created like the office does:** I created AgentA-Test Nadia Onboard (`3255afcd-…`) with `POST /employees` + `PATCH /employment`, the same calls the Add Employee screen makes. Start date was **14/12/2026**. She had no compliance records, no HR profile and no checks.
+  - **What the screens said:** the Employee overview showed "Status: Active". `GET /hr/employees/:id/hr-profile` reported `employeeLifecycleStatus: ACTIVE, deploymentStatus: GREEN` (default with no row).
+  - **Allocated before her start date:** `POST /scheduled-jobs/15f598fd…/allocate` for **10 Dec** (four days before her start date) → 201 "Allocation created — confirmation required". The only warning was "Employee has 20 compliance item(s) requiring attention", and the allocation was then confirmed.
+  - **Allocated while Pre-employment:** I set the HR lifecycle to **Pre-employment**. Allocating 16 Dec → 201 with the same compliance-only warning. The HR list showed her at the same time as `readinessStatus: RED` with 20 MISSING items (DBS, Right to Work, references…).
+  - **Care app:**
+    - `PUT /employees/:id/sign-in-access {app:true,password}` → 200, "We've emailed … to say their access is ready".
+    - She signed in (201) and `GET /employee-app/schedule?date=2026-12-10` listed the visit with the client name.
+    - The API log shows `VISIT_ASSIGN push … "You have been allocated to AgentA-Test visit 2026-12-10"`.
+  - **Active (Paused):** `ACTIVE_PAUSED` lifecycle also allocated with no HR warning (20 Dec allocation, 15:24 UTC).
+- **Root cause:** "Can this person work yet" is not modelled. The start date is a plain HR field. The lifecycle status is a manual label that no consumer except the "left" check reads. Allocation, app access and notifications each decide separately.
+- **Why it matters:**
+  - Regulation 19 and Schedule 3 (HSCA 2008 Regulated Activities Regs 2014) require the checks before a person works.
+  - A new starter or an uncleared applicant can be rostered, given the client list in the Care app, and sent to a home before their contract starts or their DBS / Right to Work is back.
+- **Enterprise fix:**
+  - One deployability service drives allocation (all paths), Care app access and visit notifications. Its inputs are:
+    - the employment start and end dates;
+    - the lifecycle, derived from events (offer accepted → pre-employment, cleared → cleared, start date reached → active, suspension → paused, leaving date → leaving/left);
+    - the HR deployment status;
+    - statutory compliance.
+  - Pre-employment, cleared-not-started and paused are not deployable, and the reason is shown.
+- **Acceptance criteria:**
+  - [ ] Allocating a visit dated before the employment start date is refused with the reason.
+  - [ ] Pre-employment, Onboarding (before start) and Active (Paused) carers cannot be allocated; the employee overview shows the lifecycle, not just "Active".
+  - [ ] The Care app shows no client visits to a person who is not deployable on that date.
+- **Related:** JRY-67, JRY-86, JMAP-02
+- **Verified:** API, DB (`job_allocations` CONFIRMED for 10 Dec), log (VISIT_ASSIGN push), UI (Employee overview "Status: Active"; HR profile page showing "Pre-employment"/"Active (Paused)"), code read.
+
+### JRY-89 — Judge each compliance requirement on the current record, and supersede old records on renewal
+- **Severity:** High
+- **Journey stage:** compliance and training expiry
+- **Where:** the first matching record is used in three places:
+  - `allocation-compliance.util.ts:197-199`: `records.find(row => row.complianceTypeId === typeId)` takes the first matching record from an unordered `findMany` (`allocation-compliance.service.ts:66`).
+  - HR readiness (`hr-profile.service.ts:63-70`) does the same.
+  - `compliance-expiry-reminders.service.ts:102-115` reminds on every record with an expiry date, superseded or not.
+- **Current behaviour:**
+  - **Setup:** Nadia's DBS record `c0c3d602` expired 17/12/2026. I added a renewal DBS record `9d14d590` (issued 05/12/2026, expires 05/12/2029) and verified it.
+  - **Employment Compliance screen:** shows the renewal: "DBS* Provided … 05/12/2026 05/12/2029", and the overview shows "0 expired · 0 near expiry".
+  - **Allocation:** allocating the 20 Dec visit afterwards still warned **"Employee has 1 compliance item(s) requiring attention (DBS (EXPIRED))"**.
+  - **HR list:** `GET /hr/employees` showed `readinessStatus: AMBER, issues: ["DBS (EXPIRING_SOON)"]`.
+  - **Reminder job:** at 15:20 UTC the `compliance-expiry-reminders` job logged "checked=1 sent=1". It created `ComplianceReminder 7d3e9793` (`EXPIRY_30_DAYS`, **record c0c3d602 — the superseded one**). The reminder went to four managers (rm/om/ops.greenwich, company.admin).
+- **Root cause:** Several records can exist per compliance type, with no "current" pointer and no supersede-on-renew. Each consumer picks a record its own way: the UI picks the newest, allocation and HR pick whichever the database returns first, and reminders use all of them.
+- **Why it matters:**
+  - In BLOCK mode a carer with a renewed DBS is refused work. In WARN mode coordinators learn to ignore "DBS expired" warnings.
+  - The reverse is also possible: an older valid record can hide a newer rejected one.
+  - Managers get expiry reminders for documents already renewed.
+- **Enterprise fix:**
+  - One current record per employee and compliance type, enforced by a partial unique index or a `supersededAt` field.
+  - Renewal creates a new version and supersedes the old one atomically.
+  - One compliance evaluation service, used by allocation, HR readiness, reminders, reports and the UI.
+- **Acceptance criteria:**
+  - [ ] After a renewal is verified, allocation, HR readiness, reminders and the employee screen all report the renewed record.
+  - [ ] No reminder is sent for a superseded record.
+  - [ ] A carer has at most one current record per compliance type.
+- **Related:** JRY-43
+- **Verified:** UI (Employment Compliance and Overview), API (allocate, HR list), DB (`compliance_reminders` row for `c0c3d602`), log (15:20 job line), code read.
+
+### JRY-90 — Require evidence and a second person before a compliance check counts as valid
+- **Severity:** High
+- **Journey stage:** onboarding (compliance)
+- **Where:** `PATCH /employees/:id/compliance/:complianceId/verify` (`employee-compliance.service.ts` ~line 440: no document or segregation check). `compliance-status.calculator.ts:61-66`: `verifiedAt` makes a record VALID before the `requiresDocument` check.
+- **Current behaviour:**
+  - As Super Admin I created and then verified **20 mandatory items** for Nadia in one minute, with no files. They included DBS, Right to Work, Reference 1 and 2, ID passport and Safeguarding.
+  - Every one became `VALID`. The screen shows "Provided" next to "No document uploaded" for each row.
+  - Right to Work was accepted with **no expiry date and no check type** (no share code, no list A/B).
+  - The same user created and verified each record.
+- **Root cause:** Verification is a single status flag. It is not tied to evidence, to the check method, or to a different verifier.
+- **Why it matters:**
+  - Regulation 19 / Schedule 3 needs evidence of each check.
+  - The Home Office right-to-work code needs a dated copy and a follow-up date for time-limited permission.
+  - Without them, a CQC inspection or a civil-penalty defence cannot be supported. A single user can mark a carer fully compliant with nothing on file.
+- **Enterprise fix:**
+  - A compliance type defines the required evidence (document, check method, reference number, expiry rules).
+  - Verify is refused until that evidence is attached.
+  - Maker-checker: the verifier cannot be the person who entered the record.
+  - Right to Work captures the check type and a follow-up date for time-limited permission.
+- **Acceptance criteria:**
+  - [ ] Verifying an item whose type requires a document, with no document attached, is refused.
+  - [ ] The user who created or uploaded a record cannot verify it.
+  - [ ] A time-limited Right to Work cannot be saved without a follow-up date.
+- **Related:** JRY-67
+- **Verified:** UI (Employment Compliance table), API, DB, code read.
+
+### JRY-91 — Chase overdue supervisions and appraisals for existing staff, and report what the reminder job skipped
+- **Severity:** High
+- **Journey stage:** supervision and appraisals
+- **Where:**
+  - `supervision-reminders.service.ts:99-106`: anything due before `employee.createdAt` is counted as `beforeAdded` and never sent.
+  - Summary log line `:126-129` omits `beforeAdded`.
+  - `review-dues.ts`: the next due date is computed from the start date until a review is recorded.
+- **Current behaviour:**
+  - **What the UI shows:** `/employee/review-status` shows "Overdue **61**". All seven seeded Greenwich staff (Amina Yusuf, Liam Walsh, Chloe Mensah, …) are overdue for Supervision (due 30/06/2024), Spot Check, Probation Review and Annual Appraisal (due 01/04/2025), "from schedule, nothing recorded yet".
+  - **What the reminder job did:** it ran at 18:10, 19:10 and 20:10 PKT and logged "checked=56 sent=0 already=0 booked=0 none=0 failed=0", then "checked=64 …" after my carer was added. `SupervisionReminderLog` has **0 rows**.
+  - Every overdue item was dropped as `beforeAdded`, because the staff were added to CareFlow on 5 Dec with 2024 start dates. The log line does not say so.
+  - These items will never be reminded or escalated: the due date stays in the past until someone records a session.
+- **Root cause:** To avoid "overdue by 1,700 days" noise after migration, the job treats every past-due item for migrated staff as history. It does not ask the office to record or set the last-done date once. The summary also hides the skip count.
+- **Why it matters:**
+  - Regulation 18 (staffing) requires supervision and appraisal. CQC expects them to be tracked.
+  - The dashboard says 61 are overdue, but nobody is told, so they stay overdue.
+- **Enterprise fix:**
+  - At onboarding or migration, require a "last done" date per review type, or a deliberate baseline. Until it is entered, raise one "baseline needed" task per carer to the supervisor or branch manager.
+  - After that, overdue reminders and escalation apply normally.
+  - The job summary reports `beforeAdded` and the baseline-needed count.
+- **Acceptance criteria:**
+  - [ ] A carer whose supervision is overdue and was never recorded generates either a baseline task or an overdue reminder, never nothing.
+  - [ ] The reminder job's log and run record include the number skipped and why.
+- **Related:** (none found in JRY/SSOT/JMAP)
+- **Verified:** UI (Review status page), API (`/employee-reviews/overview`), DB (`supervision_reminder_logs` = 0), log (three job lines), code read.
+
+### JRY-92 — Make deactivating a carer a confirmed action with a reason, an impact preview and a cover list
+- **Severity:** High
+- **Journey stage:** leavers / inactivation
+- **Where:**
+  - Staff list switch, `careflow-admin/src/features/employees/pages/EmployeePage.tsx:653-672` (`handleStatusToggle`): one click, no dialog, and `scheduleImpact` in the response is ignored.
+  - `employees.service.ts:401-466` (`updateStatus`).
+  - Two status fields: `Employee.isActive` and `EmployeePersonalDetail.statusId`.
+- **Current behaviour:**
+  - **Switching off:** in my tab, on `/employee/staff-list`, I clicked the switch "Set AgentA-Test Nadia Onboard to inactive".
+    - One `PATCH /api/employees/3255…/status → 200`.
+    - No dialog, no toast, no reason asked.
+    - In the DB all **5 future allocations** (10, 16, 18, 20, 22 Dec) became `UNALLOCATED`, "Employee status set to inactive".
+    - The API log shows no unassign notification to the carer or a coordinator, and nothing on screen listed the visits now needing cover.
+    - `Employee.isActive` stayed `true` while `statusId` became Inactive.
+  - **Switching back on:** one click → Active again. This was allowed although her **end date (05/12/2026) had passed**. Nothing was restored or offered, and Care app access stayed off.
+  - **Other screens:** the staff list never showed that she had left.
+- **Root cause:**
+  - Inactivation is a lookup value change with a hidden side-effect in the service.
+  - The UI treats it as a cosmetic toggle.
+  - There is no reason, preview, cover workflow or lifecycle rule, and two "active" flags disagree.
+- **Why it matters:**
+  - One misclick on a list empties a carer's rota with no record of which visits need cover. Those visits become missed visits.
+  - Reactivating a leaver makes them allocatable again (see JRY-86).
+- **Enterprise fix:**
+  - Status changes go through the lifecycle service (JRY-88), with:
+    - a confirmation dialog;
+    - a required reason;
+    - a preview of affected visits (`schedule-impact-preview` already exists);
+    - a "needs cover" list and a coordinator notification on save;
+    - an audit record.
+  - Reactivation is refused while the employment end date has passed.
+  - `Employee.isActive` is derived from the status, or removed.
+- **Acceptance criteria:**
+  - [ ] Changing a carer to inactive shows the affected visits and needs a reason before saving.
+  - [ ] After saving, the freed visits appear as needing cover and the coordinator is notified.
+  - [ ] A carer whose end date has passed cannot be set to Active.
+- **Related:** JRY-86, JRY-62
+- **Verified:** UI (staff list switch, no dialog or toast), network (PATCH /status 200 ×2), DB (allocations, statusId, isActive), log (no unassign notification), code read.
+
+### JRY-93 — Retire the legacy Care app endpoint that re-enables access for leavers and inactive or suspended carers
+- **Severity:** High
+- **Journey stage:** leavers / access
+- **Where:** `PUT /employees/:id/portal-account` (`employees.controller.ts:107-116` → `employee-portal-accounts.service.ts:251` `upsertAdmin`). It does no check for leaving date, status or suspension. Compare `PUT /employees/:id/sign-in-access` (`staff-access.service.ts:168-171`, `blockedReason`). The admin UI no longer calls the legacy endpoint (grep finds no `employees/…/portal-account` caller), but it is still live under `employees.update`.
+- **Current behaviour:**
+  - **Before:** Nadia's end date 05/12/2026 had passed and access had been ended (login → 403 "Your app access is blocked").
+  - **Correct endpoint:** `PUT …/sign-in-access {"app":true}` → "No changes", `blockedReason: "… has left (end date passed)"`.
+  - **Legacy endpoint:** `PUT …/portal-account {"isEnabled":true}` → 200, `isEnabled: true`.
+  - **Result:** the leaver then signed in (`POST /employee-app/auth/login` → 201) and `GET /employee-app/schedule?date=2026-12-20` returned her visit with the client's name.
+  - **Wider exposure:** the same endpoint enabled the Care app for the Merton carer immediately after he was set Inactive (JRY-87). The hourly `StaffLeaversAccessJob` only switches access off again at the next :15 run, and only for end-date leavers, not for inactive or suspended carers.
+- **Root cause:** Two endpoints manage the same credential with different rules. The older one was never removed when the access rules moved to `staff-access`.
+- **Why it matters:** A person who has left or is suspended can regain access to client names, addresses and visit details. This is a UK GDPR risk and a safeguarding risk where the suspension is for alleged harm.
+- **Enterprise fix:** Remove the legacy write endpoint, or route it through `StaffAccessService.setAccess` so that one rule set (leaving date, status, suspension, approval) applies to every way of enabling a credential. Add a test that every credential-enabling path refuses blocked staff.
+- **Acceptance criteria:**
+  - [ ] No API call can enable Care app access for a carer whose end date has passed, who is inactive, or who is under an active suspension.
+  - [ ] There is one endpoint for managing employee sign-in access.
+- **Related:** SSOT-33, JRY-86
+- **Verified:** API (both endpoints, carer app login and schedule), DB (`employee_portal_accounts.isEnabled`), code read. No UI path exists for the legacy endpoint.
+
+### JRY-94 — Make the recruitment and compliance settings do what they say, or remove them
+- **Severity:** Medium
+- **Journey stage:** onboarding (Settings)
+- **Where:** Settings → General Settings → Employee Settings (`GeneralSettingsEmployeePanel.tsx`): "Compliance Required By" (Role/Work Area vs Citizenship), "Compliance Approval Required For New Employee" (Manager vs HR), "Mandate compliance for new employees", "Default Carer Status", "Send email when Employee is active". In the API, `complianceRequiredBy`, `complianceApprovalForNewEmployee`, `mandateComplianceForNewEmployees`, `defaultCarerStatus` and `sendEmailWhenEmployeeActive` are referenced only in the settings DTO and service (grep of `careflow-api/src`).
+- **Current behaviour:**
+  - The screen shows all five controls (read in my tab; not changed). Current values: Role/Work Area, Manager Approval Required, Mandate = NO, Default Carer Status = Active.
+  - No part of the product reads them:
+    - New employees are created with whatever status the form sends.
+    - Requirements are matched by role and work area regardless of the setting.
+    - Compliance approval is a single verify action by anyone holding `employees.compliance.verify` (JRY-90): no manager-vs-HR routing.
+    - Nothing mandates compliance at creation.
+- **Root cause:** The settings were added to the screen and schema without consumers.
+- **Why it matters:** Managers set what they think is the approval or mandate policy and the product silently ignores it. This creates false assurance about pre-employment controls.
+- **Enterprise fix:** Implement each setting in the onboarding workflow:
+  - approval routing to the named role;
+  - a "mandate compliance" gate on activation;
+  - citizenship-based requirement matching;
+  - a default status on creation;
+  - the activation email.
+  Or remove the controls. Add a settings contract test that fails when a persisted setting has no consumer.
+- **Acceptance criteria:**
+  - [ ] Each employee setting on the screen has a documented, tested effect, or is removed.
+  - [ ] With "HR Approval Required", a compliance item verified by a non-HR user stays pending.
+- **Related:** JRY-67
+- **Verified:** UI (settings screen read), DB (`organisation_general_settings` values), code read (grep).
+
+### JRY-95 — Make HR deployment and lifecycle status act on existing visits and access, and derive them from events
+- **Severity:** High
+- **Journey stage:** suspension / leavers
+- **Where:** `hr-profile.service.ts` `updateProfile` (no schedule impact, no `endStaffSignIns`). `allocation-checks.service.ts:641` `checkHrStatus` (new allocations only). The HR profile page text: "Red · Not deployable. Must not be put on visits (for example an expired DBS, a suspension or an investigation)".
+- **Current behaviour:**
+  - **Red blocks new visits only:** with Nadia already allocated to the 20 Dec visit, I set HR deployment to **Red**. A new allocation (22 Dec) was hard-blocked: "HR status is Red (not deployable): HR must change it before visits are given". This is correct. But the **existing 20 Dec allocation stayed `PENDING_CONFIRMATION` / job `ALLOCATED`**, and nothing ended app access.
+  - **Paused is not a stop:** "Active (Paused)" changed nothing.
+  - **Lifecycle never follows events:**
+    - After her leaving date passed, the lifecycle stayed **Pre-employment**.
+    - After she was set Inactive it was unchanged.
+    - After `DELETE /employees/:id` (15:25 UTC) the HR profile row stays `ACTIVE_PAUSED / RED`, `deletedAt null`.
+  - **Correction to the JRY-86 draft:** a suspension mechanism does exist, in two places:
+    - incident "Suspend carer" (`incidents.service.ts:3456-3487`, sets the employee Inactive and unassigns all future visits);
+    - HR deployment Red (blocks new allocations only).
+    They behave differently. Lifting an incident suspension sets the carer Active again (`:3830-3847`) even if they have left meanwhile, and does not restore Care app access (code read).
+- **Root cause:** Deployability is spread over HR lifecycle, HR deployment, personal status, employment end date and incident suspensions. Each is changed by hand and each consumer reads a different one.
+- **Why it matters:**
+  - A carer HR marks "not deployable" (for example, under investigation) still goes to every visit already on their rota.
+  - The HR record misstates who works for the organisation (deleted and left staff appear as current), which affects CQC workforce returns and the Skills for Care ASC-WDS submission.
+- **Enterprise fix:**
+  - One effective-dated employee lifecycle (see JRY-88, JRY-86).
+  - Setting Red or a suspension previews and frees visits in its window, notifies the coordinator, and suspends app access.
+  - Leaving and deletion move the lifecycle to Leaving/Left.
+  - Lifting a suspension restores only what the suspension removed, and never for a leaver.
+- **Acceptance criteria:**
+  - [ ] Setting HR deployment to Red (or suspending) shows the carer's future visits, frees them on save and ends Care app access.
+  - [ ] Passing the leaving date, or deleting the employee, sets the HR lifecycle to Left.
+  - [ ] Lifting a suspension never reactivates a carer whose end date has passed.
+- **Related:** JRY-86, JRY-62
+- **Verified:** UI (HR profile page: status chips "Active (Paused)", "Red" and the deployment text), API, DB, code read.
+
+### JRY-96 — Re-check already-allocated visits when a check expires, and name them in the expiry reminder
+- **Severity:** Medium
+- **Journey stage:** compliance and training expiry
+- **Where:** compliance is evaluated only at allocation time (`allocation-checks.service.ts` `checkCompliance`). `compliance-expiry-reminders.service.ts:153-233` sends text only.
+- **Current behaviour:**
+  - **Allocation is checked at the visit date:** DBS record `c0c3d602` expires 17/12/2026. Allocation correctly judged on the visit date: the 16 Dec visit allocated with no DBS warning; the 18 Dec visit warned "DBS (EXPIRED)".
+  - **Visits already on the rota are not re-checked:** visits allocated before the problem was known (16/18/20 Dec) stay allocated, and no job re-evaluates them.
+  - **The reminder does not help:** the 15:20 reminder to managers says the DBS "expires in 11 days" and links to the compliance tab. It does not list the 18 and 20 Dec visits that fall after the expiry.
+- **Root cause:** Compliance is a point-in-time check at allocation. Expiry is a notification, not a scheduling event.
+- **Why it matters:** A carer can be sent on a visit after their DBS or mandatory training has lapsed, because the rota was built before the lapse.
+- **Enterprise fix:**
+  - A daily rota-compliance sweep: for each allocated future visit, evaluate compliance at the visit date. Flag or (in BLOCK mode) free visits after a statutory item's expiry.
+  - The expiry reminder lists the affected visits with a link to cover them.
+- **Acceptance criteria:**
+  - [ ] Visits allocated after a carer's statutory check expires are flagged on the rota and listed in the expiry reminder.
+  - [ ] In BLOCK mode they are freed for cover ahead of the expiry date.
+- **Related:** JRY-67, JRY-43
+- **Verified:** API (allocate on 16/18 Dec), DB (`compliance_reminders`), log (15:20 job), code read.
+
+### JRY-97 — Keep training in one record and judge learning expiry on the visit date
+- **Severity:** Medium
+- **Journey stage:** compliance and training expiry
+- **Where:**
+  - `allocation-compliance.service.ts:85-90` and `allocation-compliance.util.ts:220-229`: learning is read from `LearningComplianceSnapshot.complianceStatus`, a status stored at the last recalculation. The `today` (visit date) parameter is not applied to it.
+  - Training is held twice: as `EmployeeCompliance` types (Manual Handling, Safeguarding Adults, Medication Training, Care Certificate, all `blocksAllocation`) and as learning assignments and certificates. Nothing links them (grep: `learning/` never writes `employeeCompliance`).
+  - Setting `includeLearningInAllocationBlock` = false (read only).
+- **Current behaviour:**
+  - I recorded Manual Handling, Safeguarding and Medication Training as verified compliance items with no course in Learning. They count as VALID for allocation.
+  - With the learning setting off, a lapsed course certificate in Learning has no effect.
+  - With it on, a certificate expiring between today and the visit date would still read as its stored status until the 02:30 UTC maintenance job recalculates it (code read).
+- **Root cause:** Learning and HR compliance were built as separate systems with no single training record.
+- **Why it matters:** Mandatory training can look valid in one screen and lapsed in another. Allocation may use the wrong one, which is a Regulation 18 risk.
+- **Enterprise fix:**
+  - One training record per competency, fed by Learning completions and external certificates.
+  - Compliance types reference it rather than duplicating it.
+  - Allocation evaluates its expiry at the visit date.
+- **Acceptance criteria:**
+  - [ ] A course certificate expiring before a visit date produces the same result in allocation as an expired compliance record.
+  - [ ] Manual Handling (and similar) has one source of truth.
+- **Related:** SSOT-34, JRY-43
+- **Verified:** code read, DB (settings), API (allocation behaviour with compliance-only training).
+
+### JRY-98 — Do not create records when a screen is opened, and count only required items as required
+- **Severity:** Low
+- **Journey stage:** onboarding (compliance UI)
+- **Where:** Employee → Employment Compliance tab triggers `POST /api/employees/:id/compliance/ensure-checklist` on view. The Overview compliance tile.
+- **Current behaviour:**
+  - **Opening the tab writes data:** opening the tab in my tab sent `POST …/ensure-checklist → 201`. That created **11 new `EmployeeCompliance` rows** with status `MISSING`, for optional types (Biometric card, Covid, Flu, Driving licence…).
+  - **Overview counts are wrong:** the Overview then showed "20 provided of **31 required**, 11 missing or pending". Only 20 are mandatory; the rest are marked optional (`isMandatory=false`).
+- **Root cause:** The checklist is materialised as data from a read screen, and the overview counts every checklist row as required.
+- **Why it matters:** Every visit to the tab can create rows, and managers see carers as non-compliant because of optional items.
+- **Enterprise fix:** Derive the checklist (requirements left-joined to current records) without writing. Count required and optional items separately.
+- **Acceptance criteria:**
+  - [ ] Viewing the compliance tab never creates records.
+  - [ ] The overview counts mandatory items only as "required".
+- **Related:** JRY-43
+- **Verified:** UI, network (ensure-checklist 201), DB (11 rows created 15:12 UTC).
+
+### JRY-99 — Scope and make atomic the hire step from candidate to employee
+- **Severity:** Medium
+- **Journey stage:** recruitment → onboarding
+- **Where:** `hr/recruitment/candidates/candidates.service.ts:1139-1232` (`CandidateConversionService.convert`).
+- **Current behaviour (code read):**
+  - **No branch scope:** every other candidate action uses `loadScoped` (recruitment scope by vacancy/branch). `convert` loads the candidate with `findFirst({ id })` and no scope, so a user with `hr.candidates.convert` in one branch can hire another branch's candidate by id.
+  - **Not atomic:** conversion runs six separate operations outside one transaction: create employee, personal details, employment, HR profile, candidate update, check transfer. If one fails, a half-created employee remains and the candidate is not marked converted, so retrying creates a duplicate.
+  - **Not all checks carry over:** checks that cannot be copied are only reported back (`checksNotCopied`). The new employee then has missing compliance items although the candidate was cleared.
+- **Root cause:** Orchestration was written as a sequence of service calls, without a transaction or the scope helper the rest of the module uses.
+- **Why it matters:** Cross-branch hiring bypasses branch approvals, and partial conversions leave orphan staff records.
+- **Enterprise fix:** One transactional `hire` command with the recruitment scope check, idempotency on the candidate, and a hard stop if any cleared check cannot be carried over.
+- **Acceptance criteria:**
+  - [ ] Converting an out-of-scope candidate returns 404.
+  - [ ] A failure at any step leaves no employee record and the candidate unconverted.
+- **Related:** JMAP-05, JMAP-06 (same pattern on service users)
+- **Verified:** code read only. The full ATS flow was not run, for lack of time.
+
+---
+
+### JRY-100 — Freeze a visit's billing once it is on an approved or locked invoice run, and never lock a visit whose invoice approval was withdrawn
+- **Severity:** Critical
+- **Journey stage:** billing — invoice approve/lock, change after invoicing
+- **Where:** `PATCH /billing/visit-reconciliations/:id`, `POST …/:id/reject`, `POST …/:id/evaluate`; `invoice-runs.service.ts:2776-2840` (`lock`); `visit-reconciliations.service.ts:1673-1678` (only status `LOCKED` blocks edits, and nothing ever sets it)
+- **Current behaviour:**
+  - Run INV-1002 (7d68f343…) approved in the UI at 15:15:10 with VIS-L06-20261206-0013 at £25.20 (council £19.20 + family £6.00).
+  - After approval, I changed that visit's billable end time (`approvedBillEnd` 18:09, 200 OK) and rejected it for invoicing (`scope: INVOICE`, 201). DB: `status REJECTED_FOR_INVOICE`, `billableMinutes 180`, `billableAmount 25.2`.
+  - I then locked the run in the UI (15:15:34). DB: the rejected visit now has `includedInInvoiceRunId = 7d68f343…`, and the locked invoice still bills it £25.20 for "150" minutes.
+  - After lock, on VIS-…-0014 (invoiced at £24.00, 0 min): `PATCH` times → 200 "Payable time changed… Carer pay is now £15.25", reject BOTH → 201, evaluate → 201. DB: `billableMinutes 60`, `billableAmount 25.2`, `status APPROVED_FOR_PAY` (invoice side rejected) — while the locked invoice line still says £24.00 and 0 min.
+  - The dedicated amount endpoint is guarded ("This visit's charge is already on an approved invoice run INV-1002 … cannot be changed here"; after lock "Visit is already included in an invoice run"), so the protection exists on one route only.
+  - Reconciliation status is never moved to `LOCKED` on invoice lock; the only edit guard checks that status.
+- **Root cause:** The invoice lock is recorded as a pointer (`includedInInvoiceRunId`) set at lock time without re-checking eligibility; edit, reject and re-evaluate paths check only `status === LOCKED`, which no code sets; the guard lives in `setBillableAmount` alone.
+- **Why it matters:** The issued invoice and the underlying visit record disagree; finance cannot prove what was billed; a visit rejected for billing is still charged to a council and a family (Care Act charging, commissioner audit, consumer law for the private payer).
+- **Enterprise fix:** One billing-state machine per visit: on run approval the visit's billable side becomes `ON_RUN` (read-only); lock makes it `INVOICED`; all edit/reject/evaluate paths go through one guard; lock re-validates every line against current eligibility in the same transaction and refuses (listing visits) if any changed; post-invoice changes only through credit/re-bill (JRY-101).
+- **Acceptance criteria:**
+  - [ ] After a run is approved, any change to a visit's billable times, amount or invoice decision is refused with the run number, on every endpoint.
+  - [ ] Lock fails if any line's visit is no longer approved for invoicing or its amount differs from the line.
+  - [ ] After lock, the visit's billable fields can be changed only by a credit note or re-bill document.
+- **Related:** SSOT-17, JMAP-28, JRY-69
+- **Verified:** UI (approve, lock, record as sent on INV-1002), network (201/200 responses), DB (`VisitReconciliation`, `InvoiceRunLine`), code read
+
+### JRY-101 — Provide a credit note and re-bill path for a wrong locked or sent invoice
+- **Severity:** High
+- **Journey stage:** billing — correction after lock/send
+- **Where:** `invoice-runs.controller.ts` (no credit, void, unlock or single-run delete route; only `DELETE /billing/invoice-runs` = delete all, gated as test reset by `assertFinancialResetEnvironment`); schema has no credit-note model (`grep -i creditNote` → none; only timebank "negative = credit")
+- **Current behaviour:** INV-1002 is wrong in two ways (a rejected visit billed; a visit whose amount later changed). There is no supported way to correct it: no credit note, no void/re-issue, no unlock. The API error text tells the user to "unlock or remove it", but no such action exists. The UI run page offers Download CSV, Excel, Resend invoices only.
+- **Root cause:** Invoices are modelled as run views, not as issued documents with a correction lifecycle (SSOT-17).
+- **Why it matters:** Over-charged councils and families cannot be refunded or credited on the record; HMRC and audit require corrections by credit note, not edits; staff will be pushed to off-system fixes or the bulk "delete all".
+- **Enterprise fix:** `InvoiceDocument` lifecycle (issued → part-credited/credited/void), `CreditNote` documents numbered in their own sequence and linked to the original invoice and lines, a "re-bill corrected visits" action that creates a new invoice for the corrected amounts, payment allocations that can move from invoice to credit/refund; remove the misleading "unlock" wording.
+- **Acceptance criteria:**
+  - [ ] A finance user can issue a full or partial credit note against a sent invoice, with reason and approver.
+  - [ ] The corrected visit can be re-billed on a new invoice; aged debt reflects invoice − credit − payments.
+  - [ ] No error message refers to an action that does not exist.
+- **Related:** SSOT-17, JRY-47
+- **Verified:** UI (run page actions), network (400 messages), code read
+
+### JRY-102 — Issue one invoice per debtor, not one per service user, when a package is split between payers
+- **Severity:** High
+- **Journey stage:** billing — invoice documents, bill-to
+- **Where:** `InvoiceDocument @@unique([invoiceRunId, serviceUserId])` (`schema.prisma` ~11317); `invoice-runs.service.ts:3507-3577` (`syncInvoiceDocuments`), `:3605-3648` (payment terms from one funder)
+- **Current behaviour:** Finley AgentB-Test is funded 80% AgentB-Test Borough Council (Net 30) and 20% family top-up (card "Due on receipt"). The run produced one document INV-1002 for £49.20, `paymentTerms "Net 30"`, due 05/01/2027, covering both payers. The UI shows "INV-1002 · 2 funders · Split · £49.20". The council's share (£38.40) and the family's (£10.80) carry the same invoice number; the family debtor is named "Private / Self-Funded" (a shared organisation-wide funder record), with the daughter only as "attention".
+- **Root cause:** Document identity is keyed to the person, not to the bill-to party; payer is the funder record, and self-funders share one generic funder.
+- **Why it matters:** Two legal debtors cannot receive the same invoice number with different amounts; the family is given 30-day council terms; remittance matching and debt recovery (and any dispute) are per debtor.
+- **Enterprise fix:** One `InvoiceDocument` per (run, bill-to party), each with its own number, terms, due date and snapshot; self-funded payers as parties (SSOT-40) rather than one shared "Private / Self-Funded" funder.
+- **Acceptance criteria:**
+  - [ ] A split-funded person produces one invoice per payer, each with its own number, terms and due date.
+  - [ ] A private payer's invoice names the paying person or party, not a generic funder.
+- **Related:** SSOT-17, SSOT-40
+- **Verified:** UI (run page), DB (`InvoiceDocument`), API (`serviceUserSummaries`), code read
+
+### JRY-103 — Allocate payments to a payer's invoice, and hold overpayments as credit instead of settling another payer's debt
+- **Severity:** High
+- **Journey stage:** billing — payments
+- **Where:** `PaymentAllocation` links to `invoiceRunId` only (`schema.prisma` ~11447); `POST /billing/payments` (limit = whole run balance); `payments.service.ts`
+- **Current behaviour:** UI "Record funder payment": council £20 (ref "AgentB-Test REM-001") → run PART_PAID (no toast). Then council remittance £29.20 (API, same payload as the UI) → accepted because the run balance was £29.20, although the council's own outstanding was £18.40. Result: run and invoice "Paid", balance £0.00 (UI), while the per-funder view still shows family "£10.80 outstanding, UNPAID". `/billing/payments/aged-debt` and `/outstanding-invoices` show nothing for this person, so the family's £10.80 has vanished and the council's £10.80 overpayment is not recorded as credit.
+- **Root cause:** Allocation granularity is the run, not the invoice/payer; over-allocation checks the run total only; no unapplied-cash / credit balance.
+- **Why it matters:** Debt is silently written off; the council is owed a refund nobody sees; reconciliation with council remittances fails.
+- **Enterprise fix:** Allocate to invoice documents (per payer, JRY-102); cap each allocation at that invoice's balance; surplus becomes an unapplied credit on the payer's account, refundable or allocatable with approval.
+- **Acceptance criteria:**
+  - [ ] A payment from payer A cannot reduce payer B's balance.
+  - [ ] Overpayments appear as payer credit and in aged-debt/credit reports.
+  - [ ] Invoice status is derived from its own balance.
+- **Related:** JRY-102
+- **Verified:** UI (record payment dialog, run page), network, DB (`Payment`, `PaymentAllocation`, run status PAID), API (aged debt)
+
+### JRY-104 — Require a reason and person approval for manual time or charge changes, audit them, and keep minutes and amount consistent
+- **Severity:** High
+- **Journey stage:** reconciliation
+- **Where:** `PATCH /billing/visit-reconciliations/:id` (`visit-reconciliations.service.ts:1673-1760`: audit only when pay changes; `approvalNotes` optional); `:4460-4466` (`AUTO_VERIFIED` stamped on re-evaluation); UI dialog "Set client / funder charge manually — Notes (optional)"
+- **Current behaviour:**
+  - VIS-…-0013 (actual 15:09:06–15:09:17, 11 s): I set pay and bill to 15:09–16:09 without a reason → status APPROVED_FOR_BOTH, `approvalSource AUTO_VERIFIED`. The UI says "Approved automatically: the visit had no exceptions".
+  - I then changed only the billable end to 17:39: 200, no audit row at all (audit rows exist only for pay changes), `billableMinutes 150` but `billableAmount` stayed £25.20 ("frozen at completion"); the UI shows "Approved time 15:09–17:39 · Hours 1 hrs · £25.20". The invoice line carries 150 minutes for one hour's charge.
+  - In the UI I set a manual client charge of £24.00 on VIS-…-0014 with no notes: saved (201), audit `visit_reconciliation_billable_amount_set` with no reason; the visit stays "Approved automatically".
+- **Root cause:** Office edits are re-evaluated like device evidence and auto-approved; reasons optional; bill-side changes are outside the audit block; pricing freezes on first approval so later time changes do not re-price.
+- **Why it matters:** Anyone with the reconciliation permission can bill a council for unevidenced time with no reason and no trace, and the record says the system verified it (fraud risk, commissioner audit, CQC record accuracy).
+- **Enterprise fix:** Manual edits create an `ADJUSTED` state requiring a coded reason and a second-person approval; every pay or bill field change is audited old/new; minutes and amount recomputed together or the edit is refused; approval source "MANUAL_ADJUSTMENT".
+- **Acceptance criteria:**
+  - [ ] A time or amount edit without a reason is refused.
+  - [ ] Every bill-side change writes an audit row with old/new values and reason.
+  - [ ] An edited visit is never labelled "approved automatically".
+  - [ ] Billable minutes and billable amount always agree with the card.
+- **Related:** JRY-46, JRY-69, SSOT-25
+- **Verified:** UI (details dialog text, manual charge save), network, DB (`VisitReconciliation`, `AuditLog`), code read
+
+### JRY-105 — Raise a finance exception for zero-length and out-of-window visits instead of auto-approving them
+- **Severity:** High
+- **Journey stage:** visit completion → reconciliation
+- **Where:** `visit-reconciliation.util.ts:214-231` (`UNDERRUN` only when `actualMinutes > 0`; no window check)
+- **Current behaviour:** Liam Walsh checked in to BED (planned 19:00–20:00) at 15:09 and completed at 15:09:17; Afternoon (planned 16:00–17:00) 15:12:20–15:12:42. ECM raised "arrived 231 min early" and "stayed 0 min of a planned 60 min" (notifications and log 20:09:06, 20:09:18, 20:12:43). Reconciliation raised no exception: VIS-…-0014 was auto-approved APPROVED_FOR_BOTH with carer pay `null` and charge `null`; the UI said "Approved for both — the carer is paid and the client / funders are charged" next to "Amount cannot be calculated".
+- **Root cause:** Underrun test excludes 0 minutes; no rule compares actual times with the planned window; operations alerts and finance exceptions are independent.
+- **Why it matters:** Undelivered or mis-recorded care is auto-approved; carers are silently paid nothing for a visit marked delivered; or the visit is billed after a manual edit (JRY-104).
+- **Enterprise fix:** Exceptions for duration below a configurable minimum (including 0), start outside tolerance of the planned window, and unpriceable visits; these block auto-approval; ECM alerts link to the same exception.
+- **Acceptance criteria:**
+  - [ ] A completed visit under the minimum duration is held with an exception.
+  - [ ] A visit started outside the planned tolerance is held.
+  - [ ] "Approved for both" is never shown when an amount cannot be calculated.
+- **Related:** JRY-40, JRY-51, JMAP-24
+- **Verified:** UI, DB, log, notifications table, code read
+
+### JRY-106 — Keep pay and invoice decisions separate, so rejecting the charge never removes the carer's pay
+- **Severity:** High
+- **Journey stage:** reconciliation → carer pay
+- **Where:** single `VisitReconciliationStatus` enum; `visit-reconciliations.service.ts:2297-2321` (`reject`)
+- **Current behaviour:** VIS-…-0013 was approved for both (carer pay £15.25). Rejecting the invoice side only set `REJECTED_FOR_INVOICE`; the visit then disappeared from Liam's pay: `GET /employee-app/me/salary` and `GET /billing/payroll-runs/employee/:id/earnings` list only VIS-…-0014 (£12.71). Rejecting `scope: BOTH` on 0014 stored `REJECTED_FOR_PAY` while the audit row says `scope BOTH`.
+- **Root cause:** One status field encodes two independent decisions; `BOTH` maps to `REJECTED_FOR_PAY`.
+- **Why it matters:** Carers lose pay for work done when finance disputes the charge (wage law, NMW); audit says something different from the stored state.
+- **Enterprise fix:** Separate `payDecision` and `billDecision` (each pending/approved/rejected/settled) with their own approver and reason; derive list status from both.
+- **Acceptance criteria:**
+  - [ ] Rejecting the charge leaves approved pay intact and visible to the carer.
+  - [ ] Rejecting both stores both rejections, and the audit matches.
+- **Related:** JRY-69
+- **Verified:** API (carer app, earnings), DB, audit log, code read
+
+### JRY-107 — Refuse pay rates below the legal minimum wage, and run the NMW check before pay is shown as earned
+- **Severity:** High
+- **Journey stage:** carer pay
+- **Where:** active pay cards (DB): `PAY-INT-2026` "Standard hourly" £12.60 and "Real Living Wage uplift" £12.60 (WEEKDAY); `PAY-AGY-2026` £11.50; `PAY-BNK-2026` £12.25; `PAY-COMPLETE-UK-2026` weekday daytime, travel, waiting, shadowing £12.21; `PAY-NGT-2026` sleep-in awake £12.21; NLW constant `pay-compliance.util.ts:39` (`AGE_21_AND_OVER: 12.71` from 1 Apr 2026); UI `/billing/pay-cards/676950a5…/edit` shows 12.6 with no warning
+- **Current behaviour:** All are ACTIVE in Dec 2026, below the £12.71 the code itself records. Liam (PAY-INT-2026, worker type Internal) has a weekday base of £12.60; the disruption-pay proposal used `hourlyRate 12.6`. No warning on the card, the reconciliation or the carer app; the period NMW check exists only inside payroll runs, which cannot run locally (JRY-61). "Real Living Wage uplift" at £12.60 is mislabelled.
+- **Root cause:** No validation of rates against the NMW table on card save/activation or rate-history change; seeded rates not updated for April 2026.
+- **Why it matters:** Underpayment of the legal minimum is an HMRC enforcement and naming matter; carers see earnings that are unlawful.
+- **Enterprise fix:** Validate every hourly-equivalent rule (and travel/waiting) against the NMW band in force for the card's effective dates; block activation or require a documented exemption; scheduled check when NMW changes; show the NMW status in pay previews and the carer's earnings.
+- **Acceptance criteria:**
+  - [ ] An ACTIVE pay card cannot have an hourly rule below the applicable NMW for its effective period.
+  - [ ] On 1 April changes, cards that fall below are flagged before the date.
+- **Related:** JRY-61
+- **Verified:** UI (pay card editor), DB (pay card rules), API (disruption proposal), code read
+
+### JRY-108 — Make the "pay employee %" cancellation setting drive carer pay, or remove it
+- **Severity:** Medium
+- **Journey stage:** late cancellation → carer pay
+- **Where:** `organisation-general-settings/dom-care-settings.util.ts:4-35` (`payEmployeePercent`, default 100% under 24 h); not referenced by any pay code (`grep payEmployeePercent` → settings util/DTO/UI only); `POST /billing/visit-disruptions`
+- **Current behaviour:** I cancelled "Morning — Finley" (7 Dec 09:00) at 17.8 h notice, reason CLIENT_REQUEST, Charge (API, `PATCH /scheduled-jobs-housekeeping/jobs/154aa462…/cancel`). The settings say pay the carer 100%. Liam's allocation was cancelled, no pay item was created; the visit appears under "undecided cancellations"; recording the event returned "No approved rule covers this event. A person decides what is paid." (`/billing/visit-disruptions/rules` → `[]`).
+- **Root cause:** Two configurations for the same policy (Dom Care cancellation rules and visit-disruption pay rules); only the second is read, and it is empty.
+- **Why it matters:** Carers are not paid for short-notice cancellations the organisation's policy says they are paid for; settings mislead managers.
+- **Enterprise fix:** One cancellation policy object owning both charge and pay outcomes; when a cancellation is recorded, carer pay decisions are created from it automatically for every allocated carer.
+- **Acceptance criteria:**
+  - [ ] Cancelling inside the window creates a proposed pay decision matching the configured percentage.
+  - [ ] There is one place to configure cancellation pay.
+- **Related:** JRY-52 (one setting per rule)
+- **Verified:** API, DB (`ScheduledJobCancellation`, settings), code read
+- **Also observed by tester C:** charged cancellation of a 2-carer visit billed the person 100% while carer pay stayed 0%; the carer cancellation-pay code is never called.
+
+### JRY-109 — Price every charge for a split-funded person the same way, from each payer's contract
+- **Severity:** Medium
+- **Journey stage:** billing — funder vs private split
+- **Where:** `multi-funder-charge.util.ts` (per-funder cards), `billing-run.util.ts:66-87` (`splitAmount`), `invoice-runs.service.ts:2335-2380` (stored total split), `:2700-2770` (late cancellation priced with `resolveForServiceUser` then `splitAmount`)
+- **Current behaviour:** Same person, same day: VIS-…-0013 family share £6.00 (20% of the family card's £30); VIS-…-0014 (manual £24) family share £4.80 (20% of £24 — the UI explains "priced with the primary rate card"). Invoice line for the family share records `chargeCardId` of the council card (d427b911) even when priced on the family card. Late-cancellation lines are priced with the person-level card and split by percent (code read; I did not run the 7–13 Dec period because it would include AgentC's charged cancellation).
+- **Root cause:** Three pricing paths (per-funder, stored-total split, late-cancellation) with different rules.
+- **Why it matters:** The private payer's price depends on which path a visit took; disputes and contract breaches.
+- **Enterprise fix:** One pricing service: each payer's share priced from its own contract, for visits, manual adjustments and cancellations alike; the line stores the card actually used.
+- **Acceptance criteria:**
+  - [ ] Each payer's share of any charge is priced from that payer's contract.
+  - [ ] Every line's card id is the card that produced its amount.
+- **Related:** SSOT-13, SSOT-14, JRY-44
+- **Verified:** UI (split text), DB (lines), code read
+
+### JRY-110 — Work out the cancellation policy on the server for every cancellation
+- **Severity:** Medium
+- **Journey stage:** late cancellation
+- **Where:** `scheduled-jobs-housekeeping.service.ts:1701-1795` (`cancellationSource === 'VISIT_PLAN'` uses `dto.noticeHours`, `dto.suggestedChargePercent`, `dto.policySnapshot`)
+- **Current behaviour:** For rota cancellations the server computes notice and policy (my cancellation stored `noticeHours 17.82`, `suggestedChargeDecision PENDING_REVIEW`, basis COMMISSIONED_FUNDING). For `cancellationSource: VISIT_PLAN` the client-sent notice, suggested percent and snapshot are stored as the "policy at the time" and drive the billed `chargePercent`.
+- **Root cause:** Trusting client-supplied policy results.
+- **Why it matters:** A cancellation days ahead can be recorded as 0 h notice / 100% charge with a fabricated policy snapshot.
+- **Enterprise fix:** Always compute notice and policy server-side; accept only the decision and reason from the client.
+- **Acceptance criteria:**
+  - [ ] Stored notice, suggestion and snapshot are identical whatever the client sends.
+- **Related:** —
+- **Verified:** code read; rota path observed in DB
+
+### JRY-111 — Check purchase orders against the visit date, require them where the contract does, and print the PO in force at issue
+- **Severity:** Medium
+- **Journey stage:** funding set-up → reconciliation → invoice
+- **Where:** `funding-contract.util.ts:70-76` (expiry compared with today); `visit-reconciliation.util.ts:284-292` (`PO_MISSING` mapped only from messages containing "purchase order", none produced); invoice calculation never checks PO
+- **Current behaviour:** PO AGB-PO-0001 expiring 2026-12-05 raised PO_EXPIRED on the 6 Dec visit (good). Extending the expiry cleared it and the visit auto-approved. Re-evaluating any older visit after a PO lapses would now flag it, and a visit after expiry passes if evaluated earlier. `PO_MISSING` can never be raised. After the invoice was sent I changed the PO to AGB-PO-0002-NEW and the funder address; the sent INV-1002 bill-to now shows the new PO and "99 AgentB Moved Street" (Evidence for SSOT-17).
+- **Root cause:** PO treated as current funding readiness, not as a dated authority for the service delivered.
+- **Why it matters:** Councils reject invoices without a valid PO for the service dates.
+- **Enterprise fix:** PO history with valid-from/to and authorised value/hours; visits matched to the PO covering their date; a per-funder "PO required" rule raising PO_MISSING; PO snapshotted on the invoice.
+- **Acceptance criteria:**
+  - [ ] Validity is judged on the visit date.
+  - [ ] A council requiring POs cannot be invoiced without one.
+- **Related:** SSOT-17
+- **Verified:** API, DB, code read
+
+### JRY-112 — Save the billing address when a funding line is created
+- **Severity:** Medium
+- **Journey stage:** funding set-up
+- **Where:** `service-user-funding.service.ts:319-376` (`createForServiceUser` omits `billingAddressLine1/2`, `billingTown`, `billingCounty`, `billingCountry`, `billingPostcode`; update maps them at :250-261)
+- **Current behaviour:** `POST /service-users/6c610a51…/funding` with billing address for the family line → 201 but every billing address field null; contact name and email saved. A PATCH afterwards saved them.
+- **Root cause:** Create mapping incomplete.
+- **Why it matters:** Private payers' invoices go out without a postal address.
+- **Enterprise fix:** Single mapper for create and update with a test that every DTO field round-trips.
+- **Acceptance criteria:**
+  - [ ] Creating a line with a billing address returns and stores it.
+- **Related:** JRY-18
+- **Verified:** API (I used the API, not the UI form), DB, code read
+
+### JRY-113 — Raise a funding exception when delivered or billed hours exceed the funder's authorised hours
+- **Severity:** High
+- **Journey stage:** funding usage / timebank
+- **Where:** `GET /billing/service-users/:id/funding-usage`; `service-user-hours.service.ts:132-170` (package hours from visit plan before funder authorisation)
+- **Current behaviour:** Council line authorises 1 h/week. The 4 h/week plan generated 4 visits with no warning. Week 30 Nov–6 Dec funding usage: `hours 0.86, hoursRemaining -3.14`; council billed for the full visits. No reconciliation exception, no notification (notifications table checked), invoice calculation does not read authorised hours. Timebank uses the plan's 4 h (`weeklyMinutes 206`), status "NOTHING". The month view (`hoursRemaining 0.43`) hides the weekly breach.
+- **Root cause:** Authorised hours are display-only; timebank measures against the provider's plan, not the commissioner's authorisation.
+- **Why it matters:** Councils refuse payment above authorised hours; or the person is billed for care not commissioned.
+- **Enterprise fix:** Authorised hours per funding line effective-dated; generation, reconciliation and invoicing compare delivered/billed hours with it and raise a blocking funding exception plus alert to the package owner.
+- **Acceptance criteria:**
+  - [ ] Exceeding weekly authorised hours raises an exception before invoicing.
+  - [ ] An alert reaches the responsible manager.
+- **Related:** JRY-75, SSOT-10 (evidence for both)
+- **Verified:** API, DB (notifications), code read
+
+### JRY-114 — Stop duplicate invoice runs and number invoices only when issued
+- **Severity:** Medium
+- **Journey stage:** invoice run create
+- **Where:** `invoice-runs.service.ts:2168-2205` (number allocated at create), `:1201-1219` (`getById` allocates numbers on read), `:3542` (invoice date = calculation date)
+- **Current behaviour:** UI "New invoice run" → Weekly → 30/11–06/12 created INV-1002 although draft INV-1001 covers the same week; no warning, no toast, dialog stayed open. Both runs are "Week ending 06 Dec 2026" by "Super Admin". The draft consumed a number; the invoice date is the calculation date; after "Record as sent" the invoice row still shows "Sent at —".
+- **Root cause:** No uniqueness per period/cadence; numbers taken at draft and on read.
+- **Why it matters:** Overlapping runs can race for the same visits; numbering gaps and dates that are not the issue date (HMRC invoice requirements).
+- **Enterprise fix:** One open run per period/cadence/scope; numbers and invoice dates assigned at issue; reads never write.
+- **Acceptance criteria:**
+  - [ ] A second run for an overlapping period is refused.
+  - [ ] Draft runs carry no invoice number.
+- **Related:** JMAP-28, JRY-45
+- **Verified:** UI, DB, code read
+
+### JRY-115 — Do not approve or lock runs with exceptions, and do not send unlocked runs
+- **Severity:** High
+- **Journey stage:** invoice approve/lock/send
+- **Where:** `invoice-runs.service.ts:2552-2562` (approve allowed from `EXCEPTION_FOUND`), `:2776-2830` (lock claims every line's visit, including £0 exception lines), `:2842-2852` (send allowed from `APPROVED`)
+- **Current behaviour:** Code read: a run with "No active funding contract" or "Charge card missing" lines (£0) can be approved and locked; lock sets `includedInInvoiceRunId` on those visits, so they can never be billed by a later run. Send is allowed from APPROVED, skipping lock (visits not claimed, timebank not recorded). Not run live, to avoid creating exception lines on other testers' data.
+- **Root cause:** Status checks too permissive.
+- **Why it matters:** Delivered care becomes permanently unbillable; sent invoices without a lock.
+- **Enterprise fix:** Approve only when exceptions are zero or each is resolved/excluded with reason; excluded visits are released, not claimed; send only from LOCKED.
+- **Acceptance criteria:**
+  - [ ] A run with open exceptions cannot be approved.
+  - [ ] Exception lines never claim a visit.
+  - [ ] Send requires lock.
+- **Related:** JRY-45, JMAP-28
+- **Verified:** code read
+
+### JRY-116 — Apply only funding lines in force on the visit date, and never bill more or less than 100%
+- **Severity:** Medium
+- **Journey stage:** billing — funder split
+- **Where:** `multi-funder-charge.util.ts:66-131` (lines built from all inputs, not the filtered active splits), `:166-169` (no status/date filter), `invoice-runs.service.ts:2329-2333` (current lines, no date filter), `billing-run.util.ts:77-85` (last split takes the remainder), `funding-contract.util.ts:24-40` (split check counts ended lines while `isActive`)
+- **Current behaviour:** Code read: an ended or suspended line with a split % and card still receives a share in the per-funder path; funding start/end dates are ignored at invoicing (current lines used for old visits); with one line at 80% the stored-total path bills it 100%; an ended line still counts towards the 100% cap.
+- **Root cause:** Funding is not effective-dated in pricing (SSOT-10/14).
+- **Why it matters:** Wrong payer or wrong share after funding changes.
+- **Enterprise fix:** Resolve funding lines effective on the visit date and billable status; splits must total 100% for that date or raise an exception.
+- **Acceptance criteria:**
+  - [ ] An ended line never receives a share.
+  - [ ] Splits not totalling 100% on a visit date raise an exception.
+- **Related:** SSOT-10, SSOT-14
+- **Verified:** code read
+
+### JRY-117 — Make the invoice export a usable invoice schedule
+- **Severity:** Medium
+- **Journey stage:** export
+- **Where:** `GET /billing/invoice-runs/:id/export` (`invoice-run-export.util.ts:265-301`)
+- **Current behaviour:** CSV columns: Visit reference, Date, Slot, Service user, Carer, Planned/Actual, durations, Address, Funder, Amount, Paid, Outstanding. Outstanding is the funder total repeated on each line (£38.40 twice, £10.80 twice: column sums to £98.40 for a £49.20 invoice). No invoice number, PO, funding reference, billed minutes or rate, tax treatment (cards say "VAT exempt", invoices carry no VAT field at all). Lines show "Actual 0m, Short (-60)" next to £19.20 billed.
+- **Root cause:** Export built from visit evidence, not from invoice lines.
+- **Why it matters:** Commissioners reconcile on PO, billed units and rate; misleading totals.
+- **Enterprise fix:** Export per invoice document with header (number, date, PO, payer, terms, tax treatment) and lines (billed minutes, rate, amount); paid/outstanding at document level only.
+- **Acceptance criteria:**
+  - [ ] Summing the export's outstanding equals the invoice's outstanding.
+  - [ ] Each line shows the billed units and rate.
+- **Related:** JRY-48, SSOT-17
+- **Verified:** API (the UI "Download CSV" calls the same endpoint), code read
+
+### JRY-118 — Report funding usage from invoices, not from editable visit amounts
+- **Severity:** Medium
+- **Journey stage:** funding usage
+- **Where:** `funding-usage.service.ts`
+- **Current behaviour:** Funding usage says `clientCharge.total 50.4, invoiced 50.4`, `billableHours 4`; the locked invoice is £49.20 for 2.5 h. Post-lock edits (JRY-100) change the "invoiced" figure.
+- **Root cause:** Usage reads reconciliation amounts.
+- **Why it matters:** Budget monitoring disagrees with what the funder was sent.
+- **Enterprise fix:** Invoiced = sum of issued invoice lines minus credits; to-invoice from approved unbilled visits.
+- **Acceptance criteria:**
+  - [ ] "Invoiced" equals issued invoice lines for the period.
+- **Related:** JRY-100
+- **Verified:** API, DB
+
+### JRY-119 — Show the carer's real pay basis, and apply verified mileage rates
+- **Severity:** Low
+- **Journey stage:** carer pay / mileage
+- **Where:** reconciliation detail `carerPay`; `mileage-rates` (CAR_VAN 0.55/0.25, "HMRC approved amounts not verified")
+- **Current behaviour:** VIS-…-0014 pay £12.71 (manual) shows formula "1 hrs × £15.25/hr = £15.25". 10 miles added → £5.50 at 55p although the card has a 45p mileage rule; reimbursement above 45p is "NOT_VERIFIED" tax treatment (environment data). Mileage accepted between two visits for the same person ("no travel between them").
+- **Root cause:** Breakdown not regenerated for manual amounts; seeded rates unverified.
+- **Why it matters:** Carers and payroll see different numbers; taxable excess mileage.
+- **Enterprise fix:** Show the manual amount and reason as the pay basis; require verified HMRC rates before mileage pays out; validate mileage against the travel leg.
+- **Acceptance criteria:**
+  - [ ] The breakdown matches the paid amount.
+- **Related:** —
+- **Verified:** API, DB
+
+### JRY-120 — Confirm money actions and report their result on the finance screens
+- **Severity:** Low
+- **Journey stage:** UI
+- **Where:** `/billing/invoice-runs/:id`, `/billing/visit-reconciliation`, `/billing/pay-cards/:id/edit`
+- **Current behaviour:** Approve, Lock, Record as sent act on one click with no confirmation; no toast for create run, approve, lock, record payment or manual charge; after Lock the export status reads "Exported" although nothing was exported; the send dialog on a sent run says "Approve/lock the run first"; console error on the pay card editor: nested `<button>` ("cannot be a descendant of <button>").
+- **Root cause:** Missing confirm/feedback patterns.
+- **Why it matters:** Irreversible financial steps without confirmation.
+- **Enterprise fix:** Confirmation dialogs stating the consequence; result toasts; accurate status labels.
+- **Acceptance criteria:**
+  - [ ] Lock and send ask for confirmation and report the result.
+- **Related:** JRY-68
+- **Verified:** UI, console
+
+---
+
+### JRY-121 — Never let a delivered visit be reopened or cancelled by a later allocation change
+- **Severity:** Critical
+- **Journey stage:** allocation confirmation after delivery → cancellation
+- **Where:** `POST /scheduled-jobs/:id/allocations/:allocationId/confirm`; `careflow-api/src/job-allocations/job-allocations.service.ts:490-523` (`syncJobAllocationStatus` recalculates status from the allocation count with no guard for closed jobs); Visit plan → Changes for specific dates → **Cancel visits** dialog; `visit-plan-date-changes.service.ts:388-392` (cancellable = job status in `CANCELLABLE_JOB_STATUSES`)
+- **Current behaviour:** Double-up visit `9c7d0405-d05d-4d6b-8549-d9e84fd22c9e` (Evening 6 Dec, 2 carers required) was checked in and completed by Amina at 15:13–15:14 (job `COMPLETED`, visit `COMPLETED`, ECM `COMPLETED_WITH_EXCEPTION`). At 15:18 the office confirmed Amina's still-pending allocation (201 "Allocation confirmed"). Audit row `job_allocation_confirmed`: `previousJobStatus: COMPLETED → newJobStatus: NEEDS_ATTENTION` (1 of 2 carers). The job was back on the rota as an open visit. In the UI, the **Cancel visits** dialog then listed "Sun 06/12/2026 Evening 18:00–18:30 Amina Yusuf" as cancellable; I cancelled it as "Our agency / Rota / scheduling error" and the API accepted it. DB now: job `CANCELLED`, visit `CANCELLED`, ECM lifecycle `CLOSED`, `ScheduledJobCancellation` NO_CHARGE, while the allocation still carries `actualStart 15:13:42 / actualEnd 15:14:09`. The family portal `completed-visits` went from listing this visit to `[]`. ECM Live (UI) still lists the cancelled visit with check-in/out times as "Closed", and its Early-arrival / Short-visit exceptions stay open and "Overdue" in the exception queue with "Carers · No carers allocated".
+- **Root cause:** Job status is a derived value that several writers recompute independently (allocation sync, completion, cancellation) with no state machine and no terminal-state protection; the cancellable list trusts the recomputed status.
+- **Why it matters:** The legal record of care delivered (CQC Reg 17 good governance — accurate, complete, contemporaneous records) is overwritten; the carer's attended time can drop out of pay (NMW/HMRC risk); the commissioner/family loses evidence of a visit that happened.
+- **Enterprise fix:** One visit/job state machine; terminal states (completed, missed, cancelled) can only change through an explicit, permissioned "reopen/correct" command with reason and audit; allocation changes on a closed job are refused; cancellation is refused for any visit with attendance evidence.
+- **Acceptance criteria:**
+  - [ ] Confirming, adding or removing an allocation on a completed job is refused (or leaves the job completed).
+  - [ ] A visit with a check-in never appears in the cancellable list and the cancel endpoint rejects it.
+  - [ ] Correcting a delivered visit requires a reopen command with reason, recorded in audit.
+- **Related:** JMAP-21, JRY-123, JRY-124
+- **Verified:** UI (Cancel visits dialog listed the delivered visit; toast "visit cancelled"), API (confirm 201), DB (AuditLog, ScheduledJob, ScheduledVisit, EcmVisitEvaluation, JobAllocation, ScheduledJobCancellation), portal API; code read
+
+### JRY-122 — Never let a two-carer visit start or close with one carer without an exception and an alert
+- **Severity:** Critical
+- **Journey stage:** two-carer (double-up) allocation, delivery and call monitoring
+- **Where:** Evening slot `requiredCarers: 2`, job `9c7d0405-…`; `POST /employee-app/visits/:jobId/check-in`, `/complete`; `EcmVisitEvaluation`, `EcmException`; UI ECM live → Exception queue; UI Visit plan slot card; `careflow-api/src/employee-app/employee-app-visits.controller.ts:180-198` (co-carer presence "does not block lead task completion")
+- **Current behaviour:** Only Amina was allocated (1/2). Visit plan card: "Amina Yusuf (Lead) · 2 carers needed". Office notifications at allocation: only "Allocation needs confirmation" (no under-staffing alert). Amina's app: `requiredCarers 2`, `coCarers` = only herself, no warning that the second carer is missing. She checked in at 15:13 (visit due 18:00; accepted, `withinArea true`) and completed at 15:14 with `fully_delivered`. Result: job/visit `COMPLETED`; ECM exceptions only `EARLY_ARRIVAL` and `SHORT_VISIT`; `operationalExceptionCodes []`. No "second carer absent" code exists in ecm / visit-attendance / employee-app (searched). UI ECM card: "Carers · Amina Yusuf (lead)" — nothing shows 1 of 2. Portal completed visits listed it as `COMPLETED` by Amina.
+- **Root cause:** Required carers is a planning number only; attendance, ECM evaluation and closure work per carer, not per team.
+- **Why it matters:** Double-ups exist because the person needs two people to move safely (hoist, moving-and-handling plan, LOLER/PUWER). One carer alone risks injury to both; the provider may still bill two carers. CQC Reg 12 (safe care and treatment); commissioner billing integrity.
+- **Enterprise fix:** Team attendance in ECM: a visit needing N carers is "short-staffed" until N carers check in within tolerance; urgent exception and office alert when the window starts with fewer than N; lead records the second carer's arrival or an authorised reason before two-person tasks; closing short-staffed needs a reason and goes to review; billing uses verified carer attendance.
+- **Acceptance criteria:**
+  - [ ] Allocating fewer carers than required is flagged on the rota and alerted before the visit.
+  - [ ] Checking in alone on a two-carer visit warns the carer and raises an office exception.
+  - [ ] Completing with fewer carers than required needs a reason and creates an ECM exception "short-staffed double-up".
+  - [ ] ECM and portal show "1 of 2 carers attended".
+- **Related:** SSOT-23, JRY-40
+- **Verified:** carer API, DB (ScheduledJob, ScheduledVisit, EcmVisitEvaluation, EcmException, Notification), UI (ECM exception queue card, visit plan slot), portal API; code read
+
+### JRY-123 — Make an allocation awaiting confirmation not count as staffed, block it from delivery, escalate it before the visit, and give carers accept/decline
+- **Severity:** High
+- **Journey stage:** allocation / carer acceptance
+- **Where:** `POST /scheduled-jobs/:id/allocate`, `/allocations/:allocationId/confirm`; `job-allocations.service.ts:87-91` (`ACTIVE_STATUSES` includes `PENDING_CONFIRMATION`), `:490-523`, `:925-942` (carer push sent while still pending); employee-app controllers (no accept/decline route); UI `/scheduling/visits/737c0664-…`
+- **Current behaviour:** Allocating Chloe to today's 15:30 visit `737c0664` returned "Allocation created — confirmation required" (`COMPLIANCE_WARNING: Employee has 20 compliance item(s) requiring attention`). Immediately: job `ALLOCATED`, visit `NEEDS_ATTENTION`, allocation `PENDING_CONFIRMATION` with `scheduledVisitId null`. Chloe got the in-app notice "You have been allocated to "Afternoon — Edith" (15:30–16:00)" and the visit is in her app schedule. UI visit page header: **Planned**, "Carers: Chloe Mensah (1/1)"; "Pending confirmation" only appears in the details card lower down. Portal dashboard lists "Chloe Mensah" as the carer, status `NEEDS_ATTENTION`. On job `9c7d0405`, Amina (pending) checked in and completed; the office confirmed afterwards (accepted — and that broke the record, JRY-121). No job or alert looks for unconfirmed allocations approaching start; the carer app has no accept or decline endpoint.
+- **Root cause:** "Requires confirmation" (an office override of check warnings) is treated as active by every reader; carer acceptance is not modelled; job and visit statuses are written by different code paths.
+- **Why it matters:** A compliance warning (e.g. expired DBS or right to work — CQC Reg 19, Immigration Act) is meant to stop deployment until a manager decides; here the carer is told to go and the decision becomes a formality after the event. The rota shows covered visits nobody agreed to.
+- **Enterprise fix:** Allocation lifecycle `PROPOSED → OFFICE_APPROVED → CARER_ACCEPTED / DECLINED`; only approved and accepted counts as covered; carer is notified only after approval; accept/decline in the app with reason; unconfirmed allocations escalate at configurable lead times and cannot check in; confirming after delivery is refused.
+- **Acceptance criteria:**
+  - [ ] A pending allocation leaves the job "needs attention" on rota, board and portal.
+  - [ ] The carer is not pushed or shown the visit until it is approved.
+  - [ ] Check-in on an unapproved allocation is refused.
+  - [ ] An unconfirmed allocation N hours before start raises an office alert.
+  - [ ] Carers can accept or decline; a decline frees the visit and alerts the coordinator.
+- **Related:** JRY-67, JMAP-21, JRY-121
+- **Verified:** API, DB (JobAllocation, ScheduledJob, ScheduledVisit, NotificationRecipient), carer API, UI visit page, portal API; code read
+
+### JRY-124 — Do not let "provider unable to staff" be recorded as a planned cancellation; treat it as unmet need
+- **Severity:** High
+- **Journey stage:** cancellation by the office
+- **Where:** `POST /service-users/:id/visit-plans/:planId/date-changes/cancel` (UI: Cancel visits → "Our agency" → "Provider unable to staff"); `careflow-api/src/scheduled-jobs-housekeeping/visit-cancellation-policy.util.ts:10-14`; `visit-cancellation-validation.util.ts`
+- **Current behaviour:** I cancelled four Afternoon visits (8, 9, 10 and 30 Dec) as AGENCY / `PROVIDER_UNABLE_TO_STAFF` with only `welfareChecked: true` (without it: 400 "Welfare check confirmation is required…"). `familyNotified false`, `commissionerNotified false` accepted. Result: 3 jobs `CANCELLED` + a SKIP for 30 Dec, `NO_CHARGE`, no manager approval, no office or safeguarding notification, nothing on the missed-visit review list; Activity → Cancelled shows them like any planned cancellation. The family portal simply stops listing them.
+- **Root cause:** Provider failure is modelled as a cancellation reason in the same catalogue as client requests; the compliance "confirmations" are self-attested tick boxes.
+- **Why it matters:** Assessed care is withdrawn because the provider has no staff, yet it disappears from missed-visit and unmet-need reporting the commissioner and CQC rely on (Care Act s.18 duties sit with the council, which must be told; CQC Reg 12, Reg 17). A coordinator can clear a staffing gap by cancelling it.
+- **Enterprise fix:** Provider-side non-delivery is an "unable to deliver" outcome that requires manager approval, a recorded risk assessment, actual notification of the person/family and commissioner (with a record of who and when), and counts in missed/unmet-need KPIs; cancellation reasons come from a managed catalogue with per-reason rules.
+- **Acceptance criteria:**
+  - [ ] Recording "unable to staff" requires a manager approver and produces a commissioner/family notification record.
+  - [ ] Such visits appear in missed/unmet-need reports and on the safeguarding review list.
+- **Related:** JRY-74
+- **Verified:** UI (dialog options, Activity → Cancelled), API, DB (ScheduledJobCancellation, VisitPlanSlotException); code read
+
+### JRY-125 — When a visit is cancelled for hospital admission, record the admission and deal with every visit it affects
+- **Severity:** High
+- **Journey stage:** cancellation on the person's behalf
+- **Where:** UI Visit plan → Cancel visits ("Service user or family" → "Client hospital admission"); `POST …/date-changes/cancel`
+- **Current behaviour:** I selected only Midday 8 Dec and reason "Client hospital admission" (15:12). Toast: "1 visit cancelled — 1 cancelled on the rota. Other visits are not affected." Billing: "No charge · 45.3h notice". No absence/hospital record was created (`ServiceUserAbsence` count 0), the Morning and Evening visits on 8 Dec and all later days stayed on the rota with carers, and nothing prompted the user to record the admission or pause the plan.
+- **Root cause:** Hospital admission is only a reason code on a single-visit cancellation, not an event on the person that drives the plan (absence / pause).
+- **Why it matters:** Carers are sent to an empty home (wasted cost, possible needless police welfare calls), the person's status is wrong for safeguarding and discharge planning, and charges/funding for the admission period are wrong.
+- **Enterprise fix:** Choosing "hospital admission" opens the absence flow (admitted from, expected return, ward/contact) which pauses all visits in the period with one impact preview, notifies carers and the commissioner, and sets a review/discharge task.
+- **Acceptance criteria:**
+  - [ ] Selecting hospital admission requires or creates an absence record for the person.
+  - [ ] All visits in the absence period are shown for cancellation in one step.
+- **Related:** SSOT-37
+- **Verified:** UI (dialog, toast), DB (ScheduledJobCancellation, absence count, remaining jobs)
+
+
+### JRY-126 — Check extra visits like any other allocation, including real travel time, and place them in the carer's run
+- **Severity:** High
+- **Journey stage:** extra visit → allocation, runs and travel
+- **Where:** UI Visit plan → **Add extra visits**; `POST …/date-changes/extra`; `visit-plan-date-changes.service.ts` (no call to `evaluateAllocationRuleHits` / `resolveVisitCarerAssignment`; carer status set directly); allocation rule `time_between_jobs` = 15 min (`dom-care-allocation-rules.util.ts:83`); `POST /schedule-timelines/travel-legs`; rota board `/scheduling/schedule-jobs?date=2026-12-07`
+- **Current behaviour:** In the UI I added an extra visit on 7 Dec 14:30–15:00 for Edith (Greenwich, SE10) with Chloe. The dialog showed no warning. Chloe's next visit is Michael Patel at 15:00 in Southall (UB1). `travel-legs` for the two addresses: **34.99 km, 75 min**. The allocation was saved `CONFIRMED` + lead immediately, with no compliance warning (manual allocate of the same carer gives `COMPLIANCE_WARNING` → pending) and no travel-gap warning (even the fixed 15-min rule would have fired on a manual allocation). The extra job has `scheduleRunId null` and sits outside Chloe's published run. Only afterwards the rota board shows a tooltip on Michael's visit: "Not enough travel time from the previous visit". The same was true for the first extra visit and its edit (Amina added `CONFIRMED`).
+- **Root cause:** The extra-visit path writes allocations itself instead of using the allocation service; travel feasibility is computed for display only, and the allocation rule is a fixed gap rather than routed travel time.
+- **Why it matters:** Impossible schedules are published: one person's visit is cut short or the next is late (CQC Reg 12; commissioner contract minimum durations); compliance warnings are bypassed (CQC Reg 19).
+- **Enterprise fix:** Every carer assignment (generate, extra, edit, sync, manual) goes through one allocation command with the same checks; travel check uses routed travel time between consecutive visits against a tolerance; extra visits join the carer's run in time order.
+- **Acceptance criteria:**
+  - [ ] Adding an extra visit with a carer who cannot travel in time shows the shortfall and requires an override reason.
+  - [ ] A carer with compliance warnings added through an extra visit gets the same pending/approval outcome as manual allocation.
+  - [ ] Extra visits appear in the carer's run with travel legs.
+- **Related:** JMAP-02, JMAP-22
+- **Verified:** UI (Add extra visits dialog, rota board tooltip), API (travel-legs, day-runs), DB (JobAllocation status, scheduleRunId); code read
+
+### JRY-127 — Send late-visit alerts to the people configured for the branch, by the channels configured
+- **Severity:** High
+- **Journey stage:** late visit monitoring
+- **Where:** Settings → Dom Care Settings → **Late Visit Alert Settings** (per-branch "Alert By Email / Alert By Notification — Select Employee"; Email YES, Notification YES, 20 minutes); `careflow-api/src/visit-attendance/late-visit-alert.job.ts:154-227, 271-287`; `ecm/ecm-alert.service.ts:307-308`
+- **Current behaviour:** Visit `737c0664` (Afternoon 15:30, Chloe pending, no check-in). Settings: late alert required, 20 minutes, Email YES, Text NO, Notification YES; the Greenwich branch row has empty "Select Employee" lists. At 15:50:00 the job wrote `LateVisitAlertLog` (`channels {email:true, notification:true}`, `recipientCount 11`), a notification "Late visit not started — Edith AgentC-Test" of type `SCHEDULE_UNALLOCATED_VISIT` to 11 users (admin, branch.admin, company.admin, coordinator, manager, master.alloc, om/ops/rm/sa.greenwich, staff.alloc — every office role in the organisation, not branch-filtered), and a `VISIT_LATE` carer push. The "email" was only a log line: `WARN [LateVisitAlertJob] [ECM late alert EMAIL channel enabled] Afternoon — Edith … now 20+ minutes late.` No email was attempted. The alert's link `/ecm/live?tab=exceptions&period=today&jobId=737c0664…` opened an exception queue that did **not** contain this visit (no ECM exception exists for a no-show until 60 min — see JRY-129); it showed only the cancelled Evening visit. There is one alert only: no repeat or escalation followed (next signal was "Potential missed" at 16:30).
+- **Root cause:** The job reads only the org-wide flags; `domLateVisitZoneAlerts` (per-branch recipients) is not referenced outside settings code; "email" and "text" channels are a `logger.warn` (`[ECM late alert EMAIL channel enabled] …`), although `mail/mail.service.ts` exists — so this is not the missing local mail configuration; recipients are every user with an office role in the organisation; the notification type is `SCHEDULE_UNALLOCATED_VISIT` (also used for "Early arrival", "Short visit", "Allocation needs confirmation").
+- **Why it matters:** The branch on-call coordinator may never be told; other branches' staff get noise and alert fatigue; settings promise email that is never sent. A late visit unanswered becomes a missed visit (CQC Reg 12).
+- **Enterprise fix:** Alert routing by branch (and on-call rota) from the configured recipients, real delivery through the mail/SMS services with delivery evidence, escalation if not acknowledged, distinct notification types per event.
+- **Acceptance criteria:**
+  - [ ] A late visit in Greenwich notifies exactly the Greenwich recipients configured in settings.
+  - [ ] When Email is on, an email is queued/sent and recorded; when it cannot be sent, the failure is visible.
+  - [ ] Unacknowledged late alerts escalate.
+- **Related:** JMAP-30
+- **Verified:** UI (settings page), DB (LateVisitAlertLog, NotificationRecipient), API log; code read
+
+### JRY-128 — Tell the coordinator why plan carers were not put on generated visits, and treat "no working pattern" as missing data
+- **Severity:** High
+- **Journey stage:** rota generation from an active visit plan
+- **Where:** `POST /service-users/:id/visit-plans/:planId/generate-schedule`, `GET …/generate-schedule-preview`; UI Visit plan → Step 5 **Regenerate rota**; `careflow-api/src/service-user-visit-plans/visit-plan-slot-carer-sync.util.ts:318-338` (`targetEmployeeIdsForVisit`) and `:378-389` (warnings produced only when the pattern is *not* respected)
+- **Current behaviour:** Every slot of plan `893936b3` names Amina or Chloe (`assignedEmployeeIds` + LEAD carer rows); `respectWorkingPatternOnSync: true` (default). Generate 6–12 Dec (15:05): `visitsCreated 26, visitsWithPatternWarnings 0, patternWarnings [], rotaConflictWarnings []`, preview `visitsSkippedOffPattern 0`. DB: all 26 jobs `NEEDS_ATTENTION` with **no allocations**. Both carers have no working-pattern rows, which the filter treats as "not available" and drops silently. UI re-check at 16:38 (Regenerate rota 06–07 Dec): preview "2 new visits to create · 4 already on the rota · 2 not created — cancelled"; toast "Rota regenerated — 0 visits created; 6 existing visits synced", Morning/Afternoon still without carers and no reason given. The rota board lists them under "Unassigned — 5 jobs need carers" with no explanation.
+- **Root cause:** The pattern filter discards carers without recording why; missing working pattern = unavailable; preview and generate count differently.
+- **Why it matters:** The coordinator is told the package is generated with no warnings while every visit is unstaffed; missed care follows unless someone inspects the board (CQC Reg 9, Reg 12).
+- **Enterprise fix:** Generation returns per-visit outcomes (allocated / carer dropped + reason) and the UI shows them; "working pattern not set" is a data gap (warning or block by rule), never silent removal; one calculation for preview and generate.
+- **Acceptance criteria:**
+  - [ ] A plan carer filtered out of a generated visit produces a warning naming carer, date and reason, shown in the toast/result.
+  - [ ] A carer with no working pattern is reported as "working pattern not set".
+  - [ ] Preview counts equal the generate result.
+- **Related:** JMAP-02, JRY-75, JRY-132
+- **Verified:** UI (regenerate preview dialog, toast, rota board), API, DB (JobAllocation empty), code read
+
+### JRY-129 — Run one missed-visit process: classify a no-show as late when it is late, confirm what happened before the safeguarding decision, and close the visit properly
+- **Severity:** High
+- **Journey stage:** late → missed visit end to end
+- **Where:** `late-visit-alert` job (every 5 min), `ecm-missed-visit` job (`ecm/ecm-missed-visit.job.ts:46-48`: hard-coded 30-min cutoff, 12-h lookback), `ecm/ecm-timing.util.ts:115-125` (`classifyArrival` returns `NOT_ASSESSED` whenever there is no check-in), `:198-222` (`classifyMissed`), Safeguarding → "Missed visits to review", `GET/POST /safeguarding/missed-visits/:jobId/decision`, `safeguarding.service.ts:283-310` (list = end time passed with no check-in)
+- **Current behaviour (visit `737c0664`, 15:30–16:00, Chloe pending, no check-in):**
+  - 15:16 carer push "starting soon" (`VISIT_START_REMINDER`) to Chloe although her allocation was unconfirmed.
+  - 15:36, 16:00 ECM evaluation: `lifecycleStatus ASSIGNED`, `arrivalClassification NOT_ASSESSED`, `missedClassification NONE` — the configured `lateArrivalToleranceMinutes 15` and `veryLateThresholdMinutes 30` never apply to a carer who has not arrived. ECM Live (UI, 15:38) showed the visit as "Assigned".
+  - 15:50 late alert (JRY-127), 11 recipients.
+  - 16:00 the visit appears in Safeguarding → "Missed visits to review" ("Time passed – no check-in · Not marked missed yet – check with the carer"), and "Missed visit: safeguarding decision needed" goes to 4 users. The list shows "Chloe Mensah" without saying her allocation was never confirmed.
+  - 16:01 in the UI I clicked **No concern → Confirm**: no note, no welfare outcome, no confirmation of what happened to the person was asked for; recorded `decision NOT_REQUIRED, note null` in job metadata (audit `safeguarding_updated`). The job stayed `ALLOCATED`, visit `NEEDS_ATTENTION`.
+  - 16:30 (60 min) ECM sets `POTENTIAL_MISSED`, creates an exception and notifies 11 users "Potential missed visit — Edith" — **after** the safeguarding decision had already been taken.
+  - Nothing ever set the visit to missed; no task to arrange a replacement visit or contact the person/family. Family portal: the visit simply disappeared from upcoming visits after its start time and never showed late or missed (evidence for JRY-74).
+  - 16:37 Chloe could still check in (37 min after the planned end; allocation still pending) — accepted, classified `VERY_LATE_ARRIVAL`, and the potential-missed exception closed.
+- **Root cause:** Three independent mechanisms (late alert setting, ECM thresholds, safeguarding list rule) each with their own clock; ECM only classifies arrival after a check-in; the safeguarding decision is a single click detached from the operational outcome; no owner/state for "missed – being resolved".
+- **Why it matters:** The first hour of a missed visit is when the person may be on the floor, without medication or food. Office staff get four different signals at four different times, the safeguarding decision is made before the facts are known, and nothing makes sure the person is reached or the care is replaced (CQC Reg 12, Reg 13; commissioner missed-visit reporting).
+- **Enterprise fix:** One missed-visit workflow driven by ECM thresholds: late (no check-in past tolerance) → very late → missed, each with a state, an owner, escalation timers and a required action (contact carer, contact person/family, send replacement, record welfare outcome); the safeguarding decision is a step inside that workflow after the welfare outcome is known, with a required rationale; the visit ends in a definite outcome (delivered late / missed with reason / cancelled), which the family portal shows.
+- **Acceptance criteria:**
+  - [ ] A no-show past the late tolerance is classified late in ECM and visible on the live board as late.
+  - [ ] A missed visit cannot be marked "no safeguarding concern" without a recorded welfare outcome and rationale.
+  - [ ] The office sees one escalating case per missed visit, not separate unordered notifications.
+  - [ ] Every missed visit ends with an outcome and, where needed, a replacement visit or documented reason.
+- **Related:** JRY-52, JRY-74, JRY-40, JRY-127
+- **Verified:** UI (ECM live, Safeguarding list and decision), API (`GET …/decision` returned `NOT_REQUIRED, note null`), DB (EcmVisitEvaluation, EcmException, LateVisitAlertLog, CarerVisitPushReceipt, NotificationRecipient, job metadata, AuditLog), API log (late-alert EMAIL warn line), portal API, carer API; code read
+
+### JRY-130 — Keep a short-notice deletion of an extra visit under the cancellation policy
+- **Severity:** Medium
+- **Journey stage:** extra visit delete
+- **Where:** `DELETE …/date-changes/extra/:exceptionId`; UI Activity → Cancelled
+- **Current behaviour:** The extra visit for 7 Dec 14:15 (job `4e6127a2`, Amina allocated) was deleted 23 h before start with reason "AgentC-Test no longer needed". It was soft-deleted (job `deletedAt` set, status left `ALLOCATED`); no `ScheduledJobCancellation`, no charge or pay decision, and it does not appear in Activity → Cancelled. A regular visit cancelled at 21 h notice on the same plan was charged 100%.
+- **Root cause:** Delete is a separate path from cancel and bypasses the policy.
+- **Why it matters:** Inconsistent charging and carer pay; the client-requested extra visit can be removed at the last minute with no billing or pay trail.
+- **Enterprise fix:** Once an extra visit is on the rota, removing it is a cancellation with the same policy, record and notices; deletion only for entries made in error, with reason.
+- **Acceptance criteria:**
+  - [ ] Removing an extra visit within a charge band creates a cancellation record with charge and pay decisions.
+- **Related:** JRY-108
+- **Verified:** API, DB, UI (Activity → Cancelled)
+
+### JRY-131 — Show the family what happens to visits: cancelled, unconfirmed and under-staffed, in plain words
+- **Severity:** Medium
+- **Journey stage:** family portal
+- **Where:** `GET /portal/dashboard`, `/portal/completed-visits`
+- **Current behaviour:** Portal dashboard shows raw internal statuses (`"status":"NEEDS_ATTENTION"`) and names Chloe as the carer on a visit whose allocation is only pending; the cancelled visits (7, 8, 9, 10 Dec) vanish without a cancelled entry or reason; the delivered-then-cancelled visit vanished from completed visits (JRY-121); the double-up was shown as completed with one carer.
+- **Root cause:** The portal lists job rows filtered to future/completed and exposes the internal status.
+- **Why it matters:** Families plan around visits and are a safety net; misleading information erodes trust and safety.
+- **Enterprise fix:** Portal-specific visit states (scheduled, carer confirmed, on the way, late, missed, cancelled with reason) derived from the single state machine; show carers only when confirmed.
+- **Acceptance criteria:**
+  - [ ] Cancelled visits show as cancelled with a family-safe reason.
+  - [ ] No internal status codes are shown.
+- **Related:** JRY-74
+- **Verified:** portal API
+
+### JRY-132 — Report generation results honestly in the plan preview
+- **Severity:** Low
+- **Where:** `GET …/generate-schedule-preview` vs `POST …/generate-schedule`
+- **Current behaviour:** For 6–12 Dec preview said `visitsToCreate 28`; generate created 26 and skipped 2 (today's past visits). Re-running for 7–12 Dec: preview `visitsAlreadyExist 20, visitsSkippedSkip 4`, generate `visitsSkipped 20` (the 4 cancelled dates not counted). UI Regenerate rota 06–07 Dec at 16:38: preview "2 new visits to create", result toast "0 visits created; 6 existing visits synced".
+- **Root cause / fix:** Preview and generate use different counting; share one calculation and the same buckets.
+- **Acceptance criteria:**
+  - [ ] Preview and generate report identical counts per bucket for the same range.
+- **Verified:** API, UI (regenerate dialog and toast)
+
+### JRY-133 — Show the address without repeating the postcode
+- **Severity:** Low
+- **Where:** UI visit page `/scheduling/visits/737c0664-…` → Visit details → Address
+- **Current behaviour:** "AgentC-Test 3 Crooms Hill, London, SE10 8ER, SE10 8ER".
+- **Fix:** Format from structured address fields once. **Acceptance:** postcode appears once.
+- **Verified:** UI
+
+---
+
+### Walkthrough notes (6 Dec 2026, round 10: three parallel testers)
+
+Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY-100..120, scheduling operations JRY-121..133), each with its own test records, its own browser tab, DB checks and the API log; findings were reviewed and de-duplicated before logging (scheduling C-06 merged into JRY-108). Spot-checked by the reviewer: JRY-87 (cross-branch employee reads), JRY-100 (lock never sets reconciliations to LOCKED), JRY-107 (four active pay cards below £12.71), JRY-121 (`syncJobAllocationStatus` has no guard for completed visits; audit shows COMPLETED → NEEDS_ATTENTION).
+
+#### Tester A (workforce) notes
+#### Evidence for existing items
+- **Evidence for JRY-86:**
+  - **Leaving date in the past** (Nadia, 05/12/2026, set in the UI Employment tab; toast "Employment saved.", no affected-visits preview, and the form has no leaving reason field). The Care app session ended at once (401 `APP_ACCESS_BLOCKED`; refresh 401; login 403). But all **4 future visits stayed allocated**, the status stayed Active, and the HR lifecycle stayed Pre-employment.
+  - A **new allocation for 22 Dec was accepted** after the leaving date, with only a DBS warning.
+  - The API log shows `VISIT_ASSIGN push … "You have been allocated to AgentA-Test visit 2026-12-22"` to the leaver.
+- **Evidence for JRY-39:** in my tab, Visit page → "Manage carers" opened `/scheduling/schedule-jobs?…visitAction=allocate` and crashed with "Schedule Jobs failed to load". Console: "Maximum update depth exceeded" in `ScheduleJobAllocateDialog`. So there is still no UI path to allocate.
+- **Evidence for JRY-43 / JRY-67:**
+  - For the same carer at the same time, the HR list showed `readinessStatus: RED` with 20 statutory items missing, while allocation gave a yellow warning only and confirmed the visit.
+  - With an expired DBS on the visit date, allocation still warns only ("DBS (EXPIRED)").
+- **Evidence for JRY-38:** the future visit page (22/12/2026, never delivered) shows "Reviewed for safeguarding: no concern needed".
+- **Evidence for SSOT-33:**
+  - The sign-in-access response says "We've emailed … their access is ready". The log shows mail in log-only mode (`[MAIL log] to=agenta-test.nadia@example.test`, expected locally).
+  - App access, office login, personal status, `Employee.isActive` and HR lifecycle are all separate, and they disagreed throughout the test.
+
+#### Works as intended
+- `GET /employees/:id` is branch-scoped (404 for other branches). Payroll employee endpoints return 404 out of scope.
+- Staff Allocation (`sa.greenwich`) and Manager (`om.greenwich`) get 403 on employee writes. HR (`hr@`) gets 403 on personal-details writes.
+- A leaving date in the past ends Care app access immediately: the existing access token is rejected (401 "You were signed out because this account was switched off"), refresh is refused and a new login is refused.
+- `PUT /employees/:id/sign-in-access` refuses to switch access back on for a leaver ("has left (end date passed)").
+- The Employment form refuses an end date before the start date ("End date must be on or after start date").
+- Allocation judges compliance expiry at the visit date, not today (16 Dec no DBS warning; 18 Dec "DBS (EXPIRED)").
+- HR deployment Red hard-blocks new allocations with a clear message.
+- The compliance expiry reminder job runs hourly at :20 and reaches the branch managers. The stage is claimed once per record and expiry date (`compliance_reminders` row SENT, no duplicate).
+- Status set to Inactive frees the carer's future visits (5 of 5) and ends sign-ins. The trigger UX is the problem (JRY-92).
+- Supervision due dates for a new starter are generated from the start date (induction check-in +7 days, supervision +3 months, appraisal +12 months shown as SCHEDULED).
+
+#### Not tested
+- The full recruitment ATS flow (vacancy → candidate → checks → clear → convert): JRY-99 is a code read.
+- An incident-based suspension end to end: it needs an incident under investigation. Suspension findings in JRY-95 are partly code read.
+- Pay effects for a leaver: my carer had no delivered visits.
+- Soft delete through the UI: no screen in `careflow-admin` calls `DELETE /employees/:id` (`useDeleteEmployee` has no caller), so the delete was done through the API.
+
+#### Test data created (all mine)
+- **Employees:**
+  - AgentA-Test Nadia Onboard `3255afcd-e859-467b-bec7-4d54de67364b`. Greenwich carer. End date 05/12/2026. HR profile Active (Paused)/Red. **Soft-deleted** 15:25 UTC. 32 compliance rows (21 created by me, 11 by the ensure-checklist side-effect). Reminder `7d3e9793`.
+  - AgentA-Test Marcus Merton `ccaf7b38-47e2-41e6-99bc-155358f4fed3`. Merton carer. Status Inactive (set cross-branch by rm.greenwich). Address and NI changed by rm.greenwich. 1 DBS record. Portal account created by the cross-branch test, now disabled.
+- **Service user:** AgentA-Test Visit Person `7c351f63-26ee-4858-8b03-4056e11591df` (Greenwich).
+- **Visits:**
+  - `15f598fd…` (10 Dec)
+  - `efa64799…` (16 Dec)
+  - `6390b5d7…` (18 Dec)
+  - `b3c00534…` (20 Dec)
+  - `2ab55df2…` (22 Dec)
+  All are now unallocated (freed by the deactivate and delete tests).
+- **Care app test password:** stored only in `scratchpad\agent-a-test.env`, never printed.
+
+#### Tester B (finance) notes
+#### Evidence for existing items
+- Evidence for SSOT-17: sent INV-1002 bill-to changed to PO "AGB-PO-0002-NEW" and "99 AgentB Moved Street" after send.
+- Evidence for JMAP-28: one user created, calculated, approved, locked and sent INV-1002 within 70 seconds (audit trail).
+- Evidence for JRY-40: check-in accepted 231 min before the planned start.
+- Evidence for JRY-46: manual client charge saved with "Notes (optional)" empty.
+- Evidence for JRY-75 / SSOT-10: 4 h/week plan generated against 1 h/week authorisation without a funding exception; timebank measures the plan, not the authorisation.
+
+#### Works as intended
+- Funding-contracts summary flags "Purchase order expired"; reconciliation raised PO_EXPIRED as a blocking exception.
+- Per-funder pricing for VIS-…-0013 (council £24 × 80%, family £30 × 20%) matches the cards.
+- Rota cancellation policy computed on the server (17.82 h, 100%, "commissioned — finance to confirm").
+- Amount endpoint refuses changes once a visit is on an approved or locked run.
+- Run-level over-allocation refused ("Allocation exceeds outstanding invoice balance (£29.20)").
+- Carer check-in to a future-day visit refused (VISIT_FUTURE_READ_ONLY).
+- No API errors or Prisma errors in the log for my window; email channel warnings are expected (mail not configured).
+
+#### Not tested / limits
+- Late-cancellation invoice line and its funder split: not calculated live (7–13 Dec run would also pull AgentC's charged cancellation "Midday — Edith"); covered by code read (JRY-109).
+- Payroll runs and NMW period check: payroll not configured (JRY-61); not created to avoid claiming other testers' visits.
+- Employee payouts: not exercised (depends on payroll runs).
+- Funder, charge cards, person, funding lines and visit plan were set up through the API, not the UI forms. Editing approved times has no UI control in the reconciliation dialog (API only).
+
+#### Test data created (all AgentB-Test)
+- Funder AgentB-Test Borough Council `0fcf0732-ec0f-4cc9-8dd0-0e331c08afee`
+- Charge cards AGENTB-TEST-LA-2026 `d427b911-…` (£24/h), AGENTB-TEST-PVT-2026 `fbaa7eeb-…` (£30/h)
+- Service user Finley AgentB-Test `6c610a51-a296-423a-ac48-cc646359f3d3`; funding lines `676e3bbd-…` (council 80%), `d87f5dbf-…` (family 20%)
+- Visit plan `c0f23744-…`; jobs `bbfa652f-…` (BED, completed), `ac9b5f8c-…` (Afternoon, moved to 16:00, completed), `154aa462-…` (Morning 7 Dec, cancelled with charge), `05d7407a-…` (Midday 7 Dec, allocated to Liam)
+- Reconciliations `4f04cfeb-…` (0013), `917d6df4-…` (0014)
+- Invoice run INV-1002 `7d68f343-41db-42ae-a4e4-f3ad80a25872` (sent, paid); payments `8434a6b2-…` (£20), `b2aa1d33-…` (£29.20)
+- Disruption decision `ede2f8d7-…` (NEEDS_DECISION)
+
+#### Tester C (scheduling) notes
+#### Evidence for existing items
+- **Evidence for JRY-39:** "Manage carers" on the visit page of the partly-staffed double-up `9c7d0405` opens Schedule Jobs and the page fails ("Schedule Jobs failed to load"); console: `Maximum update depth exceeded` in `ScheduleJobAllocateDialog` (DialogOverlay setRef loop). Reproduced twice. UI allocation for double-ups is unusable, so I allocated via the API.
+- **Evidence for JRY-77:** cancellation (`cancelJob`), extra-visit add/edit/delete only attempt an FCM push (log "FCM skipped") and write no in-app notification, whereas allocation writes one ("New schedule allocation"); Chloe's 7 Dec Midday visit just disappeared from her app schedule.
+- **Evidence for JRY-40:** a check-in 2 h 47 min before the scheduled start of a double-up was accepted and the visit completed in 27 seconds as `fully_delivered`.
+- **Evidence for JRY-74:** see JRY-131 (cancelled visits not shown to the family).
+- **Evidence for SSOT-12:** the Visit plan page first said "Planned from visit pattern: 14h / week … 3h 30m remaining", then (after rota generation) "Planned (busiest week): 17h 30m … matches" for the same pattern — coverage hours vs carer hours.
+- **Evidence for JMAP-02:** extra-visit path assigns carers `CONFIRMED` without compliance checks (JRY-126).
+
+#### Works as intended
+- Cancelling with "Other" and no description → 400 "Describe who cancelled when "Other" is selected".
+- Agency "unable to staff" without welfare tick → 400 (tick is self-attested though, JRY-124).
+- Overriding the suggested billing decision without notes → 400 "Billing notes are required…".
+- Cancel preview: notice-hours bands (21.3 h → CHARGE 100%; agency → NO_CHARGE; hospital → NO_CHARGE via exemption) match Settings → Job Cancellation; cancellations store a policy snapshot.
+- Cancelled dates (on and beyond the rota horizon) are kept as SKIP exceptions and are **not** recreated by re-generation (preview `visitsSkippedSkip 4`; rolling rota uses the same `generateSchedule`).
+- Activity → Cancelled lists who asked, reason, billing, notice and "Not on the rota yet" for future dates.
+- Extra visit edit moved time and swapped carer; removed carer's allocation set `UNALLOCATED`; delete took the job off the rota.
+- Lead carer endpoint set Amina as lead on the double-up ("Amina Yusuf is now the lead carer"); allocate-team made Chloe lead.
+- Rota board flags "Not enough travel time from the previous visit" (display only, see JRY-126).
+
+#### Could not test / limits
+- Carer decline: no endpoint exists in the carer app (reported in JRY-123).
+- Real push/email/SMS delivery: FCM service account and mail are not configured locally (expected); conclusions on email are from code, where the channel is log-only regardless of configuration.
+- Invoice/pay run effects of the cancellations were checked only at the cancellation record level (no invoice run started on shared data).
+- Visit-plan "Manage carers" UI path crashed (JRY-39), so allocation, team allocation, lead carer and confirmation were done via the API.
+
+#### Test data created (all AgentC-Test)
+- Service user Edith AgentC-Test `db8a6d3c-7a9c-40a5-afba-006895a2bad8` (address "AgentC-Test 3 Crooms Hill", SE10 8ER), portal account `agentc-test.edith@example.test` (password in `scratchpad\agent-c-test.env`).
+- Visit plan `893936b3-1368-4b2b-b453-579c43887d4c` (ACTIVE), rota 6–12 Dec (26 jobs) + extra visits `4e6127a2` (deleted), `2f9320e9` (7 Dec 14:30, Chloe).
+- Allocations of Amina/Chloe on Edith's jobs only (6 Dec Afternoon Chloe — delivered late at 16:37 after the missed-visit test; 7 Dec Evening team Amina+Chloe pending; 8 Dec Midday Chloe cancelled); cancellations on 7, 8 (×2), 9, 10, 30 Dec and the 6 Dec Evening; safeguarding missed-visit decision "No concern" on job `737c0664`.
+- Reviewer note: the 6 Dec Evening visit was completed 3 h early on purpose (carer API) to test the double-up path; the cancellation of that delivered visit (JRY-121) was deliberate to prove the defect.
 
 ---
 
