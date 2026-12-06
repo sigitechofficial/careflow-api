@@ -101,6 +101,12 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
         return { count: data.length };
       }),
       deleteMany: jest.fn(async ({ where }: any) => {
+        if (where.claimKey?.notIn) {
+          state.claims = state.claims.filter(
+            (c) => !(c.invoiceRunId === where.invoiceRunId && !where.claimKey.notIn.includes(c.claimKey)),
+          );
+          return { count: 0 };
+        }
         const recons: string[] = where.OR?.[0]?.visitReconciliationId?.in ?? [];
         state.claims = state.claims.filter((c) => !(c.visitReconciliationId && recons.includes(c.visitReconciliationId)));
         return { count: 0 };
@@ -116,6 +122,18 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
     visitReconciliation: {
       updateMany: jest.fn(async ({ where, data }: any) => {
         let count = 0;
+        if (where.chargeLockedByInvoiceRunId !== undefined && where.NOT) {
+          // Release path: visits locked by the run that it no longer claims.
+          const runId = where.chargeLockedByInvoiceRunId;
+          for (const r of state.recons.values()) {
+            const claimed = state.claims.some((c) => c.invoiceRunId === runId && c.visitReconciliationId === r.id);
+            if (r.chargeLockedByInvoiceRunId === runId && !claimed) {
+              Object.assign(r, data);
+              count += 1;
+            }
+          }
+          return { count };
+        }
         if (where.invoiceRunClaim) {
           // RP-24 charge lock: every visit the run claims.
           const runId = where.invoiceRunClaim.is.invoiceRunId;
@@ -261,5 +279,18 @@ describe('RP-23 approving a run with exceptions', () => {
     await service(db).lock('u1', 'run-1');
     expect(state.recons.get('r2')!.includedInInvoiceRunId).toBeNull();
     expect(state.claims.some((c) => c.claimKey === 'VISIT:r2')).toBe(false);
+  });
+
+  it('locking a run that still claims (and charge-locks) an exception visit gives it up through the release path', async () => {
+    const { db, state } = makeDb(InvoiceRunStatus.APPROVED, lines());
+    // Claimed and charge-locked before exception lines stopped claiming (migration backfill).
+    state.claims.push({ claimKey: 'VISIT:r2', invoiceRunId: 'run-1', visitReconciliationId: 'r2' });
+    state.recons.get('r2')!.chargeLockedByInvoiceRunId = 'run-1';
+    await service(db).lock('u1', 'run-1');
+    expect(state.claims.some((c) => c.claimKey === 'VISIT:r2')).toBe(false);
+    expect(state.recons.get('r2')).toMatchObject({ includedInInvoiceRunId: null, chargeLockedByInvoiceRunId: null });
+    const configCalls = db.$executeRaw.mock.calls.filter((c: any[]) => String(c[0].join('?')).includes('careflow.charge_lock_release'));
+    expect(configCalls).toHaveLength(2);
+    expect(configCalls[0][1]).toBe('run-1');
   });
 });

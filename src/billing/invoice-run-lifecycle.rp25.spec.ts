@@ -134,7 +134,9 @@ describe('RP-25 concurrent requests on one run', () => {
     db.invoiceRunClaim = {
       findMany: jest.fn(async () => []),
       createMany: jest.fn(async () => ({ count: 0 })),
+      deleteMany: jest.fn(async () => ({ count: 0 })),
     };
+    db.$executeRaw = jest.fn(async () => 1);
     const results = await Promise.allSettled([service.lock('u1', 'run-1'), service.lock('u2', 'run-1')]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const rejected = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];

@@ -10,6 +10,7 @@ import {
   BillingFrequency,
   BillingRunExportStatus,
   InvoiceRunAuditAction,
+  InvoiceRunClaimKind,
   InvoiceRunLineType,
   InvoiceRunStatus,
   PaymentMatchStatus,
@@ -3288,11 +3289,11 @@ export class InvoiceRunsService {
       // RP-23: exception lines are never invoiced: they claim nothing and their visits are not
       // marked, so they appear in the next run (approval normally takes them off the run already).
       const billable = lines.filter((l) => !l.exceptionMessage);
-      await claimForRun(
-        tx,
-        id,
-        claimsForRunLines(billable, await loadChargedWeekCounts(tx, billable), { claimsExceptions: false }),
-      );
+      const claims = claimsForRunLines(billable, await loadChargedWeekCounts(tx, billable), {
+        claimsExceptions: false,
+      });
+      await claimForRun(tx, id, claims);
+      await this.releaseUnbilledClaims(tx, id, claims.map((c) => c.claimKey));
       await this.markInvoicedByRun(tx, id, billable);
       // RP-24: runs approved before the charge lock existed get it now (no-op otherwise).
       await this.lockChargesOfRun(tx, id, lockedAt);
@@ -3329,6 +3330,35 @@ export class InvoiceRunsService {
     for (const row of rows) bySu.set(row.serviceUserId, [...(bySu.get(row.serviceUserId) ?? []), row]);
     const dayOf = (d: Date) => dayKeyInTimeZone(d, timeZone);
     return (serviceUserId, at) => invoiceFundingOn(bySu.get(serviceUserId) ?? [], dayOf(at), dayOf);
+  }
+
+  /**
+   * RP-22/23: a run gives up any visit or cancellation it claims but does not bill (an exception
+   * line, or a claim taken before exception lines stopped claiming), and the charge lock it put on
+   * such a visit. The release goes through the database's sanctioned path
+   * (careflow.charge_lock_release = this run, allowed only for visits the run no longer claims).
+   */
+  private async releaseUnbilledClaims(
+    tx: Prisma.TransactionClient,
+    id: string,
+    billedClaimKeys: string[],
+  ): Promise<void> {
+    await tx.invoiceRunClaim.deleteMany({
+      where: {
+        invoiceRunId: id,
+        kind: { in: [InvoiceRunClaimKind.VISIT, InvoiceRunClaimKind.LATE_CANCELLATION] },
+        claimKey: { notIn: billedClaimKeys },
+      },
+    });
+    await tx.$executeRaw`SELECT set_config('careflow.charge_lock_release', ${id}, true)`;
+    await tx.visitReconciliation.updateMany({
+      where: {
+        chargeLockedByInvoiceRunId: id,
+        NOT: { invoiceRunClaim: { is: { invoiceRunId: id } } },
+      },
+      data: { chargeLockedByInvoiceRunId: null, chargeLockedAt: null },
+    });
+    await tx.$executeRaw`SELECT set_config('careflow.charge_lock_release', '', true)`;
   }
 
   /**

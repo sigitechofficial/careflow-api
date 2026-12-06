@@ -36,6 +36,14 @@ function makeClaimStore() {
       findMany: jest.fn(async ({ where }: any) =>
         rows.filter((r) => where.claimKey.in.includes(r.claimKey)).map((r) => ({ ...r })),
       ),
+      deleteMany: jest.fn(async ({ where }: any) => {
+        const keep = rows.filter(
+          (r) => !(r.invoiceRunId === where.invoiceRunId && !where.claimKey.notIn.includes(r.claimKey)),
+        );
+        const removed = rows.length - keep.length;
+        rows.splice(0, rows.length, ...keep);
+        return { count: removed };
+      }),
       createMany: jest.fn(async ({ data }: any) => {
         for (const d of data) {
           if (rows.some((r) => r.claimKey === d.claimKey)) throw p2002();
