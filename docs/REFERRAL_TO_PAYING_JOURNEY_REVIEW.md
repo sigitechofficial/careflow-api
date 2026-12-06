@@ -432,6 +432,19 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - **Tests:** `crm.service.spec.ts` RP-10 block (6, incl. same field set on new and linked person); admin `ConvertEnquiryDialog.test.tsx` (2), `QuoteServiceUserPage.test.tsx` updated.
   - **Live:** referral ENQ-2026-0002 "Batch Four Smoke" → convert without agreement 409; with commissioning CP-B4-001 → Pre-admission person, enquiry Won, readiness returned; same key replayed the same response; origin card data correct; convert with activate → 409 gates. ENQ-2026-0003 "Batch Four Override": om.greenwich converted with activate + override → Active, override row (ASSESSMENT, FUNDING; CONVERSION; 28 days) and both audit entries.
   - **Left:** a per-entry-point carry-over test over HTTP (the service is shared, so one service spec covers it); the funding row `go` action on the quote page; the "Request conversion" task for users without permission (RP-05).
+- **Status (2026-12-07, batch 4, leftovers): Fixed.**
+  - **Funding row action on the quote page:** when funding is not done, the row offers **Confirm funding** if funding on the quote is waiting for approval (it scrolls to the pending funding confirmations), or **Open Funding** once the person exists (their Funding tab, the one place funding lines are kept).
+  - **HTTP-level test per entry point:** `src/crm/conversion-entry-points.http.spec.ts` (6, supertest against the real controllers, validation pipe and error filter, guards stubbed):
+    - Convert (enquiry and board drop) passes agreement, activation, override, care package and the Idempotency-Key to the one flow;
+    - a commissioning confirmation is accepted, and an unknown field (`stage`) is refused before the flow;
+    - Mark as won uses the same flow with activation and the override;
+    - the quote page's Create service user uses the same flow from that version with its care package (it now goes through `EnquiryConversionService`, RP-13);
+    - Start initial assessment returns the person and the draft assessment side effect;
+    - every person-making route needs `crm.manage` and `service_users.create`.
+
+    The same field set on every route stays covered by `crm.service.spec.ts`.
+  - "Request conversion" for users without create permission is done under RP-05. After conversion the person's record opens with the onboarding stepper (RP-16).
+  - Admin test: `QuoteServiceUserPage.test.tsx` +2 (Open Funding goes to the person's Funding tab; Confirm funding scrolls to the pending confirmations).
 
 #### RP-11 — High — Converting an enquiry can create two service users (no idempotency)
 - **Sources:** BE-8.
