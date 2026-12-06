@@ -101,8 +101,11 @@ function collectRoutes(): Route[] {
 
 const label = (r: Route) => `${r.method} ${r.path}  (${r.controller}.${r.handler}, ${r.file})`;
 
-/** Path prefixes of the referral → paying service user journey held to the full rule set. */
-const JOURNEY_PREFIXES = ['/service-users', '/crm', '/referral-mailbox', '/billing'];
+/**
+ * Path prefixes of the referral → paying service user journey held to the full rule set. `/funders` is
+ * included since private payer accounts (RP-19) made some funders a person's personal data (RP-58).
+ */
+const JOURNEY_PREFIXES = ['/service-users', '/crm', '/referral-mailbox', '/billing', '/funders'];
 /** Route parameters that name a branch-owned record. */
 const RECORD_PARAMS = [':id', ':serviceUserId', ':enquiryId'];
 
@@ -172,6 +175,11 @@ describe('RP-45 route authorisation meta-test', () => {
   it('finds the journey controllers', () => {
     expect(routes.length).toBeGreaterThan(500);
     expect(journey.length).toBeGreaterThan(200);
+  });
+
+  it('covers /funders/:id (RP-58)', () => {
+    const byId = journey.filter((r) => r.path === '/funders/:id').map((r) => r.method).sort();
+    expect(byId).toEqual(['DELETE', 'GET', 'PATCH']);
   });
 
   it('every journey route requires JwtAuthGuard and PermissionsGuard and a permission, unless @Public or exempt with a reason', () => {

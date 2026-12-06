@@ -30,6 +30,8 @@ import { SetMetadata } from '@nestjs/common';
  * service also calls. `organisation` (with the area's organisation permission, e.g.
  * `billing.scope.organisation`) and `branchList` already cover organisation-wide records and lists.
  */
+import type { RecordAccess } from '../org-scope/org-scope.service';
+
 export type RecordScopeSource = 'params' | 'query' | 'body';
 
 export type RecordScopeRule =
@@ -50,13 +52,40 @@ export type RecordScopeRule =
   | { kind: 'bodyMapMarker'; source?: RecordScopeSource; key: string; optional?: boolean }
   /** A service user area (round) named in the request; scoped through its schedule area's branch. */
   | { kind: 'serviceUserArea'; source?: RecordScopeSource; key: string; optional?: boolean }
-  /** A list filtered by `locationId`: a branch-limited user must name one of their branches. */
-  | { kind: 'branchList'; key?: string }
+  /**
+   * RP-58: a funder. A private payer account belongs to its person (service-user branch check, 404
+   * outside scope); an organisation funder is organisation configuration: readable by every branch,
+   * changed only by company-wide users or holders of `billing.scope.organisation` (403).
+   */
+  | { kind: 'funder'; source?: RecordScopeSource; key: string; optional?: boolean; access: RecordAccess }
+  /**
+   * RP-40: a charge card, owned by what it is attached to (a person, one of their funding lines or
+   * their payer account → that person; a branch → that branch; otherwise the organisation, as funders).
+   */
+  | { kind: 'chargeCard'; source?: RecordScopeSource; key: string; optional?: boolean; access: RecordAccess }
+  /**
+   * RP-40: a pay card (an individual worker's → that worker; a branch's → that branch; otherwise
+   * organisation pay configuration, changed only with `payroll.scope.organisation`).
+   */
+  | { kind: 'payCard'; source?: RecordScopeSource; key: string; optional?: boolean; access: RecordAccess }
+  /** RP-40: a carer's funder-specific pay card assignment by id: scoped through the carer. */
+  | { kind: 'employeeFunderPayAssignment'; source?: RecordScopeSource; key: string; optional?: boolean }
+  /**
+   * A list filtered by `locationId`: a branch-limited user must name one of their branches, unless they
+   * hold `organisationPermission` (e.g. `billing.scope.organisation`), which lets them list every branch.
+   */
+  | { kind: 'branchList'; key?: string; organisationPermission?: string }
+  /**
+   * Organisation reference data every branch reads to do its work (bank holidays, mileage rates, wage
+   * types, organisation charge / pay cards in pickers). `reason` says why reading it across branches is
+   * right; changing it is declared separately with `organisation`.
+   */
+  | { kind: 'organisationReference'; reason: string }
   /**
    * The record or action covers the whole organisation (e.g. connecting a mailbox, invoice runs).
    * Only company-wide users, or holders of `permission` when given, may use it; others get 403.
    */
-  | { kind: 'organisation'; permission?: string; message?: string }
+  | { kind: 'organisation'; permission?: string | string[]; message?: string }
   /**
    * A collection route whose service filters rows by `OrgScopeService` (lists, summaries, creates
    * that resolve the branch themselves). `reason` says where, so the declaration can be reviewed.
@@ -79,9 +108,22 @@ export const EnquiryScope = (param = 'id') => RecordScope({ kind: 'enquiry', key
 /** The route names a referral inbox email in `params[param]`. */
 export const ReferralEmailScope = (param = 'id') => RecordScope({ kind: 'referralEmail', key: param });
 
+/** RP-58: the route names a funder in `params[param]`. */
+export const FunderScope = (access: RecordAccess, param = 'id') => RecordScope({ kind: 'funder', key: param, access });
+
+/** RP-40: the route names a charge card in `params[param]`. */
+export const ChargeCardScope = (access: RecordAccess, param = 'id') =>
+  RecordScope({ kind: 'chargeCard', key: param, access });
+
+/** RP-40: the route names a pay card in `params[param]`. */
+export const PayCardScope = (access: RecordAccess, param = 'id') => RecordScope({ kind: 'payCard', key: param, access });
+
+/** Organisation reference data read by every branch; `reason` says why. */
+export const OrganisationReference = (reason: string) => RecordScope({ kind: 'organisationReference', reason });
+
 /** The route's service filters by scope itself; `reason` names where. */
 export const ScopedInService = (reason: string) => RecordScope({ kind: 'filteredInService', reason });
 
 /** Organisation-wide record or action: company-wide users, or holders of `permission`. */
-export const OrganisationScope = (permission?: string, message?: string) =>
+export const OrganisationScope = (permission?: string | string[], message?: string) =>
   RecordScope({ kind: 'organisation', permission, message });

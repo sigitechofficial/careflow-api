@@ -58,16 +58,19 @@ export class RecordScopeGuard implements CanActivate {
   ): Promise<void> {
     switch (rule.kind) {
       case 'filteredInService':
+      case 'organisationReference':
         return;
 
       case 'organisation': {
         if (scope.locationIds === null) return;
-        if (rule.permission && (user.permissions ?? []).includes(rule.permission)) return;
+        const permissions = rule.permission === undefined ? [] : [rule.permission].flat();
+        if (permissions.some((p) => (user.permissions ?? []).includes(p))) return;
         throw new ForbiddenException(rule.message ?? ORGANISATION_RECORD_MESSAGE);
       }
 
       case 'branchList': {
         if (scope.locationIds === null) return;
+        if (rule.organisationPermission && (user.permissions ?? []).includes(rule.organisationPermission)) return;
         const locationId = req.query?.[rule.key ?? 'locationId'];
         if (typeof locationId !== 'string' || !locationId) {
           throw new ForbiddenException('Choose one of your branches: your access is limited to your own branches.');
@@ -84,7 +87,11 @@ export class RecordScopeGuard implements CanActivate {
       case 'employeeDocument':
       case 'bodyMapRecord':
       case 'bodyMapMarker':
-      case 'serviceUserArea': {
+      case 'serviceUserArea':
+      case 'funder':
+      case 'chargeCard':
+      case 'payCard':
+      case 'employeeFunderPayAssignment': {
         // Company-wide users are never restricted; skip the lookups (existence is the service's job).
         if (scope.locationIds === null) return;
         const source = rule.source ?? 'params';
@@ -102,6 +109,12 @@ export class RecordScopeGuard implements CanActivate {
         if (rule.kind === 'employeeDocument') return this.orgScope.assertEmployeeDocumentInScope(scope, raw);
         if (rule.kind === 'bodyMapRecord') return this.orgScope.assertBodyMapRecordInScope(scope, raw);
         if (rule.kind === 'bodyMapMarker') return this.orgScope.assertBodyMapMarkerInScope(scope, raw);
+        if (rule.kind === 'funder') return this.orgScope.assertFunderInScope(scope, raw, rule.access);
+        if (rule.kind === 'chargeCard') return this.orgScope.assertChargeCardInScope(scope, raw, rule.access);
+        if (rule.kind === 'payCard') return this.orgScope.assertPayCardInScope(scope, raw, rule.access);
+        if (rule.kind === 'employeeFunderPayAssignment') {
+          return this.orgScope.assertEmployeeFunderPayAssignmentInScope(scope, raw);
+        }
         this.orgScope.assertLocationAccess(scope, raw);
         return;
       }

@@ -14,6 +14,7 @@ import { assertDefaultChargeCard } from '../billing/charge-card-assignment.util'
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { fundersVisibleFor } from './funder-scope.util';
+import { BILLING_ORGANISATION_SCOPE_PERMISSION } from '../common/scope/organisation-scope-permissions';
 
 @Injectable()
 export class FundersService {
@@ -63,7 +64,17 @@ export class FundersService {
     return { data: rows, meta: buildPaginationMeta({ page, limit, total }) };
   }
 
-  async getById(id: string) {
+  /**
+   * RP-58: a private payer account is its person's data (404 outside their branches); an organisation
+   * funder is readable by every branch and changed only organisation-wide. The route declares the same
+   * rule (`FunderScope`); this is the service's own check, for every caller.
+   */
+  private async assertFunderAccess(actor: RequestUser, id: string, access: 'read' | 'write') {
+    await this.orgScope.assertFunderInScope(this.orgScope.fromRequestUser(actor), id, access);
+  }
+
+  async getById(id: string, actor: RequestUser) {
+    await this.assertFunderAccess(actor, id, 'read');
     const row = await this.prisma.funder.findFirst({
       where: { id, deletedAt: null },
       include: { fundingType: { select: { id: true, name: true, code: true } } },
@@ -78,7 +89,10 @@ export class FundersService {
     if (!ft) throw new NotFoundException('Funding type not found');
   }
 
-  async create(userId: string, dto: CreateFunderDto, meta?: RequestAuditMeta) {
+  /** Creates an organisation funder (private payer accounts are made only by the quote carry-over). */
+  async create(actor: RequestUser, dto: CreateFunderDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    this.orgScope.assertOrganisationAccess(this.orgScope.fromRequestUser(actor), [BILLING_ORGANISATION_SCOPE_PERMISSION]);
     await this.assertFundingType(dto.fundingTypeId);
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -125,7 +139,9 @@ export class FundersService {
     }
   }
 
-  async update(userId: string, id: string, dto: UpdateFunderDto, meta?: RequestAuditMeta) {
+  async update(actor: RequestUser, id: string, dto: UpdateFunderDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertFunderAccess(actor, id, 'write');
     const existing = await this.prisma.funder.findFirst({
       where: { id, deletedAt: null },
       include: { fundingType: { select: { id: true, name: true, code: true } } },
@@ -184,7 +200,9 @@ export class FundersService {
     }
   }
 
-  async remove(userId: string, id: string, meta?: RequestAuditMeta) {
+  async remove(actor: RequestUser, id: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertFunderAccess(actor, id, 'write');
     const existing = await this.prisma.funder.findFirst({ where: { id, deletedAt: null } });
     if (!existing) throw new NotFoundException('Funder not found');
     const inUse = await this.prisma.serviceUserFunding.count({ where: { funderId: id, deletedAt: null } });
