@@ -218,7 +218,7 @@ describe('RP-45 route authorisation meta-test', () => {
   });
 
   it('RP-40 pending list holds only billing routes that still exist and still lack a rule', () => {
-    expect(RP40_PENDING_SCOPE.filter((k) => !k.startsWith('GET /billing/') && !/^(POST|PATCH|PUT|DELETE) /billing//.test(k))).toEqual([]);
+    expect(RP40_PENDING_SCOPE.filter((k) => !/^(GET|POST|PATCH|PUT|DELETE) \/billing\//.test(k))).toEqual([]);
     const byKey = new Map(journey.map((r) => [key(r), r]));
     // Remove an entry as soon as RP-40 gives the route a rule (or the route goes away).
     expect(RP40_PENDING_SCOPE.filter((k) => !byKey.has(k) || byKey.get(k)!.recordScope?.length || byKey.get(k)!.payrollScope)).toEqual([]);
