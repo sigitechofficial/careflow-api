@@ -383,6 +383,15 @@ This table summarises the dated Status entries under each item in section 2. Tho
 
     `crm.service.spec.ts` and `quote-to-billing.rp19.e2e.spec.ts` fixtures carry the pointer. The RP-11 race spec still passes (5/5).
   - **Effect on staff:** recording a second acceptance on an enquiry now replaces the first one visibly. A lost enquiry must be reopened before a quote can be accepted.
+- **Status update (2026-12-07, merge to main): live data needed a correction first.**
+  - **Pre-merge check on `careadmin`:** 2 enquiries had more than one ACCEPTED version, created on 2026-12-06 before this fix existed. This is the defect this item describes, found in real data. Migration `20270305060000_one_accepted_quote` would have stopped on its pre-check, as designed. It never picks the agreement in force by itself.
+  - **Correction:** `prisma/scripts/data-fixes/2026-12-07-rp06-duplicate-accepted-quotes.sql`, approved by the product owner on 2026-12-07.
+    - **Rule:** the version that built the care package and/or was carried into billing is the agreement in force. Every other ACCEPTED version is marked SUPERSEDED, with an "Accepted quote superseded" timeline event and an `enquiry_quote_status_changed` audit row, the same as the app now records it. The quotation holding the kept version becomes the enquiry's current quotation.
+    - **ENQ-2026-0003 (AgentF-Test Quoteperson):** kept `12c41a70` (V2, £262.50 a week, built the care package). Superseded `8bf0bd6e` (accepted 6 seconds later on another quotation; drove nothing).
+    - **ENQ-2026-0005 (ReverifyB-Test Quoteclient):** kept `c5697098` (£91.00 a week, built the care package and was carried into billing). Superseded `ab015576` and `6307de65` (drove nothing).
+    - **Safety:** the script checks the exact reviewed state first and changes nothing if any row differs. A dry run on `careadmin`, rolled back, left 0 duplicate accepted versions and 0 duplicate current quotations, and wrote 3 audit rows.
+  - **Backup taken before the correction and the batch 4 migrations:** `careflow-sigi/backups/careadmin-before-batch4-merge-2026-12-07.dump`.
+  - **Other databases:** any other environment with data from before RP-06 must run the same pre-check query. If it stops, review and correct that data the same way, never by editing the migration.
 
 #### RP-07 — High — Quote approval is self-service; private rates change with no approval or history
 - **Sources:** BE-18, SEC-10 (quote part).
