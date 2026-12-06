@@ -25,6 +25,8 @@ import {
 import {
   blockingSummary,
   evaluateCareStartReadiness,
+  notReadyMessage,
+  rosterRefusalMessage,
   TERMINAL_SERVICE_USER_STATUS_CODES,
   NEVER_ROSTERED_STATUS_CODES,
   type CareStartReadinessInput,
@@ -39,13 +41,6 @@ export type CareStartContext = 'ACTIVATION' | 'VISIT_PLAN_ACTIVATION' | 'SCHEDUL
 
 /** What a caller sends to override unmet hard gates. */
 export type CareStartOverrideRequest = { reason?: string | null } | null | undefined;
-
-const CONTEXT_LABEL: Record<CareStartContext, string> = {
-  ACTIVATION: 'make the person active',
-  VISIT_PLAN_ACTIVATION: 'activate the care package',
-  SCHEDULING: 'put visits on the rota',
-  CONVERSION: 'convert the enquiry',
-};
 
 /**
  * RP-12: the one care-start readiness model. Every route that starts care (makes a person Active,
@@ -142,6 +137,9 @@ export class CareStartReadinessService {
         where: { id: { in: ids }, deletedAt: null },
         select: {
           id: true,
+          firstName: true,
+          lastName: true,
+          preferredName: true,
           locationId: true,
           careLevel: true,
           defaultChargeCardId: true,
@@ -218,6 +216,7 @@ export class CareStartReadinessService {
       const assessment = assessments.find((a) => a.serviceUserId === su.id) ?? null;
       const input: CareStartReadinessInput = {
         serviceUserId: su.id,
+        personName: `${su.firstName ?? ''} ${su.lastName ?? ''}`.trim() || su.preferredName || null,
         statusCode: su.status?.code ?? null,
         statusName: su.status?.name ?? null,
         locationId: su.locationId,
@@ -315,7 +314,7 @@ export class CareStartReadinessService {
   private notReady(result: CareStartReadinessResult, context: CareStartContext, extra: Record<string, unknown> = {}) {
     return new ConflictException({
       code: 'CARE_START_NOT_READY',
-      message: `Cannot ${CONTEXT_LABEL[context]} yet. ${blockingSummary(result).join(' ')}`,
+      message: notReadyMessage(result, context),
       readiness: result,
       ...extra,
     });
@@ -428,7 +427,7 @@ export class CareStartReadinessService {
     if (reasons.length) {
       throw new ConflictException({
         code: 'CARE_START_NOT_READY',
-        message: `Visits cannot be put on the rota for this person yet. ${reasons.join(' ')}`,
+        message: rosterRefusalMessage(reasons),
         reasons,
       });
     }

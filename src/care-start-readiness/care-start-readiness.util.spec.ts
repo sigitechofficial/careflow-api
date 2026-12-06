@@ -8,7 +8,9 @@ import {
 import {
   evaluateCareStartReadiness,
   fundingLinesInForce,
+  notReadyMessage,
   resolveReadinessChargeCard,
+  rosterRefusalMessage,
   type CareStartReadinessInput,
   type ReadinessFundingLine,
 } from './care-start-readiness.util';
@@ -222,5 +224,32 @@ describe('RP-12 care-start readiness — policy', () => {
   it('validates input from the settings screen', () => {
     expect(validateCareStartReadinessPolicyInput({ gates: { CARE_PLAN: 'BLOCK' }, overrideReasonMinLength: 10, overrideValidDays: 90 })).toEqual([]);
     expect(validateCareStartReadinessPolicyInput({ gates: { X: 'BLOCK', FUNDING: 'maybe' }, overrideReasonMinLength: 3, overrideValidDays: 91 })).toHaveLength(4);
+  });
+});
+
+describe('RP-61 care-start refusal message', () => {
+  it('is one readable sentence naming the person, the count and each gate separated', () => {
+    const r = evaluateCareStartReadiness(
+      input({ personName: 'Aisha Mohammed', assessment: null, fundingLines: [], chargeCards: [card('c1')] }),
+      { ...policy, gates: { ...policy.gates, CHARGE_CARD: 'OFF' } },
+    );
+    expect(notReadyMessage(r, 'ACTIVATION')).toBe(
+      'Cannot make Aisha Mohammed active yet: 2 required checks are not met ' +
+        '(Initial assessment reviewed and care start approved: No initial assessment; ' +
+        'Funding line in force and ready to bill: No funding line in force on 10 Dec 2026).',
+    );
+  });
+
+  it('words each place care starts, and falls back to "this person" with no name', () => {
+    const r = evaluateCareStartReadiness(input({ assessment: null }), policy);
+    expect(notReadyMessage(r, 'VISIT_PLAN_ACTIVATION')).toMatch(/^Cannot activate this person's care package yet: 1 required check is not met \(/);
+    expect(notReadyMessage({ ...r, personName: 'Ann Lee' }, 'SCHEDULING')).toMatch(/^Cannot put Ann Lee's visits on the rota yet/);
+    expect(notReadyMessage({ ...r, personName: 'Ann Lee' }, 'CONVERSION')).toMatch(/^Cannot convert this enquiry and make Ann Lee active yet/);
+  });
+
+  it('separates rota reasons and does not double full stops', () => {
+    expect(rosterRefusalMessage(['Pre-admission people are not put on the rota', 'Funding: none.'])).toBe(
+      'Visits cannot be put on the rota for this person yet: Pre-admission people are not put on the rota; Funding: none.',
+    );
   });
 });

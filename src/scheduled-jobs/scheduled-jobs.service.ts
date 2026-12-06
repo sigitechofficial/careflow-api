@@ -48,6 +48,7 @@ import {
   extractEmployeeAppCheckIn,
   extractEmployeeAppCheckInsByEmployee,
 } from '../employee-app/check-in-display.util';
+import { rosterRefusalMessage } from '../care-start-readiness/care-start-readiness.util';
 
 const jobInclude = {
   serviceUser: {
@@ -584,7 +585,7 @@ export class ScheduledJobsService {
       if (reasons.length) {
         throw new ConflictException({
           code: 'CARE_START_NOT_READY',
-          message: `Visits cannot be put on the rota for one of the people in this schedule yet. ${reasons.join(' ')}`,
+          message: rosterRefusalMessage(reasons, 'one of the people in this schedule'),
           serviceUserId,
           reasons,
         });

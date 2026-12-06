@@ -53,6 +53,8 @@ export type ReadinessOverride = {
 
 export type CareStartReadinessInput = {
   serviceUserId: string;
+  /** Preferred or full name, for messages ("Cannot make Aisha Mohammed active yet: …"). */
+  personName?: string | null;
   statusCode: string | null;
   statusName: string | null;
   locationId: string | null;
@@ -89,6 +91,7 @@ export type CareStartGateResult = {
 
 export type CareStartReadinessResult = {
   serviceUserId: string;
+  personName: string | null;
   status: { code: string | null; name: string | null };
   /** DECEASED / DISCHARGED: cannot be made Active by any care-start route. */
   terminal: boolean;
@@ -305,6 +308,7 @@ export function evaluateCareStartReadiness(
   const code = input.statusCode;
   return {
     serviceUserId: input.serviceUserId,
+    personName: input.personName?.trim() || null,
     status: { code, name: input.statusName },
     terminal: code != null && TERMINAL_SERVICE_USER_STATUS_CODES.has(code),
     rosterableStatus: !(code != null && NEVER_ROSTERED_STATUS_CODES.has(code)),
@@ -317,9 +321,51 @@ export function evaluateCareStartReadiness(
   };
 }
 
-/** One-line summary of what blocks, for messages and bulk rota reasons. */
+const trimStop = (s: string) => s.trim().replace(/[.\s]+$/, '');
+
+/** One entry per blocking gate ("Label: detail", no trailing full stop), for messages and bulk rota reasons. */
 export function blockingSummary(result: CareStartReadinessResult): string[] {
   return result.gates
     .filter((g) => result.blocking.includes(g.code))
-    .map((g) => `${g.label}: ${g.detail}`);
+    .map((g) => `${g.label}: ${trimStop(g.detail)}`);
+}
+
+/** Where care is being started, for the refusal sentence. */
+export type CareStartAction = 'ACTIVATION' | 'VISIT_PLAN_ACTIVATION' | 'SCHEDULING' | 'CONVERSION';
+
+function actionPhrase(action: CareStartAction, name: string | null): string {
+  const who = name ?? 'this person';
+  const whose = name ? `${name}'s` : "this person's";
+  switch (action) {
+    case 'ACTIVATION':
+      return `make ${who} active`;
+    case 'VISIT_PLAN_ACTIVATION':
+      return `activate ${whose} care package`;
+    case 'SCHEDULING':
+      return `put ${whose} visits on the rota`;
+    case 'CONVERSION':
+      return `convert this enquiry and make ${who} active`;
+  }
+}
+
+/** "N required checks are not met" (the short summary the blocked dialog shows above its gate list). */
+export function blockingCountPhrase(n: number): string {
+  return `${n} required check${n === 1 ? ' is' : 's are'} not met`;
+}
+
+/**
+ * The refusal as one readable sentence, e.g. "Cannot make Aisha Mohammed active yet: 2 required
+ * checks are not met (Initial assessment …: No initial assessment; Funding line …: No funding line in
+ * force on 6 Dec 2026)." Each gate is separated, so the message reads properly wherever it is shown
+ * on its own (toasts, logs, API clients); the admin dialog shows the short summary and lists the gates.
+ */
+export function notReadyMessage(result: CareStartReadinessResult, action: CareStartAction): string {
+  const gaps = blockingSummary(result);
+  return `Cannot ${actionPhrase(action, result.personName)} yet: ${blockingCountPhrase(gaps.length)} (${gaps.join('; ')}).`;
+}
+
+/** The rota refusal as one sentence; `reasons` are the per-person reasons from the roster check. */
+export function rosterRefusalMessage(reasons: string[], who: string | null = null): string {
+  const cleaned = reasons.map(trimStop).filter(Boolean);
+  return `Visits cannot be put on the rota for ${who ?? 'this person'} yet: ${cleaned.join('; ')}.`;
 }
