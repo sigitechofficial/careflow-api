@@ -27,6 +27,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { InvoiceRunsService } from './invoice-runs.service';
 import {
+  ApproveInvoiceRunDto,
   CreateBillingRunDto,
   BillingRunsQueryDto,
 } from './dto/billing-runs.dto';
@@ -151,9 +152,16 @@ export class InvoiceRunsController {
 
   @Post(':id/approve')
   @Permissions('billing.invoice_runs.manage')
-  @ApiOperation({ summary: 'Approve invoice run for locking' })
-  approve(@CurrentUser() user: RequestUser, @Param('id') id: string) {
-    return this.service.approve(user.id, id);
+  @ApiOperation({
+    summary:
+      'Approve invoice run for locking. Exception lines are taken off the run (their visits go to the next run); a reason is required when there are any.',
+  })
+  approve(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: ApproveInvoiceRunDto,
+  ) {
+    return this.service.approve(user.id, id, dto);
   }
 
   @Post(':id/lock')

@@ -10773,6 +10773,9 @@ enum InvoiceRunAuditAction {
   PAYMENT_ALLOCATED
   /// RP-25: a calculation failed or its lease ran out; the run went back to its previous status.
   CALCULATION_FAILED
+  /// RP-23: approved with its exception lines taken off the run (reason and lines in metadata); the
+  /// visits behind them are left for the next run.
+  EXCEPTIONS_EXCLUDED
 
   @@schema("billing")
 }

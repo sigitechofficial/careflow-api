@@ -18,7 +18,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
-import { CreateBillingRunDto } from './dto/billing-runs.dto';
+import { ApproveInvoiceRunDto, CreateBillingRunDto } from './dto/billing-runs.dto';
 import { EmailInvoiceToServiceUserDto } from './dto/email-invoice-service-user.dto';
 import {
   buildFundingSplits,
@@ -90,6 +90,16 @@ const CLEARED_CALCULATION_LEASE = {
   calculationLeaseExpiresAt: null,
   calculationPreviousStatus: null,
 } as const;
+
+/** Exact sum of line amounts (each line is stored to the penny). */
+function sumLineAmounts(
+  lines: Array<{ amount: Prisma.Decimal | Prisma.DecimalJsLike | number | string }>,
+): Prisma.Decimal {
+  return lines.reduce<Prisma.Decimal>(
+    (sum, l) => sum.plus(new Prisma.Decimal(l.amount as Prisma.Decimal.Value).toDecimalPlaces(2)),
+    new Prisma.Decimal(0),
+  );
+}
 
 /** Interactive transaction that writes a calculated run (lines can number in the thousands). */
 const CALCULATION_WRITE_TRANSACTION = { timeout: 120_000, maxWait: 15_000 };
@@ -2718,7 +2728,7 @@ export class InvoiceRunsService {
       timeZone,
     });
 
-    const netTotal = lineData.reduce((sum, l) => sum + Number(l.amount), 0);
+    const netTotal = sumLineAmounts(lineData);
     let exportStatus: BillingRunExportStatus =
       BillingRunExportStatus.NOT_STARTED;
     if (lineData.length > 0 && exceptionCount === 0) {
@@ -2758,12 +2768,13 @@ export class InvoiceRunsService {
         await tx.invoiceRunLine.createMany({ data: lineData });
       }
       // RP-22: the run claims what its lines bill, in the same transaction. If another run claimed
-      // any of it first, this throws (409, naming them) and nothing above is kept.
+      // any of it first, this throws (409, naming them) and nothing above is kept. RP-23: exception
+      // lines claim nothing, so their visits stay free for the next run.
       await claimForRun(
         tx,
         id,
         claimsForRunLines(lineData, await loadChargedWeekCounts(tx, lineData), {
-          claimsExceptions: true,
+          claimsExceptions: false,
         }),
       );
       await this.syncInvoiceDocuments(
@@ -2775,18 +2786,26 @@ export class InvoiceRunsService {
         invoiceRunId: id,
         action: InvoiceRunAuditAction.CALCULATED,
         actorUserId: userId,
-        detail: `${serviceUserIds.size} service user${serviceUserIds.size === 1 ? '' : 's'} · ${formatMoney(Number(netTotal))}`,
+        detail: `${serviceUserIds.size} service user${serviceUserIds.size === 1 ? '' : 's'} · ${formatMoney(netTotal.toFixed(2))}`,
         metadata: {
           serviceUserCount: serviceUserIds.size,
           funderCount: funderIds.size,
-          netTotal: Number(netTotal),
+          netTotal: netTotal.toFixed(2),
           exceptionCount,
         },
       });
     }, CALCULATION_WRITE_TRANSACTION);
   }
 
-  async approve(userId: string, id: string) {
+  /**
+   * RP-23: approval separates the clean lines from the exceptions. Exception lines (a visit or
+   * cancellation that could not be priced, e.g. no funding) are taken off the run in the approval
+   * transaction: they never claimed their visits, so those visits go to the next run (as late
+   * charges) once fixed, and they can never be issued or marked as invoiced. Approving a run that
+   * has any needs a reason; the lines taken off, with their messages, and the reason are recorded
+   * (EXCEPTIONS_EXCLUDED). The run's totals and invoice documents are worked out again without them.
+   */
+  async approve(userId: string, id: string, dto?: ApproveInvoiceRunDto) {
     const run = await this.prisma.invoiceRun.findUnique({ where: { id } });
     if (!run) throw new NotFoundException('Invoice run not found');
     if (
@@ -2798,6 +2817,7 @@ export class InvoiceRunsService {
       );
     }
 
+    const reason = dto?.exceptionsReason?.trim() || null;
     const approvedAt = new Date();
     await this.prisma.$transaction(async (tx) => {
       await transitionInvoiceRun(tx, {
@@ -2806,14 +2826,143 @@ export class InvoiceRunsService {
         to: InvoiceRunStatus.APPROVED,
         data: { approvedAt, approvedById: userId },
       });
+      const excluded = await this.excludeExceptionLines(tx, id, userId, reason, approvedAt);
       await recordInvoiceRunAuditEvent(tx, {
         invoiceRunId: id,
         action: InvoiceRunAuditAction.APPROVED,
         actorUserId: userId,
         occurredAt: approvedAt,
+        ...(excluded
+          ? {
+              detail: `${excluded} exception line${excluded === 1 ? '' : 's'} left for the next run`,
+              metadata: { exceptionsExcluded: excluded, reason },
+            }
+          : {}),
       });
     });
     return this.getById(id);
+  }
+
+  /**
+   * Takes a run's exception lines off it (inside the approval transaction) and works out its totals
+   * and documents again. Returns how many lines were taken off. Refuses (400) without a reason.
+   */
+  private async excludeExceptionLines(
+    tx: Prisma.TransactionClient,
+    id: string,
+    userId: string,
+    reason: string | null,
+    at: Date,
+  ): Promise<number> {
+    const exceptionLines = await tx.invoiceRunLine.findMany({
+      where: { invoiceRunId: id, exceptionMessage: { not: null } },
+      select: {
+        id: true,
+        lineType: true,
+        serviceUserId: true,
+        visitReconciliationId: true,
+        scheduledJobCancellationId: true,
+        timebankWeekStart: true,
+        visitRef: true,
+        description: true,
+        amount: true,
+        exceptionMessage: true,
+      },
+    });
+    if (!exceptionLines.length) return 0;
+    if (!reason || reason.length < 5) {
+      throw new BadRequestException(
+        `This run has ${exceptionLines.length} exception line${exceptionLines.length === 1 ? '' : 's'}. ` +
+          'Approving takes them off the run and leaves their visits for the next run: give a reason (at least 5 characters).',
+      );
+    }
+
+    await tx.invoiceRunLine.deleteMany({
+      where: { invoiceRunId: id, exceptionMessage: { not: null } },
+    });
+    const remaining = await tx.invoiceRunLine.findMany({
+      where: { invoiceRunId: id },
+      select: {
+        serviceUserId: true,
+        funderId: true,
+        amount: true,
+        visitReconciliationId: true,
+        scheduledJobCancellationId: true,
+      },
+    });
+    // Exception lines claim nothing (RP-22/23); a claim left by an older calculation on a visit
+    // that now has no line on the run is released too.
+    const stillBilledRecons = new Set(remaining.map((l) => l.visitReconciliationId).filter(Boolean));
+    const stillBilledCancellations = new Set(
+      remaining.map((l) => l.scheduledJobCancellationId).filter(Boolean),
+    );
+    const releaseRecons = [
+      ...new Set(
+        exceptionLines
+          .map((l) => l.visitReconciliationId)
+          .filter((v): v is string => Boolean(v) && !stillBilledRecons.has(v)),
+      ),
+    ];
+    const releaseCancellations = [
+      ...new Set(
+        exceptionLines
+          .map((l) => l.scheduledJobCancellationId)
+          .filter((v): v is string => Boolean(v) && !stillBilledCancellations.has(v)),
+      ),
+    ];
+    if (releaseRecons.length || releaseCancellations.length) {
+      await tx.invoiceRunClaim.deleteMany({
+        where: {
+          invoiceRunId: id,
+          OR: [
+            { visitReconciliationId: { in: releaseRecons } },
+            { scheduledJobCancellationId: { in: releaseCancellations } },
+          ],
+        },
+      });
+    }
+
+    const serviceUserIds = new Set(remaining.map((l) => l.serviceUserId));
+    const funderIds = new Set(remaining.map((l) => l.funderId).filter(Boolean));
+    await tx.invoiceRun.update({
+      where: { id },
+      data: {
+        serviceUserCount: serviceUserIds.size,
+        funderCount: funderIds.size,
+        netTotal: sumLineAmounts(remaining),
+        exceptionCount: 0,
+        exportStatus: remaining.length
+          ? BillingRunExportStatus.READY_TO_RENDER
+          : BillingRunExportStatus.NOT_STARTED,
+      },
+    });
+    // A person whose every line was an exception has no invoice on this run.
+    await tx.invoiceDocument.deleteMany({
+      where: { invoiceRunId: id, serviceUserId: { notIn: [...serviceUserIds] } },
+    });
+
+    await recordInvoiceRunAuditEvent(tx, {
+      invoiceRunId: id,
+      action: InvoiceRunAuditAction.EXCEPTIONS_EXCLUDED,
+      actorUserId: userId,
+      occurredAt: at,
+      detail: `${exceptionLines.length} exception line${exceptionLines.length === 1 ? '' : 's'} left for the next run: ${reason}`,
+      metadata: {
+        reason,
+        lines: exceptionLines.map((l) => ({
+          lineType: l.lineType,
+          serviceUserId: l.serviceUserId,
+          visitReconciliationId: l.visitReconciliationId,
+          scheduledJobCancellationId: l.scheduledJobCancellationId,
+          timebankWeekStart: l.timebankWeekStart?.toISOString().slice(0, 10) ?? null,
+          visitRef: l.visitRef,
+          description: l.description,
+          amount: l.amount.toFixed(2),
+          exceptionMessage: l.exceptionMessage,
+        })),
+      },
+    });
+    return exceptionLines.length;
   }
 
   /**
@@ -3050,12 +3199,15 @@ export class InvoiceRunsService {
           exceptionMessage: true,
         },
       });
+      // RP-23: exception lines are never invoiced: they claim nothing and their visits are not
+      // marked, so they appear in the next run (approval normally takes them off the run already).
+      const billable = lines.filter((l) => !l.exceptionMessage);
       await claimForRun(
         tx,
         id,
-        claimsForRunLines(lines, await loadChargedWeekCounts(tx, lines), { claimsExceptions: true }),
+        claimsForRunLines(billable, await loadChargedWeekCounts(tx, billable), { claimsExceptions: false }),
       );
-      await this.markInvoicedByRun(tx, id, lines);
+      await this.markInvoicedByRun(tx, id, billable);
       // Timebank hours charged and used on this run: recorded so no week or hour is billed twice.
       await this.invoiceTimebank.recordOnLock(tx, id);
       await recordInvoiceRunAuditEvent(tx, {
