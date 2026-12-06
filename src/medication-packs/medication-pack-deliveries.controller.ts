@@ -24,10 +24,13 @@ import { CreateMedicationPackDeliveryDto } from './dto/create-medication-pack-de
 import { ReconcileMedicationPackDeliveryLineDto } from './dto/reconcile-medication-pack-delivery-line.dto';
 import { CountersignMedicationPackDeliveryDto } from './dto/countersign-medication-pack-delivery.dto';
 import { MedicationPackDeliveryDto } from './dto/medication-pack-delivery-response.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Medication Packs')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medication-packs/:packId/deliveries')
 export class MedicationPackDeliveriesController {
   constructor(private readonly service: MedicationPackDeliveriesService) {}

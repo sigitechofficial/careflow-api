@@ -54,10 +54,13 @@ import { InitialAssessmentConversationFilesService } from './initial-assessment-
 import { TranscriptionQueueService } from './transcription-queue.service';
 import { transcriptionMode } from './transcription-job-starter';
 import { InitialAssessmentAiFillDto } from './dto/initial-assessment-ai-fill.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Initial Assessments')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/initial-assessments')
 export class InitialAssessmentsController {
   constructor(
@@ -76,13 +79,13 @@ export class InitialAssessmentsController {
     @Query() query: InitialAssessmentQueryDto,
     @Req() req: Request,
   ) {
-    return this.service.getSubmissions(user.id, serviceUserId, query, getRequestAuditMeta(req));
+    return this.service.getSubmissions(user, serviceUserId, query, getRequestAuditMeta(req));
   }
 
   @Get('latest')
   @AnyPermission('service_users.initial_assessment.read', 'service_users.read')
   latest(@CurrentUser() user: RequestUser, @Param('id') serviceUserId: string, @Req() req: Request) {
-    return this.service.getLatestSubmission(user.id, serviceUserId, getRequestAuditMeta(req));
+    return this.service.getLatestSubmission(user, serviceUserId, getRequestAuditMeta(req));
   }
 
   @Get('accepted-care-plans')
@@ -93,14 +96,14 @@ export class InitialAssessmentsController {
     @Param('id') serviceUserId: string,
     @Req() req: Request,
   ) {
-    return this.service.getAcceptedCarePlans(user.id, serviceUserId, getRequestAuditMeta(req));
+    return this.service.getAcceptedCarePlans(user, serviceUserId, getRequestAuditMeta(req));
   }
 
   @Get('lone-worker-facts')
   @ApiOperation({ summary: 'Staff-safety facts the system already holds (visit plan, SOS, incidents)' })
   @AnyPermission('service_users.initial_assessment.read', 'service_users.read')
-  loneWorkerFacts(@Param('id') serviceUserId: string) {
-    return this.service.getLoneWorkerSystemFacts(serviceUserId);
+  loneWorkerFacts(@CurrentUser() user: RequestUser, @Param('id') serviceUserId: string) {
+    return this.service.getLoneWorkerSystemFacts(user, serviceUserId);
   }
 
   @Get(':submissionId')
@@ -111,7 +114,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.getSubmissionById(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.getSubmissionById(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Post()
@@ -123,7 +126,7 @@ export class InitialAssessmentsController {
     @Body() dto: CreateInitialAssessmentSubmissionDto,
     @Req() req: Request,
   ) {
-    return this.service.createSubmission(user.id, serviceUserId, dto, getRequestAuditMeta(req));
+    return this.service.createSubmission(user, serviceUserId, dto, getRequestAuditMeta(req));
   }
 
   @Patch(':submissionId')
@@ -135,7 +138,7 @@ export class InitialAssessmentsController {
     @Body() dto: UpdateInitialAssessmentSubmissionDto,
     @Req() req: Request,
   ) {
-    return this.service.updateSubmission(user.id, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
+    return this.service.updateSubmission(user, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
   }
 
   @Delete(':submissionId')
@@ -146,7 +149,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.softDeleteSubmission(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.softDeleteSubmission(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Get(':submissionId/answers')
@@ -157,7 +160,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.getAnswers(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.getAnswers(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Post(':submissionId/answers/:questionId/reveal-secure')
@@ -171,7 +174,7 @@ export class InitialAssessmentsController {
     @Req() req: Request,
   ) {
     return this.service.revealSecureFieldAnswer(
-      user.id,
+      user,
       serviceUserId,
       submissionId,
       questionId,
@@ -188,7 +191,7 @@ export class InitialAssessmentsController {
     @Body() dto: SaveInitialAssessmentAnswersDto,
     @Req() req: Request,
   ) {
-    return this.service.saveAnswers(user.id, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
+    return this.service.saveAnswers(user, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
   }
 
   @Post(':submissionId/validate')
@@ -200,7 +203,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.validateSubmission(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.validateSubmission(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Patch(':submissionId/submit')
@@ -212,7 +215,7 @@ export class InitialAssessmentsController {
     @Body() dto: SubmitInitialAssessmentDto,
     @Req() req: Request,
   ) {
-    return this.service.submitAssessment(user.id, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
+    return this.service.submitAssessment(user, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
   }
 
   @Patch(':submissionId/review')
@@ -224,7 +227,7 @@ export class InitialAssessmentsController {
     @Body() dto: ReviewInitialAssessmentDto,
     @Req() req: Request,
   ) {
-    return this.service.reviewAssessment(user.id, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
+    return this.service.reviewAssessment(user, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
   }
 
   @Patch(':submissionId/status')
@@ -236,7 +239,7 @@ export class InitialAssessmentsController {
     @Body() dto: UpdateInitialAssessmentStatusDto,
     @Req() req: Request,
   ) {
-    return this.service.updateStatus(user.id, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
+    return this.service.updateStatus(user, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
   }
 
   @Get(':submissionId/html')
@@ -252,7 +255,7 @@ export class InitialAssessmentsController {
   ) {
     const includeSecureFields = includeSecureFieldsRaw === 'true';
     const { html, filename } = await this.service.exportSubmissionHtml(
-      user.id,
+      user,
       serviceUserId,
       submissionId,
       includeSecureFields,
@@ -278,7 +281,7 @@ export class InitialAssessmentsController {
   ) {
     const includeSecureFields = includeSecureFieldsRaw === 'true';
     const { pdf, filename } = await this.service.exportSubmissionPdf(
-      user.id,
+      user,
       serviceUserId,
       submissionId,
       includeSecureFields,
@@ -299,7 +302,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.getClinicalSnapshot(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.getClinicalSnapshot(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Get(':submissionId/cqc-evidence')
@@ -311,7 +314,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.exportCqcEvidence(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.exportCqcEvidence(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Patch(':submissionId/care-plan-recommendations/:recommendationId')
@@ -325,7 +328,7 @@ export class InitialAssessmentsController {
     @Req() req: Request,
   ) {
     return this.service.decideCarePlanRecommendation(
-      user.id,
+      user,
       serviceUserId,
       submissionId,
       recommendationId,
@@ -342,7 +345,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.getSummary(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.getSummary(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Get(':submissionId/risk-summary')
@@ -353,7 +356,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.getRiskSummary(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.getRiskSummary(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Get(':submissionId/care-plan-triggers')
@@ -364,7 +367,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.getCarePlanTriggers(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.getCarePlanTriggers(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Get(':submissionId/actions')
@@ -375,7 +378,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.listActions(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.listActions(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Post(':submissionId/actions')
@@ -388,7 +391,7 @@ export class InitialAssessmentsController {
     @Body() dto: CreateInitialAssessmentActionDto,
     @Req() req: Request,
   ) {
-    return this.service.createAction(user.id, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
+    return this.service.createAction(user, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
   }
 
   @Post(':submissionId/actions/regenerate')
@@ -400,7 +403,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.regenerateActions(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.regenerateActions(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Patch(':submissionId/actions/:actionId')
@@ -414,7 +417,7 @@ export class InitialAssessmentsController {
     @Req() req: Request,
   ) {
     return this.service.updateAction(
-      user.id,
+      user,
       serviceUserId,
       submissionId,
       actionId,
@@ -431,7 +434,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.listRiskRecords(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.listRiskRecords(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Post(':submissionId/risk-records')
@@ -444,7 +447,7 @@ export class InitialAssessmentsController {
     @Body() dto: CreateInitialAssessmentRiskRecordDto,
     @Req() req: Request,
   ) {
-    return this.service.createRiskRecord(user.id, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
+    return this.service.createRiskRecord(user, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
   }
 
   @Post(':submissionId/risk-records/regenerate')
@@ -456,7 +459,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.regenerateRiskRecords(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.regenerateRiskRecords(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Patch(':submissionId/risk-records/:riskRecordId')
@@ -470,7 +473,7 @@ export class InitialAssessmentsController {
     @Req() req: Request,
   ) {
     return this.service.updateRiskRecord(
-      user.id,
+      user,
       serviceUserId,
       submissionId,
       riskRecordId,
@@ -487,7 +490,7 @@ export class InitialAssessmentsController {
     @Param('submissionId') submissionId: string,
     @Req() req: Request,
   ) {
-    return this.service.listAttachments(user.id, serviceUserId, submissionId, getRequestAuditMeta(req));
+    return this.service.listAttachments(user, serviceUserId, submissionId, getRequestAuditMeta(req));
   }
 
   @Post(':submissionId/transcriptions')
@@ -508,7 +511,7 @@ export class InitialAssessmentsController {
     // The recording is kept on the assessment (and so the service user) before it is transcribed.
     let saved: Awaited<ReturnType<InitialAssessmentConversationFilesService['saveRecording']>>;
     try {
-      saved = await this.conversationFiles.saveRecording(user.id, serviceUserId, submissionId, file, getRequestAuditMeta(req));
+      saved = await this.conversationFiles.saveRecording(user, serviceUserId, submissionId, file, getRequestAuditMeta(req));
     } catch (e) {
       unlink(file.path, () => undefined);
       throw e;
@@ -539,7 +542,7 @@ export class InitialAssessmentsController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const file = await this.conversationFiles.fileFor(user.id, serviceUserId, submissionId, attachmentId, getRequestAuditMeta(req));
+    const file = await this.conversationFiles.fileFor(user, serviceUserId, submissionId, attachmentId, getRequestAuditMeta(req));
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Disposition', `inline; filename="${file.originalName.replace(/["\\\r\n]/g, '_')}"`);
@@ -551,21 +554,23 @@ export class InitialAssessmentsController {
   @AnyPermission('service_users.initial_assessment.update', 'service_users.update')
   @ApiOperation({ summary: 'Suggest answers for the given questions from a conversation transcript (AI)' })
   aiFill(
+    @CurrentUser() user: RequestUser,
     @Param('id') serviceUserId: string,
     @Param('submissionId') submissionId: string,
     @Body() dto: InitialAssessmentAiFillDto,
   ) {
-    return this.aiFillService.suggest(serviceUserId, submissionId, dto);
+    return this.aiFillService.suggest(user, serviceUserId, submissionId, dto);
   }
 
   @Get(':submissionId/transcriptions/:jobId')
   @AnyPermission('service_users.initial_assessment.update', 'service_users.update')
   async getTranscription(
+    @CurrentUser() user: RequestUser,
     @Param('id') serviceUserId: string,
     @Param('submissionId') submissionId: string,
     @Param('jobId') jobId: string,
   ) {
-    await this.service.assertSubmissionExists(serviceUserId, submissionId);
+    await this.service.assertSubmissionExists(user, serviceUserId, submissionId);
     if (transcriptionMode() === 'azure-job')
       return this.transcriptionQueue.get(submissionId, jobId);
     return this.transcription.get(submissionId, jobId);
@@ -599,7 +604,7 @@ export class InitialAssessmentsController {
   ) {
     if (!file) throw new BadRequestException('File is required');
     return this.service.uploadAttachment(
-      user.id,
+      user,
       serviceUserId,
       submissionId,
       dto,
@@ -618,7 +623,7 @@ export class InitialAssessmentsController {
     @Req() req: Request,
   ) {
     return this.service.deleteAttachment(
-      user.id,
+      user,
       serviceUserId,
       submissionId,
       attachmentId,

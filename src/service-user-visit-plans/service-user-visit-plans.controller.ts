@@ -25,10 +25,13 @@ import { VisitPlanCalendarVisitsQueryDto } from './dto/visit-plan-calendar-visit
 import { RecordVisitPlanCalendarOutcomeDto } from './dto/record-visit-plan-calendar-outcome.dto';
 import { VisitPlanCarerSyncPatternPreviewDto } from './dto/visit-plan-carer-sync-pattern-preview.dto';
 import { PreviewVisitPlanWeeklyHoursDto } from './dto/preview-visit-plan-weekly-hours.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Visit Plans')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/visit-plans')
 export class ServiceUserVisitPlansController {
   constructor(

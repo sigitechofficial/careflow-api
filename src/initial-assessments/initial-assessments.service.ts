@@ -18,6 +18,8 @@ import {
   ServiceUserClinicalDataSource,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
@@ -227,8 +229,17 @@ export class InitialAssessmentsService {
     private readonly carePlanRules: InitialAssessmentCarePlanRulesService,
     private readonly visitPlans: ServiceUserVisitPlansService,
     private readonly carePlanCompose: CarePlanComposeService,
+    private readonly orgScope: OrgScopeService,
     @Optional() private readonly carePlanReassessment?: CarePlanReassessmentService,
   ) {}
+
+  /**
+   * Branch scope (RP-38), checked again here behind the route's RecordScopeGuard: a branch-limited
+   * actor may only work with assessments of service users in their branches (404 otherwise).
+   */
+  private async assertActorInScope(actor: RequestUser, serviceUserId: string) {
+    await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), serviceUserId);
+  }
 
   private async ensureServiceUser(serviceUserId: string) {
     const su = await this.prisma.serviceUser.findFirst({
@@ -262,7 +273,8 @@ export class InitialAssessmentsService {
     return row;
   }
 
-  async assertSubmissionExists(serviceUserId: string, submissionId: string) {
+  async assertSubmissionExists(actor: RequestUser, serviceUserId: string, submissionId: string) {
+    await this.assertActorInScope(actor, serviceUserId);
     const row = await this.prisma.initialAssessmentSubmission.findFirst({
       where: { id: submissionId, serviceUserId, deletedAt: null },
       select: { id: true },
@@ -345,11 +357,13 @@ export class InitialAssessmentsService {
   }
 
   async createSubmission(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     dto: CreateInitialAssessmentSubmissionDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureServiceUser(serviceUserId);
     const template = await this.resolveTemplate(dto.templateId);
 
@@ -399,11 +413,13 @@ export class InitialAssessmentsService {
   }
 
   async getSubmissions(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     query: InitialAssessmentQueryDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureServiceUser(serviceUserId);
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
@@ -457,7 +473,9 @@ export class InitialAssessmentsService {
     };
   }
 
-  async getLatestSubmission(userId: string, serviceUserId: string, meta?: RequestAuditMeta) {
+  async getLatestSubmission(actor: RequestUser, serviceUserId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureServiceUser(serviceUserId);
     const row = await this.prisma.initialAssessmentSubmission.findFirst({
       where: { serviceUserId, deletedAt: null },
@@ -480,11 +498,13 @@ export class InitialAssessmentsService {
   }
 
   async getSubmissionById(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const row = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.logDataAccess(
       userId,
@@ -501,12 +521,14 @@ export class InitialAssessmentsService {
   }
 
   async updateSubmission(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: UpdateInitialAssessmentSubmissionDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const existing = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (!EDITABLE_STATUSES.includes(existing.status)) {
       throw new ForbiddenException('Cannot update a submitted or reviewed assessment');
@@ -626,11 +648,13 @@ export class InitialAssessmentsService {
   }
 
   async softDeleteSubmission(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const existing = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     return this.prisma.$transaction(async (tx) => {
       const deleted = await tx.initialAssessmentSubmission.update({
@@ -692,12 +716,14 @@ export class InitialAssessmentsService {
   }
 
   async saveAnswers(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: SaveInitialAssessmentAnswersDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (!EDITABLE_STATUSES.includes(submission.status)) {
       throw new ForbiddenException('Cannot save answers on a submitted or reviewed assessment');
@@ -1227,7 +1253,9 @@ export class InitialAssessmentsService {
     }
   }
 
-  async getAnswers(userId: string, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+  async getAnswers(actor: RequestUser, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const answers = await this.prisma.initialAssessmentAnswer.findMany({
       where: { submissionId },
@@ -1281,12 +1309,14 @@ export class InitialAssessmentsService {
   }
 
   async revealSecureFieldAnswer(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     questionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const question = await this.prisma.initialAssessmentQuestion.findFirst({
       where: {
@@ -1328,12 +1358,14 @@ export class InitialAssessmentsService {
   }
 
   async submitAssessment(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: SubmitInitialAssessmentDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (!EDITABLE_STATUSES.includes(submission.status)) {
       throw new BadRequestException('Assessment is not in a submittable state');
@@ -1587,7 +1619,8 @@ export class InitialAssessmentsService {
     return { message: 'Initial assessment submitted', data: this.mapSubmission(result) };
   }
 
-  async getLoneWorkerSystemFacts(serviceUserId: string) {
+  async getLoneWorkerSystemFacts(actor: RequestUser, serviceUserId: string) {
+    await this.assertActorInScope(actor, serviceUserId);
     const exists = await this.prisma.serviceUser.findFirst({
       where: { id: serviceUserId, deletedAt: null },
       select: { id: true },
@@ -1597,12 +1630,14 @@ export class InitialAssessmentsService {
   }
 
   async reviewAssessment(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: ReviewInitialAssessmentDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (submission.status !== PrismaStatus.SUBMITTED) {
       throw new BadRequestException('Only submitted assessments can be reviewed');
@@ -2044,12 +2079,14 @@ export class InitialAssessmentsService {
   }
 
   async updateStatus(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: UpdateInitialAssessmentStatusDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     // SUBMITTED / REVIEWED only through /submit and /review, so their checks and side effects always run.
     assertInitialAssessmentStatusTransition(submission.status, dto.status as PrismaStatus);
@@ -2147,11 +2184,13 @@ export class InitialAssessmentsService {
   }
 
   async getClinicalSnapshot(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const stored = parseStoredClinicalMetadata(submission.metadata);
     const isFrozen = submission.status === PrismaStatus.SUBMITTED || submission.status === PrismaStatus.REVIEWED;
@@ -2243,7 +2282,9 @@ export class InitialAssessmentsService {
     };
   }
 
-  async getAcceptedCarePlans(userId: string, serviceUserId: string, meta?: RequestAuditMeta) {
+  async getAcceptedCarePlans(actor: RequestUser, serviceUserId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureServiceUser(serviceUserId);
 
     const submissions = await this.prisma.initialAssessmentSubmission.findMany({
@@ -2355,7 +2396,9 @@ export class InitialAssessmentsService {
     };
   }
 
-  async getSummary(userId: string, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+  async getSummary(actor: RequestUser, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const [answeredCount, sectionCount, riskItems, triggerItems, openActionsCount] = await Promise.all([
       this.prisma.initialAssessmentAnswer.count({ where: { submissionId } }),
@@ -2434,7 +2477,9 @@ export class InitialAssessmentsService {
     };
   }
 
-  async getRiskSummary(userId: string, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+  async getRiskSummary(actor: RequestUser, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const items = await this.getFlaggedAnswers(submissionId, 'risk');
     await this.logDataAccess(
@@ -2462,11 +2507,13 @@ export class InitialAssessmentsService {
   }
 
   async getCarePlanTriggers(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const items = await this.getFlaggedAnswers(submissionId, 'carePlan');
     await this.logDataAccess(
@@ -2494,11 +2541,13 @@ export class InitialAssessmentsService {
   }
 
   async validateSubmission(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.logDataAccess(
       userId,
@@ -2814,7 +2863,9 @@ export class InitialAssessmentsService {
     }
   }
 
-  async listActions(userId: string, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+  async listActions(actor: RequestUser, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.logDataAccess(
       userId,
@@ -2838,12 +2889,14 @@ export class InitialAssessmentsService {
   }
 
   async createAction(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: CreateInitialAssessmentActionDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const row = await this.prisma.initialAssessmentAction.create({
       data: {
@@ -2879,13 +2932,15 @@ export class InitialAssessmentsService {
   }
 
   async updateAction(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     actionId: string,
     dto: UpdateInitialAssessmentActionDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const existing = await this.prisma.initialAssessmentAction.findFirst({
       where: { id: actionId, submissionId },
@@ -2921,11 +2976,13 @@ export class InitialAssessmentsService {
   }
 
   async regenerateActions(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.prisma.$transaction(async (tx) => {
       await this.syncAutoActions(tx, {
@@ -2936,7 +2993,7 @@ export class InitialAssessmentsService {
         userId,
       });
     });
-    return this.listActions(userId, serviceUserId, submissionId, meta);
+    return this.listActions(actor, serviceUserId, submissionId, meta);
   }
 
   private mapAttachment(row: {
@@ -2983,11 +3040,13 @@ export class InitialAssessmentsService {
   }
 
   async listAttachments(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.logDataAccess(
       userId,
@@ -3011,13 +3070,15 @@ export class InitialAssessmentsService {
   }
 
   async uploadAttachment(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: UploadInitialAssessmentAttachmentDto,
     file: Express.Multer.File,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (!EDITABLE_STATUSES.includes(submission.status)) {
       throw new ForbiddenException('Cannot add attachments to a submitted or reviewed assessment');
@@ -3066,12 +3127,14 @@ export class InitialAssessmentsService {
   }
 
   async deleteAttachment(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     attachmentId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (!EDITABLE_STATUSES.includes(submission.status)) {
       throw new ForbiddenException('Cannot remove attachments from a submitted or reviewed assessment');
@@ -3159,11 +3222,13 @@ export class InitialAssessmentsService {
   }
 
   async listRiskRecords(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.logDataAccess(
       userId,
@@ -3187,12 +3252,14 @@ export class InitialAssessmentsService {
   }
 
   async createRiskRecord(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: CreateInitialAssessmentRiskRecordDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const riskLevel = calculateRiskLevel(dto.likelihood, dto.severity);
     const row = await this.prisma.initialAssessmentRiskRecord.create({
@@ -3235,13 +3302,15 @@ export class InitialAssessmentsService {
   }
 
   async updateRiskRecord(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     riskRecordId: string,
     dto: UpdateInitialAssessmentRiskRecordDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const existing = await this.prisma.initialAssessmentRiskRecord.findFirst({
       where: { id: riskRecordId, submissionId },
@@ -3451,13 +3520,15 @@ export class InitialAssessmentsService {
   }
 
   async exportSubmissionPdf(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     includeSecureFields: boolean,
     meta?: RequestAuditMeta,
     publicOrigin?: string | null,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const { pdfData, templateId } = await this.buildSubmissionExportData(
       userId,
       serviceUserId,
@@ -3491,13 +3562,15 @@ export class InitialAssessmentsService {
   }
 
   async exportSubmissionHtml(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     includeSecureFields: boolean,
     meta?: RequestAuditMeta,
     publicOrigin?: string | null,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const { pdfData, templateId } = await this.buildSubmissionExportData(
       userId,
       serviceUserId,
@@ -3531,11 +3604,13 @@ export class InitialAssessmentsService {
   }
 
   async regenerateRiskRecords(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.prisma.$transaction(async (tx) => {
       await this.syncAutoRiskRecords(tx, {
@@ -3546,23 +3621,34 @@ export class InitialAssessmentsService {
         userId,
       });
     });
-    return this.listRiskRecords(userId, serviceUserId, submissionId, meta);
+    return this.listRiskRecords(actor, serviceUserId, submissionId, meta);
   }
 
   async reviewQueue(
-    userId: string,
+    actor: RequestUser,
     query: InitialAssessmentReviewQueueQueryDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
     const now = new Date();
     const overdueActionsOnly = query.overdueActionsOnly === true;
+    // Branch scope (RP-38): the queue holds only people in the actor's branches (home or assignment),
+    // narrowed to the requested branch when one is given; no branches = an empty queue.
+    const locationIds = this.orgScope.resolveListLocationIds(this.orgScope.fromRequestUser(actor), query.locationId);
+    const serviceUserWhere: Prisma.ServiceUserWhereInput = { deletedAt: null };
+    if (locationIds) {
+      serviceUserWhere.OR = locationIds.length
+        ? [
+            { locationId: { in: locationIds } },
+            { assignments: { some: { deletedAt: null, locationId: { in: locationIds } } } },
+          ]
+        : [{ id: { in: [] } }];
+    }
 
     const rows = await this.prisma.initialAssessmentSubmission.findMany({
       where: {
         deletedAt: null,
-        ...(query.locationId
-          ? { serviceUser: { deletedAt: null, locationId: query.locationId } }
-          : { serviceUser: { deletedAt: null } }),
+        serviceUser: serviceUserWhere,
         ...(overdueActionsOnly
           ? {
               actions: {
@@ -3667,13 +3753,15 @@ export class InitialAssessmentsService {
   }
 
   async decideCarePlanRecommendation(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     recommendationId: string,
     dto: { decision: CarePlanRecommendationDecision; reason?: string },
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (submission.status !== PrismaStatus.REVIEWED) {
       throw new BadRequestException(
@@ -4015,11 +4103,13 @@ export class InitialAssessmentsService {
   }
 
   async exportCqcEvidence(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const serviceUser = await this.ensureServiceUser(serviceUserId);
 

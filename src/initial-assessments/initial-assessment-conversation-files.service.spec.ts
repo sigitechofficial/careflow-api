@@ -2,6 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { InitialAssessmentConversationFilesService } from './initial-assessment-conversation-files.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
 
 describe('InitialAssessmentConversationFilesService', () => {
   const base = join('tmp', `ia-conversation-spec-${process.pid}`);
@@ -24,7 +25,9 @@ describe('InitialAssessmentConversationFilesService', () => {
   const service = new InitialAssessmentConversationFilesService(
     prisma,
     audit as never,
+    new OrgScopeService(prisma),
   );
+  const actor: any = { id: 'u1', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
 
   const upload = (name = 'visit.webm'): Express.Multer.File => {
     const path = join(tempDir, `${Date.now()}-${name}`);
@@ -54,8 +57,7 @@ describe('InitialAssessmentConversationFilesService', () => {
       templateId: 't1',
     });
     const file = upload();
-    const { attachment, path } = await service.saveRecording(
-      'u1',
+    const { attachment, path } = await service.saveRecording(actor,
       'su1',
       's1',
       file,
@@ -89,7 +91,7 @@ describe('InitialAssessmentConversationFilesService', () => {
       templateId: 't1',
     });
     await expect(
-      service.saveRecording('u1', 'su1', 's1', upload()),
+      service.saveRecording(actor, 'su1', 's1', upload()),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(prisma.initialAssessmentAttachment.create).not.toHaveBeenCalled();
   });
@@ -112,7 +114,7 @@ describe('InitialAssessmentConversationFilesService', () => {
     });
 
     prisma.initialAssessmentAttachment.findFirst.mockResolvedValue(row);
-    const file = await service.fileFor('u1', 'su1', 's1', row!.id);
+    const file = await service.fileFor(actor, 'su1', 's1', row!.id);
     expect(readFileSync(file.path, 'utf8')).toBe('I live alone.');
     expect(audit.logAudit).toHaveBeenLastCalledWith(
       expect.objectContaining({

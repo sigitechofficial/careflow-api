@@ -22,10 +22,13 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserAllergiesService } from './service-user-allergies.service';
 import { CreateServiceUserAllergyDto } from './dto/create-service-user-allergy.dto';
 import { UpdateServiceUserAllergyDto } from './dto/update-service-user-allergy.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Allergies')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/allergies')
 export class ServiceUserAllergiesController {
   constructor(private readonly service: ServiceUserAllergiesService) {}

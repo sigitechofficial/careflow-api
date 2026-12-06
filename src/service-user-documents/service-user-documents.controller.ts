@@ -35,6 +35,8 @@ import {
   UpdateServiceUserLegalAuthorityDto,
 } from './dto/service-user-legal-authority.dto';
 import { uploadPath } from '../common/utils/upload-path.util';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 function documentsUploadRoot() {
   return uploadPath('service-users', 'documents');
@@ -76,7 +78,8 @@ function docMulterOptions(prefix: string) {
 
 @ApiTags('Service User Documents')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/documents')
 export class ServiceUserDocumentsController {
   constructor(private readonly service: ServiceUserDocumentsService) {}

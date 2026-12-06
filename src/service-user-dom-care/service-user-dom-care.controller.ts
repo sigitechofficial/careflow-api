@@ -30,6 +30,8 @@ import { ServiceUserDomCareService } from './service-user-dom-care.service';
 import { PatchServiceUserDomCareDto } from './dto/patch-service-user-dom-care.dto';
 import { DomCareEmployeeSearchQueryDto } from './dto/dom-care-employee-search-query.dto';
 import { uploadPath } from '../common/utils/upload-path.util';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 function domContractUploadRoot() {
   return uploadPath('service-users', 'dom-care', 'contracts');
@@ -75,7 +77,8 @@ function domContractMulterOptions() {
 
 @ApiTags('Service User DOM Care')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/dom-care')
 export class ServiceUserDomCareController {
   constructor(private readonly service: ServiceUserDomCareService) {}

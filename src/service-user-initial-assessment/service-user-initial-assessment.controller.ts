@@ -28,6 +28,8 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserInitialAssessmentService } from './service-user-initial-assessment.service';
 import { PatchServiceUserInitialAssessmentDto } from './dto/patch-service-user-initial-assessment.dto';
 import { uploadPath } from '../common/utils/upload-path.util';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 function pictureUploadRoot() {
   return uploadPath('service-users', 'initial-assessment', 'pictures');
@@ -73,7 +75,8 @@ function pictureMulterOptions() {
 
 @ApiTags('Service User Initial Assessment')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/initial-assessment')
 export class ServiceUserInitialAssessmentController {
   constructor(private readonly service: ServiceUserInitialAssessmentService) {}
@@ -81,8 +84,8 @@ export class ServiceUserInitialAssessmentController {
   @Get()
   @AnyPermission('service_users.initial_assessment.read', 'service_users.read')
   @ApiOperation({ summary: 'Initial assessment for a service user' })
-  get(@Param('id') serviceUserId: string) {
-    return this.service.get(serviceUserId);
+  get(@CurrentUser() user: RequestUser, @Param('id') serviceUserId: string) {
+    return this.service.get(user, serviceUserId);
   }
 
   @Patch()
@@ -94,7 +97,7 @@ export class ServiceUserInitialAssessmentController {
     @Body() dto: PatchServiceUserInitialAssessmentDto,
     @Req() req: Request,
   ) {
-    return this.service.patch(user.id, serviceUserId, dto, getRequestAuditMeta(req));
+    return this.service.patch(user, serviceUserId, dto, getRequestAuditMeta(req));
   }
 
   @Post('picture')
@@ -114,6 +117,6 @@ export class ServiceUserInitialAssessmentController {
     @Req() req: Request,
   ) {
     if (!file) throw new BadRequestException('File is required');
-    return this.service.uploadPicture(user.id, serviceUserId, file, getRequestAuditMeta(req));
+    return this.service.uploadPicture(user, serviceUserId, file, getRequestAuditMeta(req));
   }
 }

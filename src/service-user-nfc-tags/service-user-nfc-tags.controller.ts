@@ -23,11 +23,14 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserNfcTagsService } from './service-user-nfc-tags.service';
 import { CreateServiceUserNfcTagDto } from './dto/create-service-user-nfc-tag.dto';
 import { UpdateServiceUserNfcTagDto } from './dto/update-service-user-nfc-tag.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 /** NFC tags in a service user's home (DOM Care tab). Carers scan them at clock-in. */
 @ApiTags('Service User NFC Tags')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/nfc-tags')
 export class ServiceUserNfcTagsController {
   constructor(private readonly service: ServiceUserNfcTagsService) {}

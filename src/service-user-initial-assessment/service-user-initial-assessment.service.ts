@@ -1,6 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -128,6 +130,7 @@ export class ServiceUserInitialAssessmentService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    private readonly orgScope: OrgScopeService,
   ) {}
 
   private ia(db: unknown): SuIaClient {
@@ -138,13 +141,15 @@ export class ServiceUserInitialAssessmentService {
     return `/uploads/${PIC_SEGMENTS.join('/')}/${fileName}`;
   }
 
-  private async ensureServiceUser(serviceUserId: string) {
+  /** Exists and, for a branch-limited actor, is in one of their branches (RP-38; 404 otherwise). */
+  private async ensureServiceUser(actor: RequestUser, serviceUserId: string) {
+    await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), serviceUserId);
     const u = await this.prisma.serviceUser.findFirst({ where: { id: serviceUserId, deletedAt: null } });
     if (!u) throw new NotFoundException('Service user not found');
   }
 
-  async get(serviceUserId: string) {
-    await this.ensureServiceUser(serviceUserId);
+  async get(actor: RequestUser, serviceUserId: string) {
+    await this.ensureServiceUser(actor, serviceUserId);
     const row = await this.ia(this.prisma).serviceUserInitialAssessment.findUnique({
       where: { serviceUserId },
     });
@@ -153,12 +158,13 @@ export class ServiceUserInitialAssessmentService {
   }
 
   async patch(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     dto: PatchServiceUserInitialAssessmentDto,
     meta?: RequestAuditMeta,
   ) {
-    await this.ensureServiceUser(serviceUserId);
+    const userId = actor.id;
+    await this.ensureServiceUser(actor, serviceUserId);
     return this.prisma.$transaction(async (tx) => {
       let row = await this.ia(tx).serviceUserInitialAssessment.findUnique({ where: { serviceUserId } });
 
@@ -263,12 +269,13 @@ export class ServiceUserInitialAssessmentService {
   }
 
   async uploadPicture(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     file: Express.Multer.File,
     meta?: RequestAuditMeta,
   ) {
-    await this.ensureServiceUser(serviceUserId);
+    const userId = actor.id;
+    await this.ensureServiceUser(actor, serviceUserId);
     const allowedMime = new Set(['image/jpeg', 'image/png', 'image/webp']);
     if (!allowedMime.has(file.mimetype)) {
       throw new BadRequestException('Invalid file type. Allowed: JPEG, PNG, WebP.');

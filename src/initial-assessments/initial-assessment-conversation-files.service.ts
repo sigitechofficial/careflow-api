@@ -18,6 +18,8 @@ import {
 import { extname, join } from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
@@ -65,7 +67,16 @@ export class InitialAssessmentConversationFilesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    private readonly orgScope: OrgScopeService,
   ) {}
+
+  /** Branch scope (RP-38), checked again behind the route guard. */
+  private async assertInScope(actor: RequestUser, serviceUserId: string) {
+    await this.orgScope.assertServiceUserInScope(
+      this.orgScope.fromRequestUser(actor),
+      serviceUserId,
+    );
+  }
 
   private fileUrl(
     serviceUserId: string,
@@ -98,12 +109,14 @@ export class InitialAssessmentConversationFilesService {
 
   /** Keeps an uploaded recording (moved out of the temp folder) as an attachment. */
   async saveRecording(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     file: Express.Multer.File,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertInScope(actor, serviceUserId);
     const submission = await this.editableSubmission(
       serviceUserId,
       submissionId,
@@ -183,12 +196,14 @@ export class InitialAssessmentConversationFilesService {
 
   /** The stored file of an attachment, for the permission-checked download endpoint. */
   async fileFor(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     attachmentId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertInScope(actor, serviceUserId);
     const row = await this.prisma.initialAssessmentAttachment.findFirst({
       where: { id: attachmentId, submissionId, serviceUserId, deletedAt: null },
     });

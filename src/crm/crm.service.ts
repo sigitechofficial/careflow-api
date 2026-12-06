@@ -1112,7 +1112,7 @@ export class CrmService {
       return { message: 'Enquiry already has a service user', data: { serviceUserId: linked.serviceUserId } };
     }
     try {
-      await this.initialAssessments.createSubmission(userId, linked.serviceUserId, {}, meta);
+      await this.initialAssessments.createSubmission(actor, linked.serviceUserId, {}, meta);
     } catch {
       // The link is made; the assessment page offers "Start new assessment" if the draft failed.
     }

@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { InitialAssessmentStatus } from '@prisma/client';
 import { InitialAssessmentsService } from './initial-assessments.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import type { CarePlanRecommendationDecision } from './dto/initial-assessment-care-plan-decision.dto';
 import {
   readCarePlanDecisions,
@@ -11,6 +12,8 @@ import type { CarePlanRecommendation } from './initial-assessment-care-plan.util
 export const SU = 'su-1';
 export const SUB = 'sub-1';
 export const MANAGER = 'manager-1';
+/** The signed-in manager (company-wide, so branch scope never blocks these workflow tests). */
+export const MANAGER_ACTOR = { id: MANAGER, email: 'm@example.test', roles: ['Admin'], permissions: [], accountKind: 'user' as const, assignedLocationIds: null };
 
 export const falls: CarePlanRecommendation = {
   id: 'rule-falls',
@@ -243,6 +246,7 @@ export function harness(opts: {
     Object.create(InitialAssessmentsService.prototype) as object,
     {
       logger: { error: jest.fn(), warn: jest.fn(), log: jest.fn() },
+      orgScope: new OrgScopeService({} as never),
       getSubmissionOrThrow: jest.fn(
         (serviceUserId: string, submissionId: string) =>
           serviceUserId === SU && submissionId === SUB
@@ -332,7 +336,7 @@ export function harness(opts: {
       InitialAssessmentsService.prototype.decideCarePlanRecommendation as (
         ...args: unknown[]
       ) => Promise<DecideResult>
-    ).call(self, MANAGER, serviceUserId, SUB, recommendationId, {
+    ).call(self, MANAGER_ACTOR, serviceUserId, SUB, recommendationId, {
       decision,
       reason,
     });

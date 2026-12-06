@@ -18,10 +18,13 @@ import { BodyMapService } from './body-map.service';
 import {
   CreateMedicationBodyMapSiteFromMarDto,
 } from './dto/body-map-medication-site.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Medication Body Map')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('serviceUserId')
 @Controller('service-users/:serviceUserId/medications/:medicationId/body-map-site')
 export class ServiceUserMedicationBodyMapController {
   constructor(private readonly service: BodyMapService) {}

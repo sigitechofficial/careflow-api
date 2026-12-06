@@ -43,6 +43,8 @@ import { MedicalSafetySummaryService } from './medical-safety-summary.service';
 import { MonitoringConfigService } from './monitoring-config.service';
 import { ReasonableAdjustmentsService } from './reasonable-adjustments.service';
 import { UsualParametersService } from './usual-parameters.service';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Medical Condition Catalog')
 @ApiBearerAuth()
@@ -97,7 +99,8 @@ export class MedicalConditionCatalogController {
 
 @ApiTags('Service User Medical Conditions')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medical-conditions')
 export class ServiceUserMedicalConditionsController {
   constructor(private readonly conditions: MedicalConditionsService) {}
@@ -177,7 +180,8 @@ export class ServiceUserMedicalConditionsController {
 
 @ApiTags('Service User Reasonable Adjustments')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/reasonable-adjustments')
 export class ServiceUserReasonableAdjustmentsController {
   constructor(private readonly adjustments: ReasonableAdjustmentsService) {}
@@ -241,7 +245,8 @@ export class ServiceUserReasonableAdjustmentsController {
 
 @ApiTags('Service User Medical History')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medical-history')
 export class ServiceUserMedicalHistoryController {
   constructor(private readonly history: MedicalHistoryService) {}
@@ -294,7 +299,8 @@ export class ServiceUserMedicalHistoryController {
 
 @ApiTags('Service User Monitoring Config')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/monitoring-config')
 export class ServiceUserMonitoringConfigController {
   constructor(private readonly monitoring: MonitoringConfigService) {}
@@ -338,7 +344,8 @@ export class ServiceUserMonitoringConfigController {
 
 @ApiTags('Service User Usual Parameters')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/usual-parameters')
 export class ServiceUserUsualParametersController {
   constructor(private readonly usual: UsualParametersService) {}
@@ -402,7 +409,8 @@ export class ServiceUserUsualParametersController {
 
 @ApiTags('Service User Medical Alerts')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medical-alerts')
 export class ServiceUserMedicalAlertsController {
   constructor(private readonly alerts: MedicalAlertsService) {}
@@ -455,7 +463,8 @@ export class ServiceUserMedicalAlertsController {
 
 @ApiTags('Service User Medical Safety Summary')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medical-safety-summary')
 export class ServiceUserMedicalSafetySummaryController {
   constructor(private readonly summary: MedicalSafetySummaryService) {}
