@@ -3082,7 +3082,7 @@ export class QuotationsService {
     enquiryId: string,
     quotationId: string,
     versionId: string,
-    opts: { createCarePackage: boolean },
+    opts: { createCarePackage: boolean; override?: { reason?: string | null } },
     meta?: RequestAuditMeta,
   ) {
     const v = await this.version(actor, enquiryId, quotationId, versionId);
@@ -3094,7 +3094,7 @@ export class QuotationsService {
     const { serviceUserId, created, billing } = await this.crm.activateServiceUser(
       actor,
       enquiryId,
-      { serviceStartDate: v.proposedStartDate, quotationVersionId: v.id },
+      { serviceStartDate: v.proposedStartDate, quotationVersionId: v.id, override: opts.override },
       meta,
     );
     let carePackage: { created: boolean; error: string | null } = {

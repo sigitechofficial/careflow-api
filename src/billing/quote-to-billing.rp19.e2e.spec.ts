@@ -46,7 +46,15 @@ function setup() {
     chargeCards,
     recon as never,
   );
-  const crm = new CrmService(db as never, audit as never, orgScope, {} as never, carryOver);
+  // Care-start readiness (RP-12) has its own specs; here it lets the conversion through so billing is tested.
+  const careStart = {
+    lockServiceUser: async (_tx: unknown, id: string) => {
+      const su = (await db.serviceUser.findFirst({ where: { id }, include: { status: true } })) as { status?: { code: string } | null } | null;
+      return { id, statusCode: su?.status?.code ?? null };
+    },
+    assertCanStartCare: async () => ({ ready: true }),
+  };
+  const crm = new CrmService(db as never, audit as never, orgScope, {} as never, carryOver, careStart as never);
 
   const t = (model: string, row: Record<string, unknown>) => db.table(model).set(row.id as string, row);
   t('fundingType', { id: 'ft-private', code: 'PRIVATE', name: 'Private', isActive: true, deletedAt: null });

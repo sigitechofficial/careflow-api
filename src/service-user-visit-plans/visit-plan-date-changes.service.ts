@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { ModuleRef } from '@nestjs/core';
+import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
 import {
   BadRequestException,
   Inject,
@@ -291,6 +292,7 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
     @Inject(forwardRef(() => ScheduledJobsHousekeepingService))
     private readonly housekeeping: ScheduledJobsHousekeepingService,
     private readonly moduleRef: ModuleRef,
+    private readonly careStart: CareStartReadinessService,
     @Optional() private readonly carerPush?: CarerVisitPushHook,
   ) {}
 
@@ -1210,6 +1212,8 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
     const plan = await this.getPlanOrThrow(serviceUserId, planId);
     const reason = dto.reason.trim();
     if (!reason) throw new BadRequestException('Give a reason for the extra visit');
+    // RP-12: an extra visit is put on the rota: same status and care-start rules as every visit.
+    await this.careStart.assertCanRoster(this.prisma, serviceUserId);
     const result = await this.checkExtraDates(plan, dto);
     if (!result.slotLabel || !result.round) throw new BadRequestException(result.slotMessage ?? 'No time slot covers this time');
     const valid = result.checks.filter((c) => c.ok);

@@ -1183,6 +1183,9 @@ model OrganisationGeneralSettings {
   domCareAllocationRules               Json                       @default("[]")
   /// Service user weekly hours rules (approval, over-limit behaviour, weeks checked). Missing keys use the defaults.
   serviceUserWeeklyHoursSettings       Json                       @default("{}")
+  /// RP-12: care-start readiness policy ({ gates: { ASSESSMENT|FUNDING|CHARGE_CARD|CARE_PLAN|AGREEMENT: BLOCK|WARN|OFF },
+  /// overrideReasonMinLength, overrideValidDays }). Empty = the defaults in care-start-readiness.policy.ts.
+  careStartReadinessPolicy             Json                       @default("{}")
   /// Settings → Supervision (see supervision-settings.util.ts for keys and defaults).
   supervisionSettings                  Json                       @default("{}")
   /// Settings → Reviews & reminders: review/expiry windows, assessment intervals and the
@@ -3609,6 +3612,10 @@ model ServiceUser {
   mobile                       String?
   serviceStartDate             DateTime?
   serviceEndDate               DateTime?
+  /// RP-12: the signed care agreement (private clients) recorded by staff, with its reference.
+  careAgreementRecordedAt      DateTime?
+  careAgreementRecordedById    String?   @db.Uuid
+  careAgreementReference       String?
   locationId                   String?   @db.Uuid
   serviceUserAreaId            String?   @db.Uuid
   keyWorkerId                  String?   @db.Uuid
@@ -3706,6 +3713,7 @@ model ServiceUser {
   privateClientFunder            Funder?                          @relation("PrivateClientFunder")
   agreedCharges                  ServiceUserAgreedCharge[]
   quoteBillingCarryOvers         QuoteBillingCarryOver[]
+  careStartOverrides             CareStartReadinessOverride[]
 
   @@index([deletedAt])
   @@index([statusId])
@@ -3719,6 +3727,30 @@ model ServiceUser {
   @@index([namedNurseId])
   @@index([lastName, firstName])
   @@index([dateOfDeath])
+  @@schema("service_users")
+}
+
+/// RP-12: a manager's override of care-start readiness gates for one person (permission
+/// service_users.care_start.override, a reason, audited). Covers the listed gates until it expires or
+/// is revoked; gates that become unmet later are not covered.
+model CareStartReadinessOverride {
+  id            String    @id @default(uuid()) @db.Uuid
+  serviceUserId String    @db.Uuid
+  /// Gate codes covered (ASSESSMENT, FUNDING, CHARGE_CARD, CARE_PLAN, AGREEMENT).
+  gates         String[]
+  reason        String    @db.Text
+  /// Where it was given: ACTIVATION, VISIT_PLAN_ACTIVATION, SCHEDULING, CONVERSION.
+  context       String    @db.VarChar(40)
+  createdById   String    @db.Uuid
+  createdAt     DateTime  @default(now())
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  revokedById   String?   @db.Uuid
+  revokeReason  String?   @db.Text
+
+  serviceUser ServiceUser @relation(fields: [serviceUserId], references: [id])
+
+  @@index([serviceUserId, revokedAt])
   @@schema("service_users")
 }
 

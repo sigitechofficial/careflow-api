@@ -70,4 +70,12 @@ export class ActivateVisitPlanDto {
   @IsOptional()
   @IsBoolean()
   cancelEndedPlanJobs?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'RP-12: a manager activating the care package before the care-start readiness checks are met gives the reason (needs service_users.care_start.override).',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  overrideReason?: string;
 }

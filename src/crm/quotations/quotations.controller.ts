@@ -496,7 +496,7 @@ export class QuotationsController {
       enquiryId,
       quotationId,
       versionId,
-      { createCarePackage: dto.createCarePackage !== false },
+      { createCarePackage: dto.createCarePackage !== false, override: { reason: dto.overrideReason } },
       getRequestAuditMeta(req),
     );
   }

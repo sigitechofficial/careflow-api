@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -31,6 +32,10 @@ import { QuoteBillingCarryOverService } from '../billing/quote-billing-carry-ove
 import { canMove } from './crm-workflow.util';
 import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { syncServiceUserActiveFlag } from '../service-users/service-user-active-flag.util';
+import {
+  CareStartReadinessService,
+  type CareStartOverrideRequest,
+} from '../care-start-readiness/care-start-readiness.service';
 
 type EventRow = Prisma.EnquiryEventGetPayload<object>;
 type EnquiryRow = Prisma.EnquiryGetPayload<{ include: { events: true } }>;
@@ -172,6 +177,7 @@ export class CrmService {
     private readonly orgScope: OrgScopeService,
     private readonly initialAssessments: InitialAssessmentsService,
     private readonly quoteBilling: QuoteBillingCarryOverService,
+    private readonly careStart: CareStartReadinessService,
   ) {}
 
   private parseDate(value: string | null | undefined): Date | null | undefined {
@@ -965,28 +971,43 @@ export class CrmService {
 
   /**
    * After the client accepts: the enquiry's person becomes an active service user. The Pre-admission
-   * service user made for the initial assessment is made active (its missing details filled from the
-   * enquiry); otherwise one is created. The enquiry is linked and marked Won. When the enquiry has an
-   * accepted quote (`quotationVersionId`, or its latest accepted one), its payers, rates and extras are
-   * carried into billing in the same transaction (RP-19). Safe to repeat.
+   * service user made for the initial assessment is used (its missing details filled from the
+   * enquiry); otherwise one is created as Pre-admission. The enquiry is linked and marked Won, and an
+   * accepted quote (`quotationVersionId`, or its latest accepted one) is carried into billing (RP-19).
+   * Then, in the same transaction, the person is made Active only if care-start readiness is met or a
+   * manager overrides the unmet hard gates with a reason (RP-12); otherwise nothing is kept (409 with
+   * the gates). A Deceased or Discharged person is never re-activated here. Safe to repeat.
    */
   async activateServiceUser(
     actor: RequestUser,
     id: string,
-    opts: { serviceStartDate: Date | null; quotationVersionId?: string | null },
+    opts: { serviceStartDate: Date | null; quotationVersionId?: string | null; override?: CareStartOverrideRequest },
     meta?: RequestAuditMeta,
   ) {
     const userId = actor.id;
     return this.prisma.$transaction(async tx => {
       const before = await this.getInScope(actor, id, tx);
       if (!before.locationId) throw new BadRequestException('Set the branch on the enquiry first');
+      if (before.stage === EnquiryStage.LOST) {
+        throw new ConflictException('This enquiry is marked Lost. Reopen it before starting care.');
+      }
       const active = await tx.serviceUserStatus.findFirst({
         where: { code: 'ACTIVE', isActive: true },
         select: { id: true },
       });
+      if (!active) throw new BadRequestException('The Active service user status is not set up');
       let serviceUserId = before.convertedServiceUserId;
       let created = false;
+      let statusBefore: string | null = null;
       if (serviceUserId) {
+        const locked = await this.careStart.lockServiceUser(tx, serviceUserId);
+        statusBefore = locked.statusCode;
+        if (CareStartReadinessService.isTerminalStatus(statusBefore)) {
+          throw new ConflictException({
+            code: 'CARE_START_TERMINAL_STATUS',
+            message: 'The linked person is deceased or discharged and cannot be made active from the enquiry. Re-admit them first.',
+          });
+        }
         const su = await tx.serviceUser.findFirst({
           where: { id: serviceUserId, deletedAt: null },
           select: { statusId: true, dateOfBirth: true, locationId: true, fundingTypeId: true, serviceStartDate: true },
@@ -995,7 +1016,6 @@ export class CrmService {
         await tx.serviceUser.update({
           where: { id: serviceUserId },
           data: {
-            statusId: active?.id ?? su.statusId,
             dateOfBirth: su.dateOfBirth ?? before.dateOfBirth,
             locationId: su.locationId ?? before.locationId,
             fundingTypeId: su.fundingTypeId ?? before.fundingTypeId,
@@ -1003,7 +1023,6 @@ export class CrmService {
             updatedById: userId,
           },
         });
-        await syncServiceUserActiveFlag(tx, serviceUserId);
         const address = await tx.serviceUserAddress.findUnique({
           where: { serviceUserId },
           select: { id: true, latitude: true },
@@ -1026,25 +1045,11 @@ export class CrmService {
           });
         }
         await this.copyEnquiryContact(tx, actor, before, serviceUserId);
-        if (su.statusId !== active?.id) {
-          await this.audit.logAudit({
-            tx,
-            userId,
-            module: AuditModule.SERVICE_USER,
-            action: AuditAction.SERVICE_USER_STATUS_CHANGED,
-            recordType: 'ServiceUser',
-            recordId: serviceUserId,
-            description: `Service user made active from accepted quote on enquiry ${before.referenceNumber}`,
-            oldValues: auditSnapshot({ statusId: su.statusId }),
-            newValues: auditSnapshot({ statusId: active?.id ?? null }),
-            ipAddress: meta?.ipAddress ?? undefined,
-            userAgent: meta?.userAgent ?? undefined,
-          });
-        }
       } else {
-        const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'ACTIVE', opts.serviceStartDate);
+        const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', opts.serviceStartDate);
         serviceUserId = su.id;
         created = true;
+        statusBefore = 'PRE_ADMISSION';
         await this.audit.logAudit({
           tx,
           userId,
@@ -1052,7 +1057,7 @@ export class CrmService {
           action: AuditAction.SERVICE_USER_CREATED,
           recordType: 'ServiceUser',
           recordId: su.id,
-          description: `Active service user created from enquiry ${before.referenceNumber}`,
+          description: `Service user created from enquiry ${before.referenceNumber}`,
           newValues: auditSnapshot({ id: su.id, firstName: su.firstName, lastName: su.lastName, statusId: su.statusId, locationId: su.locationId }),
           ipAddress: meta?.ipAddress ?? undefined,
           userAgent: meta?.userAgent ?? undefined,
@@ -1095,17 +1100,49 @@ export class CrmService {
         quotationVersionId: opts.quotationVersionId ?? null,
         meta,
       });
-      return { serviceUserId: serviceUserId!, created, billing };
+
+      // RP-12: Active only when care-start readiness is met (the quote's funding and charge card count),
+      // or a manager overrides the unmet hard gates with a reason. Otherwise the whole conversion rolls back.
+      let readiness = null;
+      if (statusBefore !== 'ACTIVE') {
+        readiness = await this.careStart.assertCanStartCare(tx, actor, serviceUserId!, {
+          context: 'ACTIVATION',
+          override: opts.override,
+          meta,
+        });
+        const prev = await tx.serviceUser.findUniqueOrThrow({ where: { id: serviceUserId! }, select: { statusId: true } });
+        await tx.serviceUser.update({ where: { id: serviceUserId! }, data: { statusId: active.id, updatedById: userId } });
+        await syncServiceUserActiveFlag(tx, serviceUserId!);
+        await this.audit.logAudit({
+          tx,
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_STATUS_CHANGED,
+          recordType: 'ServiceUser',
+          recordId: serviceUserId!,
+          description: `Service user made active from enquiry ${before.referenceNumber}`,
+          oldValues: auditSnapshot({ statusId: prev.statusId }),
+          newValues: auditSnapshot({ statusId: active.id }),
+          ipAddress: meta?.ipAddress ?? undefined,
+          userAgent: meta?.userAgent ?? undefined,
+        });
+      }
+      return { serviceUserId: serviceUserId!, created, billing, readiness };
     });
   }
 
   /** "Mark as won" with a service user: active service user from the enquiry, starting on its requested start date. */
-  async activateServiceUserFromEnquiry(actor: RequestUser, id: string, meta?: RequestAuditMeta) {
+  async activateServiceUserFromEnquiry(
+    actor: RequestUser,
+    id: string,
+    meta?: RequestAuditMeta,
+    override?: CareStartOverrideRequest,
+  ) {
     const enquiry = await this.getInScope(actor, id);
     const result = await this.activateServiceUser(
       actor,
       id,
-      { serviceStartDate: enquiry.requestedStartDate ?? null },
+      { serviceStartDate: enquiry.requestedStartDate ?? null, override },
       meta,
     );
     return {

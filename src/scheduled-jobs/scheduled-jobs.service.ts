@@ -1,4 +1,5 @@
-import { Inject, Injectable, NotFoundException, forwardRef } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, NotFoundException, forwardRef } from '@nestjs/common';
+import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
 import {
   AllocationStatus,
   CarerVisitPushKind,
@@ -103,6 +104,7 @@ export class ScheduledJobsService {
     @Inject(forwardRef(() => JobAllocationsService))
     private readonly jobAllocations: JobAllocationsService,
     private readonly carerPush: CarerVisitPushHook,
+    private readonly careStart: CareStartReadinessService,
   ) {}
 
   async list(query: ScheduledJobQueryDto, actor?: RequestUser) {
@@ -307,6 +309,7 @@ export class ScheduledJobsService {
     await ensureScheduleArea(this.prisma, dto.scheduleAreaId);
     await ensureScheduleRun(this.prisma, dto.scheduleRunId, dto.scheduleBatchId);
     await ensureActiveServiceUser(this.prisma, dto.serviceUserId);
+    await this.careStart.assertCanRoster(this.prisma, dto.serviceUserId);
 
     return this.prisma.$transaction(async (tx) => {
       const created = await tx.scheduledJob.create({
@@ -370,7 +373,10 @@ export class ScheduledJobsService {
         dto.scheduleBatchId ?? existing.scheduleBatchId,
       );
     }
-    if (dto.serviceUserId) await ensureActiveServiceUser(this.prisma, dto.serviceUserId);
+    if (dto.serviceUserId && dto.serviceUserId !== existing.serviceUserId) {
+      await ensureActiveServiceUser(this.prisma, dto.serviceUserId);
+      await this.careStart.assertCanRoster(this.prisma, dto.serviceUserId);
+    }
 
     const start = dto.scheduledStartDateTime
       ? parseIsoDateTime(dto.scheduledStartDateTime, 'scheduledStartDateTime')
@@ -572,6 +578,18 @@ export class ScheduledJobsService {
   ): Promise<{ jobIds: string[]; visitCount: number }> {
     const jobIds: string[] = [];
     let visitCount = 0;
+    // RP-12: every person in the build may be rostered (status and care-start gates), checked once each.
+    const blockers = await this.careStart.rosterBlockers(tx, jobs.map((j) => j.serviceUserId));
+    for (const [serviceUserId, reasons] of blockers) {
+      if (reasons.length) {
+        throw new ConflictException({
+          code: 'CARE_START_NOT_READY',
+          message: `Visits cannot be put on the rota for one of the people in this schedule yet. ${reasons.join(' ')}`,
+          serviceUserId,
+          reasons,
+        });
+      }
+    }
 
     for (const item of jobs) {
       const start = parseIsoDateTime(item.scheduledStartDateTime, 'scheduledStartDateTime');

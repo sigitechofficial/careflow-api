@@ -29,6 +29,7 @@ import { EnquiryNoteDto } from './dto/note-enquiry.dto';
 import { ListEnquiriesQueryDto } from './dto/list-enquiries-query.dto';
 import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
 import { LinkServiceUserDto } from './dto/link-service-user.dto';
+import { CareStartOverrideDto } from '../care-start-readiness/dto/care-start-readiness.dto';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
 import { EnquiryScope, RecordScope } from '../common/scope/record-scope.decorator';
 
@@ -174,8 +175,13 @@ export class CrmController {
   @ApiOperation({
     summary: 'Mark the enquiry Won and make its person an active service user (created from the enquiry if needed)',
   })
-  activateServiceUser(@CurrentUser() user: RequestUser, @Param('id') id: string, @Req() req: Request) {
-    return this.service.activateServiceUserFromEnquiry(user, id, getRequestAuditMeta(req));
+  activateServiceUser(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: CareStartOverrideDto,
+    @Req() req: Request,
+  ) {
+    return this.service.activateServiceUserFromEnquiry(user, id, getRequestAuditMeta(req), { reason: dto.overrideReason });
   }
 
   @Post(':id/notes')

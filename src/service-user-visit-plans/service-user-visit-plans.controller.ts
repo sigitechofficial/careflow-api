@@ -198,7 +198,7 @@ export class ServiceUserVisitPlansController {
     @Body() dto: ActivateVisitPlanDto,
     @Req() req: Request,
   ) {
-    return this.service.activate(user.id, serviceUserId, planId, getRequestAuditMeta(req), dto);
+    return this.service.activate(user.id, serviceUserId, planId, getRequestAuditMeta(req), dto, user);
   }
 
   @Post(':planId/suspend')

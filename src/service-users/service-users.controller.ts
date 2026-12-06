@@ -11,7 +11,7 @@ import { ServiceUsersService } from './service-users.service';
 import { ServiceUserQueryDto } from './dto/service-user-query.dto';
 import { CreateServiceUserDto } from './dto/create-service-user.dto';
 import { UpdateServiceUserDto } from './dto/update-service-user.dto';
-import { UpdateServiceUserStatusDto } from './dto/update-service-user-status.dto';
+import { ReadmitServiceUserDto, UpdateServiceUserStatusDto } from './dto/update-service-user-status.dto';
 import { PatchServiceUserFundingRefsDto } from './dto/patch-service-user-funding-refs.dto';
 import { ServiceUserPortalAccountsService } from '../service-user-portal/service-user-portal-accounts.service';
 import {
@@ -156,5 +156,18 @@ export class ServiceUsersController {
     @Req() req: Request,
   ) {
     return this.serviceUsersService.updateStatus(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Post(':id/readmit')
+  @ServiceUserScope('id')
+  @Permissions('service_users.status.update')
+  @ApiOperation({ summary: 'Re-admit a discharged person as Pre-admission (reason required, audited)' })
+  readmit(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: ReadmitServiceUserDto,
+    @Req() req: Request,
+  ) {
+    return this.serviceUsersService.readmit(user, id, dto, getRequestAuditMeta(req));
   }
 }

@@ -1,11 +1,11 @@
 import { DataAccessType, ServiceUserCarePlanInstanceStatus, type Prisma } from '@prisma/client';
-import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Optional } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, ForbiddenException, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
-import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import { OrgScopeService, andWhereFragment } from '../common/org-scope/org-scope.service';
 import {
   buildEmployeeEmploymentLocationWhere,
   resolveServiceUserLocationIds,
@@ -26,6 +26,7 @@ import { carePlanListStatusByServiceUser } from '../service-user-care-plans/care
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import { DEFAULT_REVIEW_SETTINGS } from '../organisation-general-settings/review-settings.util';
 import { assertDefaultChargeCard } from '../billing/charge-card-assignment.util';
+import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
 import {
   inferBranchFromAddress,
   loadBranchAreasForInference,
@@ -112,6 +113,7 @@ export class ServiceUsersService implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly orgScope: OrgScopeService,
+    private readonly careStart: CareStartReadinessService,
     @Optional() private readonly orgSettings?: OrganisationGeneralSettingsService,
   ) {}
 
@@ -769,6 +771,7 @@ export class ServiceUsersService implements OnModuleInit {
       namedNurseId: dto.namedNurseId,
       locationId,
     });
+    await this.assertNoDuplicate(actor, dto);
     return this.prisma.$transaction(async (tx) => {
       const data: Prisma.ServiceUserCreateInput = {
         firstName: dto.firstName,
@@ -806,7 +809,16 @@ export class ServiceUsersService implements OnModuleInit {
         invoiceBillingFrequency: dto.invoiceBillingFrequency,
       };
 
+      // RP-12: a new person is created Active only when care-start readiness allows it (normally they
+      // are created Pre-admission and made Active once assessed, funded and priced).
       const created = await tx.serviceUser.create({ data });
+      await this.careStart.guardStatusChange(tx, actor, created.id, {
+        fromCode: null,
+        toStatusId: dto.statusId ?? null,
+        override: { reason: dto.overrideReason },
+        meta,
+        isNew: true,
+      });
       await syncServiceUserActiveFlag(tx, created.id);
 
       if (dto.references?.length) {
@@ -956,6 +968,15 @@ export class ServiceUsersService implements OnModuleInit {
         where: { id, deletedAt: null },
         include: { references: { where: { deletedAt: null } } },
       });
+      if (dto.statusId !== undefined && (dto.statusId || null) !== (before?.statusId ?? null)) {
+        const locked = await this.careStart.lockServiceUser(tx, id);
+        await this.careStart.guardStatusChange(tx, actor, id, {
+          fromCode: locked.statusCode,
+          toStatusId: dto.statusId || null,
+          override: { reason: dto.overrideReason },
+          meta,
+        });
+      }
 
       const data: Prisma.ServiceUserUpdateInput = {
         updatedById: userId,
@@ -1251,7 +1272,16 @@ export class ServiceUsersService implements OnModuleInit {
     await this.assertActorInScope(actor, id);
     await this.ensureExists(id);
     return this.prisma.$transaction(async (tx) => {
+      const locked = await this.careStart.lockServiceUser(tx, id);
       const before = await tx.serviceUser.findFirst({ where: { id, deletedAt: null } });
+      // RP-12: Active only when care-start readiness is met (or a manager overrides with a reason);
+      // never Active from Deceased / Discharged; leaving Discharged is re-admission.
+      const readiness = await this.careStart.guardStatusChange(tx, actor, id, {
+        fromCode: locked.statusCode,
+        toStatusId: dto.statusId,
+        override: { reason: dto.overrideReason },
+        meta,
+      });
       await tx.serviceUser.update({
         where: { id },
         data: {
@@ -1274,7 +1304,117 @@ export class ServiceUsersService implements OnModuleInit {
         ipAddress: meta?.ipAddress ?? undefined,
         userAgent: meta?.userAgent ?? undefined,
       });
-      return { message: 'Status updated', data: { id } };
+      return { message: 'Status updated', data: { id, readiness } };
+    });
+  }
+
+  /**
+   * RP-12: re-admission. A discharged person starts a new admission as Pre-admission (reason
+   * required, audited). They become Active again only through the care-start readiness checks.
+   */
+  async readmit(
+    actor: RequestUser,
+    id: string,
+    dto: { reason: string; serviceStartDate?: string | null },
+    meta?: RequestAuditMeta,
+  ) {
+    await this.assertActorInScope(actor, id);
+    const reason = dto.reason?.trim() ?? '';
+    if (reason.length < 10) throw new BadRequestException('Give a reason of at least 10 characters for re-admitting this person');
+    const start = dto.serviceStartDate ? new Date(dto.serviceStartDate) : null;
+    if (start && Number.isNaN(start.getTime())) throw new BadRequestException('Invalid service start date');
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await this.careStart.lockServiceUser(tx, id);
+      if (locked.statusCode !== 'DISCHARGED') {
+        throw new ConflictException(
+          locked.statusCode === 'DECEASED'
+            ? 'A deceased person cannot be re-admitted. If the death was recorded in error, correct it in Personal Details.'
+            : 'Only a discharged person is re-admitted',
+        );
+      }
+      const pre = await tx.serviceUserStatus.findFirst({ where: { code: 'PRE_ADMISSION', isActive: true }, select: { id: true } });
+      if (!pre) throw new BadRequestException('The Pre-admission status is not set up');
+      const before = await tx.serviceUser.findFirst({
+        where: { id },
+        select: { statusId: true, serviceStartDate: true, serviceEndDate: true },
+      });
+      await tx.serviceUser.update({
+        where: { id },
+        data: { statusId: pre.id, serviceEndDate: null, ...(start ? { serviceStartDate: start } : {}), updatedById: actor.id },
+      });
+      await syncServiceUserActiveFlag(tx, id);
+      await this.audit.logAudit({
+        tx,
+        userId: actor.id,
+        module: AuditModule.SERVICE_USER,
+        action: AuditAction.SERVICE_USER_READMITTED,
+        recordType: 'ServiceUser',
+        recordId: id,
+        description: 'Discharged person re-admitted as Pre-admission',
+        oldValues: auditSnapshot({ statusId: before?.statusId, serviceEndDate: before?.serviceEndDate }),
+        newValues: auditSnapshot({ statusId: pre.id, serviceStartDate: start ?? before?.serviceStartDate }),
+        metadata: { reason },
+        ipAddress: meta?.ipAddress ?? undefined,
+        userAgent: meta?.userAgent ?? undefined,
+      });
+      return { message: 'Re-admitted as Pre-admission', data: { id } };
+    });
+  }
+
+  /**
+   * RP-12: server-side duplicate check on create. The same first and last name (case-insensitive)
+   * with the same date of birth, or with the same postcode on their address, is a likely duplicate;
+   * the client sends `confirmDuplicate: true` to create anyway. Matches in the actor's branches are
+   * listed; matches in other branches are only counted (no personal data across branches).
+   */
+  private async assertNoDuplicate(actor: RequestUser, dto: CreateServiceUserDto) {
+    if (dto.confirmDuplicate) return;
+    const first = dto.firstName?.trim();
+    const last = dto.lastName?.trim();
+    if (!first || !last) return;
+    const dob = dto.dateOfBirth ? new Date(dto.dateOfBirth) : null;
+    const norm = (p: string | null | undefined) => (p ?? '').replace(/\s+/g, '').toUpperCase() || null;
+    const postcode = norm(dto.postcode);
+    if (!dob && !postcode) return;
+    const candidates = await this.prisma.serviceUser.findMany({
+      where: {
+        deletedAt: null,
+        firstName: { equals: first, mode: 'insensitive' },
+        lastName: { equals: last, mode: 'insensitive' },
+      },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        dateOfBirth: true,
+        status: { select: { name: true } },
+        address: { select: { postcode: true } },
+      },
+      take: 50,
+    });
+    const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+    const matches = candidates.filter(
+      (c) => (dob && day(c.dateOfBirth) === day(dob)) || (postcode && norm(c.address?.postcode) === postcode),
+    );
+    if (!matches.length) return;
+    const scope = this.orgScope.fromRequestUser(actor);
+    const where: Prisma.ServiceUserWhereInput = { id: { in: matches.map((m) => m.id) } };
+    andWhereFragment(where, this.orgScope.serviceUserScopeWhere(scope));
+    const visibleIds = new Set(
+      (await this.prisma.serviceUser.findMany({ where, select: { id: true } })).map((v) => v.id),
+    );
+    const shown = matches.filter((m) => visibleIds.has(m.id));
+    throw new ConflictException({
+      code: 'DUPLICATE_SERVICE_USER',
+      message: `A person with this name and ${dob ? 'date of birth' : 'postcode'} already exists. Open the existing record, or confirm this is a different person.`,
+      matches: shown.map((m) => ({
+        id: m.id,
+        name: `${m.firstName} ${m.lastName}`,
+        dateOfBirth: day(m.dateOfBirth),
+        postcode: m.address?.postcode ?? null,
+        status: m.status?.name ?? null,
+      })),
+      otherBranchMatches: matches.length - shown.length,
     });
   }
 

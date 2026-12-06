@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import {
   AllocationStatus,
   CarerVisitPushKind,
@@ -12,6 +12,8 @@ import {
 import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
 import { groupRotaGeneratedCarerPushes } from './visit-plan-rota-carer-push.util';
 import { PrismaService } from '../prisma/prisma.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -240,6 +242,7 @@ export class ServiceUserVisitPlansService {
     private readonly allocationCompliance: AllocationComplianceService,
     private readonly hoursApprovals: EmployeeHoursApprovalsService,
     private readonly carerHours: CarerWeeklyHoursService,
+    private readonly careStart: CareStartReadinessService,
     @Optional() private readonly carerPush?: CarerVisitPushHook,
   ) {}
 
@@ -2535,6 +2538,7 @@ export class ServiceUserVisitPlansService {
     planId: string,
     meta?: RequestAuditMeta,
     dto?: ActivateVisitPlanDto,
+    actor?: RequestUser,
   ) {
     const plan = await this.getPlanOrThrow(serviceUserId, planId);
     if (plan.status !== VisitPlanStatus.DRAFT && plan.status !== VisitPlanStatus.SUSPENDED) {
@@ -2559,6 +2563,32 @@ export class ServiceUserVisitPlansService {
 
     const activationWarnings: string[] = [];
     const result = await this.prisma.$transaction(async (tx) => {
+      // RP-12: activating a care package starts care. The person must be one who is rostered (never
+      // Pre-admission, Deceased, Discharged or Inactive) and care-start readiness must be met, or a
+      // manager overrides the unmet hard gates with a reason (recorded and audited in this transaction).
+      const locked = await this.careStart.lockServiceUser(tx, serviceUserId);
+      if (CareStartReadinessService.isNeverRosteredStatus(locked.statusCode)) {
+        throw new ConflictException({
+          code: 'CARE_START_STATUS',
+          message:
+            locked.statusCode === 'PRE_ADMISSION'
+              ? 'Make the person active before activating their care package (Pre-admission people are not put on the rota).'
+              : 'This person is not receiving care (deceased, discharged or inactive); their care package cannot be activated.',
+        });
+      }
+      await this.careStart.assertCanStartCare(tx, actor ?? ({ id: userId, permissions: [] } as unknown as RequestUser), serviceUserId, {
+        context: 'VISIT_PLAN_ACTIVATION',
+        override: { reason: dto?.overrideReason },
+        meta,
+      });
+      // Claim the plan in the state it was read in, so two activations (or an edit) cannot both win.
+      const claimed = await tx.serviceUserVisitPlan.updateMany({
+        where: { id: planId, status: plan.status, deletedAt: null },
+        data: { updatedById: userId },
+      });
+      if (!claimed.count) {
+        throw new ConflictException('This visit plan changed while you were activating it. Reload and try again.');
+      }
       await tx.serviceUserVisitPlan.updateMany({
         where: {
           serviceUserId,
@@ -3092,6 +3122,9 @@ export class ServiceUserVisitPlansService {
     if (plan.status !== VisitPlanStatus.ACTIVE) {
       throw new BadRequestException('Only active visit plans can generate scheduled visits');
     }
+    // RP-12: never rostered while Pre-admission (or not receiving care), nor with an unmet hard
+    // care-start gate that no manager has overridden.
+    await this.careStart.assertCanRoster(this.prisma, serviceUserId);
 
     const from = this.parseDateOnly(dto.fromDate, 'fromDate');
     const to = this.parseDateOnly(dto.toDate, 'toDate');
@@ -3980,6 +4013,8 @@ export class ServiceUserVisitPlansService {
       where: { id: serviceUserId },
       include: { address: true },
     });
+    // RP-12: a calendar outcome can put a visit on the rota.
+    await this.careStart.assertCanRoster(this.prisma, serviceUserId);
 
     const { start, end, requiredCarers, carerWindows, durationMinutes, isOvernight } = occurrence;
 

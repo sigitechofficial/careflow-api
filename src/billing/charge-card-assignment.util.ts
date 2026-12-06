@@ -211,7 +211,7 @@ export function buildChargeCardBulkAssignTarget(card: ChargeCardAssignmentTarget
   }
 }
 
-function isChargeCardEffective(card: Pick<ChargeCard, 'effectiveFrom' | 'effectiveTo'>, at = new Date()) {
+export function isChargeCardEffective(card: Pick<ChargeCard, 'effectiveFrom' | 'effectiveTo'>, at = new Date()) {
   const day = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
   if (card.effectiveFrom > day) return false;
   if (card.effectiveTo && card.effectiveTo < day) return false;
