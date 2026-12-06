@@ -19,7 +19,7 @@ import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { uploadPath } from '../../../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../../../common/utils/upload-path.util';
 import type { RequestUser } from '../../../common/decorators/current-user.decorator';
 import type { FetchedEmail } from '../../../referral-mailbox/connectors/connector.types';
 import { DOCX_MIME, MAX_ATTACHMENT_BYTES, docxToText } from '../../../referral-mailbox/referral-email-parse.util';
@@ -662,7 +662,7 @@ export class RecruitmentInboxService implements OnApplicationBootstrap {
     let count = 0;
     for (const { f } of chosen) {
       try {
-        const stored = `${Date.now()}-${Math.round(Math.random() * 1e9)}${path.extname(f.fileName).slice(0, 10).toLowerCase()}`;
+        const stored = uuidUploadFileName(f.fileName);
         await fs.copyFile(path.join(STORAGE_ROOT, row.id, f.storedName!), path.join(CANDIDATE_UPLOAD_ROOT, stored));
         const fileUrl = `/uploads/recruitment/candidates/${stored}`;
         const cv = !cvUrl && isCv(f.fileName);

@@ -10,10 +10,13 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { EmployeeCertificationsService } from './employee-certifications.service';
 import { CreateEmployeeCertificationDto } from './dto/create-employee-certification.dto';
 import { UpdateEmployeeCertificationDto } from './dto/update-employee-certification.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { EmployeeScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Employee Certifications')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@EmployeeScope('id')
 @Controller('employees/:id/certifications')
 export class EmployeeCertificationsController {
   constructor(private readonly service: EmployeeCertificationsService) {}

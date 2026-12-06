@@ -9,6 +9,9 @@ import { AnyPermission, Permissions } from '../common/decorators/permissions.dec
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { OrganisationScope, RecordScope, ReferralEmailScope, ScopedInService } from '../common/scope/record-scope.decorator';
+import { CRM_MAILBOXES_MANAGE } from './referral-settings-scope.util';
 import { ReferralMailboxService } from './referral-mailbox.service';
 import { ReferralAutomationService } from './referral-automation.service';
 import { IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, Max, Min, ValidateIf, ValidateNested } from 'class-validator';
@@ -155,7 +158,7 @@ class UpdateMailboxDto {
 /** The referrals mailbox and the emails read from it (staff signed in to CareFlow). */
 @ApiTags('CRM / Referral inbox')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
 @Controller('referral-mailbox')
 export class ReferralMailboxController {
   constructor(
@@ -166,30 +169,34 @@ export class ReferralMailboxController {
   @Get('settings')
   @AnyPermission('crm.read', 'crm.manage')
   @ApiOperation({ summary: 'Referral automation settings and branch coverage' })
-  settings() {
-    return this.automation.settings();
+  @ScopedInService("ReferralAutomationService.settingsFor shows a branch user only their branches' rates and coverage")
+  settings(@CurrentUser() user: RequestUser) {
+    return this.automation.settingsFor(user);
   }
 
   @Post('settings')
   @Permissions('crm.manage')
   @ApiOperation({ summary: 'Update referral automation settings and branch coverage' })
+  @ScopedInService("ReferralAutomationService.updateSettings refuses (403) changes outside the user's branches")
   updateSettings(@CurrentUser() user: RequestUser, @Body() dto: UpdateReferralSettingsDto) {
-    return this.automation.updateSettings(user.id, dto);
+    return this.automation.updateSettings(user, dto);
   }
 
   @Post('emails/:id/reply')
   @Permissions('crm.manage')
+  @ReferralEmailScope('id')
   @ApiOperation({ summary: 'Send the (edited) reply in the referral thread' })
   sendReply(@CurrentUser() user: RequestUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: SendReplyDto) {
-    return this.automation.sendReply(id, user.id, dto);
+    return this.automation.sendReplyForUser(user, id, dto);
   }
 
   @Post('emails/:id/recheck')
   @Permissions('crm.manage')
+  @ReferralEmailScope('id')
   @ApiOperation({ summary: 'Run the checks and draft the reply again' })
-  async recheck(@Param('id', ParseUUIDPipe) id: string) {
-    await this.automation.process(id);
-    return this.service.get(id);
+  async recheck(@CurrentUser() user: RequestUser, @Param('id', ParseUUIDPipe) id: string) {
+    await this.automation.processForUser(user, id);
+    return this.service.get(user, id);
   }
 
   @Get()
@@ -200,56 +207,64 @@ export class ReferralMailboxController {
   }
 
   @Post('google/connect')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Start connecting a Gmail mailbox (returns the Google sign-in address)' })
   connect(@CurrentUser() user: RequestUser, @Body() dto: ConnectDto) {
     return this.service.startGmailConnect(user.id, dto?.purpose);
   }
 
   @Post('microsoft/connect')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Start connecting a Microsoft 365 / Outlook mailbox (returns the Microsoft sign-in address)' })
   connectMicrosoft(@CurrentUser() user: RequestUser, @Body() dto: ConnectDto) {
     return this.service.startMicrosoftConnect(user.id, dto?.purpose);
   }
 
   @Post('mailboxes/imap')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Add an IMAP/SMTP mailbox (cPanel, GoDaddy Workspace, Zoho...); the connection is tested first' })
   addImap(@CurrentUser() user: RequestUser, @Body() dto: ImapMailboxDto) {
     return this.service.addImap(user.id, dto);
   }
 
   @Post('mailboxes/webhook')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Add a mailbox an email service posts to (Brevo inbound parsing, raw email); returns its address once' })
   addWebhook(@CurrentUser() user: RequestUser, @Body() dto: WebhookMailboxDto) {
     return this.service.addWebhook(user.id, dto);
   }
 
   @Post('mailboxes/:id')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Change a mailbox: name, folder, branch, IMAP settings, how replies are sent' })
   updateMailbox(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateMailboxDto) {
     return this.service.updateMailbox(id, dto);
   }
 
   @Get('mailboxes/:id/folders')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'The labels or folders this mailbox can read, to choose from' })
   mailboxFolders(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.mailboxFolders(id);
   }
 
   @Post('mailboxes/:id/folders')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Make a new label or folder in this mailbox' })
   createMailboxFolder(@Param('id', ParseUUIDPipe) id: string, @Body() dto: CreateFolderDto) {
     return this.service.createMailboxFolder(id, dto.name);
   }
 
   @Post('mailboxes/:id/test')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Sign in to the mailbox (and its relay) without reading anything' })
   testMailbox(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.testMailbox(id);
@@ -257,48 +272,55 @@ export class ReferralMailboxController {
 
   @Post('mailboxes/:id/check')
   @Permissions('crm.manage')
+  @ScopedInService('Fetches new emails into the inbox only; who then sees each email is filtered by branch (list/get)')
   @ApiOperation({ summary: 'Check one mailbox for new emails now' })
   checkMailbox(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.checkNow(id);
   }
 
   @Post('mailboxes/:id/webhook-address')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Make a new webhook address (the old one stops working)' })
   newWebhookAddress(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.newWebhookAddress(id);
   }
 
   @Post('mailboxes/:id/off')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Turn a mailbox off (settings kept; emails already saved stay)' })
   turnOff(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.disconnect(id);
   }
 
   @Post('mailboxes/:id/on')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Turn a mailbox back on (its connection is checked first)' })
   turnOn(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.turnOn(id);
   }
 
   @Delete('mailboxes/:id')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Remove a mailbox: its sign-in, password and keys are wiped (emails already saved stay)' })
   removeMailbox(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.remove(id);
   }
 
   @Delete()
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Turn every referrals mailbox off' })
   disconnect() {
     return this.service.disconnect();
   }
 
   @Post('label')
-  @Permissions('crm.manage')
+  @Permissions(CRM_MAILBOXES_MANAGE)
+  @OrganisationScope(CRM_MAILBOXES_MANAGE)
   @ApiOperation({ summary: 'Change which mailbox label is read' })
   label(@Body() dto: UpdateReferralLabelDto) {
     return this.service.updateLabel(dto.labelName);
@@ -328,25 +350,29 @@ export class ReferralMailboxController {
   @Get('emails')
   @AnyPermission('crm.read', 'crm.manage')
   @ApiOperation({ summary: 'Referral emails (status: open, or a status name)' })
-  list(@Query('status') status?: string, @Query('enquiryId') enquiryId?: string) {
-    return this.service.list(status, enquiryId);
+  @ScopedInService('ReferralMailboxService.list filters by referralEmailScopeWhere')
+  list(@CurrentUser() user: RequestUser, @Query('status') status?: string, @Query('enquiryId') enquiryId?: string) {
+    return this.service.list(user, status, enquiryId);
   }
 
   @Get('emails/:id')
   @AnyPermission('crm.read', 'crm.manage')
-  get(@Param('id', ParseUUIDPipe) id: string) {
-    return this.service.get(id);
+  @ReferralEmailScope('id')
+  get(@CurrentUser() user: RequestUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.get(user, id);
   }
 
   @Get('emails/:id/attachments/:index')
   @AnyPermission('crm.read', 'crm.manage')
+  @ReferralEmailScope('id')
   @ApiOperation({ summary: 'Download an attachment (private storage)' })
   async attachment(
+    @CurrentUser() user: RequestUser,
     @Param('id', ParseUUIDPipe) id: string,
     @Param('index', ParseIntPipe) index: number,
     @Res() res: Response,
   ) {
-    const f = await this.service.attachmentFile(id, index);
+    const f = await this.service.attachmentFile(user, id, index);
     res.setHeader('Content-Type', f.mimeType);
     res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(f.fileName)}"`);
     res.setHeader('Cache-Control', 'private, no-store');
@@ -355,20 +381,23 @@ export class ReferralMailboxController {
 
   @Get('emails/:id/attachments/:index/text')
   @AnyPermission('crm.read', 'crm.manage')
+  @ReferralEmailScope('id')
   @ApiOperation({ summary: 'The text of a Word attachment, for reading on screen' })
-  attachmentText(@Param('id', ParseUUIDPipe) id: string, @Param('index', ParseIntPipe) index: number) {
-    return this.service.attachmentText(id, index);
+  attachmentText(@CurrentUser() user: RequestUser, @Param('id', ParseUUIDPipe) id: string, @Param('index', ParseIntPipe) index: number) {
+    return this.service.attachmentText(user, id, index);
   }
 
   @Post('emails/:id/read')
   @Permissions('crm.manage')
+  @ReferralEmailScope('id')
   @ApiOperation({ summary: 'Have Claude read the email again' })
-  read(@Param('id', ParseUUIDPipe) id: string) {
-    return this.service.readEmail(id);
+  read(@CurrentUser() user: RequestUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.readEmailForUser(user, id);
   }
 
   @Post('emails/:id/enquiry')
   @Permissions('crm.manage')
+  @RecordScope({ kind: 'referralEmail', key: 'id' }, { kind: 'location', source: 'body', key: 'locationId', optional: true })
   @ApiOperation({ summary: 'Create an enquiry / referral from the email' })
   createEnquiry(
     @CurrentUser() user: RequestUser,
@@ -381,6 +410,7 @@ export class ReferralMailboxController {
 
   @Post('emails/:id/dismiss')
   @Permissions('crm.manage')
+  @ReferralEmailScope('id')
   dismiss(@CurrentUser() user: RequestUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.dismiss(user, id);
   }

@@ -173,7 +173,7 @@ export function buildChargeCardBulkAssignTarget(card: ChargeCardAssignmentTarget
     case 'FUNDER':
       return {
         entity: 'funder',
-        where: { ...active, id: card.assignmentTargetId ?? undefined },
+        where: { ...active, privateClientServiceUserId: null, id: card.assignmentTargetId ?? undefined },
       };
     case 'SERVICE_USER':
       return {

@@ -76,7 +76,8 @@
     "seed:pay-cards": "ts-node --transpile-only prisma/scripts/seed-pay-cards.ts",
     "seed:charge-cards": "ts-node --transpile-only prisma/scripts/seed-charge-cards.ts",
     "seed:surveys": "ts-node --transpile-only prisma/scripts/seed-surveys.ts",
-    "visits:create": "ts-node --transpile-only prisma/scripts/create-visits-via-api.ts"
+    "visits:create": "ts-node --transpile-only prisma/scripts/create-visits-via-api.ts",
+    "security:encrypt-key-safe-codes": "ts-node --transpile-only prisma/scripts/encrypt-key-safe-codes.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.133.0",

@@ -31,6 +31,14 @@ describe('scope keys of a job (R-12)', () => {
     expect(scopeKeysToRevoke(job('approve-pay'), new Set(['billing.payroll_runs.manage', ORG]))).toEqual([]);
   });
 
+  it('RP-40: the invoicing job needs organisation-wide billing access, given with the job', () => {
+    const BILLING_ORG = 'billing.scope.organisation';
+    expect(job('invoices').scope).toEqual([BILLING_ORG]);
+    expect(job('invoices').act).not.toContain(BILLING_ORG);
+    expect(job('invoices').description).toMatch(/every branch/);
+    expect(scopeKeysToRevoke(job('invoices'), new Set(['billing.invoice_runs.read', BILLING_ORG]))).toEqual([BILLING_ORG]);
+  });
+
   it('a job without scope keys has nothing to take away', () => {
     expect(scopeKeysToRevoke(job('office-salaries'), new Set([ORG]))).toEqual([]);
   });

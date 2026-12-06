@@ -1,5 +1,5 @@
 /**
- * The 12 Careflow jobs that are triggered from Azure Functions (trigger = `function` in the
+ * The 14 Careflow jobs that are triggered from Azure Functions (trigger = `function` in the
  * scheduled-jobs contract). The function name IS the job name: it is the canonical ID used by
  * the API (`POST /internal/jobs/:name`), the JobRun table, the admin "System jobs" screen and the
  * per-function kill switch app setting `AzureWebJobs.<name>.Disabled`.
@@ -24,6 +24,7 @@ export const FUNCTION_JOBS = [
   { name: 'policy-acknowledgement-reminders', schedule: '0 35 * * * *', description: 'hourly at :35' },
   { name: 'referral-mailbox-check', schedule: '0 */2 * * * *', description: 'every 2 minutes' },
   { name: 'recruitment-application-summary', schedule: '0 40 * * * *', description: 'hourly at :40' },
+  { name: 'invoice-run-calculation-recovery', schedule: '0 */5 * * * *', description: 'every 5 minutes' },
 ] as const;
 
 export type FunctionJobName = (typeof FUNCTION_JOBS)[number]['name'];

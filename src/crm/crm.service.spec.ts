@@ -5,6 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { InitialAssessmentsService } from '../initial-assessments/initial-assessments.service';
+import { QuoteBillingCarryOverService } from '../billing/quote-billing-carry-over.service';
 
 function row(overrides: Record<string, unknown> = {}) {
   const now = new Date();
@@ -50,6 +51,7 @@ describe('CrmService', () => {
   let service: CrmService;
   const audit = { logAudit: jest.fn() };
   const initialAssessments = { createSubmission: jest.fn() };
+  const quoteBilling = { applyInTx: jest.fn().mockResolvedValue({ status: 'NO_ACCEPTED_QUOTE' }) };
 
   const prisma: any = {
     enquiry: { findFirst: jest.fn(), update: jest.fn(), findMany: jest.fn() },
@@ -85,6 +87,7 @@ describe('CrmService', () => {
         { provide: PrismaService, useValue: prisma },
         { provide: AuditLogsService, useValue: audit },
         { provide: InitialAssessmentsService, useValue: initialAssessments },
+        { provide: QuoteBillingCarryOverService, useValue: quoteBilling },
       ],
     }).compile();
     service = moduleRef.get(CrmService);
@@ -288,10 +291,34 @@ describe('CrmService', () => {
     prisma.enquiry.findFirst.mockResolvedValue(row({ stage: 'OFFER' }));
     prisma.serviceUser.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs' });
     prisma.enquiry.update.mockResolvedValue(row({ stage: 'WON', convertedServiceUserId: 'su-1' }));
-    await service.linkServiceUser(admin, 'e1', { serviceUserId: 'su-1' });
+    const res = await service.linkServiceUser(admin, 'e1', { serviceUserId: 'su-1' });
     expect(prisma.enquiry.update.mock.calls[0][0].data).toEqual(
       expect.objectContaining({ convertedServiceUserId: 'su-1', stage: 'WON' }),
     );
+    // RP-19: the accepted quote is carried into billing inside the same transaction.
+    expect(quoteBilling.applyInTx).toHaveBeenCalledWith(prisma, {
+      actorId: 'u1',
+      serviceUserId: 'su-1',
+      enquiryId: 'e1',
+      meta: undefined,
+    });
+    expect(res.billing).toEqual({ status: 'NO_ACCEPTED_QUOTE' });
+  });
+
+  it('carries the given accepted quote version into billing when the person is made active', async () => {
+    prisma.enquiry.findFirst.mockResolvedValue(row({ locationId: 'loc-a' }));
+    prisma.serviceUserStatus.findFirst.mockResolvedValue({ id: 'status-active' });
+    prisma.serviceUser.create.mockResolvedValue({ id: 'su-new', firstName: 'Jo', lastName: 'Bloggs', statusId: 'status-active', locationId: 'loc-a' });
+    quoteBilling.applyInTx.mockResolvedValueOnce({ status: 'APPLIED', quotationVersionId: 'v2', carryOverId: 'c1', summary: {} });
+    const res = await service.activateServiceUser(admin, 'e1', { serviceStartDate: null, quotationVersionId: 'v2' });
+    expect(quoteBilling.applyInTx).toHaveBeenCalledWith(prisma, {
+      actorId: 'u1',
+      serviceUserId: 'su-new',
+      enquiryId: 'e1',
+      quotationVersionId: 'v2',
+      meta: undefined,
+    });
+    expect(res).toEqual(expect.objectContaining({ serviceUserId: 'su-new', created: true, billing: expect.objectContaining({ status: 'APPLIED' }) }));
   });
 
   it('starts the full initial assessment on a new Pre-admission service user without marking the enquiry Won', async () => {
@@ -306,7 +333,7 @@ describe('CrmService', () => {
     const update = prisma.enquiry.update.mock.calls[0][0].data;
     expect(update.convertedServiceUserId).toBe('su-new');
     expect(update.stage).toBeUndefined();
-    expect(initialAssessments.createSubmission).toHaveBeenCalledWith('u1', 'su-new', {}, undefined);
+    expect(initialAssessments.createSubmission).toHaveBeenCalledWith(expect.objectContaining({ id: 'u1' }), 'su-new', {}, undefined);
   });
 
   it('opens the linked service user instead of creating another one', async () => {

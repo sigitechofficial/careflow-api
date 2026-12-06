@@ -27,11 +27,14 @@ import {
 import { MedicationRegularChartResponseDto } from './dto/medication-regular-chart-response.dto';
 import { MedicationPrnChartResponseDto } from './dto/medication-prn-chart-response.dto';
 import { ApiMarExportResponses } from './decorators/api-mar-export-responses.decorator';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Medication Charts')
 @ApiBearerAuth()
 @ApiExtraModels(MedicationRegularChartResponseDto)
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medication-chart')
 export class MedicationChartsController {
   constructor(private readonly service: MedicationChartsService) {}

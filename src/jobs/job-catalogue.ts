@@ -1,5 +1,5 @@
 /**
- * Scheduled jobs catalogue — the single list of the 18 background jobs.
+ * Scheduled jobs catalogue — the single list of the 19 background jobs.
  * Names are the canonical IDs used everywhere (JobRun.jobName, POST /internal/jobs/:name,
  * the CLI, the Azure Functions and Container Apps Jobs, the admin System jobs screen).
  */
@@ -22,6 +22,7 @@ export const JOB_NAMES = [
   'referral-mailbox-check',
   'over-care-review',
   'recruitment-application-summary',
+  'invoice-run-calculation-recovery',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -269,6 +270,17 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     schedule: { cron: '40 * * * *', human: 'Hourly at :40 (sends in the 08:00 hour, organisation time)' },
     expectedIntervalMinutes: 60,
     period: { kind: 'minutes', minutes: 60 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'invoice-run-calculation-recovery',
+    label: 'Invoice run calculation recovery',
+    description:
+      'Puts back any invoice run left in Calculating after its calculation stopped without finishing (lease passed), to the status it had, with the reason recorded. Skipped when none is stuck.',
+    trigger: 'function',
+    schedule: { cron: '*/5 * * * *', human: 'Every 5 minutes' },
+    expectedIntervalMinutes: 5,
+    period: { kind: 'minutes', minutes: 5 },
     retentionDays: MINUTE_JOB_RETENTION_DAYS,
   },
 ];

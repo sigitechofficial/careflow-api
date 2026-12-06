@@ -44,6 +44,11 @@ import {
   type QuoteRates,
 } from './quote-pricing.util';
 import {
+  assessQuoteBillingReadiness,
+  clientPayerOf,
+  suggestedClientPayer,
+} from '../../billing/quote-billing-readiness.util';
+import {
   AWAITING_CLIENT,
   canTransition,
   diffVersions,
@@ -62,6 +67,7 @@ import type {
   ReconcileLegacyQuoteDto,
   SendQuoteDto,
   UpdateFollowUpDto,
+  SetClientPayerDto,
 } from './dto/quotation.dto';
 
 type Tx = Prisma.TransactionClient;
@@ -169,6 +175,7 @@ const QUOTE_TYPE_LABELS = {
   FINAL: 'Final quotation',
 } as const;
 const FOLLOW_UP_PREFIX = 'Quote follow-up';
+const trimOrNull = (v: string | null | undefined) => v?.trim() || null;
 
 @Injectable()
 export class QuotationsService {
@@ -629,6 +636,30 @@ export class QuotationsService {
   }
 
   /**
+   * Whether the version can become someone's billing (RP-19): a named payer for any client share, and
+   * a third-party payer (or a recorded reason) when the enquiry's funding type is council / NHS / DP.
+   */
+  private async billingReadiness(db: Tx, enquiry: EnquiryRow, v: VersionRow) {
+    const route = enquiry.fundingTypeId
+      ? await db.serviceUserFundingType.findUnique({
+          where: { id: enquiry.fundingTypeId },
+          select: { name: true, billingFundingType: { select: { code: true } } },
+        })
+      : null;
+    const snap = this.snapshotOf(v);
+    return assessQuoteBillingReadiness({
+      enquiryFundingTypeCode: route?.billingFundingType?.code ?? null,
+      enquiryFundingTypeName: route?.name ?? null,
+      fundings: v.fundings,
+      fundingCategory: v.fundingCategory,
+      weeklyTotal: snap?.pricing?.weeklyTotal ?? v.weeklyTotal,
+      clientWeeklyLiability: snap?.pricing?.clientWeeklyLiability ?? v.clientWeeklyLiability,
+      clientPayer: clientPayerOf(v),
+      clientPaysReason: v.clientPaysReason,
+    });
+  }
+
+  /**
    * Branch, assessment, funding and agreement — shown as pending after acceptance (nothing is
    * auto-completed). A submitted or reviewed full initial assessment counts as the assessment.
    */
@@ -906,6 +937,17 @@ export class QuotationsService {
               )
             : null,
         serviceUserId: enquiry.convertedServiceUserId,
+        clientPayer: clientPayerOf(v),
+        clientPaysReason: v.clientPaysReason
+          ? {
+              reason: v.clientPaysReason,
+              at: v.clientPaysReasonAt?.toISOString() ?? null,
+              byName: v.clientPaysReasonById ? ((await this.userNames([v.clientPaysReasonById])).get(v.clientPaysReasonById) ?? null) : null,
+            }
+          : null,
+        billingReadiness: await this.billingReadiness(this.prisma, enquiry, v),
+        /** A family / self enquiry's contact as a starting point for the payer form; never a referrer. */
+        suggestedClientPayer: suggestedClientPayer(enquiry),
         enquiryStage: enquiry.stage,
         emailAvailable: this.emailAvailable(),
         defaultRecipient: {
@@ -2666,6 +2708,119 @@ export class QuotationsService {
     };
   }
 
+  /* ─── who pays the client share / why the client pays ───────────────── */
+
+  /**
+   * The paying person or family for the client share (invoice contact). Not a price term, so it can be
+   * recorded on any live version, including an accepted one, until billing has been set up from it.
+   */
+  async setClientPayer(
+    actor: RequestUser,
+    enquiryId: string,
+    quotationId: string,
+    versionId: string,
+    dto: SetClientPayerDto,
+    meta?: RequestAuditMeta,
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      const v = await this.version(actor, enquiryId, quotationId, versionId, tx);
+      if (v.status === 'SUPERSEDED' || v.status === 'CANCELLED' || v.status === 'DECLINED') {
+        throw new ConflictException('This version is closed; record who pays on the current version');
+      }
+      const carried = await tx.quoteBillingCarryOver.findUnique({ where: { quotationVersionId: v.id } });
+      if (carried) {
+        throw new ConflictException(
+          "Billing has already been set up from this quote; change the payer on the service user's Funding tab",
+        );
+      }
+      const next = {
+        clientPayerName: dto.name.trim(),
+        clientPayerRelationship: dto.relationship.trim(),
+        clientPayerEmail: trimOrNull(dto.email),
+        clientPayerPhone: trimOrNull(dto.phone),
+        clientPayerAddressLine1: dto.addressLine1.trim(),
+        clientPayerAddressLine2: trimOrNull(dto.addressLine2),
+        clientPayerTown: trimOrNull(dto.town),
+        clientPayerPostcode: dto.postcode.trim().toUpperCase(),
+      };
+      if (!next.clientPayerEmail && !next.clientPayerPhone) {
+        throw new BadRequestException('Add an email or phone number for the person who pays');
+      }
+      await tx.enquiryQuotationVersion.update({ where: { id: v.id }, data: { ...next, updatedById: actor.id } });
+      await this.event(
+        tx,
+        enquiryId,
+        'Payer recorded',
+        `${v.quotation.quotationNumber} V${v.versionNumber} — ${next.clientPayerName} (${next.clientPayerRelationship})`,
+        actor.id,
+        v.id,
+      );
+      await this.logAudit(
+        tx,
+        actor.id,
+        AuditAction.ENQUIRY_QUOTE_UPDATED,
+        AuditEventType.UPDATE,
+        v.id,
+        'Who pays the client share recorded',
+        meta,
+        { oldValues: clientPayerOf(v), newValues: next },
+      );
+    });
+    return {
+      message: 'Payer recorded',
+      data: (await this.getVersion(actor, enquiryId, quotationId, versionId)).data,
+    };
+  }
+
+  /**
+   * The enquiry says a council / NHS / direct payment funds the care but the client will pay: a person
+   * who can approve funding records why (kept on the version, the timeline and the audit log).
+   */
+  async recordClientPaysReason(
+    actor: RequestUser,
+    enquiryId: string,
+    quotationId: string,
+    versionId: string,
+    dto: { reason: string },
+    meta?: RequestAuditMeta,
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      const v = await this.version(actor, enquiryId, quotationId, versionId, tx);
+      const enquiry = await this.enquiry(actor, enquiryId, tx);
+      const readiness = await this.billingReadiness(tx, enquiry, v);
+      if (!readiness.thirdPartyExpected) {
+        throw new BadRequestException("The enquiry's funding type is not council, NHS or direct payment; no reason is needed");
+      }
+      const reason = dto.reason.trim();
+      await tx.enquiryQuotationVersion.update({
+        where: { id: v.id },
+        data: { clientPaysReason: reason, clientPaysReasonById: actor.id, clientPaysReasonAt: new Date(), updatedById: actor.id },
+      });
+      await this.event(
+        tx,
+        enquiryId,
+        'Client pays recorded',
+        `${v.quotation.quotationNumber} V${v.versionNumber} — ${reason}`,
+        actor.id,
+        v.id,
+      );
+      await this.logAudit(
+        tx,
+        actor.id,
+        AuditAction.ENQUIRY_QUOTE_UPDATED,
+        AuditEventType.UPDATE,
+        v.id,
+        'Recorded why the client pays although the enquiry is third-party funded',
+        meta,
+        { oldValues: { clientPaysReason: v.clientPaysReason }, newValues: { clientPaysReason: reason } },
+      );
+    });
+    return {
+      message: 'Reason recorded',
+      data: (await this.getVersion(actor, enquiryId, quotationId, versionId)).data,
+    };
+  }
+
   /* ─── follow-ups ────────────────────────────────────────────────────── */
 
   /**
@@ -2935,10 +3090,11 @@ export class QuotationsService {
       throw new ConflictException(
         "Record the client's acceptance before creating the service user",
       );
-    const { serviceUserId, created } = await this.crm.activateServiceUser(
+    // The person, their funding lines, quoted-rates charge card and agreed extras in one transaction (RP-19).
+    const { serviceUserId, created, billing } = await this.crm.activateServiceUser(
       actor,
       enquiryId,
-      { serviceStartDate: v.proposedStartDate },
+      { serviceStartDate: v.proposedStartDate, quotationVersionId: v.id },
       meta,
     );
     let carePackage: { created: boolean; error: string | null } = {
@@ -2967,7 +3123,7 @@ export class QuotationsService {
     }
     return {
       message: created ? 'Service user created' : 'Service user made active',
-      data: { serviceUserId, created, carePackage },
+      data: { serviceUserId, created, carePackage, billing },
     };
   }
 

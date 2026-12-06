@@ -27,6 +27,8 @@ import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { InitialAssessmentCarePlanRulesService } from '../initial-assessments/initial-assessment-care-plan-rules.service';
 import { readCarePlanDecisions } from '../initial-assessments/initial-assessment-care-plan-decisions.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { incidentServiceUserIds } from '../incidents/incident-care-plan-measure.util';
 import {
   buildAcceptedDecisionOnPublish,
@@ -98,6 +100,7 @@ export class ServiceUserCarePlansService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly carePlanRules: InitialAssessmentCarePlanRulesService,
+    private readonly orgScope: OrgScopeService,
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() private readonly carerNotifications?: CarePlanCarerNotificationService,
     @Optional() private readonly orgSettings?: OrganisationGeneralSettingsService,
@@ -1218,7 +1221,12 @@ export class ServiceUserCarePlansService {
     };
   }
 
+  /**
+   * Care plan review queue. `actor` limits it to people in the user's branches; `null` is an
+   * organisation-level system caller (set-up checklist, review reminders).
+   */
   async reviewQueue(
+    actor: RequestUser | null,
     params?: {
       status?: CarePlanReviewQueueStatusFilter;
       serviceUserId?: string;
@@ -1228,6 +1236,7 @@ export class ServiceUserCarePlansService {
     now: Date = new Date(),
   ) {
     const { carePlanDueSoonDays } = settings ?? (await this.reviewSettings());
+    const audience = this.orgScope.serviceUserAudienceWhere(actor);
     const rows = await this.prisma.serviceUserCarePlanInstance.findMany({
       where: {
         status: ServiceUserCarePlanInstanceStatus.PUBLISHED,
@@ -1239,6 +1248,7 @@ export class ServiceUserCarePlansService {
           deletedAt: null,
           isActive: true,
           ...(params?.locationId ? { locationId: params.locationId } : {}),
+          ...(audience ? { AND: [audience] } : {}),
         },
       },
       select: {
@@ -1303,7 +1313,7 @@ export class ServiceUserCarePlansService {
   async sendReviewReminders(params?: { triggeredByUserId?: string; dryRun?: boolean; now?: Date }) {
     const now = params?.now ?? new Date();
     const settings = await this.reviewSettings();
-    const queue = await this.reviewQueue({ status: 'all' }, settings, now);
+    const queue = await this.reviewQueue(null, { status: 'all' }, settings, now);
     const due = queue.data.filter(
       (item) => item.review.status === 'overdue' || item.review.status === 'due_soon',
     );

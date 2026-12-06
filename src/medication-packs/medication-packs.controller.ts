@@ -57,10 +57,13 @@ import { MedicationPackManifestDto } from './dto/medication-pack-manifest-respon
 import { MedicationPackCompartmentDto } from './dto/medication-pack-compartment-response.dto';
 import { MedicationPackMemberDto } from './dto/medication-pack-member-response.dto';
 import { MedicationPackContentsSnapshotDto } from './dto/medication-pack-contents-snapshot-response.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Medication Packs')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medication-packs')
 export class MedicationPacksController {
   constructor(private readonly service: MedicationPacksService) {}

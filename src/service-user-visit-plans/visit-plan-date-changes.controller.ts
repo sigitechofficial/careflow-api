@@ -17,10 +17,13 @@ import {
   VisitPlanDateChangesRangeQueryDto,
   VisitPlanExtraVisitsPreviewDto,
 } from './dto/visit-plan-date-changes.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Visit Plans')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/visit-plans/:planId/date-changes')
 export class VisitPlanDateChangesController {
   constructor(private readonly service: VisitPlanDateChangesService) {}

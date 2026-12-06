@@ -45,6 +45,10 @@ export function invoiceAuditActionLabel(action: InvoiceRunAuditAction): string {
       return 'Invoice exported';
     case InvoiceRunAuditAction.PAYMENT_ALLOCATED:
       return 'Payment allocated';
+    case InvoiceRunAuditAction.CALCULATION_FAILED:
+      return 'Calculation did not finish';
+    case InvoiceRunAuditAction.EXCEPTIONS_EXCLUDED:
+      return 'Exceptions left for the next run';
     default:
       return action;
   }

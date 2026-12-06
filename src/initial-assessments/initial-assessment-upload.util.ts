@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { diskStorage } from 'multer';
 import { existsSync, mkdirSync } from 'fs';
 import { extname } from 'path';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
 
 const UPLOAD_SEGMENTS = ['service-users', 'initial-assessments'] as const;
 
@@ -49,8 +49,7 @@ export function initialAssessmentUploadMulterOptions(submissionId: string) {
         cb(null, ensureInitialAssessmentUploadDir(submissionId));
       },
       filename: (_req: unknown, file: Express.Multer.File, cb: (e: Error | null, name: string) => void) => {
-        const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-        cb(null, `ia-${unique}${extname(file.originalname)}`);
+        cb(null, uuidUploadFileName(file.originalname));
       },
     }),
     limits: { fileSize: initialAssessmentUploadMaxBytes() },
@@ -76,8 +75,7 @@ export function initialAssessmentUploadMulterOptionsFromRequest() {
         cb(null, ensureInitialAssessmentUploadDir(submissionId));
       },
       filename: (_req: unknown, file: Express.Multer.File, cb: (e: Error | null, name: string) => void) => {
-        const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-        cb(null, `ia-${unique}${extname(file.originalname)}`);
+        cb(null, uuidUploadFileName(file.originalname));
       },
     }),
     limits: { fileSize: initialAssessmentUploadMaxBytes() },

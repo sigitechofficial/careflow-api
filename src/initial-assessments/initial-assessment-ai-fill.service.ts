@@ -11,6 +11,8 @@ import {
 import Anthropic from '@anthropic-ai/sdk';
 import { betaJSONSchemaOutputFormat } from '@anthropic-ai/sdk/helpers/beta/json-schema';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { isSecureQuestionMetadata } from './initial-assessment-secure-field.util';
 import type { InitialAssessmentAiFillDto } from './dto/initial-assessment-ai-fill.dto';
 
@@ -142,9 +144,13 @@ export class InitialAssessmentAiFillService {
     since: new Date().toISOString(),
   };
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly orgScope: OrgScopeService,
+  ) {}
 
   async suggest(
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: InitialAssessmentAiFillDto,
@@ -154,6 +160,8 @@ export class InitialAssessmentAiFillService {
     usage: AiFillUsage;
     totals: AiFillUsageTotals;
   }> {
+    // Branch scope (RP-38), checked again behind the route guard: no AI call for another branch's person.
+    await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), serviceUserId);
     const submission = await this.prisma.initialAssessmentSubmission.findFirst({
       where: { id: submissionId, serviceUserId, deletedAt: null },
       select: { templateId: true },

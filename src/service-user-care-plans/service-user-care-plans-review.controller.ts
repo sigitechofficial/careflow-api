@@ -21,6 +21,7 @@ export class ServiceUserCarePlansReviewController {
   @AnyPermission('service_users.read', 'service_users.update')
   @ApiOperation({ summary: 'Monitor care plans — overdue, due soon, and up to date reviews' })
   reviewQueue(
+    @CurrentUser() user: RequestUser,
     @Query('status') status?: string,
     @Query('serviceUserId') serviceUserId?: string,
     @Query('locationId') locationId?: string,
@@ -29,7 +30,7 @@ export class ServiceUserCarePlansReviewController {
     const normalised = allowed.includes(status as CarePlanReviewQueueStatusFilter)
       ? (status as CarePlanReviewQueueStatusFilter)
       : 'all';
-    return this.service.reviewQueue({
+    return this.service.reviewQueue(user, {
       status: normalised,
       serviceUserId: serviceUserId?.trim() || undefined,
       locationId: locationId?.trim() || undefined,

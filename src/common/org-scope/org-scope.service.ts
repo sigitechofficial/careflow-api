@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { RequestUser } from '../decorators/current-user.decorator';
@@ -7,6 +7,24 @@ import {
   resolveScopeType,
   type OrgScope,
 } from './org-scope.types';
+import {
+  BILLING_ORGANISATION_SCOPE_PERMISSION,
+  ORGANISATION_CONFIGURATION_MESSAGE,
+  PAYROLL_ORGANISATION_SCOPE_PERMISSION,
+} from '../scope/organisation-scope-permissions';
+
+/** Reading or changing a record: organisation configuration is readable by every branch, changed only organisation-wide. */
+export type RecordAccess = 'read' | 'write';
+
+/**
+ * Who owns a billing / pay configuration record (RP-40, RP-58): one person, one branch, one member of
+ * staff, or the whole organisation.
+ */
+export type RecordOwner =
+  | { kind: 'serviceUser'; id: string }
+  | { kind: 'location'; id: string }
+  | { kind: 'employee'; id: string }
+  | { kind: 'organisation' };
 
 /** Merge a Prisma where fragment into `where.AND` without clobbering existing filters. */
 export function andWhereFragment(
@@ -98,6 +116,167 @@ export class OrgScopeService {
     return requested.filter((id) => allowed.has(id));
   }
 
+  /**
+   * An organisation-wide record or action: company-wide users, or a branch-limited user holding one of
+   * `permissions` (e.g. `billing.scope.organisation`). Others get 403 (the record is not branch data, so
+   * there is nothing to hide by answering 404).
+   */
+  assertOrganisationAccess(scope: OrgScope, permissions: string[], message?: string): void {
+    if (scope.locationIds === null) return;
+    if (permissions.some((p) => scope.permissions.includes(p))) return;
+    throw new ForbiddenException(message ?? ORGANISATION_CONFIGURATION_MESSAGE);
+  }
+
+  /** True for company-wide users and holders of one of `permissions`. */
+  hasOrganisationAccess(scope: OrgScope, permissions: string[]): boolean {
+    return scope.locationIds === null || permissions.some((p) => scope.permissions.includes(p));
+  }
+
+  /**
+   * Enforce a record owner: a person -> their branches (404 outside); a branch -> that branch (404
+   * outside); a member of staff -> their branches (404); the organisation -> readable by everyone, and
+   * changed only by company-wide users or holders of `organisationPermissions` (403).
+   */
+  async assertRecordOwnerInScope(
+    scope: OrgScope,
+    owner: RecordOwner,
+    access: RecordAccess,
+    organisationPermissions: string[],
+  ): Promise<void> {
+    if (scope.locationIds === null) return;
+    switch (owner.kind) {
+      case 'serviceUser':
+        return this.assertServiceUserInScope(scope, owner.id);
+      case 'location':
+        return this.assertLocationAccess(scope, owner.id);
+      case 'employee':
+        return this.assertEmployeeInScope(scope, owner.id);
+      case 'organisation':
+        if (access === 'read') return;
+        return this.assertOrganisationAccess(scope, organisationPermissions);
+    }
+  }
+
+  /**
+   * RP-58: a funder is either an organisation payer (council, NHS...: organisation configuration) or the
+   * private payer account of one person (`privateClientServiceUserId`: that person's personal data).
+   */
+  async funderOwner(funderId: string): Promise<RecordOwner> {
+    const funder = await this.prisma.funder.findFirst({
+      where: { id: funderId, deletedAt: null },
+      select: { privateClientServiceUserId: true },
+    });
+    if (!funder) throw new NotFoundException('Funder not found');
+    return funder.privateClientServiceUserId
+      ? { kind: 'serviceUser', id: funder.privateClientServiceUserId }
+      : { kind: 'organisation' };
+  }
+
+  /** RP-58: a private payer account -> its person's branches (404); an organisation funder -> organisation rule. */
+  async assertFunderInScope(scope: OrgScope, funderId: string, access: RecordAccess): Promise<void> {
+    if (scope.locationIds === null) return;
+    const owner = await this.funderOwner(funderId);
+    await this.assertRecordOwnerInScope(scope, owner, access, [BILLING_ORGANISATION_SCOPE_PERMISSION]);
+  }
+
+  /**
+   * RP-40: who a charge card belongs to, from what it is attached to. A card for one person, one of
+   * their funding lines or their private payer account is that person's; a branch card is the branch's;
+   * organisation default, organisation-funder, care-package, service-type and household cards price
+   * people in every branch, so they are organisation configuration.
+   */
+  async chargeCardAssignmentOwner(assignment: {
+    assignmentLevel: string;
+    assignmentTargetId: string | null;
+  }): Promise<RecordOwner> {
+    const target = assignment.assignmentTargetId;
+    switch (assignment.assignmentLevel) {
+      case 'SERVICE_USER':
+        return target ? { kind: 'serviceUser', id: target } : { kind: 'organisation' };
+      case 'FUNDING_CONTRACT': {
+        if (!target) return { kind: 'organisation' };
+        const line = await this.prisma.serviceUserFunding.findFirst({
+          where: { id: target },
+          select: { serviceUserId: true },
+        });
+        if (!line) throw new NotFoundException('Funding line not found');
+        return { kind: 'serviceUser', id: line.serviceUserId };
+      }
+      case 'FUNDER':
+        return target ? this.funderOwner(target) : { kind: 'organisation' };
+      case 'BRANCH_REGION':
+        return target ? { kind: 'location', id: target } : { kind: 'organisation' };
+      default:
+        return { kind: 'organisation' };
+    }
+  }
+
+  async assertChargeCardInScope(scope: OrgScope, chargeCardId: string, access: RecordAccess): Promise<void> {
+    if (scope.locationIds === null) return;
+    const card = await this.prisma.chargeCard.findFirst({
+      where: { id: chargeCardId, deletedAt: null },
+      select: { assignmentLevel: true, assignmentTargetId: true },
+    });
+    if (!card) throw new NotFoundException('Charge card not found');
+    const owner = await this.chargeCardAssignmentOwner(card);
+    await this.assertRecordOwnerInScope(scope, owner, access, [BILLING_ORGANISATION_SCOPE_PERMISSION]);
+  }
+
+  /** The charge-card owner a create or re-attach would give the card (checked as a write). */
+  async assertChargeCardAssignmentInScope(
+    scope: OrgScope,
+    assignment: { assignmentLevel: string; assignmentTargetId: string | null },
+  ): Promise<void> {
+    if (scope.locationIds === null) return;
+    const owner = await this.chargeCardAssignmentOwner(assignment);
+    await this.assertRecordOwnerInScope(scope, owner, 'write', [BILLING_ORGANISATION_SCOPE_PERMISSION]);
+  }
+
+  /**
+   * RP-40: who a pay card belongs to. An individual worker's card is that worker's; a branch card the
+   * branch's; role, employment-type, worker-type, client/funder and organisation default cards pay
+   * carers in every branch, so they are organisation pay configuration (`payroll.scope.organisation`).
+   */
+  payCardAssignmentOwner(assignment: { assignmentLevel: string; assignmentTargetId: string | null }): RecordOwner {
+    const target = assignment.assignmentTargetId;
+    if (assignment.assignmentLevel === 'INDIVIDUAL' && target) return { kind: 'employee', id: target };
+    if (assignment.assignmentLevel === 'BRANCH' && target) return { kind: 'location', id: target };
+    return { kind: 'organisation' };
+  }
+
+  async assertPayCardInScope(scope: OrgScope, payCardId: string, access: RecordAccess): Promise<void> {
+    if (scope.locationIds === null) return;
+    const card = await this.prisma.payCard.findFirst({
+      where: { id: payCardId, deletedAt: null },
+      select: { assignmentLevel: true, assignmentTargetId: true },
+    });
+    if (!card) throw new NotFoundException('Pay card not found');
+    await this.assertRecordOwnerInScope(scope, this.payCardAssignmentOwner(card), access, [
+      PAYROLL_ORGANISATION_SCOPE_PERMISSION,
+    ]);
+  }
+
+  async assertPayCardAssignmentInScope(
+    scope: OrgScope,
+    assignment: { assignmentLevel: string; assignmentTargetId: string | null },
+  ): Promise<void> {
+    if (scope.locationIds === null) return;
+    await this.assertRecordOwnerInScope(scope, this.payCardAssignmentOwner(assignment), 'write', [
+      PAYROLL_ORGANISATION_SCOPE_PERMISSION,
+    ]);
+  }
+
+  /** A carer's funder-specific pay card assignment: scoped through the carer. */
+  async assertEmployeeFunderPayAssignmentInScope(scope: OrgScope, assignmentId: string): Promise<void> {
+    if (scope.locationIds === null) return;
+    const row = await this.prisma.employeeFunderPayAssignment.findFirst({
+      where: { id: assignmentId, deletedAt: null },
+      select: { employeeId: true },
+    });
+    if (!row) throw new NotFoundException('Pay card assignment not found');
+    await this.assertEmployeeInScope(scope, row.employeeId);
+  }
+
   /** Throws NotFoundException when location is outside scope (IDOR-safe). */
   assertLocationAccess(scope: OrgScope, locationId: string | null | undefined): void {
     if (!locationId) return;
@@ -166,6 +345,46 @@ export class OrgScopeService {
     }
   }
 
+  /**
+   * The service-user filter for a cross-person list (review queues, analytics). `null` is an
+   * organisation-level system caller (set-up checklist, reminder jobs) and is not filtered; a signed-in
+   * user is limited to people in their branches (home or assignment); no branches = nobody.
+   */
+  serviceUserAudienceWhere(actor: RequestUser | null): Prisma.ServiceUserWhereInput | undefined {
+    if (actor === null) return undefined;
+    return this.serviceUserScopeWhere(this.fromRequestUser(actor)) as Prisma.ServiceUserWhereInput | undefined;
+  }
+
+  /** A body map record by id: scoped through its service user. */
+  async assertBodyMapRecordInScope(scope: OrgScope, recordId: string): Promise<void> {
+    if (scope.locationIds === null) return;
+    const row = await this.prisma.bodyMapRecord.findFirst({ where: { id: recordId }, select: { serviceUserId: true } });
+    if (!row) throw new NotFoundException('Body map record not found');
+    await this.assertServiceUserInScope(scope, row.serviceUserId);
+  }
+
+  /** A body map marker by id: scoped through its record's service user. */
+  async assertBodyMapMarkerInScope(scope: OrgScope, markerId: string): Promise<void> {
+    if (scope.locationIds === null) return;
+    const row = await this.prisma.bodyMapMarker.findFirst({
+      where: { id: markerId },
+      select: { bodyMapRecord: { select: { serviceUserId: true } } },
+    });
+    if (!row) throw new NotFoundException('Body map marker not found');
+    await this.assertServiceUserInScope(scope, row.bodyMapRecord.serviceUserId);
+  }
+
+  /** A staff document (EmployeeDocument, incl. HR documents) by id: scoped through its employee. */
+  async assertEmployeeDocumentInScope(scope: OrgScope, documentId: string): Promise<void> {
+    if (scope.locationIds === null) return;
+    const doc = await this.prisma.employeeDocument.findFirst({
+      where: { id: documentId, deletedAt: null },
+      select: { employeeId: true },
+    });
+    if (!doc) throw new NotFoundException('Document not found');
+    await this.assertEmployeeInScope(scope, doc.employeeId);
+  }
+
   async assertServiceUserInScope(scope: OrgScope, serviceUserId: string): Promise<void> {
     if (scope.locationIds === null) return;
 
@@ -184,6 +403,75 @@ export class OrgScopeService {
     const ids = [su.locationId, ...su.assignments.map((a) => a.locationId)];
     if (!this.locationsInScope(scope, ids)) {
       throw new NotFoundException('Service user not found');
+    }
+  }
+
+  /**
+   * Prisma fragment for CRM enquiries in scope. A branch-limited user sees their branches' enquiries
+   * plus the ones they recorded themselves (an enquiry taken before a branch is chosen stays with the
+   * person who took it). `locationIds` narrows a company-wide user to a header branch.
+   */
+  enquiryScopeWhere(scope: OrgScope, locationIds?: string[]): Prisma.EnquiryWhereInput | undefined {
+    if (scope.locationIds === null) {
+      return locationIds ? { locationId: { in: locationIds } } : undefined;
+    }
+    const ids = locationIds ?? scope.locationIds;
+    const or: Prisma.EnquiryWhereInput[] = [];
+    if (ids.length) or.push({ locationId: { in: ids } });
+    if (scope.userId) or.push({ recordedById: scope.userId });
+    return or.length ? { OR: or } : { id: { in: [] } };
+  }
+
+  /** Throws NotFoundException when the enquiry does not exist or is outside scope (IDOR-safe). */
+  async assertEnquiryInScope(scope: OrgScope, enquiryId: string): Promise<void> {
+    const fragment = this.enquiryScopeWhere(scope);
+    const row = await this.prisma.enquiry.findFirst({
+      where: { id: enquiryId, deletedAt: null, ...(fragment ? { AND: [fragment] } : {}) },
+      select: { id: true },
+    });
+    if (!row) throw new NotFoundException('Enquiry not found');
+  }
+
+  /**
+   * Prisma fragment for referral inbox emails in scope (RP-02). An email belongs to the branch it was
+   * placed in (`locationId`, from the postcode or chosen by staff) or, until it is placed, to its
+   * mailbox's default branch. An email with neither is visible only to company-wide users.
+   */
+  referralEmailScopeWhere(scope: OrgScope): Prisma.ReferralEmailWhereInput | undefined {
+    if (scope.locationIds === null) return undefined;
+    if (scope.locationIds.length === 0) return { id: { in: [] } };
+    const ids = scope.locationIds;
+    return {
+      OR: [
+        { locationId: { in: ids } },
+        { locationId: null, mailbox: { defaultLocationId: { in: ids } } },
+      ],
+    };
+  }
+
+  /** Throws NotFoundException when the referral email does not exist or is outside scope (IDOR-safe). */
+  async assertReferralEmailInScope(scope: OrgScope, emailId: string): Promise<void> {
+    const fragment = this.referralEmailScopeWhere(scope);
+    const row = await this.prisma.referralEmail.findFirst({
+      where: { id: emailId, ...(fragment ? { AND: [fragment] } : {}) },
+      select: { id: true },
+    });
+    if (!row) throw new NotFoundException('Referral email not found');
+  }
+
+  /**
+   * A service user area (round) as a target: its branch is the area's schedule-area branch.
+   * Throws NotFoundException when the area does not exist or its branch is outside scope.
+   */
+  async assertServiceUserAreaInScope(scope: OrgScope, serviceUserAreaId: string | null | undefined): Promise<void> {
+    if (!serviceUserAreaId || scope.locationIds === null) return;
+    const area = await this.prisma.serviceUserArea.findFirst({
+      where: { id: serviceUserAreaId, deletedAt: null },
+      select: { scheduleArea: { select: { locationId: true } } },
+    });
+    const locationId = area?.scheduleArea?.locationId;
+    if (!locationId || !scope.locationIds.includes(locationId)) {
+      throw new NotFoundException('Service user area not found');
     }
   }
 

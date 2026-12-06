@@ -25,10 +25,13 @@ import { CreateServiceUserAbsenceDto } from './dto/create-service-user-absence.d
 import { UpdateServiceUserAbsenceDto } from './dto/update-service-user-absence.dto';
 import { ScheduleImpactPreviewQueryDto } from '../schedule-lifecycle-impact/dto/schedule-impact-preview-query.dto';
 import { VisitPlanReturnImpactPreviewQueryDto } from '../service-user-visit-plans/dto/visit-plan-impact-preview.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Absences')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/absences')
 export class ServiceUserAbsencesController {
   constructor(private readonly service: ServiceUserAbsencesService) {}

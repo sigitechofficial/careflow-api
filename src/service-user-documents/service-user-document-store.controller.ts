@@ -23,6 +23,8 @@ import { existsSync, mkdirSync } from 'fs';
 import type { Request, Response } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 import { AnyPermission } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
@@ -30,7 +32,7 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserDocumentStoreService } from './service-user-document-store.service';
 import { CreateServiceUserDocumentRecordDto } from './dto/create-service-user-document-record.dto';
 import { UpdateServiceUserDocumentRecordDto } from './dto/update-service-user-document-record.dto';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
 
 function storeUploadRoot() {
   return uploadPath('service-users', 'documents', 'store');
@@ -61,8 +63,7 @@ function storeMulterOptions() {
         cb(null, ensureStoreDir());
       },
       filename: (_req: unknown, file: Express.Multer.File, cb: (e: Error | null, name: string) => void) => {
-        const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-        cb(null, `doc-${unique}${extname(file.originalname)}`);
+        cb(null, uuidUploadFileName(file.originalname));
       },
     }),
     limits: { fileSize: docMaxBytes() },
@@ -73,7 +74,7 @@ function storeMulterOptions() {
 @ApiTags('Service User Document Store')
 @ApiBearerAuth()
 @Controller()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
 export class ServiceUserDocumentStoreController {
   constructor(private readonly service: ServiceUserDocumentStoreService) {}
 
@@ -85,6 +86,7 @@ export class ServiceUserDocumentStoreController {
   }
 
   @Get('service-users/:id/document-store')
+  @ServiceUserScope('id')
   @AnyPermission('service_users.documents.read', 'service_users.read')
   @ApiOperation({ summary: 'Document store with compliance dashboard' })
   getStore(@Param('id') serviceUserId: string) {
@@ -92,6 +94,7 @@ export class ServiceUserDocumentStoreController {
   }
 
   @Post('service-users/:id/document-store')
+  @ServiceUserScope('id')
   @HttpCode(HttpStatus.CREATED)
   @AnyPermission('service_users.documents.update', 'service_users.update')
   @ApiConsumes('multipart/form-data')
@@ -129,6 +132,7 @@ export class ServiceUserDocumentStoreController {
   }
 
   @Patch('service-users/:id/document-store/:documentId')
+  @ServiceUserScope('id')
   @AnyPermission('service_users.documents.update', 'service_users.update')
   @ApiOperation({ summary: 'Update document record metadata' })
   update(
@@ -142,6 +146,7 @@ export class ServiceUserDocumentStoreController {
   }
 
   @Get('service-users/:id/document-store/:documentId/download')
+  @ServiceUserScope('id')
   @AnyPermission('service_users.documents.read', 'service_users.read')
   @ApiOperation({ summary: 'Download a document record file' })
   download(
@@ -155,6 +160,7 @@ export class ServiceUserDocumentStoreController {
   }
 
   @Delete('service-users/:id/document-store/:documentId')
+  @ServiceUserScope('id')
   @AnyPermission('service_users.documents.delete', 'service_users.delete')
   @ApiOperation({ summary: 'Remove document record' })
   remove(

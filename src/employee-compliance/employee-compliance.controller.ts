@@ -32,6 +32,9 @@ import { UpdateEmployeeComplianceDto } from './dto/update-employee-compliance.dt
 import { VerifyEmployeeComplianceDto } from './dto/verify-employee-compliance.dto';
 import { RejectEmployeeComplianceDto } from './dto/reject-employee-compliance.dto';
 import { NoLongerRequiredEmployeeComplianceDto } from './dto/no-longer-required-employee-compliance.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { EmployeeScope } from '../common/scope/record-scope.decorator';
+import { uuidUploadFileName } from '../common/utils/upload-path.util';
 
 const UPLOAD_ROOT = join(process.cwd(), 'uploads', 'employees', 'compliance');
 
@@ -41,7 +44,8 @@ function ensureUploadDir() {
 
 @ApiTags('Employee Compliance')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@EmployeeScope('id')
 @Controller('employees/:id/compliance')
 export class EmployeeComplianceController {
   constructor(private readonly service: EmployeeComplianceService) {}
@@ -115,8 +119,7 @@ export class EmployeeComplianceController {
           cb(null, UPLOAD_ROOT);
         },
         filename: (_req, file, cb) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-          cb(null, `${unique}${extname(file.originalname)}`);
+          cb(null, uuidUploadFileName(file.originalname));
         },
       }),
       limits: {

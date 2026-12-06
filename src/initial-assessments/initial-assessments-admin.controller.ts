@@ -43,6 +43,6 @@ export class InitialAssessmentsAdminController {
     @Query() query: InitialAssessmentReviewQueueQueryDto,
     @Req() req: Request,
   ) {
-    return this.service.reviewQueue(user.id, query, getRequestAuditMeta(req));
+    return this.service.reviewQueue(user, query, getRequestAuditMeta(req));
   }
 }

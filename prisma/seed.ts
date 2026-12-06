@@ -296,6 +296,7 @@ async function main() {
     'service_users.contacts.delete',
     'service_users.address.read',
     'service_users.address.update',
+    'service_users.key_safe.reveal',
     'service_users.assignments.read',
     'service_users.assignments.update',
     'service_users.photos.upload',
@@ -410,6 +411,9 @@ async function main() {
     'payroll.pay_agreements.approve',
     // WHERE, not WHAT: pay data for every branch, for a user who is otherwise limited to branches
     'payroll.scope.organisation',
+    // WHERE, not WHAT (RP-40): invoice runs, payments and organisation billing configuration for every
+    // branch, for a user who is otherwise limited to branches
+    'billing.scope.organisation',
     'billing.invoice_runs.read',
     'billing.invoice_runs.manage',
     'billing.payments.read',
@@ -696,6 +700,8 @@ async function main() {
     // CRM / Enquiries
     'crm.read',
     'crm.manage',
+    // Organisation-level: connect/remove referral mailboxes, automation settings for every branch (RP-02)
+    'crm.mailboxes.manage',
     // Supervision & appraisals (CQC Reg 18)
     'supervision.read',
     'supervision.manage',
@@ -839,7 +845,12 @@ async function main() {
   // CRM / Enquiries — coordinators read, managers & admins run the pipeline
   await assignPermKeys('Care Coordinator', ['crm.read']);
   await assignPermKeys('Manager', ['crm.read', 'crm.manage']);
-  await assignPermKeys('Admin', ['crm.read', 'crm.manage']);
+  await assignPermKeys('Admin', ['crm.read', 'crm.manage', 'crm.mailboxes.manage']);
+
+  // Organisation-wide billing (RP-40): invoice runs, payments and organisation billing configuration
+  // cover every branch. Admin is company-wide already; the grant keeps the access explicit and visible
+  // in Roles & responsibilities. Branch roles get it only when an administrator gives them the job.
+  await assignPermKeys('Admin', ['billing.scope.organisation']);
 
   // Supervision: senior carers and coordinators run sessions; managers also see confidential notes;
   // admins configure agendas and settings; HR can read the records.
@@ -899,6 +910,7 @@ async function main() {
     'service_users.contacts.update',
     'service_users.address.read',
     'service_users.address.update',
+    'service_users.key_safe.reveal',
     'service_users.assignments.read',
     'service_users.assignments.update',
     'service_users.photos.upload',

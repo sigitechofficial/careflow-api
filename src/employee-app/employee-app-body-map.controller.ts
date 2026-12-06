@@ -31,7 +31,7 @@ import { EmployeeAppFutureVisitReadOnlyGuard } from './guards/employee-app-futur
 import { EmployeeAppVisitsService } from './employee-app-visits.service';
 import { EmployeeAppBodyMapWizardSubmitDto } from './dto/employee-app-body-map-wizard.dto';
 import { EmployeeAppCreateBodyMapRecordDto } from './dto/employee-app-body-map-record.dto';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
 
 function ensureBodyMapPhotoDir() {
   const root = uploadPath('body-map', 'photos');
@@ -203,8 +203,7 @@ export class EmployeeAppBodyMapController {
           cb(null, ensureBodyMapPhotoDir());
         },
         filename: (_req, file, cb) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-          cb(null, `${unique}${extname(file.originalname)}`);
+          cb(null, uuidUploadFileName(file.originalname));
         },
       }),
       limits: { fileSize: 10_485_760 },

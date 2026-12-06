@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { InvoiceRunLineType, InvoiceRunStatus, Prisma } from '@prisma/client';
+import { InvoiceRunClaimKind, InvoiceRunLineType, InvoiceRunStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import { ServiceUserTimebankService } from '../service-user-hours/service-user-timebank.service';
@@ -10,7 +10,9 @@ import {
 } from '../common/utils/operational-day.util';
 import { formatOrganisationIsoDate } from '../common/utils/organisation-display-format.util';
 import { ChargeCardsService } from './billing-cards.service';
-import { buildFundingSplits, splitAmount } from './billing-run.util';
+import { buildFundingSplits } from './billing-run.util';
+import { allocateFundingSplits } from './funding-split-allocation.util';
+import { invoiceFundingIssue, invoiceFundingOn } from './funding-at-date.util';
 import { lateCancellationAmount } from './invoice-late-cancellation.util';
 import { standardWeekdayTime } from '../service-user-hours/timebank-day-rule.util';
 
@@ -125,12 +127,13 @@ export class InvoiceTimebankService {
         (!ctx.runCadence ||
           (s.invoiceBillingFrequency ?? 'WEEKLY') === ctx.runCadence),
     );
-    // A week already on another open run stays there.
+    // A week claimed by another run that is not locked yet stays there (RP-22: InvoiceRunClaim; a
+    // locked run's settlement is recorded, so a later run may settle the week again).
     const claimed = new Set(
       (
-        await this.prisma.invoiceRunLine.findMany({
+        await this.prisma.invoiceRunClaim.findMany({
           where: {
-            lineType: InvoiceRunLineType.TIMEBANK_HOURS,
+            kind: InvoiceRunClaimKind.TIMEBANK_WEEK,
             invoiceRunId: { not: ctx.runId },
             invoiceRun: { status: { in: OPEN_RUN_STATUSES } },
           },
@@ -360,7 +363,14 @@ export class InvoiceTimebankService {
       where: { serviceUserId, deletedAt: null },
       include: { funder: { select: { id: true, name: true } } },
     });
-    const splits = buildFundingSplits(fundingLines);
+    // RP-18: a week's timebank hours are billed to the funding in force on the week's Monday
+    // (local day), like a visit on that day.
+    const dayOf = (d: Date) => dayKeyInTimeZone(d, ctx.timeZone);
+    const onDay = invoiceFundingOn(fundingLines, weekStart, dayOf);
+    const splits = buildFundingSplits(onDay.inForce, { inForce: true });
+    const noFunding =
+      invoiceFundingIssue(onDay, (l) => l.funder?.name ?? l.packageName ?? 'a funding line') ??
+      'No funding in force';
     const base = {
       invoiceRunId: ctx.runId,
       visitReconciliationId: null,
@@ -378,14 +388,32 @@ export class InvoiceTimebankService {
           description: item.description,
           minutes: item.minutes,
           amount: 0,
-          exceptionMessage: issue ?? 'No active funding contract',
+          exceptionMessage: issue ?? noFunding,
         });
       }
       return issue ? 0 : 1;
     }
-    for (const item of items) {
-      for (const split of splitAmount(item.amount, splits)) {
-        if (split.amount === 0) continue;
+    // RP-21: exact shares (largest remainder), and only when the split is complete for the week's Monday.
+    const allocations = items.map((item) => allocateFundingSplits(item.amount, splits, weekStart));
+    const splitIssue = allocations.find((a) => a.issue)?.issue ?? null;
+    if (splitIssue) {
+      for (const item of items) {
+        ctx.lineData.push({
+          ...base,
+          serviceUserFundingId: null,
+          funderId: null,
+          description: item.description,
+          minutes: item.minutes,
+          amount: 0,
+          exceptionMessage: splitIssue,
+        });
+      }
+      return 1;
+    }
+    items.forEach((item, i) => {
+      for (const share of allocations[i]!.shares) {
+        if (share.amount.isZero()) continue;
+        const split = share.line;
         if (split.funderId) ctx.funderIds.add(split.funderId);
         ctx.lineData.push({
           ...base,
@@ -395,12 +423,12 @@ export class InvoiceTimebankService {
             ? `${item.description} (${split.funderName})`
             : item.description,
           minutes: item.minutes,
-          splitPercent: split.splitPercent,
-          amount: split.amount,
+          splitPercent: share.splitPercent,
+          amount: share.amount,
           exceptionMessage: null,
         });
       }
-    }
+    });
     return 0;
   }
 

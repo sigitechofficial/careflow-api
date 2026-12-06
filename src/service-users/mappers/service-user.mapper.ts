@@ -1,5 +1,6 @@
 import type { ScheduleAreaBranchLookup } from '../../location-management/service-user-branch.util';
 import { resolveServiceUserBranch } from '../../location-management/service-user-branch.util';
+import { keySafePresentation } from '../../service-user-addresses/key-safe.util';
 import type { CarePlanListStatus } from '../../service-user-care-plans/care-plan-review-schedule';
 
 type LookupLite = { id: string; name: string; code: string } | null;
@@ -306,7 +307,7 @@ export function mapServiceUserDetail(
           latitude: user.address.latitude,
           longitude: user.address.longitude,
           accessInstructions: user.address.accessInstructions,
-          keySafeNumber: user.address.keySafeNumber,
+          ...keySafePresentation(user.address.keySafeNumber),
           accessMethod: user.address.accessMethod ?? null,
           keySafeLocation: user.address.keySafeLocation ?? null,
         }

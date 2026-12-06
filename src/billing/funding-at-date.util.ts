@@ -1,12 +1,43 @@
 /**
- * PC-10: which funder was paying for a client's care on the day of a visit.
+ * Which funding was in force for a client's care on the local day of a visit.
  *
- * A carer can have a different pay card for work funded by a particular funder. The funder used
- * to be read from the client's funding as it is today, so a visit worked before a change of
- * funder was priced on the new funder's override when it was evaluated or re-evaluated later.
+ * PC-10 (carer pay): a carer can have a different pay card for work funded by a particular funder.
+ * The funder used to be read from the client's funding as it is today, so a visit worked before a
+ * change of funder was priced on the new funder's override when it was evaluated later.
  *
- * Only the carer's pay uses this. The client charge and invoicing keep their own rules.
+ * RP-18 (invoicing): an invoice run billed every funding line that is active today, so a March visit
+ * approved late was billed to the funder that started in April (or priced at £0). Invoicing now uses
+ * `invoiceFundingOn` for the visit's local day: the lines whose dates contain that day.
+ *
+ * Both read a line's dates as local days (organisation timezone), with the same evidence rules
+ * (`lineCoversDay`), so pay and invoicing agree on who was funding a day.
  */
+
+type DatedLine = {
+  startDate: Date | null;
+  endDate: Date | null;
+  createdAt: Date;
+};
+
+/**
+ * Where a line stands on a local day, from its dates alone: outside its dates, inside a dated line,
+ * or an undated line (no start date) that already existed on the day.
+ */
+export function lineCoversDay(
+  line: DatedLine,
+  dayKey: string,
+  dayOf: (instant: Date) => string,
+): { inRange: boolean; dated: boolean; hasEnd: boolean; existedOnDay: boolean } {
+  const startKey = line.startDate ? dayOf(line.startDate) : null;
+  const endKey = line.endDate ? dayOf(line.endDate) : null;
+  const inRange = !(startKey && startKey > dayKey) && !(endKey && endKey < dayKey);
+  return {
+    inRange,
+    dated: Boolean(startKey),
+    hasEnd: Boolean(endKey),
+    existedOnDay: dayOf(line.createdAt) <= dayKey,
+  };
+}
 
 export type FundingLineForPay = {
   id: string;
@@ -53,20 +84,17 @@ export function payFunderOn(
   const uncertain: FundingLineForPay[] = [];
 
   for (const line of withFunder) {
-    const startKey = line.startDate ? dayOf(line.startDate) : null;
-    const endKey = line.endDate ? dayOf(line.endDate) : null;
-    if (startKey && startKey > dayKey) continue; // starts after the visit
-    if (endKey && endKey < dayKey) continue; // ended before the visit
-    if (startKey) {
+    const day = lineCoversDay(line, dayKey, dayOf);
+    if (!day.inRange) continue; // starts after, or ended before, the visit
+    if (day.dated) {
       // Dated from on or before the day. An inactive line with no end date stopped on a day
       // nobody recorded.
-      if (!line.isActive && !endKey) uncertain.push(line);
+      if (!line.isActive && !day.hasEnd) uncertain.push(line);
       else covering.push(line);
       continue;
     }
     // No start date: the record itself is the only evidence of when it began.
-    const existedOnDay = dayOf(line.createdAt) <= dayKey;
-    if (existedOnDay && (line.isActive || endKey)) covering.push(line);
+    if (day.existedOnDay && (line.isActive || day.hasEnd)) covering.push(line);
     else uncertain.push(line);
   }
 
@@ -93,4 +121,74 @@ export function payFunderOn(
     };
   }
   return { funderId: null, basis: 'NONE', uncertainFunderIds: [] };
+}
+
+
+export type FundingLineForInvoice = {
+  id: string;
+  funderId: string | null;
+  startDate: Date | null;
+  endDate: Date | null;
+  isActive: boolean;
+  status: string;
+  createdAt: Date;
+};
+
+export type InvoiceFundingOnDay<T> = {
+  dayKey: string;
+  /** Lines that bill the day (their dates contain it, or an undated line in place on the day). */
+  inForce: T[];
+  /** Lines that may or may not have applied: undated and added later, or stopped on an unrecorded day. */
+  unclear: T[];
+};
+
+/**
+ * RP-18: the funding lines that bill a visit on local day `dayKey`.
+ *
+ * - A rejected line never bills.
+ * - A line whose dates do not contain the day does not bill it, whatever its status today: a line
+ *   that has ENDED (or is inactive) still bills the days inside its dates.
+ * - A dated line that is suspended, or has ended / is inactive with no end date, stopped on a day
+ *   nobody recorded: unclear.
+ * - An undated line bills the day only if it already existed on the day and is still billable (or
+ *   has an end date after the day); otherwise unclear.
+ */
+export function invoiceFundingOn<T extends FundingLineForInvoice>(
+  lines: T[],
+  dayKey: string,
+  dayOf: (instant: Date) => string,
+): InvoiceFundingOnDay<T> {
+  const inForce: T[] = [];
+  const unclear: T[] = [];
+  for (const line of lines) {
+    if (line.status === 'REJECTED') continue;
+    const day = lineCoversDay(line, dayKey, dayOf);
+    if (!day.inRange) continue;
+    const stopped = !line.isActive || line.status === 'ENDED';
+    if (day.dated) {
+      if (line.status === 'SUSPENDED' || (stopped && !day.hasEnd)) unclear.push(line);
+      else inForce.push(line);
+      continue;
+    }
+    const billableNow = line.isActive && line.status !== 'ENDED' && line.status !== 'SUSPENDED';
+    if (day.existedOnDay && (billableNow || day.hasEnd)) inForce.push(line);
+    else unclear.push(line);
+  }
+  return { dayKey, inForce, unclear };
+}
+
+/**
+ * Why a day has nothing to bill to, for the invoice exception message; null when it has funding.
+ * `nameOf` names a line (its funder) for the message.
+ */
+export function invoiceFundingIssue<T extends FundingLineForInvoice>(
+  onDay: InvoiceFundingOnDay<T>,
+  nameOf: (line: T) => string,
+): string | null {
+  if (onDay.inForce.length) return null;
+  if (onDay.unclear.length) {
+    const names = [...new Set(onDay.unclear.map(nameOf))].join(', ');
+    return `Funding on ${onDay.dayKey} is unclear (${names}: no start or end date that covers the day). Add the dates to the funding line`;
+  }
+  return `No funding in force on ${onDay.dayKey}`;
 }
