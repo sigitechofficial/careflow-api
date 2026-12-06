@@ -237,6 +237,8 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - WON with a PRE_ADMISSION person shows "Make service user active".
   - Board chips show quote and IA status, and a filter lists won-but-not-active.
 
+- **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56. Groundwork now in place: the enquiry presenter returns `convertedServiceUser` (status), conversion is the only path the admin uses to reach Won, and the board no longer moves a card to Won for users who cannot convert.
+
 #### RP-06 — High — More than one "accepted" quote per enquiry; quote acceptance not tied to the enquiry
 - **Sources:** BE-13.
 - **Where:** `quotations.service.ts:1225-1228, 1704, 2032-2049, 2377-2400`; `EnquiryQuotation.isCurrent` has no partial unique index.
@@ -255,6 +257,8 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 - **Acceptance criteria:**
   - At most one ACCEPTED version per enquiry, enforced in the database.
   - Conversion uses `acceptedQuotationVersionId` only.
+
+- **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56.
 
 #### RP-07 — High — Quote approval is self-service; private rates change with no approval or history
 - **Sources:** BE-18, SEC-10 (quote part).
@@ -311,6 +315,8 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - A past `assessmentAt` with no IA gives `done: false`.
   - The attended or no-show outcome appears on the enquiry timeline.
 
+- **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56.
+
 ### C. Conversion to service user and readiness to start care
 
 #### RP-10 — High — Five ways to convert an enquiry, with different rules and different data carried over
@@ -346,6 +352,14 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - After conversion the user always lands on the person's onboarding view (RP-16).
   - The service user record links to the source enquiry and the accepted quote PDF.
 
+- **Status (2026-12-06, batch 4): Fixed** (API and admin). API `a029d92`; admin `d5fe1780` (the Origin card and `originEnquiry` type landed in `3da94379`). Migration `20270305030000_enquiry_commissioning`.
+  - **One server conversion:** `POST /crm/enquiries/:id/convert` (`EnquiryConversionService` → `CrmService.convert`, one transaction under the enquiry lock, Idempotency-Key). Agreement = accepted quote (the version asked for, else the latest accepted) or, with no accepted quote, a commissioning confirmation (reference, commissioned by, date, note) stored on the enquiry; none → 409 `CONVERSION_NEEDS_AGREEMENT`; self/family-funded → quote required (400); Lost → 409. Person: linked Pre-admission person (fills only missing details) or a new Pre-admission person, the same field set everywhere (name, DOB, branch + branch link, funding type, address with map position, service start = asked / quote proposed / requested, contacts per RP-56, `sourceEnquiryId`). Enquiry → Won with event/audit naming the agreement; RP-19 billing carried over; `activate: true` applies RP-12 (otherwise Pre-admission and onboarding). Response includes readiness and the draft care package result (failure returned and logged, not swallowed). Mark as won and the quote endpoint run this flow with activate; `link-service-user` is removed; pre-admission / initial-assessment share the person-creation code but do not mark Won.
+  - Enquiry presenter returns `convertedServiceUser {id, statusCode, statusName}` and `commissioning`; service user detail returns `originEnquiry {id, reference, kind, stage, referringOrganisation, acceptedQuote, commissioning}`.
+  - **Admin:** one `ConvertEnquiryDialog` (details, agreement or commissioning form, draft care package, "Make them active now" with the RP-12 dialog) from the enquiry's Mark as won / Create service user, a board drop on Won and the quote page; lands on the person's record; MarkWonDialog and Add service user `?enquiryId=` removed; users without `service_users.create` can no longer move a card to Won. Quote page uses the person's status, not the stage (the "stuck pre-admission" UI is gone). "Origin" card on the person's dashboard.
+  - **Tests:** `crm.service.spec.ts` RP-10 block (6, incl. same field set on new and linked person); admin `ConvertEnquiryDialog.test.tsx` (2), `QuoteServiceUserPage.test.tsx` updated.
+  - **Live:** referral ENQ-2026-0002 "Batch Four Smoke" → convert without agreement 409; with commissioning CP-B4-001 → Pre-admission person, enquiry Won, readiness returned; same key replayed the same response; origin card data correct; convert with activate → 409 gates. ENQ-2026-0003 "Batch Four Override": om.greenwich converted with activate + override → Active, override row (ASSESSMENT, FUNDING; CONVERSION; 28 days) and both audit entries.
+  - **Left:** a per-entry-point carry-over test over HTTP (the service is shared, so one service spec covers it); the funding row `go` action on the quote page; the "Request conversion" task for users without permission (RP-05).
+
 #### RP-11 — High — Converting an enquiry can create two service users (no idempotency)
 - **Sources:** BE-8.
 - **Where:** `crm.service.ts:972-1083` (`activateServiceUser`, **verified by hand**), `:1156-1172`; `Enquiry.convertedServiceUserId` has no lock and no unique constraint.
@@ -359,6 +373,11 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - Add a partial unique index on `Enquiry.convertedServiceUserId`, and `ServiceUser.sourceEnquiryId @unique`.
   - Accept an idempotency key on the conversion endpoints.
 - **Acceptance criteria:** N concurrent conversion calls create exactly one service user, and every call returns its ID.
+
+- **Status (2026-12-06, batch 4): Fixed.** API `6497619`. Migration `20270305010000_enquiry_conversion_idempotency`.
+  - Every conversion path takes `SELECT … FOR UPDATE` on the enquiry before reading its person (`CrmService.lockInScope`), so concurrent calls run one after another and return the first person. `ServiceUser.sourceEnquiryId` (unique, backfilled from existing links) and a partial unique index on `Enquiry.convertedServiceUserId` (live rows) make a second person impossible in the database; the migration refuses to run, with a message, if two live enquiries already share a person. `Idempotency-Key` on convert / activate-service-user / initial-assessment / pre-admission: first response stored in `EnquiryConversionRequest` in the same transaction and replayed; a key reused for another enquiry or action is 409.
+  - Tests: `src/crm/crm-conversion.race.spec.ts` (5; real Postgres, `CAREFLOW_DB_RACE=1`): 8 concurrent Start initial assessment / activations / a mix of paths / one key sent 8 times → one person, same id for every caller; the database refuses a second person and a second enquiry for a person. With the row lock removed, 3 of 5 fail (checked). `crm.service.spec.ts` +3.
+  - Left: nothing for RP-11; `startInitialAssessment`'s draft IA is still created after the transaction (RP-13).
 
 #### RP-12 — Critical — People are made Active and have care scheduled with no readiness check (assessment, funding, charge card, agreement)
 - **Sources:** BE-9, UX-4, UX-7.
@@ -400,6 +419,18 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - Bulk rota shows "No funding contract", "No charge card" and "IA not approved".
   - PRE_ADMISSION people are not offered for rota generation.
 
+- **Status (2026-12-06, batch 4): Fixed** (branch `journey-readiness`). API `f135ef6`, `8def1b0`, `a89cf73`; admin `3da94379`, `4939e04d`, `9a33d50e`. Migrations `20270305000000_care_start_readiness`, `20270305000100_care_start_enforce_from`.
+  - **What now happens:** one `CareStartReadinessService` (`src/care-start-readiness/`) decides whether care may start. Gates: initial assessment REVIEWED with `approvedForCareStart` (`evaluateCareActivation`); a dated funding line in force on the care-start day (later of today and service start), APPROVED/ACTIVE (PENDING/UNKNOWN do not count) and ready to bill (`assessFundingBillingReadiness`, charge card checked separately); a charge card in force that prices the visits (same order as `ChargeCardsService.resolveForServiceUser`: line, person, funder, best match); a current published, ACTIVE care plan; for private clients (private payer line, PRIVATE/SELF/FAMILY funding) a signed agreement recorded on the person (`PUT /service-users/:id/care-agreement`) or on the accepted quote.
+  - **Policy:** `OrganisationGeneralSettings.careStartReadinessPolicy`, `GET/PUT /settings/care-start-readiness` (PUT: company-wide users with `settings.general.update` or `lookups.manage`, audited `care_start_readiness_policy_updated`; only fields sent change). Each gate BLOCK / WARN / OFF; default assessment, funding, charge card BLOCK; care plan, agreement WARN; override reason minimum 20 characters, override lifetime 28 days; `enforceFrom` (the migration sets it to the day it ran for the existing organisation). Admin: Settings › General › Care start readiness.
+  - **Override:** permission `service_users.care_start.override` (granted to Super Admin, Admin, Registered Manager, Manager) + reason of the policy length → `CareStartReadinessOverride` row (gates covered, reason, context, expiry) + audit `care_start_readiness_overridden`, in the transaction that starts care; `POST /service-users/:id/care-start-overrides/:overrideId/revoke` (guarded on state). Without the permission 403; short reason 400; refusal is 409 `CARE_START_NOT_READY` with `readiness` and `canOverride` (the error filter now passes these, the duplicate matches and the RP-19 `blockers` through: `8def1b0`).
+  - **Enforced in:** CRM conversion (all routes, see RP-10) — the person is Pre-admission until readiness passes, after the quote's billing is carried over; service user create / PATCH / PATCH status (row lock; a change to Active is checked; never Active from DECEASED/DISCHARGED; leaving DISCHARGED only via `POST /service-users/:id/readmit`, reason ≥ 10, audited `service_user_readmitted`, back to Pre-admission); visit plan activation (person locked; Pre-admission / not-receiving-care refused 409 `CARE_START_STATUS`; gates with override; plan claimed by `updateMany where status` → 409 on a concurrent change); rota: bulk candidates and bulk/rolling generation, `generateSchedule`, scheduled job create / update / build, extra visits, calendar outcomes; `ensureActiveServiceUser` refuses Pre-admission (call-off and scheduled visits too). Never-rostered statuses: Pre-admission, Deceased, Discharged, Inactive.
+  - **Care already running (decision, push-back on the brief):** stopping visits already being delivered because paperwork predates the policy would put people at risk, so a person Active whose care started before `enforceFrom` keeps their visits; their unmet gates come back as `careStartWarnings` on bulk candidates (and on their card). Activation, new care packages and status changes are checked for everyone. Clearing `enforceFrom` holds the rota for everyone.
+  - **Duplicates:** `POST /service-users` returns 409 `DUPLICATE_SERVICE_USER` for the same name with the same date of birth or postcode (in-scope matches listed, other branches counted only) unless `confirmDuplicate`.
+  - **Admin:** dashboard "Ready to start care" card (gates, fix links, overrides, Make active / Re-admit / Record signed agreement); one blocked dialog with the manager override (status change, visit plan activation, conversion, Add service user); Add service user defaults to Pre-admission, lists duplicates for confirmation, opens the new record; bulk rota shows care-start reasons and warnings.
+  - **Tests:** `care-start-readiness.util.spec.ts` (15), `care-start-readiness.service.spec.ts` (14), `service-users.care-start.spec.ts` (9), `visit-plan-care-start.spec.ts` (6), `crm.service.spec.ts` RP-12 block (5), `http-exception.filter.spec.ts` (3); admin `care-start.test.tsx` (3).
+  - **Live (API :3500, careadmin_integration):** Aisha Mohammed (Pre-admission) → PATCH status Active 409 listing assessment + funding; short override 400; om.greenwich policy PUT 403; admin PUT changed only what was sent; duplicate "dorothy CLARKE" + DOB → 409 with Dorothy Clarke; bulk candidates: all 11 existing plans still ready (care started before the policy) with 1–2 care-start warnings each.
+  - **Left / risks:** only Super Admin holds `service_users.status.update`, so the dashboard "Make active" and Re-admit are Super Admin only in today's roles (managers start care through conversion or care package activation, where they can override); the readiness evaluation loads all active charge cards per call (fine at current volumes; cache if it grows); `ON_HOLD`/`PENDING` are still rostered; a person's gates are not re-checked when funding ends mid-care (the rota holds only people whose care started after `enforceFrom`).
+
 #### RP-13 — Medium — Conversion side effects fail silently or leave a claim stuck
 - **Sources:** BE-24, BE-29.
 - **Where:**
@@ -415,6 +446,8 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 - **Acceptance criteria:**
   - An injected failure after the plan is created either rolls back or is linked on retry.
   - Every swallowed failure creates a visible task.
+
+- **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56.
 
 ### D. Assessment, care package and onboarding visibility
 
@@ -435,6 +468,8 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 - **Acceptance criteria:**
   - Accept quote → convert → review IA leaves exactly one DRAFT, annotated with any differences.
   - Activation above the quoted hours needs an override.
+
+- **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56.
 
 #### RP-15 — Medium — Assessment and care plan journey not linked back to the enquiry; legacy IA still in the nav; confusing queue names
 - **Sources:** UX-19, UX-21 (part).
@@ -474,6 +509,8 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - Every non-discharged person has a computed stage from the API.
   - The queue lists people with their blocker.
   - The header stepper and WON card show the stage.
+
+- **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56. The per-person "Ready to start care" card (RP-12) is the first block of the tracker: the stage derivation, header stepper, Onboarding queue page and WON-card stage are still to do, on top of `CareStartReadinessService.evaluateMany`.
 
 #### RP-17 — Low — The same things have different names across nav and pages
 - **Sources:** UX-21.
@@ -1330,6 +1367,10 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 - **Enterprise fix:** keep the referrer as a professional contact (referring organisation, role, reference) separate from the person's family/next of kin. On conversion, a REFERRAL's referrer goes to professional contacts; the family/next-of-kin row stays missing until a real family contact is recorded (from the quote's payer when relationship is family, or entered). Part of the single conversion flow (RP-10).
 - **Acceptance criteria:** converting a referral never creates a family/next-of-kin contact from the referrer; the referrer appears under professional contacts with organisation and role; the checklist shows family/next of kin as missing until one is recorded.
 - **Status (2026-12-06):** Not fixed (logged; goes with RP-10).
+
+- **Status (2026-12-06, batch 4): Fixed.** API `0e6f922`; admin `8fd0a17f`, `d5fe1780`. Migration `20270305020000_professional_contacts`.
+  - `ServiceUserContact.isProfessional`, `organisation`, `role`, `professionalReference`, `sourceEnquiryId`. Conversion: a REFERRAL's contact becomes a professional contact (GP / Social worker / Other from the role) with the referral's organisation, role and reference, never primary or family; an ENQUIRY's contact is family (primary if first); the accepted quote's payer is added as family when their relationship is family (not Self, not professional). The migration corrected existing data (Priya Shah on Margaret Okafor-Test is now professional, not primary, with RBG Adult Social Care / Social worker / ASC-77812). Contacts tab lists flagged professionals under Professional Contacts with organisation, role and reference fields; the quote page never counts a referral's contact as family.
+  - Tests: `crm.service.spec.ts` +2; admin quote page test (referral contact not family), ConvertEnquiryDialog test (referrer shown as professional). Live: ENQ-2026-0002's referrer Sam Worker → professional, not primary, organisation/role/reference carried.
 
 #### RP-57 — Medium — A private payer account's own details cannot be edited in the UI
 - **Where:** API `funders` (private payer accounts scoped to their person since the RP-19 follow-up); admin Settings › Funders (now organisation funders only), person Funding tab.
