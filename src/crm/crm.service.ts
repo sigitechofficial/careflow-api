@@ -1,7 +1,9 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AuditEventType,
@@ -25,16 +27,24 @@ import { MoveEnquiryDto } from './dto/move-enquiry.dto';
 import { EnquiryNoteDto } from './dto/note-enquiry.dto';
 import { ListEnquiriesQueryDto } from './dto/list-enquiries-query.dto';
 import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
-import { LinkServiceUserDto } from './dto/link-service-user.dto';
 import { InitialAssessmentsService } from '../initial-assessments/initial-assessments.service';
 import { QuoteBillingCarryOverService } from '../billing/quote-billing-carry-over.service';
-import { canMove } from './crm-workflow.util';
+import { EnquiryStageService } from './enquiry-stage.service';
+import { OnboardingService } from '../care-start-readiness/onboarding.service';
+import { enqueueConversionSideEffect } from './conversion-side-effects.util';
 import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { syncServiceUserActiveFlag } from '../service-users/service-user-active-flag.util';
+import {
+  CareStartReadinessService,
+  type CareStartOverrideRequest,
+} from '../care-start-readiness/care-start-readiness.service';
 
 type EventRow = Prisma.EnquiryEventGetPayload<object>;
 type EnquiryRow = Prisma.EnquiryGetPayload<{ include: { events: true } }>;
 type AnyEnquiryRow = EnquiryRow | Prisma.EnquiryGetPayload<object>;
+
+/** RoleTask.sourceType for "please convert this enquiry" (RP-05). */
+export const ENQUIRY_CONVERSION_TASK = 'ENQUIRY_CONVERSION_REQUEST';
 
 export const LOST_REASON_LABELS: Record<EnquiryLostReason, string> = {
   PRICE: 'Price / cost',
@@ -73,6 +83,8 @@ type NameMaps = {
   carePlans?: Map<string, string>;
   /** Latest initial assessment of the linked service user, by service user id. */
   assessments?: Map<string, { id: string; status: string; updatedAt: string }>;
+  /** The linked person's status, by service user id. */
+  people?: Map<string, { id: string; statusCode: string | null; statusName: string | null }>;
 };
 
 function mapEnquiry(row: AnyEnquiryRow, maps: NameMaps = {}) {
@@ -135,12 +147,29 @@ function mapEnquiry(row: AnyEnquiryRow, maps: NameMaps = {}) {
     lostReasonCode: row.lostReasonCode,
     lostReason: row.lostReason,
     convertedServiceUserId: row.convertedServiceUserId,
+    /** RP-05/RP-10: the converted person's status (so the UI never infers it from the stage). */
+    convertedServiceUser: row.convertedServiceUserId ? (maps.people?.get(row.convertedServiceUserId) ?? null) : null,
+    commissioning: row.commissioningReference
+      ? {
+          reference: row.commissioningReference,
+          commissionedBy: row.commissionedBy,
+          confirmedOn: row.commissioningConfirmedOn?.toISOString() ?? null,
+          note: row.commissioningNote,
+          recordedAt: row.commissioningRecordedAt?.toISOString() ?? null,
+        }
+      : null,
     initialAssessment: row.convertedServiceUserId
       ? (maps.assessments?.get(row.convertedServiceUserId) ?? null)
       : null,
     recordedById: row.recordedById,
     recordedByName: user(row.recordedById),
     stageChangedAt: row.stageChangedAt.toISOString(),
+    /** RP-09: what happened at the booked assessment visit. */
+    assessmentOutcome: row.assessmentOutcome ?? null,
+    assessmentOutcomeAt: row.assessmentOutcomeAt?.toISOString() ?? null,
+    assessmentOutcomeNote: row.assessmentOutcomeNote ?? null,
+    /** RP-06: the enquiry's one accepted quote version (the agreement conversion and billing use). */
+    acceptedQuotationVersionId: row.acceptedQuotationVersionId ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     events: [...events].sort((a, b) => a.at.getTime() - b.at.getTime()).map(mapEvent),
@@ -164,6 +193,17 @@ export function payerTypeForFundingType(code: string | null | undefined): Enquir
 
 const digitsOnly = (v: string | null | undefined) => (v ?? '').replace(/\D/g, '');
 
+/** RP-10: funding types paid by the person or family: converted from an accepted quote, never a commissioning confirmation. */
+const SELF_FUNDED_CODES: ReadonlySet<string> = new Set(['PRIVATE', 'SELF_FUNDED', 'FAMILY_FUNDED']);
+
+/** RP-56: relationships that make a contact a professional, never family / next of kin. */
+const PROFESSIONAL_RELATIONSHIP_CODES: ReadonlySet<string> = new Set(['GP', 'SOCIAL_WORKER']);
+/** Relationships that make someone family (or legally acting for the person) for next of kin. */
+const FAMILY_RELATIONSHIP_CODES: ReadonlySet<string> = new Set([
+  'MOTHER', 'FATHER', 'SON', 'DAUGHTER', 'BROTHER', 'SISTER', 'HUSBAND', 'WIFE', 'PARTNER',
+  'NEXT_OF_KIN', 'POWER_OF_ATTORNEY', 'GUARDIAN', 'FRIEND',
+]);
+
 @Injectable()
 export class CrmService {
   constructor(
@@ -172,7 +212,14 @@ export class CrmService {
     private readonly orgScope: OrgScopeService,
     private readonly initialAssessments: InitialAssessmentsService,
     private readonly quoteBilling: QuoteBillingCarryOverService,
-  ) {}
+    private readonly careStart: CareStartReadinessService,
+    @Optional() private readonly onboarding?: OnboardingService,
+  ) {
+    this.stages = new EnquiryStageService(audit);
+  }
+
+  /** RP-05: the only writer of an enquiry's stage (shared with quotations and referral automation). */
+  readonly stages: EnquiryStageService;
 
   private parseDate(value: string | null | undefined): Date | null | undefined {
     if (value === undefined) return undefined;
@@ -203,6 +250,57 @@ export class CrmService {
     const row = await tx.enquiry.findFirst({ where: { ...this.scopeWhere(actor), id } });
     if (!row) throw new NotFoundException('Enquiry not found');
     return row;
+  }
+
+  /**
+   * RP-11: claim the enquiry before deciding anything about its person. Takes the row lock, then reads
+   * the enquiry (in scope) as committed after any conversion that held the lock first, so two
+   * conversions of one enquiry run one after the other and the second sees the first's person.
+   */
+  async lockInScope(actor: RequestUser, id: string, tx: Prisma.TransactionClient) {
+    await tx.$queryRaw`SELECT "id" FROM "service_users"."Enquiry" WHERE "id" = ${id}::uuid AND "deletedAt" IS NULL FOR UPDATE`;
+    return this.getInScope(actor, id, tx);
+  }
+
+  /**
+   * RP-11: Idempotency-Key replay for the conversion endpoints. Call inside the transaction, after
+   * `lockInScope`: a key already used for this enquiry and action returns the first response; a key
+   * used for something else is refused. Returns a `save` to store the response once the work is done
+   * (in the same transaction, so a failed conversion leaves no key behind).
+   */
+  async idempotent<T>(
+    tx: Prisma.TransactionClient,
+    actor: RequestUser,
+    enquiryId: string,
+    action: string,
+    key: string | null | undefined,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const k = key?.trim();
+    if (!k) return work();
+    if (k.length > 128) throw new BadRequestException('Idempotency-Key is at most 128 characters');
+    const seen = await tx.enquiryConversionRequest.findUnique({ where: { idempotencyKey: k } });
+    if (seen) {
+      if (seen.enquiryId !== enquiryId || seen.action !== action) {
+        throw new ConflictException('This Idempotency-Key was already used for a different request');
+      }
+      return seen.response as T;
+    }
+    const result = await work();
+    const serviceUserId = (result as { serviceUserId?: string; data?: { serviceUserId?: string } })?.serviceUserId
+      ?? (result as { data?: { serviceUserId?: string } })?.data?.serviceUserId
+      ?? null;
+    await tx.enquiryConversionRequest.create({
+      data: {
+        idempotencyKey: k,
+        enquiryId,
+        actorId: actor.id,
+        action,
+        serviceUserId,
+        response: JSON.parse(JSON.stringify(result ?? null)) as Prisma.InputJsonValue,
+      },
+    });
+    return result;
   }
 
   /** Validate a requested branch; default to the actor's only branch when none is given. */
@@ -280,18 +378,36 @@ export class CrmService {
 
   /** Map rows to API shape with user / funding / branch names resolved. */
   private async present<T extends AnyEnquiryRow>(rows: T[]) {
-    const [users, funding, locations, carePlans, assessments, attachments] = await Promise.all([
+    const [users, funding, locations, carePlans, assessments, attachments, people] = await Promise.all([
       this.userNames(rows.flatMap(r => [r.recordedById, r.ownerId, r.assessorId])),
       this.fundingNames(rows.map(r => r.fundingTypeId)),
       this.locationNames(rows.map(r => r.locationId)),
       this.carePlanNames(rows.flatMap(r => r.carePlanFormIds)),
       this.latestAssessments(rows.map(r => r.convertedServiceUserId)),
       this.attachmentCounts(rows.map(r => r.id)),
+      this.personStatuses(rows.map(r => r.convertedServiceUserId)),
     ]);
-    return rows.map(r => ({
-      ...mapEnquiry(r, { users, funding, locations, carePlans, assessments }),
-      attachmentCount: attachments.get(r.id) ?? 0,
-    }));
+    // RP-16: the onboarding stage of each converted person (shown on Won cards), from the readiness model.
+    const won = rows.filter(r => r.stage === EnquiryStage.WON && r.convertedServiceUserId).map(r => r.convertedServiceUserId as string);
+    const onboarding = this.onboarding && won.length ? await this.onboarding.forPeople(this.prisma, won) : new Map();
+    return rows.map(r => {
+      const o = r.convertedServiceUserId ? onboarding.get(r.convertedServiceUserId) : undefined;
+      return {
+        ...mapEnquiry(r, { users, funding, locations, carePlans, assessments, people }),
+        attachmentCount: attachments.get(r.id) ?? 0,
+        onboarding: o ? { stage: o.stage, stageLabel: o.stageLabel, complete: o.complete, blocker: o.blockers[0] ?? null, daysInStage: o.daysInStage } : null,
+      };
+    });
+  }
+
+  private async personStatuses(ids: Array<string | null | undefined>) {
+    const unique = [...new Set(ids.filter((v): v is string => !!v))];
+    if (!unique.length) return new Map<string, { id: string; statusCode: string | null; statusName: string | null }>();
+    const rows = await this.prisma.serviceUser.findMany({
+      where: { id: { in: unique } },
+      select: { id: true, status: { select: { code: true, name: true } } },
+    });
+    return new Map(rows.map(r => [r.id, { id: r.id, statusCode: r.status?.code ?? null, statusName: r.status?.name ?? null }]));
   }
 
   /** Files that came in with each enquiry's referral emails (only those kept in storage). */
@@ -651,6 +767,10 @@ export class CrmService {
       const prev = before as Record<string, unknown>;
       const changedKeys = Object.keys(data).filter(k => norm(prev[k]) !== norm(data[k]));
       const has = (...keys: string[]) => keys.some(k => changedKeys.includes(k));
+      // RP-09: a new visit time is a new booking; the previous visit's outcome no longer applies.
+      if (changedKeys.includes('assessmentAt')) {
+        Object.assign(data, { assessmentOutcome: null, assessmentOutcomeAt: null, assessmentOutcomeById: null, assessmentOutcomeNote: null });
+      }
       const special = new Set([
         'ownerId', 'nextFollowUpAt', 'nextAction',
         'assessmentAt', 'assessorId', 'assessmentLocation',
@@ -723,6 +843,11 @@ export class CrmService {
         include: { events: true },
       });
       await this.syncPreAdmissionServiceUser(tx, updated, changedKeys, userId);
+      // RP-05 milestone: booking the assessment visit moves an earlier enquiry to Assessment.
+      const booked =
+        changedKeys.includes('assessmentAt') && updated.assessmentAt
+          ? await this.stages.milestone(tx, id, 'ASSESSMENT_BOOKED', actor, { meta })
+          : null;
 
       await this.audit.logAudit({
         tx,
@@ -737,124 +862,177 @@ export class CrmService {
         userAgent: meta?.userAgent ?? undefined,
       });
 
-      const [mapped] = await this.present([updated]);
+      const fresh = booked?.changed ? await tx.enquiry.findUniqueOrThrow({ where: { id }, include: { events: true } }) : updated;
+      const [mapped] = await this.present([fresh]);
       return { message: 'Enquiry updated', data: mapped };
     });
   }
 
+  /**
+   * POST /crm/enquiries/:id/move — a hand move (board drag, Change stage, Mark as lost). Goes through
+   * the stage policy: never to Won (that is conversion), never out of Won, and a lost enquiry only
+   * moves again when reopened. The refusal says why, so the board can show it.
+   */
   async move(actor: RequestUser, id: string, dto: MoveEnquiryDto, meta?: RequestAuditMeta) {
-    const userId = actor.id;
     return this.prisma.$transaction(async tx => {
-      const before = await this.getInScope(actor, id, tx);
-
-      if (!canMove(before.stage, dto.stage)) {
-        throw new BadRequestException(`Cannot move from ${before.stage} to ${dto.stage}`);
-      }
-
+      await this.getInScope(actor, id, tx);
       const losing = dto.stage === EnquiryStage.LOST;
       const detail = dto.lostReason?.trim() || null;
-      if (losing) {
-        if (!dto.lostReasonCode) {
-          throw new BadRequestException('Choose a reason to mark an enquiry as lost');
-        }
-        if (dto.lostReasonCode === EnquiryLostReason.OTHER && !detail) {
-          throw new BadRequestException('Describe the reason when choosing "Other"');
-        }
-      }
-
-      const note = losing
-        ? [LOST_REASON_LABELS[dto.lostReasonCode!], detail].filter(Boolean).join(' — ')
-        : (dto.note ?? null);
-
-      const updated = await tx.enquiry.update({
-        where: { id },
-        data: {
-          stage: dto.stage,
-          stageChangedAt: new Date(),
-          ...(losing ? { lostReasonCode: dto.lostReasonCode, lostReason: detail } : {}),
-          events: { create: { action: `Moved to ${dto.stage}`, note, userId } },
-        },
-        include: { events: true },
+      const note = losing ? [dto.lostReasonCode ? LOST_REASON_LABELS[dto.lostReasonCode] : null, detail].filter(Boolean).join(' — ') : (dto.note ?? null);
+      await this.stages.transition(tx, {
+        enquiryId: id,
+        to: dto.stage,
+        cause: 'MANUAL',
+        actor,
+        note: note || null,
+        lost: losing ? { code: dto.lostReasonCode as EnquiryLostReason, detail } : undefined,
+        meta,
       });
-
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.CRM,
-        action: AuditAction.ENQUIRY_STAGE_CHANGED,
-        eventType: AuditEventType.UPDATE,
-        recordType: 'Enquiry',
-        recordId: id,
-        description: `Enquiry ${updated.referenceNumber} moved to ${dto.stage}`,
-        oldValues: auditSnapshot({ stage: before.stage }),
-        newValues: auditSnapshot({ stage: updated.stage }),
-        ipAddress: meta?.ipAddress ?? undefined,
-        userAgent: meta?.userAgent ?? undefined,
-      });
-
+      const updated = await tx.enquiry.findUniqueOrThrow({ where: { id }, include: { events: true } });
       const [data] = await this.present([updated]);
       return { message: `Enquiry moved to ${dto.stage}`, data };
     });
   }
 
-  /** Link the service user created from this enquiry and mark the enquiry Won. */
-  async linkServiceUser(actor: RequestUser, id: string, dto: LinkServiceUserDto, meta?: RequestAuditMeta) {
-    const userId = actor.id;
-    const scope = this.orgScope.fromRequestUser(actor);
-    await this.orgScope.assertServiceUserInScope(scope, dto.serviceUserId);
-
+  /**
+   * POST /crm/enquiries/:id/assessment-outcome (RP-09): what happened at the booked assessment visit
+   * — attended, or it did not happen (no-show, cancelled on the day). Only once the visit time has
+   * passed. Recorded on the booking, the timeline and the audit log; a no-show asks for a new
+   * booking (rebooking clears the outcome). It never counts as the assessment itself: that is the
+   * initial assessment's status.
+   */
+  async recordAssessmentOutcome(actor: RequestUser, id: string, dto: { outcome: 'ATTENDED' | 'NO_SHOW'; note?: string | null }, meta?: RequestAuditMeta) {
     return this.prisma.$transaction(async tx => {
-      const before = await this.getInScope(actor, id, tx);
-      if (before.convertedServiceUserId && before.convertedServiceUserId !== dto.serviceUserId) {
-        throw new BadRequestException('This enquiry is already linked to another service user');
+      const before = await this.lockInScope(actor, id, tx);
+      if (!before.assessmentAt) throw new ConflictException('No assessment visit is booked on this enquiry');
+      if (before.assessmentAt.getTime() > Date.now()) {
+        throw new ConflictException('The assessment visit has not happened yet. Record the outcome after the visit time.');
       }
-      const su = await tx.serviceUser.findFirst({
-        where: { id: dto.serviceUserId, deletedAt: null },
-        select: { firstName: true, lastName: true },
-      });
-      if (!su) throw new NotFoundException('Service user not found');
-
-      const becomesWon = before.stage !== EnquiryStage.WON;
-      const updated = await tx.enquiry.update({
+      if (before.stage === EnquiryStage.WON || before.stage === EnquiryStage.LOST) {
+        throw new ConflictException('This enquiry is decided; its assessment visit outcome no longer changes.');
+      }
+      const note = dto.note?.trim() || null;
+      const at = new Date();
+      await tx.enquiry.update({
         where: { id },
         data: {
-          convertedServiceUserId: dto.serviceUserId,
-          ...(becomesWon ? { stage: EnquiryStage.WON, stageChangedAt: new Date() } : {}),
+          assessmentOutcome: dto.outcome,
+          assessmentOutcomeAt: at,
+          assessmentOutcomeById: actor.id,
+          assessmentOutcomeNote: note,
           events: {
             create: {
-              action: 'Converted to service user',
-              note: `${su.firstName} ${su.lastName}`,
-              userId,
+              action: dto.outcome === 'ATTENDED' ? 'Assessment visit attended' : 'Assessment visit did not happen',
+              note: [before.assessmentAt.toLocaleString('en-GB', LONDON_DATE_TIME), note, dto.outcome === 'NO_SHOW' ? 'Book the visit again' : null]
+                .filter(Boolean)
+                .join(' · '),
+              userId: actor.id,
             },
           },
         },
-        include: { events: true },
       });
-
       await this.audit.logAudit({
         tx,
-        userId,
+        userId: actor.id,
         module: AuditModule.CRM,
-        action: AuditAction.ENQUIRY_CONVERTED,
+        action: AuditAction.ENQUIRY_ASSESSMENT_OUTCOME_RECORDED,
         eventType: AuditEventType.UPDATE,
         recordType: 'Enquiry',
         recordId: id,
-        description: `Enquiry ${updated.referenceNumber} linked to service user`,
-        newValues: auditSnapshot({ convertedServiceUserId: dto.serviceUserId, stage: updated.stage }),
+        description: `Assessment visit on enquiry ${before.referenceNumber}: ${dto.outcome === 'ATTENDED' ? 'attended' : 'did not happen'}`,
+        oldValues: auditSnapshot({ assessmentOutcome: before.assessmentOutcome ?? null }),
+        newValues: auditSnapshot({ assessmentOutcome: dto.outcome, assessmentAt: before.assessmentAt.toISOString() }),
+        metadata: note ? { note } : undefined,
         ipAddress: meta?.ipAddress ?? undefined,
         userAgent: meta?.userAgent ?? undefined,
       });
+      const updated = await tx.enquiry.findUniqueOrThrow({ where: { id }, include: { events: true } });
+      const [data] = await this.present([updated]);
+      return { message: dto.outcome === 'ATTENDED' ? 'Assessment visit recorded as attended' : 'Assessment visit recorded as not happened: book it again', data };
+    });
+  }
 
-      // RP-19: an accepted quote's payers, rates and extras become the person's billing, in this transaction.
-      const billing = await this.quoteBilling.applyInTx(tx, {
-        actorId: userId,
-        serviceUserId: dto.serviceUserId,
+  /**
+   * POST /crm/enquiries/:id/reopen — a manager (crm.enquiries.reopen) reopens a lost enquiry at an
+   * open stage with a reason (audited as enquiry_reopened).
+   */
+  async reopen(actor: RequestUser, id: string, dto: { stage?: EnquiryStage; reason: string }, meta?: RequestAuditMeta) {
+    return this.prisma.$transaction(async tx => {
+      await this.getInScope(actor, id, tx);
+      await this.stages.transition(tx, {
         enquiryId: id,
+        to: dto.stage ?? EnquiryStage.CONTACTED,
+        cause: 'REOPEN',
+        actor,
+        reason: dto.reason,
         meta,
       });
-
+      const updated = await tx.enquiry.findUniqueOrThrow({ where: { id }, include: { events: true } });
       const [data] = await this.present([updated]);
-      return { message: 'Enquiry linked to service user', data, billing };
+      return { message: 'Enquiry reopened', data };
+    });
+  }
+
+  /**
+   * POST /crm/enquiries/:id/request-conversion — someone who works the enquiry but cannot create
+   * people asks for it to be converted. Raises one open task for each role in the organisation that
+   * may convert (holds crm.manage and service_users.create), at the enquiry's branch; asking again
+   * while a request is open changes nothing. The tasks close when the enquiry is converted.
+   */
+  async requestConversion(actor: RequestUser, id: string, dto: { note?: string | null }, meta?: RequestAuditMeta) {
+    return this.prisma.$transaction(async tx => {
+      const enquiry = await this.lockInScope(actor, id, tx);
+      if (enquiry.convertedServiceUserId && enquiry.stage === EnquiryStage.WON) {
+        throw new ConflictException('This enquiry is already converted');
+      }
+      if (enquiry.stage === EnquiryStage.LOST) throw new ConflictException('This enquiry is lost. Reopen it before asking for conversion.');
+      const open = await tx.roleTask.count({
+        where: { sourceType: ENQUIRY_CONVERSION_TASK, sourceId: id, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+      });
+      if (open) return { message: 'Conversion already requested', data: { requested: false, openTasks: open } };
+      const roles = await tx.role.findMany({
+        where: {
+          deletedAt: null,
+          isActive: true,
+          AND: [
+            { rolePermissions: { some: { permission: { key: 'service_users.create', deletedAt: null } } } },
+            { rolePermissions: { some: { permission: { key: 'crm.manage', deletedAt: null } } } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!roles.length) throw new BadRequestException('No role can convert enquiries (needs crm.manage and service_users.create)');
+      const note = dto.note?.trim() || null;
+      const due = new Date(Date.now() + 2 * 86_400_000);
+      for (const role of roles) {
+        await tx.roleTask.create({
+          data: {
+            sourceType: ENQUIRY_CONVERSION_TASK,
+            sourceId: id,
+            roleId: role.id,
+            locationId: enquiry.locationId ?? null,
+            title: `Convert ${enquiry.firstName} ${enquiry.lastName} (${enquiry.referenceNumber}) to a service user`,
+            description: [`Requested by a colleague who cannot create service users.`, note].filter(Boolean).join(' '),
+            link: `/crm/${id}`,
+            dueDate: due,
+          },
+        });
+      }
+      await tx.enquiryEvent.create({ data: { enquiryId: id, action: 'Conversion requested', note, userId: actor.id } });
+      await this.audit.logAudit({
+        tx,
+        userId: actor.id,
+        module: AuditModule.CRM,
+        action: AuditAction.ENQUIRY_CONVERSION_REQUESTED,
+        eventType: AuditEventType.UPDATE,
+        recordType: 'Enquiry',
+        recordId: id,
+        description: `Conversion of enquiry ${enquiry.referenceNumber} requested`,
+        metadata: { roles: roles.length, ...(note ? { note } : {}) },
+        ipAddress: meta?.ipAddress ?? undefined,
+        userAgent: meta?.userAgent ?? undefined,
+      });
+      return { message: 'Conversion requested', data: { requested: true, openTasks: roles.length } };
     });
   }
 
@@ -865,6 +1043,7 @@ export class CrmService {
     enquiry: Prisma.EnquiryGetPayload<object>,
     statusCode: 'PRE_ADMISSION' | 'ACTIVE',
     serviceStartDate: Date | null,
+    quotationVersionId?: string | null,
   ) {
     const locationId = enquiry.locationId ?? this.resolveLocationId(actor, undefined) ?? null;
     const status = await tx.serviceUserStatus.findFirst({
@@ -880,6 +1059,8 @@ export class CrmService {
         locationId,
         fundingTypeId: enquiry.fundingTypeId,
         serviceStartDate,
+        // RP-11: unique — a second person for the same enquiry cannot be stored.
+        sourceEnquiryId: enquiry.id,
         createdById: actor.id,
       },
     });
@@ -900,214 +1081,473 @@ export class CrmService {
         },
       });
     }
-    await this.copyEnquiryContact(tx, actor, enquiry, su.id);
+    await this.copyEnquiryPeople(tx, actor, enquiry, su.id, quotationVersionId);
     return su;
   }
 
   /**
-   * The enquiry's contact becomes one of the service user's contacts (once, matched by name). Its
-   * relationship is matched to the relationship list by name; a referral's contact with no matching
-   * relationship is kept as "Other" (a professional, such as the referring team). The first contact
-   * is the primary one.
+   * RP-56: who from the enquiry becomes one of the person's contacts (each once, matched by name).
+   * - A REFERRAL's contact is the referrer: a professional contact with the referring organisation,
+   *   their role and reference, never family / next of kin and never the primary contact.
+   * - An ENQUIRY's contact is the person or their family: a family contact (the first family
+   *   contact is the primary one), unless their relationship is itself a professional one.
+   * - The accepted quote's payer, when their relationship is family (not "Self", not a professional),
+   *   is added as a family contact: a real family member the family named.
+   * The family / next-of-kin gap stays open until a real family contact exists.
    */
-  private async copyEnquiryContact(
+  private async copyEnquiryPeople(
     tx: Prisma.TransactionClient,
     actor: RequestUser,
     enquiry: Prisma.EnquiryGetPayload<object>,
     serviceUserId: string,
+    quotationVersionId?: string | null,
   ) {
-    const name = enquiry.contactName?.trim();
-    if (!name) return;
     const existing = await tx.serviceUserContact.findMany({
       where: { serviceUserId, deletedAt: null },
-      select: { firstName: true, lastName: true },
+      select: { firstName: true, lastName: true, isProfessional: true },
     });
     const fullName = (c: { firstName: string; lastName: string | null }) =>
-      [c.firstName, c.lastName].filter(Boolean).join(' ').toLowerCase();
-    if (existing.some(c => fullName(c) === name.toLowerCase())) return;
+      [c.firstName, c.lastName].filter(Boolean).join(' ').trim().toLowerCase();
+    const has = (name: string) => existing.some(c => fullName(c) === name.trim().toLowerCase());
+    let familyCount = existing.filter(c => !c.isProfessional).length;
+    const relationshipFor = async (label: string | null | undefined) => {
+      const relationship = label?.trim() ?? '';
+      const code = relationship.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      if (!code) return null;
+      return tx.relationshipType.findFirst({
+        where: { isActive: true, OR: [{ code }, { name: { equals: relationship, mode: 'insensitive' } }] },
+        select: { id: true, code: true },
+      });
+    };
+    const split = (name: string) => {
+      const space = name.indexOf(' ');
+      return space < 0 ? [name, null] as const : [name.slice(0, space), name.slice(space + 1).trim()] as const;
+    };
 
-    const relationship = enquiry.contactRelationship?.trim() ?? '';
-    const code = relationship.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-    const matched = code
-      ? await tx.relationshipType.findFirst({
-          where: { isActive: true, OR: [{ code }, { name: { equals: relationship, mode: 'insensitive' } }] },
-          select: { id: true, code: true },
-        })
-      : null;
-    const type =
-      matched ??
-      (enquiry.kind === EnquiryKind.REFERRAL
-        ? await tx.relationshipType.findFirst({ where: { code: 'OTHER', isActive: true }, select: { id: true, code: true } })
-        : null);
-    // A person's name is split into first and last; a professional contact (a team or practice) is kept whole.
-    const professional = ['GP', 'SOCIAL_WORKER', 'OTHER'].includes(type?.code ?? '');
-    const space = name.indexOf(' ');
-    const [firstName, lastName] =
-      professional || space < 0 ? [name, null] : [name.slice(0, space), name.slice(space + 1).trim()];
+    const contactName = enquiry.contactName?.trim();
+    if (contactName && !has(contactName)) {
+      if (enquiry.kind === EnquiryKind.REFERRAL) {
+        const roleText = [enquiry.referrerRole, enquiry.contactRelationship].filter(Boolean).join(' ').toLowerCase();
+        const code = /\bgp\b|general practi/.test(roleText) ? 'GP' : /social work/.test(roleText) ? 'SOCIAL_WORKER' : 'OTHER';
+        const type = await tx.relationshipType.findFirst({ where: { code, isActive: true }, select: { id: true } });
+        await tx.serviceUserContact.create({
+          data: {
+            serviceUserId,
+            // A professional's name is kept whole (it may be a team or practice).
+            firstName: contactName,
+            lastName: null,
+            relationshipTypeId: type?.id ?? null,
+            isProfessional: true,
+            organisation: enquiry.referringOrganisation,
+            role: enquiry.referrerRole ?? enquiry.contactRelationship,
+            professionalReference: enquiry.referralReference,
+            phone: enquiry.contactPhone,
+            email: enquiry.contactEmail,
+            isPrimary: false,
+            sourceEnquiryId: enquiry.id,
+            notes: `Referrer on ${enquiry.referenceNumber}`,
+            createdById: actor.id,
+          },
+        });
+      } else {
+        const type = await relationshipFor(enquiry.contactRelationship);
+        const professional = PROFESSIONAL_RELATIONSHIP_CODES.has(type?.code ?? '');
+        const [firstName, lastName] = professional ? [contactName, null] : split(contactName);
+        await tx.serviceUserContact.create({
+          data: {
+            serviceUserId,
+            firstName,
+            lastName,
+            relationshipTypeId: type?.id ?? null,
+            isProfessional: professional,
+            phone: enquiry.contactPhone,
+            email: enquiry.contactEmail,
+            isPrimary: !professional && familyCount === 0,
+            sourceEnquiryId: enquiry.id,
+            notes:
+              enquiry.contactRelationship && !type
+                ? `From enquiry ${enquiry.referenceNumber} (relationship: ${enquiry.contactRelationship})`
+                : `From enquiry ${enquiry.referenceNumber}`,
+            createdById: actor.id,
+          },
+        });
+        if (!professional) familyCount++;
+        existing.push({ firstName, lastName, isProfessional: professional });
+      }
+    }
 
-    await tx.serviceUserContact.create({
-      data: {
-        serviceUserId,
-        firstName,
-        lastName,
-        relationshipTypeId: type?.id ?? null,
-        phone: enquiry.contactPhone,
-        email: enquiry.contactEmail,
-        isPrimary: existing.length === 0,
-        notes:
-          relationship && !matched
-            ? `From enquiry ${enquiry.referenceNumber} (relationship: ${relationship})`
-            : `From enquiry ${enquiry.referenceNumber}`,
-        createdById: actor.id,
+    const version = await tx.enquiryQuotationVersion.findFirst({
+      where: quotationVersionId
+        ? { id: quotationVersionId, quotation: { enquiryId: enquiry.id } }
+        : { id: enquiry.acceptedQuotationVersionId ?? undefined, status: 'ACCEPTED', quotation: { enquiryId: enquiry.id } },
+      select: {
+        clientPayerName: true,
+        clientPayerRelationship: true,
+        clientPayerEmail: true,
+        clientPayerPhone: true,
+        clientPayerAddressLine1: true,
+        clientPayerAddressLine2: true,
+        clientPayerTown: true,
+        clientPayerPostcode: true,
       },
     });
+    const payerName = version?.clientPayerName?.trim();
+    if (payerName && !has(payerName)) {
+      const type = await relationshipFor(version!.clientPayerRelationship);
+      if (type && FAMILY_RELATIONSHIP_CODES.has(type.code)) {
+        const [firstName, lastName] = split(payerName);
+        await tx.serviceUserContact.create({
+          data: {
+            serviceUserId,
+            firstName,
+            lastName,
+            relationshipTypeId: type.id,
+            isProfessional: false,
+            phone: version!.clientPayerPhone,
+            email: version!.clientPayerEmail,
+            address: [version!.clientPayerAddressLine1, version!.clientPayerAddressLine2, version!.clientPayerTown, version!.clientPayerPostcode]
+              .filter(Boolean)
+              .join(', ') || null,
+            isPrimary: familyCount === 0,
+            sourceEnquiryId: enquiry.id,
+            notes: `Pays for care on the accepted quote (${enquiry.referenceNumber})`,
+            createdById: actor.id,
+          },
+        });
+      }
+    }
   }
 
   /**
-   * After the client accepts: the enquiry's person becomes an active service user. The Pre-admission
-   * service user made for the initial assessment is made active (its missing details filled from the
-   * enquiry); otherwise one is created. The enquiry is linked and marked Won. When the enquiry has an
-   * accepted quote (`quotationVersionId`, or its latest accepted one), its payers, rates and extras are
-   * carried into billing in the same transaction (RP-19). Safe to repeat.
+   * RP-10: the one conversion of an enquiry into a service user, behind every entry point (enquiry
+   * "Convert to service user", Mark as won, a board drop on Won, the quote page). In one transaction,
+   * holding the enquiry's row lock (RP-11):
+   * 1. the agreement: an accepted quote on this enquiry (`quotationVersionId`, else its latest accepted
+   *    version), or — for a council / NHS commissioned package with no private quote — the
+   *    commissioning confirmation (reference, who commissioned, date), recorded on the enquiry;
+   * 2. the person: the Pre-admission person already linked (made for the assessment), else a new
+   *    Pre-admission person; the same fields every time (name, date of birth, branch, funding type,
+   *    address with map position, service start, contacts per RP-56, source enquiry);
+   * 3. the enquiry becomes Won and linked, with a timeline event and audit;
+   * 4. the accepted quote's payers, rates and extras are carried into billing (RP-19; refused with
+   *    QUOTE_BILLING_NOT_READY when the quote is not ready to bill);
+   * 5. with `activate`, the person is made Active only if care-start readiness passes or a manager
+   *    overrides the unmet hard gates (RP-12); otherwise the conversion rolls back (409 with the gates).
+   * The care-start readiness is returned either way for the onboarding view. Never from a Lost
+   * enquiry; never re-activates a Deceased or Discharged person. Safe to repeat.
    */
-  async activateServiceUser(
+  async convert(
     actor: RequestUser,
     id: string,
-    opts: { serviceStartDate: Date | null; quotationVersionId?: string | null },
+    opts: {
+      serviceStartDate?: Date | null;
+      quotationVersionId?: string | null;
+      commissioning?: { reference: string; commissionedBy?: string | null; confirmedOn?: Date | null; note?: string | null } | null;
+      activate?: boolean;
+      override?: CareStartOverrideRequest;
+      idempotencyKey?: string | null;
+      action?: string;
+      /** RP-13: record the draft care package from the accepted quote as a side effect of this conversion. */
+      createCarePackage?: boolean;
+    },
     meta?: RequestAuditMeta,
   ) {
     const userId = actor.id;
     return this.prisma.$transaction(async tx => {
-      const before = await this.getInScope(actor, id, tx);
-      if (!before.locationId) throw new BadRequestException('Set the branch on the enquiry first');
-      const active = await tx.serviceUserStatus.findFirst({
-        where: { code: 'ACTIVE', isActive: true },
-        select: { id: true },
-      });
-      let serviceUserId = before.convertedServiceUserId;
-      let created = false;
-      if (serviceUserId) {
-        const su = await tx.serviceUser.findFirst({
-          where: { id: serviceUserId, deletedAt: null },
-          select: { statusId: true, dateOfBirth: true, locationId: true, fundingTypeId: true, serviceStartDate: true },
-        });
-        if (!su) throw new NotFoundException('The linked service user no longer exists');
-        await tx.serviceUser.update({
-          where: { id: serviceUserId },
-          data: {
-            statusId: active?.id ?? su.statusId,
-            dateOfBirth: su.dateOfBirth ?? before.dateOfBirth,
-            locationId: su.locationId ?? before.locationId,
-            fundingTypeId: su.fundingTypeId ?? before.fundingTypeId,
-            serviceStartDate: su.serviceStartDate ?? opts.serviceStartDate,
-            updatedById: userId,
-          },
-        });
-        await syncServiceUserActiveFlag(tx, serviceUserId);
-        const address = await tx.serviceUserAddress.findUnique({
-          where: { serviceUserId },
-          select: { id: true, latitude: true },
-        });
-        if (!address && (before.addressLine || before.postcode)) {
-          await tx.serviceUserAddress.create({
-            data: {
-              serviceUserId,
-              addressLine1: before.addressLine,
-              postcode: before.postcode,
-              latitude: before.latitude,
-              longitude: before.longitude,
-            },
-          });
-        } else if (address && address.latitude == null && before.latitude != null) {
-          // An address kept without a map position gets the enquiry's.
-          await tx.serviceUserAddress.update({
-            where: { id: address.id },
-            data: { latitude: before.latitude, longitude: before.longitude },
+      const before = await this.lockInScope(actor, id, tx);
+      return this.idempotent(tx, actor, id, opts.action ?? 'CONVERT', opts.idempotencyKey, async () => {
+        if (!before.locationId) throw new BadRequestException('Set the branch on the enquiry first');
+        if (before.stage === EnquiryStage.LOST) {
+          throw new ConflictException('This enquiry is marked Lost. Reopen it before converting it.');
+        }
+
+        /* 1. the agreement */
+        const version = await this.acceptedVersion(tx, id, opts.quotationVersionId ?? null);
+        let commissioningNote: string | null = null;
+        if (!version) {
+          const c = opts.commissioning;
+          const alreadyCommissioned = Boolean(before.commissioningReference);
+          if (!c?.reference?.trim() && !alreadyCommissioned) {
+            throw new ConflictException({
+              code: 'CONVERSION_NEEDS_AGREEMENT',
+              message:
+                "Record the client's acceptance of a quote, or — for a council or NHS commissioned package — the commissioning confirmation, before converting.",
+            });
+          }
+          if (c?.reference?.trim()) {
+            const route = before.fundingTypeId
+              ? await tx.serviceUserFundingType.findUnique({
+                  where: { id: before.fundingTypeId },
+                  select: { billingFundingType: { select: { code: true } } },
+                })
+              : null;
+            const code = route?.billingFundingType?.code ?? null;
+            if (code && SELF_FUNDED_CODES.has(code)) {
+              throw new BadRequestException('A self-funded or family-funded package needs an accepted quote, not a commissioning confirmation');
+            }
+            const confirmedOn = c.confirmedOn ?? new Date();
+            if (confirmedOn.getTime() > Date.now() + 86_400_000) throw new BadRequestException('The commissioning date cannot be in the future');
+            await tx.enquiry.update({
+              where: { id },
+              data: {
+                commissioningReference: c.reference.trim(),
+                commissionedBy: c.commissionedBy?.trim() || before.referringOrganisation || null,
+                commissioningConfirmedOn: confirmedOn,
+                commissioningNote: c.note?.trim() || null,
+                commissioningRecordedAt: new Date(),
+                commissioningRecordedById: userId,
+              },
+            });
+            commissioningNote = `Commissioning confirmed: ${c.reference.trim()}${c.commissionedBy ? ` (${c.commissionedBy.trim()})` : ''}`;
+          }
+        }
+        const serviceStartDate =
+          opts.serviceStartDate ?? version?.proposedStartDate ?? before.requestedStartDate ?? null;
+
+        /* 2. the person */
+        const active = await tx.serviceUserStatus.findFirst({ where: { code: 'ACTIVE', isActive: true }, select: { id: true } });
+        if (opts.activate && !active) throw new BadRequestException('The Active service user status is not set up');
+        let serviceUserId = before.convertedServiceUserId;
+        let created = false;
+        let statusBefore: string | null = null;
+        if (serviceUserId) {
+          const locked = await this.careStart.lockServiceUser(tx, serviceUserId);
+          statusBefore = locked.statusCode;
+          if (CareStartReadinessService.isTerminalStatus(statusBefore)) {
+            throw new ConflictException({
+              code: 'CARE_START_TERMINAL_STATUS',
+              message: 'The linked person is deceased or discharged and cannot be converted again from the enquiry. Re-admit them first.',
+            });
+          }
+          await this.fillPersonFromEnquiry(tx, actor, before, serviceUserId, serviceStartDate, version?.id ?? null);
+        } else {
+          const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', serviceStartDate, version?.id ?? null);
+          serviceUserId = su.id;
+          created = true;
+          statusBefore = 'PRE_ADMISSION';
+          await this.audit.logAudit({
+            tx,
+            userId,
+            module: AuditModule.SERVICE_USER,
+            action: AuditAction.SERVICE_USER_CREATED,
+            recordType: 'ServiceUser',
+            recordId: su.id,
+            description: `Service user created from enquiry ${before.referenceNumber}`,
+            newValues: auditSnapshot({ id: su.id, firstName: su.firstName, lastName: su.lastName, statusId: su.statusId, locationId: su.locationId }),
+            ipAddress: meta?.ipAddress ?? undefined,
+            userAgent: meta?.userAgent ?? undefined,
           });
         }
-        await this.copyEnquiryContact(tx, actor, before, serviceUserId);
-        if (su.statusId !== active?.id) {
+
+        /* 3. Won and linked */
+        const agreement = version
+          ? `accepted quote ${version.quotation.quotationNumber} V${version.versionNumber}`
+          : commissioningNote ?? `commissioning ${before.commissioningReference}`;
+        await tx.enquiry.update({
+          where: { id },
+          data: {
+            convertedServiceUserId: serviceUserId,
+            events: {
+              create: {
+                action: 'Converted to service user',
+                note: `${before.firstName} ${before.lastName} — ${created ? 'created' : 'linked'} (${agreement})`,
+                userId,
+              },
+            },
+          },
+        });
+        // RP-13: the draft care package is a side effect recorded in this transaction (never lost),
+        // made straight after the commit and retried until it is made or shown as failed.
+        if (version && opts.createCarePackage) {
+          await enqueueConversionSideEffect(tx, {
+            enquiryId: id,
+            serviceUserId,
+            kind: 'CARE_PACKAGE_DRAFT',
+            quotationVersionId: version.id,
+            createdById: actor.id,
+          });
+        }
+        // RP-05: Won only through conversion, written by the stage service (event + audit).
+        await this.stages.transition(tx, { enquiryId: id, to: EnquiryStage.WON, cause: 'CONVERSION', actor, note: agreement, meta });
+        // Anyone asked to convert it has nothing left to do.
+        await tx.roleTask.updateMany({
+          where: { sourceType: ENQUIRY_CONVERSION_TASK, sourceId: id, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+          data: { status: 'DONE' },
+        });
+        await this.audit.logAudit({
+          tx,
+          userId,
+          module: AuditModule.CRM,
+          action: AuditAction.ENQUIRY_CONVERTED,
+          eventType: AuditEventType.UPDATE,
+          recordType: 'Enquiry',
+          recordId: id,
+          description: `Enquiry ${before.referenceNumber} converted to a service user (${agreement})`,
+          newValues: auditSnapshot({
+            convertedServiceUserId: serviceUserId,
+            stage: EnquiryStage.WON,
+            quotationVersionId: version?.id ?? null,
+            commissioningReference: opts.commissioning?.reference ?? before.commissioningReference ?? null,
+          }),
+          ipAddress: meta?.ipAddress ?? undefined,
+          userAgent: meta?.userAgent ?? undefined,
+        });
+
+        /* 4. billing from the accepted quote (RP-19) */
+        const billing = version
+          ? await this.quoteBilling.applyInTx(tx, {
+              actorId: userId,
+              serviceUserId: serviceUserId!,
+              enquiryId: id,
+              quotationVersionId: version.id,
+              meta,
+            })
+          : null;
+
+        /* 5. care start (RP-12) */
+        let activated = false;
+        let readiness: Awaited<ReturnType<CareStartReadinessService['evaluate']>> | null = null;
+        if (opts.activate && statusBefore !== 'ACTIVE') {
+          readiness = await this.careStart.assertCanStartCare(tx, actor, serviceUserId!, { context: 'CONVERSION', override: opts.override, meta });
+          const prev = await tx.serviceUser.findUniqueOrThrow({ where: { id: serviceUserId! }, select: { statusId: true } });
+          await tx.serviceUser.update({ where: { id: serviceUserId! }, data: { statusId: active!.id, updatedById: userId } });
+          await syncServiceUserActiveFlag(tx, serviceUserId!);
+          activated = true;
+          readiness = { ...readiness, status: { code: 'ACTIVE', name: 'Active' }, rosterableStatus: true };
           await this.audit.logAudit({
             tx,
             userId,
             module: AuditModule.SERVICE_USER,
             action: AuditAction.SERVICE_USER_STATUS_CHANGED,
             recordType: 'ServiceUser',
-            recordId: serviceUserId,
-            description: `Service user made active from accepted quote on enquiry ${before.referenceNumber}`,
-            oldValues: auditSnapshot({ statusId: su.statusId }),
-            newValues: auditSnapshot({ statusId: active?.id ?? null }),
+            recordId: serviceUserId!,
+            description: `Service user made active on converting enquiry ${before.referenceNumber}`,
+            oldValues: auditSnapshot({ statusId: prev.statusId }),
+            newValues: auditSnapshot({ statusId: active!.id }),
             ipAddress: meta?.ipAddress ?? undefined,
             userAgent: meta?.userAgent ?? undefined,
           });
         }
-      } else {
-        const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'ACTIVE', opts.serviceStartDate);
-        serviceUserId = su.id;
-        created = true;
-        await this.audit.logAudit({
-          tx,
-          userId,
-          module: AuditModule.SERVICE_USER,
-          action: AuditAction.SERVICE_USER_CREATED,
-          recordType: 'ServiceUser',
-          recordId: su.id,
-          description: `Active service user created from enquiry ${before.referenceNumber}`,
-          newValues: auditSnapshot({ id: su.id, firstName: su.firstName, lastName: su.lastName, statusId: su.statusId, locationId: su.locationId }),
-          ipAddress: meta?.ipAddress ?? undefined,
-          userAgent: meta?.userAgent ?? undefined,
-        });
-      }
-
-      const becomesWon = before.stage !== EnquiryStage.WON;
-      await tx.enquiry.update({
-        where: { id },
-        data: {
-          convertedServiceUserId: serviceUserId,
-          ...(becomesWon ? { stage: EnquiryStage.WON, stageChangedAt: new Date() } : {}),
-          events: {
-            create: {
-              action: 'Converted to service user',
-              note: `${before.firstName} ${before.lastName} — ${created ? 'created as active' : 'made active'}`,
-              userId,
-            },
-          },
-        },
+        readiness ??= await this.careStart.evaluate(tx, serviceUserId!);
+        return {
+          serviceUserId: serviceUserId!,
+          created,
+          activated,
+          status: activated ? 'ACTIVE' : statusBefore,
+          quotationVersionId: version?.id ?? null,
+          billing,
+          readiness,
+        };
       });
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.CRM,
-        action: AuditAction.ENQUIRY_CONVERTED,
-        eventType: AuditEventType.UPDATE,
-        recordType: 'Enquiry',
-        recordId: id,
-        description: `Enquiry ${before.referenceNumber} converted to an active service user`,
-        newValues: auditSnapshot({ convertedServiceUserId: serviceUserId, stage: EnquiryStage.WON }),
-        ipAddress: meta?.ipAddress ?? undefined,
-        userAgent: meta?.userAgent ?? undefined,
-      });
-      // RP-19: the accepted quote's payers, rates and extras become the person's billing, in this transaction.
-      const billing = await this.quoteBilling.applyInTx(tx, {
-        actorId: userId,
-        serviceUserId: serviceUserId!,
-        enquiryId: id,
-        quotationVersionId: opts.quotationVersionId ?? null,
-        meta,
-      });
-      return { serviceUserId: serviceUserId!, created, billing };
     });
   }
 
-  /** "Mark as won" with a service user: active service user from the enquiry, starting on its requested start date. */
-  async activateServiceUserFromEnquiry(actor: RequestUser, id: string, meta?: RequestAuditMeta) {
-    const enquiry = await this.getInScope(actor, id);
-    const result = await this.activateServiceUser(
-      actor,
-      id,
-      { serviceStartDate: enquiry.requestedStartDate ?? null },
-      meta,
-    );
+  /**
+   * RP-06: the agreement to convert from is the enquiry's one accepted quote
+   * (`Enquiry.acceptedQuotationVersionId`). A version asked for must be that one.
+   */
+  private async acceptedVersion(tx: Prisma.TransactionClient, enquiryId: string, versionId: string | null) {
+    const enquiry = await tx.enquiry.findUnique({ where: { id: enquiryId }, select: { acceptedQuotationVersionId: true } });
+    const acceptedId = enquiry?.acceptedQuotationVersionId ?? null;
+    if (versionId) {
+      const asked = await tx.enquiryQuotationVersion.findFirst({
+        where: { id: versionId, quotation: { enquiryId, deletedAt: null } },
+        select: { id: true, status: true },
+      });
+      if (!asked) throw new NotFoundException('Quotation version not found on this enquiry');
+      if (asked.status !== 'ACCEPTED' || asked.id !== acceptedId) {
+        throw new ConflictException(
+          asked.status === 'SUPERSEDED'
+            ? 'This quote was replaced by a later accepted quote. Convert from the accepted one.'
+            : "Record the client's acceptance of this quote before converting",
+        );
+      }
+    }
+    if (!acceptedId) return null;
+    return tx.enquiryQuotationVersion.findFirst({
+      where: { id: acceptedId, status: 'ACCEPTED' },
+      select: { id: true, status: true, versionNumber: true, proposedStartDate: true, quotation: { select: { quotationNumber: true } } },
+    });
+  }
+
+  /** The linked Pre-admission person gets the enquiry's details they do not have yet (same field set as a new person). */
+  private async fillPersonFromEnquiry(
+    tx: Prisma.TransactionClient,
+    actor: RequestUser,
+    enquiry: Prisma.EnquiryGetPayload<object>,
+    serviceUserId: string,
+    serviceStartDate: Date | null,
+    quotationVersionId: string | null,
+  ) {
+    const su = await tx.serviceUser.findFirst({
+      where: { id: serviceUserId, deletedAt: null },
+      select: { dateOfBirth: true, locationId: true, fundingTypeId: true, serviceStartDate: true, sourceEnquiryId: true },
+    });
+    if (!su) throw new NotFoundException('The linked service user no longer exists');
+    if (su.sourceEnquiryId && su.sourceEnquiryId !== enquiry.id) {
+      throw new ConflictException('The linked service user was converted from another enquiry');
+    }
+    await tx.serviceUser.update({
+      where: { id: serviceUserId },
+      data: {
+        dateOfBirth: su.dateOfBirth ?? enquiry.dateOfBirth,
+        locationId: su.locationId ?? enquiry.locationId,
+        fundingTypeId: su.fundingTypeId ?? enquiry.fundingTypeId,
+        serviceStartDate: su.serviceStartDate ?? serviceStartDate,
+        sourceEnquiryId: enquiry.id,
+        updatedById: actor.id,
+      },
+    });
+    if (!su.locationId && enquiry.locationId) {
+      const assigned = await tx.serviceUserAssignment.findFirst({ where: { serviceUserId, deletedAt: null }, select: { id: true } });
+      if (!assigned) await tx.serviceUserAssignment.create({ data: { serviceUserId, locationId: enquiry.locationId, createdById: actor.id } });
+    }
+    const address = await tx.serviceUserAddress.findUnique({ where: { serviceUserId }, select: { id: true, latitude: true } });
+    if (!address && (enquiry.addressLine || enquiry.postcode)) {
+      await tx.serviceUserAddress.create({
+        data: {
+          serviceUserId,
+          addressLine1: enquiry.addressLine,
+          postcode: enquiry.postcode,
+          latitude: enquiry.latitude,
+          longitude: enquiry.longitude,
+        },
+      });
+    } else if (address && address.latitude == null && enquiry.latitude != null) {
+      // An address kept without a map position gets the enquiry's.
+      await tx.serviceUserAddress.update({ where: { id: address.id }, data: { latitude: enquiry.latitude, longitude: enquiry.longitude } });
+    }
+    await this.copyEnquiryPeople(tx, actor, enquiry, serviceUserId, quotationVersionId);
+  }
+
+  /**
+   * Convert and make Active in one go (Mark as won, the quote page's "Create service user"): the
+   * conversion above with `activate`, so care-start readiness applies.
+   */
+  async activateServiceUser(
+    actor: RequestUser,
+    id: string,
+    opts: {
+      serviceStartDate: Date | null;
+      quotationVersionId?: string | null;
+      override?: CareStartOverrideRequest;
+      idempotencyKey?: string | null;
+      commissioning?: { reference: string; commissionedBy?: string | null; confirmedOn?: Date | null; note?: string | null } | null;
+    },
+    meta?: RequestAuditMeta,
+  ) {
+    return this.convert(actor, id, { ...opts, activate: true, action: 'ACTIVATE' }, meta);
+  }
+
+  /** "Mark as won" with a service user: convert and make Active, starting on the requested start date. */
+  async activateServiceUserFromEnquiry(
+    actor: RequestUser,
+    id: string,
+    meta?: RequestAuditMeta,
+    override?: CareStartOverrideRequest,
+    idempotencyKey?: string | null,
+  ) {
+    const result = await this.activateServiceUser(actor, id, { serviceStartDate: null, override, idempotencyKey }, meta);
     return {
       message: result.created ? 'Active service user created' : 'Service user made active',
       data: result,
@@ -1120,25 +1560,21 @@ export class CrmService {
    * stage (it is not marked Won), and the new service user gets a draft assessment to fill in.
    * Returns the existing link when there is one.
    */
-  async startInitialAssessment(actor: RequestUser, id: string, meta?: RequestAuditMeta) {
-    const userId = actor.id;
+  async startInitialAssessment(actor: RequestUser, id: string, meta?: RequestAuditMeta, idempotencyKey?: string | null) {
     const linked = await this.linkPreAdmissionServiceUser(
       actor,
       id,
       'Initial assessment started',
       'for the initial assessment',
       meta,
+      { action: 'INITIAL_ASSESSMENT', idempotencyKey },
     );
 
     if (!linked.created) {
-      return { message: 'Enquiry already has a service user', data: { serviceUserId: linked.serviceUserId } };
+      return { message: 'Enquiry already has a service user', data: { serviceUserId: linked.serviceUserId, created: false } };
     }
-    try {
-      await this.initialAssessments.createSubmission(actor, linked.serviceUserId, {}, meta);
-    } catch {
-      // The link is made; the assessment page offers "Start new assessment" if the draft failed.
-    }
-    return { message: 'Pre-admission service user created', data: { serviceUserId: linked.serviceUserId } };
+    // The draft initial assessment is an outbox side effect (EnquiryConversionService runs it).
+    return { message: 'Pre-admission service user created', data: { serviceUserId: linked.serviceUserId, created: true } };
   }
 
   /**
@@ -1146,13 +1582,14 @@ export class CrmService {
    * service user holds (title, GP, NHS number…) can be added before it is made active.
    * Returns the existing link when there is one.
    */
-  async createPreAdmissionServiceUser(actor: RequestUser, id: string, meta?: RequestAuditMeta) {
+  async createPreAdmissionServiceUser(actor: RequestUser, id: string, meta?: RequestAuditMeta, idempotencyKey?: string | null) {
     const linked = await this.linkPreAdmissionServiceUser(
       actor,
       id,
       'Pre-admission service user created',
       'to add their details',
       meta,
+      { action: 'PRE_ADMISSION', idempotencyKey },
     );
     return {
       message: linked.created ? 'Pre-admission service user created' : 'Enquiry already has a service user',
@@ -1167,59 +1604,68 @@ export class CrmService {
     eventAction: string,
     purpose: string,
     meta?: RequestAuditMeta,
+    replay: { action: string; idempotencyKey?: string | null } = { action: 'PRE_ADMISSION' },
   ) {
     const userId = actor.id;
     return this.prisma.$transaction(async tx => {
-      const before = await this.getInScope(actor, id, tx);
-      if (before.convertedServiceUserId) return { serviceUserId: before.convertedServiceUserId, created: false };
-      const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', null);
-      await tx.enquiry.update({
-        where: { id },
-        data: {
-          convertedServiceUserId: su.id,
-          events: {
-            create: {
-              action: eventAction,
-              note: `Pre-admission service user created for ${su.firstName} ${su.lastName}`,
-              userId,
+      const before = await this.lockInScope(actor, id, tx);
+      return this.idempotent(tx, actor, id, replay.action, replay.idempotencyKey, async () => {
+        if (before.convertedServiceUserId) return { serviceUserId: before.convertedServiceUserId, created: false };
+        const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', null);
+        if (replay.action === 'INITIAL_ASSESSMENT') {
+          await this.stages.milestone(tx, id, 'ASSESSMENT_STARTED', actor, { meta });
+          // RP-13: the draft initial assessment is recorded here, in the transaction that makes the
+          // person, and made straight after it (retried until made or shown as failed).
+          await enqueueConversionSideEffect(tx, { enquiryId: id, serviceUserId: su.id, kind: 'INITIAL_ASSESSMENT_DRAFT', createdById: actor.id });
+        }
+        await tx.enquiry.update({
+          where: { id },
+          data: {
+            convertedServiceUserId: su.id,
+            events: {
+              create: {
+                action: eventAction,
+                note: `Pre-admission service user created for ${su.firstName} ${su.lastName}`,
+                userId,
+              },
             },
           },
-        },
-      });
+        });
 
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.SERVICE_USER,
-        action: AuditAction.SERVICE_USER_CREATED,
-        recordType: 'ServiceUser',
-        recordId: su.id,
-        description: `Pre-admission service user created from enquiry ${before.referenceNumber}`,
-        newValues: auditSnapshot({
-          id: su.id,
-          firstName: su.firstName,
-          lastName: su.lastName,
-          statusId: su.statusId,
-          locationId: su.locationId,
-        }),
-        ipAddress: meta?.ipAddress ?? undefined,
-        userAgent: meta?.userAgent ?? undefined,
-      });
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.CRM,
-        action: AuditAction.ENQUIRY_CONVERTED,
-        eventType: AuditEventType.UPDATE,
-        recordType: 'Enquiry',
-        recordId: id,
-        description: `Enquiry ${before.referenceNumber} linked to a pre-admission service user ${purpose}`,
-        newValues: auditSnapshot({ convertedServiceUserId: su.id, stage: before.stage }),
-        ipAddress: meta?.ipAddress ?? undefined,
-        userAgent: meta?.userAgent ?? undefined,
-      });
+        await this.audit.logAudit({
+          tx,
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_CREATED,
+          recordType: 'ServiceUser',
+          recordId: su.id,
+          description: `Pre-admission service user created from enquiry ${before.referenceNumber}`,
+          newValues: auditSnapshot({
+            id: su.id,
+            firstName: su.firstName,
+            lastName: su.lastName,
+            statusId: su.statusId,
+            locationId: su.locationId,
+          }),
+          ipAddress: meta?.ipAddress ?? undefined,
+          userAgent: meta?.userAgent ?? undefined,
+        });
+        await this.audit.logAudit({
+          tx,
+          userId,
+          module: AuditModule.CRM,
+          action: AuditAction.ENQUIRY_CONVERTED,
+          eventType: AuditEventType.UPDATE,
+          recordType: 'Enquiry',
+          recordId: id,
+          description: `Enquiry ${before.referenceNumber} linked to a pre-admission service user ${purpose}`,
+          newValues: auditSnapshot({ convertedServiceUserId: su.id, stage: before.stage }),
+          ipAddress: meta?.ipAddress ?? undefined,
+          userAgent: meta?.userAgent ?? undefined,
+        });
 
-      return { serviceUserId: su.id, created: true };
+        return { serviceUserId: su.id, created: true };
+      });
     });
   }
 

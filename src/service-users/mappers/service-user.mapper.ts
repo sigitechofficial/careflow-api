@@ -203,6 +203,10 @@ export function mapServiceUserDetail(
     isEmergencyContact: boolean;
     canReceiveUpdates: boolean;
     notes: string | null;
+    isProfessional: boolean;
+    organisation: string | null;
+    role: string | null;
+    professionalReference: string | null;
     relationshipType: { id: string; name: string; code: string } | null;
   }>;
   references: Array<{
@@ -324,6 +328,10 @@ export function mapServiceUserDetail(
       isEmergencyContact: c.isEmergencyContact,
       canReceiveUpdates: c.canReceiveUpdates,
       notes: c.notes,
+      isProfessional: c.isProfessional,
+      organisation: c.organisation,
+      role: c.role,
+      professionalReference: c.professionalReference,
       relationshipType: mapLookup(c.relationshipType),
     })),
     references: user.references.map((r) => ({

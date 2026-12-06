@@ -1,5 +1,5 @@
 /**
- * Scheduled jobs catalogue — the single list of the 19 background jobs.
+ * Scheduled jobs catalogue — the single list of the 20 background jobs.
  * Names are the canonical IDs used everywhere (JobRun.jobName, POST /internal/jobs/:name,
  * the CLI, the Azure Functions and Container Apps Jobs, the admin System jobs screen).
  */
@@ -23,6 +23,7 @@ export const JOB_NAMES = [
   'over-care-review',
   'recruitment-application-summary',
   'invoice-run-calculation-recovery',
+  'conversion-side-effects',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -281,6 +282,17 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     schedule: { cron: '*/5 * * * *', human: 'Every 5 minutes' },
     expectedIntervalMinutes: 5,
     period: { kind: 'minutes', minutes: 5 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'conversion-side-effects',
+    label: 'Conversion follow-up steps',
+    description:
+      'Retries what converting an enquiry sets off and did not finish (the draft initial assessment, the draft care package from the accepted quote), with back-off; after 5 attempts the step is shown as failed on the person’s onboarding for a retry.',
+    trigger: 'function',
+    schedule: { cron: '*/2 * * * *', human: 'Every 2 minutes' },
+    expectedIntervalMinutes: 2,
+    period: { kind: 'minutes', minutes: 2 },
     retentionDays: MINUTE_JOB_RETENTION_DAYS,
   },
 ];

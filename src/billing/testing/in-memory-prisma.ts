@@ -104,6 +104,12 @@ export class InMemoryPrisma {
     return 1;
   }
 
+  /** Row locks (SELECT ... FOR UPDATE) are recorded and return no rows; a single process needs no lock. */
+  async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
+    this.executed.push([strings.join('?'), ...values]);
+    return [];
+  }
+
   /* ─── matching ─── */
 
   private matches(model: string, row: Row, where: Row | undefined): boolean {

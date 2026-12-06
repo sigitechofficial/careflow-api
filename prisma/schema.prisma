@@ -1183,6 +1183,9 @@ model OrganisationGeneralSettings {
   domCareAllocationRules               Json                       @default("[]")
   /// Service user weekly hours rules (approval, over-limit behaviour, weeks checked). Missing keys use the defaults.
   serviceUserWeeklyHoursSettings       Json                       @default("{}")
+  /// RP-12: care-start readiness policy ({ gates: { ASSESSMENT|FUNDING|CHARGE_CARD|CARE_PLAN|AGREEMENT: BLOCK|WARN|OFF },
+  /// overrideReasonMinLength, overrideValidDays }). Empty = the defaults in care-start-readiness.policy.ts.
+  careStartReadinessPolicy             Json                       @default("{}")
   /// Settings → Supervision (see supervision-settings.util.ts for keys and defaults).
   supervisionSettings                  Json                       @default("{}")
   /// Settings → Reviews & reminders: review/expiry windows, assessment intervals and the
@@ -3609,6 +3612,13 @@ model ServiceUser {
   mobile                       String?
   serviceStartDate             DateTime?
   serviceEndDate               DateTime?
+  /// RP-12: the signed care agreement (private clients) recorded by staff, with its reference.
+  careAgreementRecordedAt      DateTime?
+  careAgreementRecordedById    String?   @db.Uuid
+  careAgreementReference       String?
+  /// RP-11: the enquiry this person was converted from (one person per enquiry, enforced here and by a
+  /// partial unique index on Enquiry.convertedServiceUserId).
+  sourceEnquiryId              String?   @unique @db.Uuid
   locationId                   String?   @db.Uuid
   serviceUserAreaId            String?   @db.Uuid
   keyWorkerId                  String?   @db.Uuid
@@ -3706,6 +3716,9 @@ model ServiceUser {
   privateClientFunder            Funder?                          @relation("PrivateClientFunder")
   agreedCharges                  ServiceUserAgreedCharge[]
   quoteBillingCarryOvers         QuoteBillingCarryOver[]
+  careStartOverrides             CareStartReadinessOverride[]
+  sourceEnquiry                  Enquiry?                         @relation("ServiceUserSourceEnquiry", fields: [sourceEnquiryId], references: [id], onDelete: SetNull)
+  conversionSideEffects          ConversionSideEffect[]
 
   @@index([deletedAt])
   @@index([statusId])
@@ -3719,6 +3732,30 @@ model ServiceUser {
   @@index([namedNurseId])
   @@index([lastName, firstName])
   @@index([dateOfDeath])
+  @@schema("service_users")
+}
+
+/// RP-12: a manager's override of care-start readiness gates for one person (permission
+/// service_users.care_start.override, a reason, audited). Covers the listed gates until it expires or
+/// is revoked; gates that become unmet later are not covered.
+model CareStartReadinessOverride {
+  id            String    @id @default(uuid()) @db.Uuid
+  serviceUserId String    @db.Uuid
+  /// Gate codes covered (ASSESSMENT, FUNDING, CHARGE_CARD, CARE_PLAN, AGREEMENT).
+  gates         String[]
+  reason        String    @db.Text
+  /// Where it was given: ACTIVATION, VISIT_PLAN_ACTIVATION, SCHEDULING, CONVERSION.
+  context       String    @db.VarChar(40)
+  createdById   String    @db.Uuid
+  createdAt     DateTime  @default(now())
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  revokedById   String?   @db.Uuid
+  revokeReason  String?   @db.Text
+
+  serviceUser ServiceUser @relation(fields: [serviceUserId], references: [id])
+
+  @@index([serviceUserId, revokedAt])
   @@schema("service_users")
 }
 
@@ -4865,6 +4902,15 @@ model ServiceUserContact {
   isEmergencyContact Boolean @default(false)
   canReceiveUpdates  Boolean @default(false)
   notes              String?
+  /// RP-56: a professional (referrer, social worker, GP, district nurse) rather than family or a friend.
+  /// Professionals never count as the person's family / next of kin.
+  isProfessional     Boolean @default(false)
+  /// Professional only: their organisation, role and their reference for the person.
+  organisation       String?
+  role               String?
+  professionalReference String?
+  /// The enquiry this contact was carried over from (so conversion adds it once).
+  sourceEnquiryId    String? @db.Uuid
 
   isActive    Boolean   @default(true)
   createdAt   DateTime  @default(now())
@@ -6167,6 +6213,8 @@ model ServiceUserVisitPlan {
   /// Draft package created from an accepted enquiry quotation (one package per version).
   sourceEnquiryQuotationId        String?   @db.Uuid
   sourceEnquiryQuotationVersionId String?   @unique @db.Uuid
+  /// RP-14: the draft care package this admission starts from (from the accepted quote, or the initial assessment). A partial unique index allows one DRAFT onboarding package per person.
+  onboarding          Boolean            @default(false)
 
   serviceUser        ServiceUser                  @relation(fields: [serviceUserId], references: [id])
   sourceSubmission   InitialAssessmentSubmission? @relation(fields: [sourceSubmissionId], references: [id], onDelete: SetNull)
@@ -17363,6 +17411,14 @@ enum EnquiryLostReason {
   @@schema("service_users")
 }
 
+/// RP-09: the outcome of a booked assessment visit.
+enum AssessmentVisitOutcome {
+  ATTENDED
+  NO_SHOW
+
+  @@schema("service_users")
+}
+
 enum EnquiryFundingType {
   SELF_FUNDED
   LOCAL_AUTHORITY
@@ -17430,10 +17486,27 @@ model Enquiry {
   /// Office user carrying out the assessment.
   assessorId             String?             @db.Uuid
   assessmentLocation     String?
+  /// RP-09: what happened at the booked assessment visit (null until recorded; cleared when the visit is rebooked).
+  assessmentOutcome      AssessmentVisitOutcome?
+  assessmentOutcomeAt    DateTime?
+  assessmentOutcomeById  String?             @db.Uuid
+  assessmentOutcomeNote  String?
   lostReasonCode         EnquiryLostReason?
   lostReason             String?
   convertedServiceUserId String?             @db.Uuid
+  /// RP-06: the one accepted quote version (the agreement conversion and billing use). Set atomically on acceptance, superseding the previous one.
+  acceptedQuotationVersionId String?         @unique @db.Uuid
+  acceptedQuotationVersion   EnquiryQuotationVersion? @relation("EnquiryAcceptedQuote", fields: [acceptedQuotationVersionId], references: [id], onDelete: SetNull)
+  conversionSideEffects      ConversionSideEffect[]
   stageChangedAt         DateTime            @default(now())
+  /// RP-10: a council / NHS commissioned package converted without a private quote: the commissioning
+  /// confirmation (their reference, who commissioned it, the date) and who recorded it.
+  commissioningReference    String?
+  commissionedBy            String?
+  commissioningConfirmedOn  DateTime?
+  commissioningNote         String?   @db.Text
+  commissioningRecordedAt   DateTime?
+  commissioningRecordedById String?   @db.Uuid
 
   isActive     Boolean   @default(true)
   createdAt    DateTime  @default(now())
@@ -17449,6 +17522,9 @@ model Enquiry {
 
   events     EnquiryEvent[]
   quotations EnquiryQuotation[]
+  /// RP-11: the person converted from this enquiry (ServiceUser.sourceEnquiryId).
+  convertedPerson    ServiceUser?                @relation("ServiceUserSourceEnquiry")
+  conversionRequests EnquiryConversionRequest[]
 
   @@index([stage])
   @@index([kind])
@@ -17456,6 +17532,27 @@ model Enquiry {
   @@index([ownerId])
   @@index([locationId])
   @@index([deletedAt])
+  @@schema("service_users")
+}
+
+/// RP-11: a conversion request made with an Idempotency-Key header. A retry or double click with the
+/// same key gets the first request's result instead of converting again; the key is unique, so two
+/// concurrent requests with one key cannot both run.
+model EnquiryConversionRequest {
+  id             String   @id @default(uuid()) @db.Uuid
+  idempotencyKey String   @unique @db.VarChar(128)
+  enquiryId      String   @db.Uuid
+  actorId        String   @db.Uuid
+  /// CONVERT, ACTIVATE, PRE_ADMISSION, INITIAL_ASSESSMENT, LINK.
+  action         String   @db.VarChar(40)
+  serviceUserId  String?  @db.Uuid
+  /// The response returned the first time (replayed for a retry with the same key).
+  response       Json?
+  createdAt      DateTime @default(now())
+
+  enquiry Enquiry @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+
+  @@index([enquiryId])
   @@schema("service_users")
 }
 
@@ -17646,6 +17743,9 @@ model EnquiryQuotationNumberSequence {
 model EnquiryQuotationVersion {
   id                   String                   @id @default(uuid()) @db.Uuid
   quotationId          String                   @db.Uuid
+  /// RP-06: the enquiry (filled by a database trigger from the quotation). A partial unique index allows one ACCEPTED version per enquiry.
+  enquiryId            String?                  @db.Uuid
+  acceptedForEnquiry   Enquiry?                 @relation("EnquiryAcceptedQuote")
   versionNumber        Int
   status               EnquiryQuoteStatus       @default(DRAFT)
   quoteType            EnquiryQuoteType         @default(PROVISIONAL_ESTIMATE)
@@ -19204,4 +19304,48 @@ model PostcodeAddressCache {
 
   @@index([fetchedAt])
   @@schema("platform")
+}
+
+/// RP-13: what a conversion sets off after its transaction (draft initial assessment, draft care
+/// package): written in the conversion transaction, run straight after it, retried with back-off by
+/// the conversion-side-effects job, FAILED (visible, retry on demand) after 5 attempts.
+enum ConversionSideEffectKind {
+  INITIAL_ASSESSMENT_DRAFT
+  CARE_PACKAGE_DRAFT
+
+  @@schema("service_users")
+}
+
+enum ConversionSideEffectStatus {
+  PENDING
+  DONE
+  FAILED
+
+  @@schema("service_users")
+}
+
+model ConversionSideEffect {
+  id                 String                     @id @default(uuid()) @db.Uuid
+  enquiryId          String                     @db.Uuid
+  serviceUserId      String                     @db.Uuid
+  kind               ConversionSideEffectKind
+  quotationVersionId String?                    @db.Uuid
+  status             ConversionSideEffectStatus @default(PENDING)
+  attempts           Int                        @default(0)
+  lastError          String?
+  /// The draft it made (initial assessment submission or visit plan).
+  resultId           String?                    @db.Uuid
+  nextAttemptAt      DateTime                   @default(now())
+  createdById        String?                    @db.Uuid
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @default(now()) @updatedAt
+  completedAt        DateTime?
+
+  enquiry     Enquiry     @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  serviceUser ServiceUser @relation(fields: [serviceUserId], references: [id], onDelete: Cascade)
+
+  @@unique([enquiryId, serviceUserId, kind])
+  @@index([status, nextAttemptAt])
+  @@index([serviceUserId])
+  @@schema("service_users")
 }

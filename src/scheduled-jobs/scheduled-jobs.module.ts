@@ -6,6 +6,7 @@ import { ScheduledJobsService } from './scheduled-jobs.service';
 import { EcmModule } from '../ecm/ecm.module';
 import { JobAllocationsModule } from '../job-allocations/job-allocations.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { CareStartReadinessModule } from '../care-start-readiness/care-start-readiness.module';
 
 @Module({
   imports: [
@@ -14,6 +15,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     forwardRef(() => EcmModule),
     forwardRef(() => JobAllocationsModule),
     NotificationsModule,
+    CareStartReadinessModule,
   ],
   controllers: [ScheduledJobsController],
   providers: [ScheduledJobsService],

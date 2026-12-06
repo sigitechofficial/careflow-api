@@ -48,7 +48,7 @@ describe('Service user writes branch scope (RP-39)', () => {
 
   beforeEach(() => {
     prisma = prismaMock();
-    service = new ServiceUsersService(prisma, { logAudit: jest.fn() } as never, new OrgScopeService(prisma));
+    service = new ServiceUsersService(prisma, { logAudit: jest.fn() } as never, new OrgScopeService(prisma), { lockServiceUser: jest.fn(async () => ({ id: "x", statusCode: "ACTIVE" })), guardStatusChange: jest.fn(async () => null) } as never);
   });
 
   describe('another branch’s person: 404 and nothing written', () => {
@@ -148,7 +148,7 @@ describe('Key worker and named nurse must cover the person’s branch (RP-39)', 
   function setup(eligible: boolean) {
     const prisma = prismaMock();
     prisma.employee = { findFirst: jest.fn(() => Promise.resolve(eligible ? { id: 'emp-1' } : null)) };
-    const service = new ServiceUsersService(prisma, { logAudit: jest.fn() } as never, new OrgScopeService(prisma));
+    const service = new ServiceUsersService(prisma, { logAudit: jest.fn() } as never, new OrgScopeService(prisma), { lockServiceUser: jest.fn(async () => ({ id: "x", statusCode: "ACTIVE" })), guardStatusChange: jest.fn(async () => null) } as never);
     jest.spyOn(service, 'validateAssignments').mockResolvedValue(undefined as never);
     return { prisma, service };
   }

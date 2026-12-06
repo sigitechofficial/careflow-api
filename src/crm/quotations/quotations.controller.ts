@@ -40,6 +40,7 @@ import {
 
 import { RecordScopeGuard } from '../../common/scope/record-scope.guard';
 import { EnquiryScope } from '../../common/scope/record-scope.decorator';
+import { EnquiryConversionService } from '../enquiry-conversion.service';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
 
@@ -50,7 +51,10 @@ const uuid = new ParseUUIDPipe({ version: '4' });
 @EnquiryScope('enquiryId')
 @Controller('crm/enquiries/:enquiryId')
 export class QuotationsController {
-  constructor(private readonly service: QuotationsService) {}
+  constructor(
+    private readonly service: QuotationsService,
+    private readonly conversion: EnquiryConversionService,
+  ) {}
 
   @Get('quotations')
   @AnyPermission('crm.read', 'crm.manage')
@@ -491,12 +495,12 @@ export class QuotationsController {
     @Body() dto: CreateServiceUserFromQuoteDto,
     @Req() req: Request,
   ) {
-    return this.service.createServiceUserFromQuote(
+    void quotationId; // the version is checked to belong to this enquiry
+    return this.conversion.fromQuote(
       user,
       enquiryId,
-      quotationId,
       versionId,
-      { createCarePackage: dto.createCarePackage !== false },
+      { createCarePackage: dto.createCarePackage !== false, override: { reason: dto.overrideReason } },
       getRequestAuditMeta(req),
     );
   }

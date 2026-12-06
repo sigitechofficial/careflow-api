@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -24,20 +25,25 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { CrmService } from './crm.service';
 import { CreateEnquiryDto } from './dto/create-enquiry.dto';
 import { UpdateEnquiryDto } from './dto/update-enquiry.dto';
-import { MoveEnquiryDto } from './dto/move-enquiry.dto';
+import { MoveEnquiryDto, RecordAssessmentOutcomeDto, ReopenEnquiryDto, RequestEnquiryConversionDto } from './dto/move-enquiry.dto';
 import { EnquiryNoteDto } from './dto/note-enquiry.dto';
 import { ListEnquiriesQueryDto } from './dto/list-enquiries-query.dto';
 import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
-import { LinkServiceUserDto } from './dto/link-service-user.dto';
+import { ConvertEnquiryDto } from './dto/convert-enquiry.dto';
+import { EnquiryConversionService } from './enquiry-conversion.service';
+import { CareStartOverrideDto } from '../care-start-readiness/dto/care-start-readiness.dto';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
-import { EnquiryScope, RecordScope } from '../common/scope/record-scope.decorator';
+import { EnquiryScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('CRM / Enquiries')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
 @Controller('crm/enquiries')
 export class CrmController {
-  constructor(private readonly service: CrmService) {}
+  constructor(
+    private readonly service: CrmService,
+    private readonly conversion: EnquiryConversionService,
+  ) {}
 
   @Get()
   @AnyPermission('crm.read', 'crm.manage')
@@ -134,17 +140,73 @@ export class CrmController {
     return this.service.move(user, id, dto, getRequestAuditMeta(req));
   }
 
-  @Post(':id/link-service-user')
-  @RecordScope({ kind: 'enquiry', key: 'id' }, { kind: 'serviceUser', source: 'body', key: 'serviceUserId' })
+  @Post(':id/side-effects/:effectId/retry')
+  @EnquiryScope('id')
   @Permissions('crm.manage')
-  @ApiOperation({ summary: 'Link the service user created from this enquiry and mark it Won' })
-  linkServiceUser(
+  @ApiOperation({ summary: 'Retry a conversion step that did not complete (draft initial assessment or care package; RP-13)' })
+  retrySideEffect(
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
-    @Body() dto: LinkServiceUserDto,
+    @Param('effectId') effectId: string,
     @Req() req: Request,
   ) {
-    return this.service.linkServiceUser(user, id, dto, getRequestAuditMeta(req));
+    return this.conversion.retrySideEffect(user, id, effectId, getRequestAuditMeta(req));
+  }
+
+  @Post(':id/assessment-outcome')
+  @EnquiryScope('id')
+  @Permissions('crm.manage')
+  @ApiOperation({ summary: 'Record what happened at the booked assessment visit: attended or did not happen (RP-09)' })
+  recordAssessmentOutcome(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: RecordAssessmentOutcomeDto,
+    @Req() req: Request,
+  ) {
+    return this.service.recordAssessmentOutcome(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Post(':id/reopen')
+  @EnquiryScope('id')
+  @Permissions('crm.manage', 'crm.enquiries.reopen')
+  @ApiOperation({ summary: 'Reopen a lost enquiry at an open stage, with a reason (RP-05; audited)' })
+  reopen(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: ReopenEnquiryDto,
+    @Req() req: Request,
+  ) {
+    return this.service.reopen(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Post(':id/request-conversion')
+  @EnquiryScope('id')
+  @Permissions('crm.manage')
+  @ApiOperation({ summary: 'Ask the roles that can convert enquiries to convert this one (RP-05; raises tasks)' })
+  requestConversion(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: RequestEnquiryConversionDto,
+    @Req() req: Request,
+  ) {
+    return this.service.requestConversion(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Post(':id/convert')
+  @EnquiryScope('id')
+  @Permissions('crm.manage', 'service_users.create')
+  @ApiOperation({
+    summary:
+      'Convert the enquiry to a service user (RP-10): accepted quote or commissioning confirmation, person (Pre-admission, or Active with care-start readiness), Won, billing from the quote, draft care package',
+  })
+  convert(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: ConvertEnquiryDto,
+    @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.conversion.convert(user, id, dto, getRequestAuditMeta(req), idempotencyKey);
   }
 
   @Post(':id/initial-assessment')
@@ -154,8 +216,13 @@ export class CrmController {
   @ApiOperation({
     summary: 'Link a Pre-admission service user (made from the enquiry if needed) for the full initial assessment',
   })
-  startInitialAssessment(@CurrentUser() user: RequestUser, @Param('id') id: string, @Req() req: Request) {
-    return this.service.startInitialAssessment(user, id, getRequestAuditMeta(req));
+  startInitialAssessment(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.conversion.startInitialAssessment(user, id, getRequestAuditMeta(req), idempotencyKey);
   }
 
   @Post(':id/pre-admission')
@@ -164,8 +231,13 @@ export class CrmController {
   @ApiOperation({
     summary: 'Link a Pre-admission service user made from the enquiry (no assessment), to add its details',
   })
-  createPreAdmission(@CurrentUser() user: RequestUser, @Param('id') id: string, @Req() req: Request) {
-    return this.service.createPreAdmissionServiceUser(user, id, getRequestAuditMeta(req));
+  createPreAdmission(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.service.createPreAdmissionServiceUser(user, id, getRequestAuditMeta(req), idempotencyKey);
   }
 
   @Post(':id/activate-service-user')
@@ -174,8 +246,14 @@ export class CrmController {
   @ApiOperation({
     summary: 'Mark the enquiry Won and make its person an active service user (created from the enquiry if needed)',
   })
-  activateServiceUser(@CurrentUser() user: RequestUser, @Param('id') id: string, @Req() req: Request) {
-    return this.service.activateServiceUserFromEnquiry(user, id, getRequestAuditMeta(req));
+  activateServiceUser(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: CareStartOverrideDto,
+    @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.conversion.activateFromEnquiry(user, id, getRequestAuditMeta(req), { reason: dto.overrideReason }, idempotencyKey);
   }
 
   @Post(':id/notes')

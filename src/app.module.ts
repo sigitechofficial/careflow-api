@@ -144,6 +144,7 @@ import { EmployeeHoursApprovalsModule } from './employee-hours-approvals/employe
 import { DevToolsModule } from './dev-tools/dev-tools.module';
 import { BillingModule } from './billing/billing.module';
 import { ServiceUserBillingSetupModule } from './billing/service-user-billing-setup.module';
+import { CareStartReadinessModule } from './care-start-readiness/care-start-readiness.module';
 import { EmployeeAppModule } from './employee-app/employee-app.module';
 import { EcmModule } from './ecm/ecm.module';
 import { PayrollModule } from './payroll/payroll.module';
@@ -320,6 +321,7 @@ import { JobsModule } from './jobs/jobs.module';
     DevToolsModule,
     BillingModule,
     ServiceUserBillingSetupModule,
+    CareStartReadinessModule,
     EmployeeAppModule,
     EcmModule,
     PayrollModule,

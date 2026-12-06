@@ -74,4 +74,29 @@ export class CreateServiceUserContactDto {
   @IsString()
   @MaxLength(2000)
   notes?: string;
+
+  /** RP-56: a professional (never family / next of kin). Default: from the relationship (GP, social worker). */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Boolean)
+  @IsBoolean()
+  isProfessional?: boolean;
+
+  @ApiPropertyOptional({ maxLength: 200 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  organisation?: string;
+
+  @ApiPropertyOptional({ maxLength: 120 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  role?: string;
+
+  @ApiPropertyOptional({ maxLength: 120 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  professionalReference?: string;
 }

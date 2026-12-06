@@ -69,6 +69,9 @@ import type {
   UpdateFollowUpDto,
   SetClientPayerDto,
 } from './dto/quotation.dto';
+import { assessmentPrerequisite } from './assessment-prerequisite.util';
+import { quotedWeeklyHours } from './quoted-hours.util';
+import { syncServiceUserWeeklyHours } from '../../service-user-dom-care/service-user-weekly-hours-sync.util';
 
 type Tx = Prisma.TransactionClient;
 
@@ -672,13 +675,7 @@ export class QuotationsService {
       (f) => f.payerType !== 'PRIVATE_CLIENT',
     );
     const pendingFunding = thirdParty.filter((f) => f.status !== 'CONFIRMED');
-    const iaDone = iaStatus === 'SUBMITTED' || iaStatus === 'REVIEWED';
-    const assessed =
-      iaDone ||
-      Boolean(v.assessmentSubmissionId) ||
-      Boolean(
-        enquiry.assessmentAt && enquiry.assessmentAt.getTime() <= Date.now(),
-      );
+    const assessment = assessmentPrerequisite(enquiry, iaStatus);
     return [
       {
         key: 'branch',
@@ -689,19 +686,8 @@ export class QuotationsService {
       {
         key: 'assessment',
         label: 'Assessment',
-        done: assessed,
-        detail:
-          iaStatus === 'REVIEWED'
-            ? 'Initial assessment reviewed'
-            : iaStatus === 'SUBMITTED'
-              ? 'Initial assessment submitted · awaiting manager review'
-              : assessed
-                ? 'Assessment recorded'
-                : iaStatus
-                  ? 'Initial assessment in progress, not yet submitted'
-                  : enquiry.assessmentAt
-                    ? 'Assessment booked, not yet carried out'
-                    : 'No assessment booked',
+        done: assessment.done,
+        detail: assessment.detail,
       },
       {
         key: 'funding',
@@ -1317,21 +1303,11 @@ export class QuotationsService {
         userId,
         version.id,
       );
-      if (enquiry.stage === EnquiryStage.NEW) {
-        // A quote is only made once the person has been spoken to, so a new enquiry is now Contacted.
-        await tx.enquiry.update({
-          where: { id: enquiryId },
-          data: { stage: EnquiryStage.CONTACTED, stageChangedAt: new Date() },
-        });
-        await this.event(
-          tx,
-          enquiryId,
-          `Moved to ${EnquiryStage.CONTACTED}`,
-          `${quotationNumber} created`,
-          userId,
-          version.id,
-        );
-      }
+      // RP-05 milestone: a quote is only made once the person has been spoken to (contact made).
+      await this.crm.stages.milestone(tx, enquiryId, 'CONTACT_MADE', { id: userId, permissions: [] }, {
+        note: `${quotationNumber} created`,
+        quotationVersionId: version.id,
+      });
       await this.logAudit(
         tx,
         userId,
@@ -1816,23 +1792,11 @@ export class QuotationsService {
     versionId: string,
     userId: string,
   ) {
-    if (
-      !OPEN_STAGES.includes(enquiry.stage) ||
-      enquiry.stage === EnquiryStage.OFFER
-    )
-      return;
-    await tx.enquiry.update({
-      where: { id: enquiry.id },
-      data: { stage: EnquiryStage.OFFER, stageChangedAt: new Date() },
+    // RP-05 milestone: forward to Quote sent from an earlier open stage; never out of Won or Lost.
+    await this.crm.stages.milestone(tx, enquiry.id, 'QUOTE_SENT', { id: userId, permissions: [] }, {
+      note: `${label} sent`,
+      quotationVersionId: versionId,
     });
-    await this.event(
-      tx,
-      enquiry.id,
-      `Moved to ${EnquiryStage.OFFER}`,
-      `${label} sent`,
-      userId,
-      versionId,
-    );
   }
 
   /**
@@ -2412,35 +2376,55 @@ export class QuotationsService {
 
       switch (dto.responseType) {
         case 'ACCEPTED': {
+          // RP-06: one accepted quote per enquiry. Lock the enquiry so two acceptances queue, refuse
+          // a lost enquiry, supersede the agreement in force (audited), then accept this version
+          // and point the enquiry at it — all in this transaction (a partial unique index backs it).
+          const [locked] = await tx.$queryRaw<Array<{ stage: string; acceptedQuotationVersionId: string | null }>>`
+            SELECT "stage"::text AS "stage", "acceptedQuotationVersionId" FROM "service_users"."Enquiry"
+            WHERE "id" = ${enquiryId}::uuid FOR UPDATE`;
+          if (locked?.stage === EnquiryStage.LOST) {
+            throw new ConflictException('This enquiry is lost. Reopen it before recording that the client accepted a quote.');
+          }
+          const replaced = await tx.enquiryQuotationVersion.findMany({
+            where: {
+              id: { not: v.id },
+              quotation: { enquiryId },
+              OR: [
+                { status: 'ACCEPTED' },
+                // Other open versions on any quotation of this enquiry are replaced by the accepted one.
+                { status: { in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', ...AWAITING_CLIENT, 'EXPIRED'] } },
+              ],
+            },
+            include: { quotation: { select: { quotationNumber: true } } },
+          });
+          for (const o of replaced) {
+            const to = o.status === 'DRAFT' || o.status === 'PENDING_APPROVAL' ? 'CANCELLED' : 'SUPERSEDED';
+            await this.move(tx, o, to);
+            if (o.status === 'ACCEPTED') {
+              const old = `${o.quotation.quotationNumber} V${o.versionNumber}`;
+              await this.event(tx, enquiryId, 'Accepted quote superseded', `${old} replaced by ${label}`, userId, o.id);
+              await this.logAudit(
+                tx,
+                userId,
+                AuditAction.ENQUIRY_QUOTE_STATUS_CHANGED,
+                AuditEventType.UPDATE,
+                o.id,
+                `Accepted quote ${old} superseded by ${label}`,
+                meta,
+                { oldValues: { status: 'ACCEPTED' }, newValues: { status: 'SUPERSEDED', supersededBy: v.id } },
+              );
+            }
+          }
           await this.move(tx, v, 'ACCEPTED', {
             acceptedAt: respondedAt,
             respondedAt,
           });
-          // Other open versions of this quotation are replaced by the accepted one.
-          const others = await tx.enquiryQuotationVersion.findMany({
-            where: {
-              quotationId,
-              id: { not: v.id },
-              status: {
-                in: [
-                  'DRAFT',
-                  'PENDING_APPROVAL',
-                  'APPROVED',
-                  ...AWAITING_CLIENT,
-                  'EXPIRED',
-                ],
-              },
-            },
+          await tx.enquiry.update({ where: { id: enquiryId }, data: { acceptedQuotationVersionId: v.id } });
+          // RP-05: accepting is a milestone (at least Quote sent); Won comes only from conversion.
+          await this.crm.stages.milestone(tx, enquiryId, 'QUOTE_ACCEPTED', { id: userId, permissions: [] }, {
+            note: `Quote V${v.versionNumber} accepted`,
+            quotationVersionId: v.id,
           });
-          for (const o of others)
-            await this.move(
-              tx,
-              o,
-              o.status === 'DRAFT' || o.status === 'PENDING_APPROVAL'
-                ? 'CANCELLED'
-                : 'SUPERSEDED',
-            );
-          // The enquiry is NOT marked Won here: Won follows the existing rules (create / link service user, or Mark as won).
           break;
         }
         case 'DECLINED': {
@@ -2457,25 +2441,15 @@ export class QuotationsService {
             enquiry.stage !== EnquiryStage.LOST &&
             enquiry.stage !== EnquiryStage.WON
           ) {
-            await tx.enquiry.update({
-              where: { id: enquiryId },
-              data: {
-                stage: EnquiryStage.LOST,
-                stageChangedAt: new Date(),
-                lostReasonCode: dto.declineReasonCode,
-                lostReason: detail,
-              },
-            });
-            await this.event(
-              tx,
+            await this.crm.stages.transition(tx, {
               enquiryId,
-              `Moved to ${EnquiryStage.LOST}`,
-              [LOST_REASON_LABELS[dto.declineReasonCode], detail]
-                .filter(Boolean)
-                .join(' — '),
-              userId,
-              v.id,
-            );
+              to: EnquiryStage.LOST,
+              cause: 'QUOTE_DECLINED',
+              actor: { id: userId, permissions: [] },
+              note: [LOST_REASON_LABELS[dto.declineReasonCode], detail].filter(Boolean).join(' — '),
+              lost: { code: dto.declineReasonCode, detail },
+              quotationVersionId: v.id,
+            });
           }
           break;
         }
@@ -3077,54 +3051,31 @@ export class QuotationsService {
    * with the quote's proposed start as their service start, then, if asked, the draft care package.
    * A care package that cannot be made does not undo the service user; the reason is returned.
    */
-  async createServiceUserFromQuote(
-    actor: RequestUser,
-    enquiryId: string,
-    quotationId: string,
-    versionId: string,
-    opts: { createCarePackage: boolean },
-    meta?: RequestAuditMeta,
-  ) {
-    const v = await this.version(actor, enquiryId, quotationId, versionId);
-    if (v.status !== 'ACCEPTED')
-      throw new ConflictException(
-        "Record the client's acceptance before creating the service user",
-      );
-    // The person, their funding lines, quoted-rates charge card and agreed extras in one transaction (RP-19).
-    const { serviceUserId, created, billing } = await this.crm.activateServiceUser(
-      actor,
-      enquiryId,
-      { serviceStartDate: v.proposedStartDate, quotationVersionId: v.id },
-      meta,
-    );
-    let carePackage: { created: boolean; error: string | null } = {
-      created: false,
-      error: null,
-    };
-    if (opts.createCarePackage && !v.convertedVisitPlanId) {
-      try {
-        const r = await this.convertToCarePackage(
-          actor,
-          enquiryId,
-          quotationId,
-          versionId,
-          meta,
-        );
-        carePackage = { created: r.data.created, error: null };
-      } catch (e) {
-        carePackage = {
-          created: false,
-          error:
-            e instanceof Error
-              ? e.message
-              : 'The care package could not be made',
-        };
-      }
-    }
-    return {
-      message: created ? 'Service user created' : 'Service user made active',
-      data: { serviceUserId, created, carePackage, billing },
-    };
+  /** The quote page's version, checked to be accepted and on this enquiry (in the actor's scope). */
+  async acceptedVersionForConversion(actor: RequestUser, enquiryId: string, versionId: string) {
+    const v = await this.prisma.enquiryQuotationVersion.findFirst({
+      where: { id: versionId, quotation: { enquiryId, deletedAt: null } },
+      select: { id: true, status: true, proposedStartDate: true, quotationId: true },
+    });
+    if (!v) throw new NotFoundException('Quotation version not found on this enquiry');
+    await this.version(actor, enquiryId, v.quotationId, versionId);
+    if (v.status !== 'ACCEPTED') throw new ConflictException("Record the client's acceptance before creating the service user");
+    return v;
+  }
+
+  /**
+   * RP-10: the draft care package step of the one conversion flow: from the accepted version, once
+   * (an existing package is returned).
+   */
+  async carePackageForConversion(actor: RequestUser, enquiryId: string, versionId: string, meta?: RequestAuditMeta) {
+    const v = await this.prisma.enquiryQuotationVersion.findFirst({
+      where: { id: versionId, quotation: { enquiryId } },
+      select: { quotationId: true, convertedVisitPlanId: true },
+    });
+    if (!v) return { visitPlanId: null, created: false, error: 'Quotation version not found' };
+    if (v.convertedVisitPlanId) return { visitPlanId: v.convertedVisitPlanId, created: false, error: null };
+    const r = await this.convertToCarePackage(actor, enquiryId, v.quotationId, versionId, meta);
+    return { visitPlanId: r.data.visitPlanId, created: r.data.created, error: null };
   }
 
   /* ─── accepted quote → draft care package ───────────────────────────── */
@@ -3168,9 +3119,30 @@ export class QuotationsService {
       serviceUserId,
     );
 
-    // Claim the conversion so a double click cannot create two packages.
+    const label = `${v.quotation.quotationNumber} V${v.versionNumber}`;
+    const weeklyHours = quotedWeeklyHours(v);
+
+    // RP-13: a plan made from this version but never linked (the process stopped between the two
+    // steps) is found by its source version (unique) and linked now — never a second plan.
+    const orphan = await this.prisma.serviceUserVisitPlan.findFirst({
+      where: { sourceEnquiryQuotationVersionId: v.id, deletedAt: null },
+      select: { id: true },
+    });
+    if (orphan) return this.linkCarePackage(actor, enquiryId, quotationId, v, orphan.id, serviceUserId, label, 'recovered', meta);
+
+    // RP-14: one onboarding package per admission. A draft the initial assessment already made is
+    // adopted: linked to this quote, which sets its weekly hours (the agreement), with a note.
+    const adopted = await this.adoptOnboardingDraft(actor, serviceUserId, quotationId, v, label, weeklyHours, meta);
+    if (adopted) return this.linkCarePackage(actor, enquiryId, quotationId, v, adopted, serviceUserId, label, 'adopted', meta);
+
+    // Claim the conversion so a double click cannot create two packages. The claim is a lease: one
+    // left by a process that stopped is taken over after 10 minutes.
     const claimed = await this.prisma.enquiryQuotationVersion.updateMany({
-      where: { id: v.id, convertedVisitPlanId: null, convertedAt: null },
+      where: {
+        id: v.id,
+        convertedVisitPlanId: null,
+        OR: [{ convertedAt: null }, { convertedAt: { lt: new Date(Date.now() - 10 * 60_000) } }],
+      },
       data: { convertedAt: new Date(), convertedById: actor.id },
     });
     if (!claimed.count)
@@ -3178,7 +3150,6 @@ export class QuotationsService {
         'The care package is already being created — reload in a moment',
       );
 
-    const label = `${v.quotation.quotationNumber} V${v.versionNumber}`;
     let planId: string;
     try {
       const slots = v.patterns.flatMap((p, i): VisitPlanSlotDto[] => {
@@ -3240,19 +3211,8 @@ export class QuotationsService {
           },
         ];
       });
-      // A "total amount" quote prices no visit minutes, so its contracted hours come from the visits.
-      const weeklyMinutes =
-        v.weeklyCoverageMinutes ||
-        v.patterns.reduce(
-          (sum, p) =>
-            sum +
-            p.durationMinutes *
-              (p.frequency === 'ONE_OFF'
-                ? p.oneOffDates.length
-                : p.daysOfWeek.length),
-          0,
-        );
-      const weeklyHours = round2(weeklyMinutes / 60);
+      // RP-14: the agreed weekly hours (quoted-hours.util) become the package's and the person's
+      // contracted hours; the plan carries its source version and is the admission's onboarding draft.
       const created = await this.visitPlans.create(
         actor.id,
         serviceUserId,
@@ -3267,6 +3227,7 @@ export class QuotationsService {
           slots,
         },
         meta,
+        { sourceEnquiryQuotationId: quotationId, sourceEnquiryQuotationVersionId: v.id, onboarding: true, hoursFromAgreement: true },
       );
       planId = created.data.id;
     } catch (e) {
@@ -3277,23 +3238,39 @@ export class QuotationsService {
       throw e;
     }
 
+    return this.linkCarePackage(actor, enquiryId, quotationId, v, planId, serviceUserId, label, 'created', meta);
+  }
+
+  /** Links the draft package to the version (one transaction: link, timeline event, audit). */
+  private async linkCarePackage(
+    actor: RequestUser,
+    enquiryId: string,
+    quotationId: string,
+    v: { id: string },
+    planId: string,
+    serviceUserId: string,
+    label: string,
+    how: 'created' | 'recovered' | 'adopted',
+    meta?: RequestAuditMeta,
+  ) {
     await this.prisma.$transaction(async (tx) => {
       await tx.serviceUserVisitPlan.update({
         where: { id: planId },
-        data: {
-          sourceEnquiryQuotationId: quotationId,
-          sourceEnquiryQuotationVersionId: v.id,
-        },
+        data: { sourceEnquiryQuotationId: quotationId, sourceEnquiryQuotationVersionId: v.id, onboarding: true },
       });
       await tx.enquiryQuotationVersion.update({
         where: { id: v.id },
-        data: { convertedVisitPlanId: planId },
+        data: { convertedVisitPlanId: planId, convertedAt: new Date(), convertedById: actor.id },
       });
       await this.event(
         tx,
         enquiryId,
-        'Draft care package created',
-        `From ${label} (draft — not active, no carers assigned)`,
+        how === 'adopted' ? 'Care package linked to the quote' : 'Draft care package created',
+        how === 'adopted'
+          ? `The draft made from the initial assessment now follows ${label} (weekly hours from the quote)`
+          : how === 'recovered'
+            ? `From ${label} (draft found unlinked and linked now)`
+            : `From ${label} (draft — not active, no carers assigned)`,
         actor.id,
         v.id,
       );
@@ -3303,25 +3280,64 @@ export class QuotationsService {
         AuditAction.ENQUIRY_QUOTE_CONVERTED,
         AuditEventType.CREATE,
         v.id,
-        `Draft care package created from ${label}`,
+        `Draft care package ${how} from ${label}`,
         meta,
-        {
-          newValues: { visitPlanId: planId, serviceUserId },
-        },
+        { newValues: { visitPlanId: planId, serviceUserId, how } },
       );
     });
     const live = await this.prisma.serviceUserVisitPlan.count({
       where: { serviceUserId, status: 'ACTIVE', deletedAt: null },
     });
     return {
-      message: 'Draft care package created',
-      data: {
-        visitPlanId: planId,
-        serviceUserId,
-        created: true,
-        hasActivePackage: live > 0,
-      },
+      message: how === 'adopted' ? 'Onboarding care package linked to the quote' : 'Draft care package created',
+      data: { visitPlanId: planId, serviceUserId, created: how !== 'adopted', hasActivePackage: live > 0 },
     };
+  }
+
+  /**
+   * RP-14: the admission's onboarding draft made from the initial assessment (no quote yet) is
+   * adopted by the accepted quote: it takes the quote's weekly hours and carers, with a note. Returns
+   * its id, or null when there is none to adopt.
+   */
+  private async adoptOnboardingDraft(
+    actor: RequestUser,
+    serviceUserId: string,
+    quotationId: string,
+    v: { id: string; patterns: Array<{ carersPerVisit: number }> },
+    label: string,
+    weeklyHours: number,
+    meta?: RequestAuditMeta,
+  ): Promise<string | null> {
+    const draft = await this.prisma.serviceUserVisitPlan.findFirst({
+      where: { serviceUserId, onboarding: true, status: 'DRAFT', deletedAt: null, sourceEnquiryQuotationVersionId: null },
+      select: { id: true, notes: true, weeklyContractedHours: true },
+    });
+    if (!draft) return null;
+    await this.prisma.$transaction(async (tx) => {
+      await tx.serviceUserVisitPlan.update({
+        where: { id: draft.id },
+        data: {
+          sourceEnquiryQuotationId: quotationId,
+          weeklyContractedHours: String(weeklyHours),
+          numberOfCarers: Math.max(1, ...v.patterns.map((p) => p.carersPerVisit)),
+          notes: [
+            draft.notes?.trim(),
+            `Accepted quotation ${label}: weekly hours set to ${weeklyHours}h from the quote (were ${draft.weeklyContractedHours ?? 'not set'}h). Check the visits match the quote before activating.`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        },
+      });
+      await syncServiceUserWeeklyHours(tx, this.audit, {
+        serviceUserId,
+        value: String(weeklyHours),
+        userId: actor.id,
+        source: 'visit_plan',
+        sourceVisitPlanId: draft.id,
+        meta,
+      });
+    });
+    return draft.id;
   }
 
   /* ─── legacy quote reconcile ────────────────────────────────────────── */
@@ -3359,11 +3375,13 @@ export class QuotationsService {
           legacyQuoteReconciledAt: new Date(),
           legacyQuoteReconciledById: actor.id,
           legacyQuoteReconcileNote: note,
-          ...(moveTo ? { stage: moveTo, stageChangedAt: new Date() } : {}),
         },
       });
       if (!done.count)
         throw new ConflictException('This legacy quote was already reviewed');
+      if (moveTo) {
+        await this.crm.stages.transition(tx, { enquiryId, to: moveTo, cause: 'LEGACY_RECONCILE', actor, note: 'Legacy quote had no quotation record' });
+      }
       await this.event(
         tx,
         enquiryId,
@@ -3372,15 +3390,6 @@ export class QuotationsService {
         actor.id,
         null,
       );
-      if (moveTo)
-        await this.event(
-          tx,
-          enquiryId,
-          `Moved to ${moveTo}`,
-          'Legacy quote had no quotation record',
-          actor.id,
-          null,
-        );
       await this.audit.logAudit({
         tx,
         userId: actor.id,

@@ -442,6 +442,14 @@ export class CreateServiceUserFromQuoteDto {
   @IsOptional()
   @IsBoolean()
   createCarePackage?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'RP-12: a manager starting care before the care-start readiness checks are met gives the reason (needs service_users.care_start.override).',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  overrideReason?: string;
 }
 
 /** The funder's approval of an accepted quote: their funding reference and a short note. */

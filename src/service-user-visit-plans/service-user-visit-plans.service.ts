@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import {
   AllocationStatus,
   CarerVisitPushKind,
@@ -12,6 +12,8 @@ import {
 import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
 import { groupRotaGeneratedCarerPushes } from './visit-plan-rota-carer-push.util';
 import { PrismaService } from '../prisma/prisma.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -161,6 +163,7 @@ import type {
   VisitPlanReturnImpactPreviewQueryDto,
   VisitPlanSkipImpactPreviewQueryDto,
 } from './dto/visit-plan-impact-preview.dto';
+import { hoursAboveQuote, quotedWeeklyHours } from '../crm/quotations/quoted-hours.util';
 
 const planInclude = {
   slots: {
@@ -240,6 +243,7 @@ export class ServiceUserVisitPlansService {
     private readonly allocationCompliance: AllocationComplianceService,
     private readonly hoursApprovals: EmployeeHoursApprovalsService,
     private readonly carerHours: CarerWeeklyHoursService,
+    private readonly careStart: CareStartReadinessService,
     @Optional() private readonly carerPush?: CarerVisitPushHook,
   ) {}
 
@@ -1571,6 +1575,18 @@ export class ServiceUserVisitPlansService {
     serviceUserId: string,
     dto: CreateVisitPlanDto,
     meta?: RequestAuditMeta,
+    /**
+     * RP-13 / RP-14 (internal callers only, never from the request body): where the plan comes from.
+     * `onboarding` marks the admission's one draft package (a partial unique index allows one);
+     * `hoursFromAgreement` means the weekly hours are the accepted quote's, so they become the
+     * person's hours (synced and audited) instead of having to match hours set before the agreement.
+     */
+    origin?: {
+      sourceEnquiryQuotationId?: string | null;
+      sourceEnquiryQuotationVersionId?: string | null;
+      onboarding?: boolean;
+      hoursFromAgreement?: boolean;
+    },
   ) {
     await this.ensureServiceUser(serviceUserId);
     const weeklyContractedHours = assertWeeklyContractedHoursForCreate(dto.weeklyContractedHours);
@@ -1582,7 +1598,7 @@ export class ServiceUserVisitPlansService {
     const created = await this.prisma.$transaction(async (tx) => {
       // A new plan starts from the service user's current weekly hours; changing them needs approval.
       const currentHours = await currentServiceUserWeeklyHours(tx, serviceUserId);
-      if (currentHours != null && !sameWeeklyHours(currentHours, weeklyContractedHours)) {
+      if (!origin?.hoursFromAgreement && currentHours != null && !sameWeeklyHours(currentHours, weeklyContractedHours)) {
         throw new BadRequestException(
           `Weekly contracted hours must match the service user's current hours (${currentHours}h). ${SERVICE_USER_HOURS_NEED_APPROVAL_MESSAGE}`,
         );
@@ -1595,6 +1611,9 @@ export class ServiceUserVisitPlansService {
           weeklyContractedHours,
           numberOfCarers: dto.numberOfCarers ?? 1,
           sourceSubmissionId: dto.sourceSubmissionId ?? null,
+          sourceEnquiryQuotationId: origin?.sourceEnquiryQuotationId ?? null,
+          sourceEnquiryQuotationVersionId: origin?.sourceEnquiryQuotationVersionId ?? null,
+          onboarding: origin?.onboarding === true,
           reviewDueAt: dto.reviewDueAt ? new Date(dto.reviewDueAt) : null,
           notes: dto.notes?.trim() ?? '',
           createdById: userId,
@@ -2529,12 +2548,84 @@ export class ServiceUserVisitPlansService {
     return ended;
   }
 
+  /**
+   * RP-14: the accepted quote that agrees this package's hours: the version the package was made
+   * from, else the person's source enquiry's accepted quote. Its weekly hours (quoted-hours.util)
+   * against the package's: the declared weekly contracted hours or, when higher, the enabled visits'
+   * weekly minutes. Above the quote → 409 QUOTED_HOURS_EXCEEDED, unless a manager with
+   * service_users.care_start.override gives a reason of the care-start policy length (audited).
+   */
+  private async assertWithinQuotedHours(
+    tx: Prisma.TransactionClient,
+    actor: RequestUser,
+    serviceUserId: string,
+    plan: { id: string; weeklyContractedHours: string | null; sourceEnquiryQuotationVersionId?: string | null; slots: Array<{ isEnabled: boolean; daysOfWeek: number[]; durationMinutes?: number | null; plannedStartTime: string; plannedEndTime: string; repeatEvery?: number | null; slotKind?: string | null }> },
+    reason: string | null | undefined,
+    meta?: RequestAuditMeta,
+  ) {
+    const versionId =
+      plan.sourceEnquiryQuotationVersionId ??
+      (await tx.enquiry.findFirst({ where: { convertedServiceUserId: serviceUserId, deletedAt: null }, select: { acceptedQuotationVersionId: true } }))
+        ?.acceptedQuotationVersionId ??
+      null;
+    if (!versionId) return;
+    const version = await tx.enquiryQuotationVersion.findFirst({
+      where: { id: versionId, status: 'ACCEPTED' },
+      select: { id: true, versionNumber: true, weeklyCoverageMinutes: true, patterns: { select: { durationMinutes: true, frequency: true, daysOfWeek: true } }, quotation: { select: { quotationNumber: true } } },
+    });
+    if (!version) return;
+    const quoted = quotedWeeklyHours(version);
+    const minutesOf = (sl: (typeof plan.slots)[number]) => {
+      if (sl.durationMinutes) return sl.durationMinutes;
+      const [sh, sm] = sl.plannedStartTime.split(':').map(Number);
+      const [eh, em] = sl.plannedEndTime.split(':').map(Number);
+      return (((eh * 60 + em) - (sh * 60 + sm)) + 1440) % 1440;
+    };
+    const slotHours =
+      plan.slots
+        .filter((sl) => sl.isEnabled && sl.slotKind !== 'ONE_OFF')
+        .reduce((sum, sl) => sum + (minutesOf(sl) * sl.daysOfWeek.length) / Math.max(1, sl.repeatEvery ?? 1), 0) / 60;
+    const planHours = Math.max(Number(plan.weeklyContractedHours) || 0, slotHours);
+    const over = hoursAboveQuote(planHours, quoted);
+    if (over == null) return;
+    const label = `${version.quotation.quotationNumber} V${version.versionNumber}`;
+    const detail = `This care package is ${Math.round(planHours * 100) / 100}h a week; the accepted quote ${label} agreed ${quoted}h (${over}h more).`;
+    const why = reason?.trim();
+    if (!why) {
+      throw new ConflictException({
+        code: 'QUOTED_HOURS_EXCEEDED',
+        message: `${detail} Bring the visits within the quote, revise the quote with the client, or (a manager) activate with a reason.`,
+        quotedHours: quoted,
+        planHours: Math.round(planHours * 100) / 100,
+        canOverride: actor.permissions?.includes('service_users.care_start.override') ?? false,
+      });
+    }
+    if (!actor.permissions?.includes('service_users.care_start.override')) {
+      throw new ForbiddenException('Only a manager with the care-start override permission can activate a package above the quoted hours');
+    }
+    const min = (await this.careStart.policy(tx)).overrideReasonMinLength;
+    if (why.length < min) throw new BadRequestException(`Give a reason of at least ${min} characters for going above the quoted hours`);
+    await this.audit.logAudit({
+      tx,
+      userId: actor.id,
+      module: AuditModule.SERVICE_USER,
+      action: AuditAction.VISIT_PLAN_QUOTED_HOURS_OVERRIDDEN,
+      recordType: 'ServiceUserVisitPlan',
+      recordId: plan.id,
+      description: `Care package activated above the quoted hours: ${detail}`,
+      metadata: { serviceUserId, quotationVersionId: version.id, quotedHours: quoted, planHours, reason: why },
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+    });
+  }
+
   async activate(
     userId: string,
     serviceUserId: string,
     planId: string,
     meta?: RequestAuditMeta,
     dto?: ActivateVisitPlanDto,
+    actor?: RequestUser,
   ) {
     const plan = await this.getPlanOrThrow(serviceUserId, planId);
     if (plan.status !== VisitPlanStatus.DRAFT && plan.status !== VisitPlanStatus.SUSPENDED) {
@@ -2559,6 +2650,35 @@ export class ServiceUserVisitPlansService {
 
     const activationWarnings: string[] = [];
     const result = await this.prisma.$transaction(async (tx) => {
+      // RP-12: activating a care package starts care. The person must be one who is rostered (never
+      // Pre-admission, Deceased, Discharged or Inactive) and care-start readiness must be met, or a
+      // manager overrides the unmet hard gates with a reason (recorded and audited in this transaction).
+      const locked = await this.careStart.lockServiceUser(tx, serviceUserId);
+      if (CareStartReadinessService.isNeverRosteredStatus(locked.statusCode)) {
+        throw new ConflictException({
+          code: 'CARE_START_STATUS',
+          message:
+            locked.statusCode === 'PRE_ADMISSION'
+              ? 'Make the person active before activating their care package (Pre-admission people are not put on the rota).'
+              : 'This person is not receiving care (deceased, discharged or inactive); their care package cannot be activated.',
+        });
+      }
+      await this.careStart.assertCanStartCare(tx, actor ?? ({ id: userId, permissions: [] } as unknown as RequestUser), serviceUserId, {
+        context: 'VISIT_PLAN_ACTIVATION',
+        override: { reason: dto?.overrideReason },
+        meta,
+      });
+      // RP-14: the package may not go above the weekly hours the client agreed on the accepted quote
+      // unless a manager with the override permission gives a reason (audited in this transaction).
+      await this.assertWithinQuotedHours(tx, actor ?? ({ id: userId, permissions: [] } as unknown as RequestUser), serviceUserId, plan, dto?.quotedHoursOverrideReason, meta);
+      // Claim the plan in the state it was read in, so two activations (or an edit) cannot both win.
+      const claimed = await tx.serviceUserVisitPlan.updateMany({
+        where: { id: planId, status: plan.status, deletedAt: null },
+        data: { updatedById: userId },
+      });
+      if (!claimed.count) {
+        throw new ConflictException('This visit plan changed while you were activating it. Reload and try again.');
+      }
       await tx.serviceUserVisitPlan.updateMany({
         where: {
           serviceUserId,
@@ -3024,6 +3144,50 @@ export class ServiceUserVisitPlansService {
     const preferred = submission.answers.find((a) =>
       isPreferredVisitTimesFieldKey(a.question.metadata as Prisma.JsonValue),
     );
+
+    // RP-14: one onboarding care package per admission. When the accepted quote already made it, the
+    // assessment does not make a second, contradicting draft: its preferred times and the hours on
+    // record are noted on the existing draft (and the timeline of the plan), for the manager to
+    // compare before activating. The quote stays the agreement for the hours.
+    const onboarding = await this.prisma.serviceUserVisitPlan.findFirst({
+      where: { serviceUserId, onboarding: true, status: VisitPlanStatus.DRAFT, deletedAt: null },
+      select: { id: true, notes: true, weeklyContractedHours: true, sourceSubmissionId: true },
+    });
+    if (onboarding) {
+      const seeds = buildSlotsFromPreferredVisitTimes(preferred?.selectedOptions ?? null, 1, rounds);
+      const times = seeds.map((x) => `${x.plannedStartTime}–${x.plannedEndTime} (${x.daysOfWeek.length} day${x.daysOfWeek.length === 1 ? '' : 's'})`);
+      const note = [
+        `Initial assessment ${submissionId.slice(0, 8)} reviewed ${new Date().toISOString().slice(0, 10)}:`,
+        times.length ? `preferred visit times ${times.join(', ')}` : 'no preferred visit times recorded',
+        `— compare with this package (${onboarding.weeklyContractedHours ?? '?'}h a week, from the agreement) before activating.`,
+      ].join(' ');
+      await this.prisma.$transaction(async (tx) => {
+        await tx.serviceUserVisitPlan.update({
+          where: { id: onboarding.id },
+          data: {
+            notes: [onboarding.notes?.trim(), note].filter(Boolean).join('\n'),
+            ...(onboarding.sourceSubmissionId ? {} : { sourceSubmissionId: submissionId }),
+            updatedById: userId,
+          },
+        });
+        await this.audit.logAudit({
+          tx,
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_VISIT_PLAN_UPDATED,
+          recordType: 'ServiceUserVisitPlan',
+          recordId: onboarding.id,
+          description: 'Initial assessment noted on the onboarding care package (no second draft made)',
+          metadata: { serviceUserId, submissionId, note },
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        });
+      });
+      const full = await this.getPlanOrThrow(serviceUserId, onboarding.id);
+      const roundNameByCode = await this.loadRoundNameMap();
+      return { message: 'Initial assessment noted on the onboarding care package', data: this.mapPlan(full, roundNameByCode), merged: true };
+    }
+
     const dom = await this.prisma.serviceUserDomCare.findUnique({ where: { serviceUserId } });
     const weeklyContractedHours = dom?.weeklyContractedHours?.trim() ?? '';
     if (!weeklyContractedHours) {
@@ -3063,6 +3227,7 @@ export class ServiceUserVisitPlansService {
         })),
       },
       meta,
+      { onboarding: true },
     );
   }
 
@@ -3092,6 +3257,9 @@ export class ServiceUserVisitPlansService {
     if (plan.status !== VisitPlanStatus.ACTIVE) {
       throw new BadRequestException('Only active visit plans can generate scheduled visits');
     }
+    // RP-12: never rostered while Pre-admission (or not receiving care), nor with an unmet hard
+    // care-start gate that no manager has overridden.
+    await this.careStart.assertCanRoster(this.prisma, serviceUserId);
 
     const from = this.parseDateOnly(dto.fromDate, 'fromDate');
     const to = this.parseDateOnly(dto.toDate, 'toDate');
@@ -3980,6 +4148,8 @@ export class ServiceUserVisitPlansService {
       where: { id: serviceUserId },
       include: { address: true },
     });
+    // RP-12: a calendar outcome can put a visit on the rota.
+    await this.careStart.assertCanRoster(this.prisma, serviceUserId);
 
     const { start, end, requiredCarers, carerWindows, durationMinutes, isOvernight } = occurrence;
 

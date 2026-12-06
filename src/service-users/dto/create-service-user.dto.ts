@@ -12,6 +12,7 @@ import {
   MaxLength,
   ValidateIf,
   ValidateNested,
+  IsBoolean,
 } from 'class-validator';
 import { IsOnOrAfterDate } from '../../common/validators/date-order.validator';
 import { ServiceUserReferenceItemDto } from './service-user-reference-item.dto';
@@ -215,4 +216,29 @@ export class CreateServiceUserDto {
   @IsString()
   @MaxLength(64)
   residentGuid?: string;
+  /**
+   * RP-12 duplicate check: the person's postcode, matched with their name against existing people
+   * (the address itself is saved on the Address tab).
+   */
+  @ApiPropertyOptional({ maxLength: 16 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(16)
+  postcode?: string;
+
+  /** RP-12: create even though a person with the same name and date of birth / postcode exists. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  confirmDuplicate?: boolean;
+
+  /**
+   * RP-12: a manager making the person Active (or changing them to Active) before the care-start
+   * readiness checks are met gives the reason here (needs service_users.care_start.override).
+   */
+  @ApiPropertyOptional({ maxLength: 2000 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  overrideReason?: string;
 }

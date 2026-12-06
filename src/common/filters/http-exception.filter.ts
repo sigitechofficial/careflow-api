@@ -73,6 +73,15 @@ export class HttpExceptionFilter implements ExceptionFilter {
             ? { requiresConfirmation: res.requiresConfirmation }
             : {}),
           ...(Array.isArray(res?.carers) ? { carers: res.carers } : {}),
+          // RP-12: the care-start gates behind a refusal, and whether the user may override them.
+          ...(res?.readiness && typeof res.readiness === 'object' ? { readiness: res.readiness } : {}),
+          ...(typeof res?.canOverride === 'boolean' ? { canOverride: res.canOverride } : {}),
+          ...(Array.isArray(res?.reasons) ? { reasons: res.reasons } : {}),
+          // RP-12: likely duplicates found when creating a person (in-scope matches; others counted only).
+          ...(Array.isArray(res?.matches) ? { matches: res.matches } : {}),
+          ...(typeof res?.otherBranchMatches === 'number' ? { otherBranchMatches: res.otherBranchMatches } : {}),
+          // RP-19: what stops a quote becoming the person's billing.
+          ...(Array.isArray(res?.blockers) ? { blockers: res.blockers } : {}),
         },
       };
     }
