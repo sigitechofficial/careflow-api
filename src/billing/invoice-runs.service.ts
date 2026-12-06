@@ -113,6 +113,25 @@ type InvoiceFundingLine = Prisma.ServiceUserFundingGetPayload<{
 const fundingLineName = (line: InvoiceFundingLine) =>
   line.funder?.name ?? line.packageName ?? 'a funding line';
 
+/**
+ * Who pays a line, as shown: the funder; direct / family for a funding line with no funder; or, for
+ * a line no funding covered on the visit's day (RP-18), "No funding on <day>" / "Funding unclear on
+ * <day>", so it never reads as if the family pays.
+ */
+export function linePayerName(
+  funderName: string | null | undefined,
+  l: { funderId: string | null; serviceUserFundingId: string | null; exceptionMessage: string | null },
+): string {
+  if (l.funderId) return funderName ?? 'Unknown funder';
+  if (!l.serviceUserFundingId && l.exceptionMessage) {
+    const day = /\bon (\d{4}-\d{2}-\d{2})\b/.exec(l.exceptionMessage)?.[1];
+    const unclear = /unclear/i.test(l.exceptionMessage);
+    if (day) return unclear ? `Funding unclear on ${day}` : `No funding on ${day}`;
+    return 'No funding in force';
+  }
+  return 'Direct / family';
+}
+
 /** RP-18: per `serviceUserId|funderId`, the funding lines a run's lines were billed to. */
 function fundingLinesUsedOnRun(
   lines: Array<{ serviceUserId: string; funderId: string | null; serviceUserFundingId: string | null }>,
@@ -597,9 +616,7 @@ export class InvoiceRunsService {
                 serviceUserName,
                 carerName: '',
                 address,
-                funderName:
-                  funder?.name ??
-                  (l.funderId ? 'Unknown funder' : 'Direct / family'),
+                funderName: linePayerName(funder?.name, l),
                 amountValue: Number(l.amount),
                 paidValue: 0,
                 outstandingValue: 0,
@@ -618,9 +635,7 @@ export class InvoiceRunsService {
                   ? (empMap.get(recon.employeeId) ?? '')
                   : '',
                 address,
-                funderName:
-                  funder?.name ??
-                  (l.funderId ? 'Unknown funder' : 'Direct / family'),
+                funderName: linePayerName(funder?.name, l),
                 amountValue: Number(l.amount),
                 paidValue: 0,
                 outstandingValue: 0,
@@ -642,9 +657,7 @@ export class InvoiceRunsService {
             serviceUserName,
             serviceUserNumber: serviceUser.serviceUserNumber,
             funderId: l.funderId,
-            funderName:
-              funder?.name ??
-              (l.funderId ? 'Unknown funder' : 'Direct / family'),
+            funderName: linePayerName(funder?.name, l),
             funderCode: funder?.code ?? null,
             description: l.description,
             minutes: l.minutes,
@@ -1454,8 +1467,7 @@ export class InvoiceRunsService {
         invoiceBillingFrequency:
           su?.invoiceBillingFrequency ?? BillingFrequency.WEEKLY,
         funderId: l.funderId,
-        funderName:
-          funder?.name ?? (l.funderId ? 'Unknown funder' : 'Direct / family'),
+        funderName: linePayerName(funder?.name, l),
         funderCode: funder?.code ?? null,
         description: l.description,
         minutes: l.minutes,
@@ -4105,7 +4117,8 @@ export class InvoiceRunsService {
     >();
 
     for (const line of lines) {
-      const key = line.funderId ?? '__direct__';
+      // Direct / family and "no funding on <day>" are different payers (RP-18).
+      const key = line.funderId ?? `__direct__:${line.funderName}`;
       const existing = groups.get(key);
       if (existing) {
         existing.lines.push(line);
@@ -4172,7 +4185,7 @@ export class InvoiceRunsService {
 
     for (const line of lines) {
       const existing = groups.get(line.serviceUserId);
-      const funderKey = line.funderId ?? '__direct__';
+      const funderKey = line.funderId ?? `__direct__:${line.funderName}`;
       const cadence =
         line.invoiceBillingFrequency === BillingFrequency.MONTHLY ||
         line.invoiceBillingFrequency === 'MONTHLY'
