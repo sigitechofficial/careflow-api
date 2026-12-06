@@ -29,7 +29,7 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserDomCareService } from './service-user-dom-care.service';
 import { PatchServiceUserDomCareDto } from './dto/patch-service-user-dom-care.dto';
 import { DomCareEmployeeSearchQueryDto } from './dto/dom-care-employee-search-query.dto';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
 import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
@@ -66,8 +66,7 @@ function domContractMulterOptions() {
         cb(null, ensureDomContractDir());
       },
       filename: (_req: unknown, file: Express.Multer.File, cb: (e: Error | null, name: string) => void) => {
-        const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-        cb(null, `dom-contract-${unique}${extname(file.originalname)}`);
+        cb(null, uuidUploadFileName(file.originalname));
       },
     }),
     limits: { fileSize: domMaxBytes() },

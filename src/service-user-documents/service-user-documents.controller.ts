@@ -34,7 +34,7 @@ import {
   CreateServiceUserLegalAuthorityDto,
   UpdateServiceUserLegalAuthorityDto,
 } from './dto/service-user-legal-authority.dto';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
 import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
@@ -60,15 +60,14 @@ function docFileFilter(_req: unknown, file: Express.Multer.File, cb: (e: Error |
   cb(null, allowed.has(file.mimetype));
 }
 
-function docMulterOptions(prefix: string) {
+function docMulterOptions() {
   return {
     storage: diskStorage({
       destination: (_req: unknown, _file: Express.Multer.File, cb: (e: Error | null, dest: string) => void) => {
         cb(null, ensureDocumentsDir());
       },
       filename: (_req: unknown, file: Express.Multer.File, cb: (e: Error | null, name: string) => void) => {
-        const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-        cb(null, `${prefix}-${unique}${extname(file.originalname)}`);
+        cb(null, uuidUploadFileName(file.originalname));
       },
     }),
     limits: { fileSize: docMaxBytes() },
@@ -112,7 +111,7 @@ export class ServiceUserDocumentsController {
     schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' } }, required: ['file'] },
   })
   @ApiResponse({ status: 201 })
-  @UseInterceptors(FileInterceptor('file', docMulterOptions('dnacpr')))
+  @UseInterceptors(FileInterceptor('file', docMulterOptions()))
   uploadDnacpr(
     @CurrentUser() user: RequestUser,
     @Param('id') serviceUserId: string,
@@ -132,7 +131,7 @@ export class ServiceUserDocumentsController {
     schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' } }, required: ['file'] },
   })
   @ApiResponse({ status: 201 })
-  @UseInterceptors(FileInterceptor('file', docMulterOptions('lpa-health')))
+  @UseInterceptors(FileInterceptor('file', docMulterOptions()))
   uploadLpaHealth(
     @CurrentUser() user: RequestUser,
     @Param('id') serviceUserId: string,
@@ -152,7 +151,7 @@ export class ServiceUserDocumentsController {
     schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' } }, required: ['file'] },
   })
   @ApiResponse({ status: 201 })
-  @UseInterceptors(FileInterceptor('file', docMulterOptions('lpa-finance')))
+  @UseInterceptors(FileInterceptor('file', docMulterOptions()))
   uploadLpaFinance(
     @CurrentUser() user: RequestUser,
     @Param('id') serviceUserId: string,
@@ -248,7 +247,7 @@ export class ServiceUserDocumentsController {
     schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' } }, required: ['file'] },
   })
   @ApiResponse({ status: 201 })
-  @UseInterceptors(FileInterceptor('file', docMulterOptions('dols')))
+  @UseInterceptors(FileInterceptor('file', docMulterOptions()))
   uploadDolsCert(
     @CurrentUser() user: RequestUser,
     @Param('id') serviceUserId: string,

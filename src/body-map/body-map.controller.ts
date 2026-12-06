@@ -43,7 +43,7 @@ import {
   PatchBodyMapMedicationSiteAdministrationDto,
   UpsertBodyMapMedicationSiteDto,
 } from './dto/body-map-medication-site.dto';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
 
 class UploadBodyMapPhotoDto {
   consentStatus!: BodyMapPhotoConsentStatus;
@@ -287,8 +287,7 @@ export class BodyMapController {
           cb(null, ensureBodyMapPhotoDir());
         },
         filename: (_req, file, cb) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-          cb(null, `${unique}${extname(file.originalname)}`);
+          cb(null, uuidUploadFileName(file.originalname));
         },
       }),
       limits: { fileSize: 10_485_760 },

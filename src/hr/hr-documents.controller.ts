@@ -26,6 +26,9 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { CreateHrDocumentDto } from './dto/create-hr-document.dto';
 import { UpdateHrDocumentStatusDto } from './dto/update-hr-document-status.dto';
 import { HrDocumentsService } from './hr-documents.service';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { EmployeeScope, RecordScope, ScopedInService } from '../common/scope/record-scope.decorator';
+import { uuidUploadFileName } from '../common/utils/upload-path.util';
 
 const UPLOAD_ROOT = join(process.cwd(), 'uploads', 'employees', 'hr-documents');
 
@@ -35,7 +38,8 @@ function ensureUploadDir() {
 
 @ApiTags('HR Documents')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@EmployeeScope('employeeId')
 @Controller('hr/employees/:employeeId/documents')
 export class HrEmployeeDocumentsController {
   constructor(private readonly service: HrDocumentsService) {}
@@ -57,8 +61,7 @@ export class HrEmployeeDocumentsController {
           cb(null, UPLOAD_ROOT);
         },
         filename: (_req, file, cb) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-          cb(null, `${unique}${extname(file.originalname)}`);
+          cb(null, uuidUploadFileName(file.originalname));
         },
       }),
       limits: { fileSize: 10 * 1024 * 1024 },
@@ -101,7 +104,7 @@ export class HrEmployeeDocumentsController {
 
 @ApiTags('HR Documents')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
 @Controller('hr/documents')
 export class HrDocumentsController {
   constructor(private readonly service: HrDocumentsService) {}
@@ -109,13 +112,15 @@ export class HrDocumentsController {
   /** Expired, or expiring within 30 days. */
   @Get('expiring')
   @Permissions('hr.read')
-  expiring() {
-    return this.service.expiring(30);
+  @ScopedInService('HrDocumentsService.expiring limits staff to the user\'s branches (employeeEmploymentScopeWhere)')
+  expiring(@CurrentUser() user: RequestUser) {
+    return this.service.expiring(30, user);
   }
 
   /** Approve or reject (same permission as uploading, which can already set the status). */
   @Patch(':id/status')
   @Permissions('hr.documents.upload')
+  @RecordScope({ kind: 'employeeDocument', key: 'id' })
   updateStatus(
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
@@ -127,6 +132,7 @@ export class HrDocumentsController {
 
   @Delete(':id')
   @Permissions('hr.documents.delete')
+  @RecordScope({ kind: 'employeeDocument', key: 'id' })
   remove(
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,

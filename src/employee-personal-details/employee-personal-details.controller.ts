@@ -25,6 +25,9 @@ import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { EmployeePersonalDetailsService } from './employee-personal-details.service';
 import { UpdateEmployeePersonalDetailsDto } from './dto/update-employee-personal-details.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { EmployeeScope } from '../common/scope/record-scope.decorator';
+import { uuidUploadFileName } from '../common/utils/upload-path.util';
 
 const PHOTO_UPLOAD_ROOT = join(process.cwd(), 'uploads', 'employees', 'photos');
 
@@ -34,7 +37,8 @@ function ensurePhotoUploadDir() {
 
 @ApiTags('Employee Personal Details')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@EmployeeScope('id')
 @Controller('employees/:id/personal-details')
 export class EmployeePersonalDetailsController {
   constructor(private readonly service: EmployeePersonalDetailsService) {}
@@ -68,10 +72,8 @@ export class EmployeePersonalDetailsController {
           cb(null, PHOTO_UPLOAD_ROOT);
         },
         filename: (_req, file, cb) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
           const ext = extname(file.originalname).toLowerCase();
-          const safe = ['.jpg', '.jpeg', '.png', '.gif', '.webp'].includes(ext) ? ext : '.jpg';
-          cb(null, `${unique}${safe}`);
+          cb(null, uuidUploadFileName(['.jpg', '.jpeg', '.png', '.gif', '.webp'].includes(ext) ? file.originalname : 'photo.jpg'));
         },
       }),
       limits: { fileSize: 2 * 1024 * 1024 },

@@ -166,6 +166,17 @@ export class OrgScopeService {
     }
   }
 
+  /** A staff document (EmployeeDocument, incl. HR documents) by id: scoped through its employee. */
+  async assertEmployeeDocumentInScope(scope: OrgScope, documentId: string): Promise<void> {
+    if (scope.locationIds === null) return;
+    const doc = await this.prisma.employeeDocument.findFirst({
+      where: { id: documentId, deletedAt: null },
+      select: { employeeId: true },
+    });
+    if (!doc) throw new NotFoundException('Document not found');
+    await this.assertEmployeeInScope(scope, doc.employeeId);
+  }
+
   async assertServiceUserInScope(scope: OrgScope, serviceUserId: string): Promise<void> {
     if (scope.locationIds === null) return;
 

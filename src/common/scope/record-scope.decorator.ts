@@ -41,6 +41,10 @@ export type RecordScopeRule =
   | { kind: 'referralEmail'; source?: RecordScopeSource; key: string; optional?: boolean }
   /** A branch (Location) named in the request, e.g. the branch a record is moved to. 404 when outside scope. */
   | { kind: 'location'; source?: RecordScopeSource; key: string; optional?: boolean }
+  /** A member of staff (employee): their employment branches; unassigned new starters by who added them. */
+  | { kind: 'employee'; source?: RecordScopeSource; key: string; optional?: boolean }
+  /** A staff document (employee or HR document) by id: scoped through its employee. */
+  | { kind: 'employeeDocument'; source?: RecordScopeSource; key: string; optional?: boolean }
   /** A service user area (round) named in the request; scoped through its schedule area's branch. */
   | { kind: 'serviceUserArea'; source?: RecordScopeSource; key: string; optional?: boolean }
   /** A list filtered by `locationId`: a branch-limited user must name one of their branches. */
@@ -62,6 +66,9 @@ export const RecordScope = (...rules: RecordScopeRule[]) => SetMetadata(RECORD_S
 
 /** The route names a service user in `params[param]` (default `id`). */
 export const ServiceUserScope = (param = 'id') => RecordScope({ kind: 'serviceUser', key: param });
+
+/** The route names a member of staff in `params[param]`. */
+export const EmployeeScope = (param = 'id') => RecordScope({ kind: 'employee', key: param });
 
 /** The route names a CRM enquiry in `params[param]`. */
 export const EnquiryScope = (param = 'id') => RecordScope({ kind: 'enquiry', key: param });

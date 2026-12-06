@@ -5,12 +5,14 @@ import { posix } from 'path';
  * What in the uploads folder may be served as public static files, and how private files are
  * reached instead (RP-42).
  *
- * Default deny: a stored file is public only when its area is on {@link PUBLIC_UPLOAD_AREAS} (or,
- * until migrated, {@link LEGACY_PUBLIC_UPLOAD_AREAS}). Everything else is private storage:
+ * Default deny: a stored file is public only when its area is on {@link PUBLIC_UPLOAD_AREAS}.
+ * Everything else is private storage:
  *
- *  - Service user files ({@link SIGNED_PRIVATE_AREAS}: photos, documents, contracts, inventory
- *    photos, initial assessment pictures and attachments, body map photos, visit photos and incident
- *    pictures taken in the Care app) are referenced in API responses by a short-lived signed link
+ *  - Service user files and staff / recruitment files ({@link SIGNED_PRIVATE_AREAS}: service user
+ *    photos, documents, contracts, inventory photos, initial assessment pictures and attachments, body
+ *    map photos, visit photos and incident pictures taken in the Care app; staff photos, documents,
+ *    compliance evidence, HR documents and candidate CVs) are referenced in API responses by a
+ *    short-lived signed link
  *    (`/files/private/<path>?exp=&sig=`), issued only inside a response the caller was authorised and
  *    branch-scoped to receive. The link is bound to that one file and expires; it is served with
  *    `Cache-Control: private, no-store`. Stored values stay `/uploads/<path>`; links sent back in a
@@ -23,21 +25,16 @@ import { posix } from 'path';
 /** Organisation assets with no personal data: the company logo and care plan icons / pictures. */
 export const PUBLIC_UPLOAD_AREAS = ['company/', 'care-pathway/', 'gallery-images/'] as const;
 
-/**
- * Staff and recruitment files still served publicly. Not service user data and not part of RP-42;
- * listed (not silently allowed) so they are moved behind authenticated downloads in their own change.
- */
-export const LEGACY_PUBLIC_UPLOAD_AREAS: Record<string, string> = {
-  'employees/': 'Staff photos, documents, compliance and HR files: pending their own move to private storage (HR access control).',
-  'recruitment/': 'Candidate CVs: pending their own move to private storage (recruitment access control).',
-};
-
 /** Private areas whose files are referenced by signed links in API responses. */
 export const SIGNED_PRIVATE_AREAS = [
   'service-users/',
   'body-map/',
   'employee-app-observations/',
   'employee-app-incidents/',
+  // Staff photos, documents, compliance evidence and HR documents (routes: employee permission + branch scope).
+  'employees/',
+  // Candidate CVs and documents (routes: recruitment permissions + hiring-manager scope).
+  'recruitment/',
 ] as const;
 
 export const PRIVATE_MEDIA_ROUTE = '/files/private/';
@@ -68,10 +65,7 @@ export function uploadRelativePath(path: string): string | null {
 /** May this uploads-relative path be served as a public static file? (Default: no.) */
 export function isPublicUpload(relativePath: string): boolean {
   const p = relativePath.toLowerCase();
-  return (
-    PUBLIC_UPLOAD_AREAS.some((a) => p.startsWith(a)) ||
-    Object.keys(LEGACY_PUBLIC_UPLOAD_AREAS).some((a) => p.startsWith(a))
-  );
+  return PUBLIC_UPLOAD_AREAS.some((a) => p.startsWith(a));
 }
 
 function signingKey(): string {

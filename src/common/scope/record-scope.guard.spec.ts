@@ -15,6 +15,9 @@ function prismaMock() {
     enquiry: { findFirst: jest.fn() },
     referralEmail: { findFirst: jest.fn() },
     serviceUserArea: { findFirst: jest.fn() },
+    employee: { findFirst: jest.fn() },
+    employeeDocument: { findFirst: jest.fn() },
+    userLocation: { findMany: jest.fn(() => Promise.resolve([])) },
   } as any;
 }
 
@@ -146,6 +149,43 @@ describe('RecordScopeGuard', () => {
       expect(where.AND[0]).toEqual({
         OR: [{ locationId: { in: ['loc-a'] } }, { locationId: null, mailbox: { defaultLocationId: { in: ['loc-a'] } } }],
       });
+    });
+  });
+
+  describe('staff rules (RP-42: staff files)', () => {
+    const employment = (locationId: string) => ({
+      createdById: null,
+      employment: { locationId, baseLocationId: null, accessAllZones: false, floorLocations: [] },
+    });
+
+    it('employee: 404 for staff of another branch, allowed for their own branch', async () => {
+      prisma.employee.findFirst.mockResolvedValue(employment('loc-b'));
+      await expect(
+        guard.canActivate(ctx([{ kind: 'employee', key: 'id' }], { user: branchUser, params: { id: 'emp-b' } })),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      prisma.employee.findFirst.mockResolvedValue(employment('loc-a'));
+      await expect(
+        guard.canActivate(ctx([{ kind: 'employee', key: 'id' }], { user: branchUser, params: { id: 'emp-a' } })),
+      ).resolves.toBe(true);
+    });
+
+    it('employeeDocument (HR document by id): scoped through its employee', async () => {
+      prisma.employeeDocument.findFirst.mockResolvedValue({ employeeId: 'emp-b' });
+      prisma.employee.findFirst.mockResolvedValue(employment('loc-b'));
+      await expect(
+        guard.canActivate(ctx([{ kind: 'employeeDocument', key: 'id' }], { user: branchUser, params: { id: 'doc-1' } })),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      prisma.employeeDocument.findFirst.mockResolvedValue(null);
+      await expect(
+        guard.canActivate(ctx([{ kind: 'employeeDocument', key: 'id' }], { user: branchUser, params: { id: 'missing' } })),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('company-wide users pass without lookups', async () => {
+      await expect(
+        guard.canActivate(ctx([{ kind: 'employeeDocument', key: 'id' }], { user: companyUser, params: { id: 'doc-1' } })),
+      ).resolves.toBe(true);
+      expect(prisma.employeeDocument.findFirst).not.toHaveBeenCalled();
     });
   });
 

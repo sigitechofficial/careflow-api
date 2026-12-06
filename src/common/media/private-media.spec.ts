@@ -73,10 +73,22 @@ describe('static uploads allow-list', () => {
     expect(runMiddleware('/files/private/service-users/photos/a.jpg')).toBe('next');
   });
 
-  it('lists the staff areas still public explicitly (pending their own move)', () => {
-    expect(isPublicUpload('employees/photos/a.jpg')).toBe(true);
-    expect(isPublicUpload('recruitment/candidates/cv.pdf')).toBe(true);
+  it('staff and recruitment files are private too (only organisation assets are public)', () => {
+    expect(isPublicUpload('employees/photos/a.jpg')).toBe(false);
+    expect(isPublicUpload('employees/documents/a.pdf')).toBe(false);
+    expect(isPublicUpload('recruitment/candidates/cv.pdf')).toBe(false);
     expect(isPublicUpload('service-users/photos/a.jpg')).toBe(false);
+    expect(runMiddleware('/uploads/employees/hr-documents/a.pdf')).toBe(404);
+    expect(runMiddleware('/files/uploads/recruitment/candidates/cv.pdf')).toBe(404);
+  });
+
+  it('staff and candidate files get signed links in responses', () => {
+    const out = signPrivateMediaLinks({
+      photoUrl: '/uploads/employees/photos/p.jpg',
+      cvFileUrl: '/uploads/recruitment/candidates/cv.pdf',
+    }) as { photoUrl: string; cvFileUrl: string };
+    expect(out.photoUrl).toMatch(/^\/files\/private\/employees\/photos\/p\.jpg\?exp=/);
+    expect(out.cvFileUrl).toMatch(/^\/files\/private\/recruitment\/candidates\/cv\.pdf\?exp=/);
   });
 });
 

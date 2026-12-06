@@ -41,7 +41,7 @@ import { UpdateLiveInProfileDto } from './dto/update-live-in-profile.dto';
 import { UpdateLiveInProfileStatusDto } from './dto/update-live-in-profile-status.dto';
 import { AddPreferredCarerDto } from './dto/add-preferred-carer.dto';
 import { AddBlockedCarerDto } from './dto/add-blocked-carer.dto';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
 import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
@@ -88,8 +88,7 @@ function liveInContractMulterOptions() {
         cb(null, ensureLiveInContractDir());
       },
       filename: (_req: unknown, file: Express.Multer.File, cb: (e: Error | null, name: string) => void) => {
-        const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-        cb(null, `live-in-contract-${unique}${extname(file.originalname)}`);
+        cb(null, uuidUploadFileName(file.originalname));
       },
     }),
     limits: { fileSize: liveInMaxBytes() },

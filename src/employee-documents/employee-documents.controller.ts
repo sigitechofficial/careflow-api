@@ -27,6 +27,9 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { CreateEmployeeDocumentDto } from './dto/create-employee-document.dto';
 import { UpdateEmployeeDocumentDto } from './dto/update-employee-document.dto';
 import { EmployeeDocumentsService } from './employee-documents.service';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { EmployeeScope } from '../common/scope/record-scope.decorator';
+import { uuidUploadFileName } from '../common/utils/upload-path.util';
 
 const UPLOAD_ROOT = join(process.cwd(), 'uploads', 'employees', 'documents');
 
@@ -36,7 +39,8 @@ function ensureUploadDir() {
 
 @ApiTags('Employee Documents')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@EmployeeScope('id')
 @Controller('employees/:id/documents')
 export class EmployeeDocumentsController {
   constructor(private readonly service: EmployeeDocumentsService) {}
@@ -58,8 +62,7 @@ export class EmployeeDocumentsController {
           cb(null, UPLOAD_ROOT);
         },
         filename: (_req, file, cb) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-          cb(null, `${unique}${extname(file.originalname)}`);
+          cb(null, uuidUploadFileName(file.originalname));
         },
       }),
       limits: { fileSize: 10 * 1024 * 1024 },

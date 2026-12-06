@@ -32,7 +32,7 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserDocumentStoreService } from './service-user-document-store.service';
 import { CreateServiceUserDocumentRecordDto } from './dto/create-service-user-document-record.dto';
 import { UpdateServiceUserDocumentRecordDto } from './dto/update-service-user-document-record.dto';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
 
 function storeUploadRoot() {
   return uploadPath('service-users', 'documents', 'store');
@@ -63,8 +63,7 @@ function storeMulterOptions() {
         cb(null, ensureStoreDir());
       },
       filename: (_req: unknown, file: Express.Multer.File, cb: (e: Error | null, name: string) => void) => {
-        const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-        cb(null, `doc-${unique}${extname(file.originalname)}`);
+        cb(null, uuidUploadFileName(file.originalname));
       },
     }),
     limits: { fileSize: docMaxBytes() },
