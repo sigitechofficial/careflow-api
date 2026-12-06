@@ -3718,6 +3718,7 @@ model ServiceUser {
   quoteBillingCarryOvers         QuoteBillingCarryOver[]
   careStartOverrides             CareStartReadinessOverride[]
   sourceEnquiry                  Enquiry?                         @relation("ServiceUserSourceEnquiry", fields: [sourceEnquiryId], references: [id], onDelete: SetNull)
+  conversionSideEffects          ConversionSideEffect[]
 
   @@index([deletedAt])
   @@index([statusId])
@@ -6212,6 +6213,8 @@ model ServiceUserVisitPlan {
   /// Draft package created from an accepted enquiry quotation (one package per version).
   sourceEnquiryQuotationId        String?   @db.Uuid
   sourceEnquiryQuotationVersionId String?   @unique @db.Uuid
+  /// RP-14: the draft care package this admission starts from (from the accepted quote, or the initial assessment). A partial unique index allows one DRAFT onboarding package per person.
+  onboarding          Boolean            @default(false)
 
   serviceUser        ServiceUser                  @relation(fields: [serviceUserId], references: [id])
   sourceSubmission   InitialAssessmentSubmission? @relation(fields: [sourceSubmissionId], references: [id], onDelete: SetNull)
@@ -17494,6 +17497,7 @@ model Enquiry {
   /// RP-06: the one accepted quote version (the agreement conversion and billing use). Set atomically on acceptance, superseding the previous one.
   acceptedQuotationVersionId String?         @unique @db.Uuid
   acceptedQuotationVersion   EnquiryQuotationVersion? @relation("EnquiryAcceptedQuote", fields: [acceptedQuotationVersionId], references: [id], onDelete: SetNull)
+  conversionSideEffects      ConversionSideEffect[]
   stageChangedAt         DateTime            @default(now())
   /// RP-10: a council / NHS commissioned package converted without a private quote: the commissioning
   /// confirmation (their reference, who commissioned it, the date) and who recorded it.
@@ -19300,4 +19304,48 @@ model PostcodeAddressCache {
 
   @@index([fetchedAt])
   @@schema("platform")
+}
+
+/// RP-13: what a conversion sets off after its transaction (draft initial assessment, draft care
+/// package): written in the conversion transaction, run straight after it, retried with back-off by
+/// the conversion-side-effects job, FAILED (visible, retry on demand) after 5 attempts.
+enum ConversionSideEffectKind {
+  INITIAL_ASSESSMENT_DRAFT
+  CARE_PACKAGE_DRAFT
+
+  @@schema("service_users")
+}
+
+enum ConversionSideEffectStatus {
+  PENDING
+  DONE
+  FAILED
+
+  @@schema("service_users")
+}
+
+model ConversionSideEffect {
+  id                 String                     @id @default(uuid()) @db.Uuid
+  enquiryId          String                     @db.Uuid
+  serviceUserId      String                     @db.Uuid
+  kind               ConversionSideEffectKind
+  quotationVersionId String?                    @db.Uuid
+  status             ConversionSideEffectStatus @default(PENDING)
+  attempts           Int                        @default(0)
+  lastError          String?
+  /// The draft it made (initial assessment submission or visit plan).
+  resultId           String?                    @db.Uuid
+  nextAttemptAt      DateTime                   @default(now())
+  createdById        String?                    @db.Uuid
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @default(now()) @updatedAt
+  completedAt        DateTime?
+
+  enquiry     Enquiry     @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  serviceUser ServiceUser @relation(fields: [serviceUserId], references: [id], onDelete: Cascade)
+
+  @@unique([enquiryId, serviceUserId, kind])
+  @@index([status, nextAttemptAt])
+  @@index([serviceUserId])
+  @@schema("service_users")
 }

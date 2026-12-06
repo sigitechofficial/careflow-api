@@ -10,9 +10,9 @@ import {
 const def = (name: string) => getJobDefinition(name)!;
 
 describe('job catalogue', () => {
-  it('lists the 19 jobs once each, 14 functions + 5 container jobs', () => {
+  it('lists the 20 jobs once each, 15 functions + 5 container jobs', () => {
     expect(JOB_CATALOGUE.map((j) => j.name)).toEqual([...JOB_NAMES]);
-    expect(new Set(JOB_NAMES).size).toBe(19);
+    expect(new Set(JOB_NAMES).size).toBe(20);
     expect(
       JOB_CATALOGUE.filter((j) => j.trigger === 'function').map((j) => j.name),
     ).toEqual([
@@ -30,6 +30,7 @@ describe('job catalogue', () => {
       'referral-mailbox-check',
       'recruitment-application-summary',
       'invoice-run-calculation-recovery',
+      'conversion-side-effects',
     ]);
     expect(
       JOB_CATALOGUE.filter((j) => j.trigger === 'container-job').map(
@@ -57,6 +58,7 @@ describe('job catalogue', () => {
     expect(def('assessment-review-reminders').schedule.cron).toBe('25 * * * *');
     expect(def('policy-acknowledgement-reminders').schedule.cron).toBe('35 * * * *');
     expect(def('invoice-run-calculation-recovery').schedule.cron).toBe('*/5 * * * *');
+    expect(def('conversion-side-effects').schedule.cron).toBe('*/2 * * * *');
   });
 
   it('uses 7-day retention for minute/hour jobs and 90 days for daily jobs', () => {

@@ -9,13 +9,14 @@ import { InitialAssessmentsModule } from '../initial-assessments/initial-assessm
 import { QuotationsController } from './quotations/quotations.controller';
 import { QuotationsService } from './quotations/quotations.service';
 import { EnquiryConversionService } from './enquiry-conversion.service';
+import { ConversionSideEffectsService } from './conversion-side-effects.service';
 import { ServiceUserBillingSetupModule } from '../billing/service-user-billing-setup.module';
 import { CareStartReadinessModule } from '../care-start-readiness/care-start-readiness.module';
 
 @Module({
   imports: [PrismaModule, AuditLogsModule, OrganisationGeneralSettingsModule, ServiceUserVisitPlansModule, InitialAssessmentsModule, ServiceUserBillingSetupModule, CareStartReadinessModule],
   controllers: [CrmController, QuotationsController],
-  providers: [CrmService, QuotationsService, EnquiryConversionService],
-  exports: [CrmService, QuotationsService, EnquiryConversionService],
+  providers: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService],
+  exports: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService],
 })
 export class CrmModule {}

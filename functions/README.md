@@ -26,6 +26,7 @@ Docker build (`.dockerignore`) and the API TypeScript build (`tsconfig*.json`).
 | `policy-acknowledgement-reminders` | `0 35 * * * *` | hourly at :35 (sends from the reminder time in Settings → Reviews & reminders) |
 | `referral-mailbox-check` | `0 */2 * * * *` | every 2 minutes (new referral emails, and failed reads tried again) |
 | `invoice-run-calculation-recovery` | `0 */5 * * * *` | every 5 minutes (invoice runs stuck in Calculating past their lease are put back, with the reason) |
+| `conversion-side-effects` | `0 */2 * * * *` | every 2 minutes (draft initial assessment / care package a conversion set off and did not finish, retried with back-off) |
 
 All use `runOnStartup: false` and `useMonitor: true`. The 4 daily jobs (rolling rota, plan end,
 learning maintenance, care-plan review reminders) are **not** here. They run as Container Apps Jobs

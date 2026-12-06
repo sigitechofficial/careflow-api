@@ -218,6 +218,8 @@ const EDITABLE_STATUSES: PrismaStatus[] = [PrismaStatus.DRAFT, PrismaStatus.IN_P
 /** What happened to the visit-plan draft that approving an IA for care start tries to create. */
 export type VisitPlanDraftOutcome =
   | { status: 'created' | 'exists' }
+  /** RP-14: noted on the admission's onboarding care package instead of a second draft. */
+  | { status: 'merged'; message: string }
   | { status: 'skipped'; message: string };
 
 @Injectable()
@@ -2082,6 +2084,7 @@ export class InitialAssessmentsService {
   ): Promise<VisitPlanDraftOutcome> {
     try {
       const res = await this.visitPlans.createDraftFromAssessment(userId, serviceUserId, submissionId, meta);
+      if (res && 'merged' in res && res.merged) return { status: 'merged', message: res.message };
       return { status: res?.message === 'Visit plan already exists for this assessment' ? 'exists' : 'created' };
     } catch (err) {
       if (err instanceof HttpException) {

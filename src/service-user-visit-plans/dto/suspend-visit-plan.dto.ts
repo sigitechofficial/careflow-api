@@ -78,4 +78,12 @@ export class ActivateVisitPlanDto {
   @IsString()
   @MaxLength(2000)
   overrideReason?: string;
+
+  @ApiPropertyOptional({
+    description: 'RP-14: a manager activating a care package with more weekly hours than the accepted quote gives the reason (needs service_users.care_start.override; audited).',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  quotedHoursOverrideReason?: string;
 }

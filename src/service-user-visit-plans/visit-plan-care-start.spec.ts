@@ -18,6 +18,8 @@ function setup(planStatus: 'DRAFT' | 'SUSPENDED' | 'ACTIVE' = 'DRAFT') {
       update: jest.fn(async () => ({ id: 'p1', status: 'ACTIVE' })),
     },
     visitPlanStatusEvent: { create: jest.fn() },
+    enquiry: { findFirst: jest.fn(async () => null) },
+    enquiryQuotationVersion: { findFirst: jest.fn(async () => null) },
     medicationAdministrationRound: { findMany: jest.fn(async () => []) },
     $transaction: jest.fn(),
   };
@@ -25,6 +27,7 @@ function setup(planStatus: 'DRAFT' | 'SUSPENDED' | 'ACTIVE' = 'DRAFT') {
   const careStart = {
     lockServiceUser: jest.fn(async () => ({ id: 'su1', statusCode: 'ACTIVE' })),
     assertCanStartCare: jest.fn(async () => ({ ready: true })),
+    policy: jest.fn(async () => ({ overrideReasonMinLength: 20 })),
   };
   const service = Object.create(ServiceUserVisitPlansService.prototype) as ServiceUserVisitPlansService;
   Object.assign(service, {
@@ -99,5 +102,43 @@ describe('RP-12 scheduling: Pre-admission is never rostered', () => {
     await expect(ensureActiveServiceUser(db({ id: 'a', status: { code: 'PRE_ADMISSION' } }), 'a')).rejects.toBeInstanceOf(ConflictException);
     await expect(ensureActiveServiceUser(db(null), 'a')).rejects.toBeInstanceOf(NotFoundException);
     await expect(ensureActiveServiceUser(db({ id: 'a', status: { code: 'ACTIVE' } }), 'a')).resolves.toBeUndefined();
+  });
+});
+
+describe('RP-14 activation above the quoted hours', () => {
+  const QUOTE = { id: 'v2', versionNumber: 2, weeklyCoverageMinutes: 600, patterns: [], quotation: { quotationNumber: 'EQ-1' } };
+  function withQuote(planHours: string, slots: unknown[] = [{ isEnabled: true, daysOfWeek: [1], durationMinutes: 60, plannedStartTime: '09:00', plannedEndTime: '10:00' }]) {
+    const ctx = setup();
+    (ctx.service as any).getPlanOrThrow.mockResolvedValue({ id: 'p1', status: 'DRAFT', weeklyContractedHours: planHours, sourceEnquiryQuotationVersionId: 'v2', slots });
+    ctx.tx.enquiryQuotationVersion.findFirst.mockResolvedValue(QUOTE);
+    return ctx;
+  }
+
+  it('within the quote (10h) activates; above it is 409 with both figures, nothing activated', async () => {
+    const ok = withQuote('10');
+    await ok.service.activate('m1', 'su1', 'p1', undefined, {} as never, manager);
+    expect(ok.tx.serviceUserVisitPlan.update).toHaveBeenCalled();
+    const over = withQuote('12');
+    const err = await over.service.activate('m1', 'su1', 'p1', undefined, {} as never, manager).catch((e) => e);
+    expect(err.getResponse()).toEqual(expect.objectContaining({ code: 'QUOTED_HOURS_EXCEEDED', quotedHours: 10, planHours: 12, canOverride: true }));
+    expect(over.tx.serviceUserVisitPlan.update).not.toHaveBeenCalled();
+  });
+
+  it('counts the visits when they add up to more than the declared hours', async () => {
+    const slots = [{ isEnabled: true, daysOfWeek: [1, 2, 3, 4, 5, 6, 0], durationMinutes: 120, plannedStartTime: '09:00', plannedEndTime: '11:00' }];
+    const { service } = withQuote('10', slots);
+    const err = await service.activate('m1', 'su1', 'p1', undefined, {} as never, manager).catch((e) => e);
+    expect(err.getResponse()).toEqual(expect.objectContaining({ code: 'QUOTED_HOURS_EXCEEDED', planHours: 14 }));
+  });
+
+  it('a manager override needs the permission and a long enough reason, and is audited', async () => {
+    const noPerm = withQuote('12');
+    await expect(noPerm.service.activate('c1', 'su1', 'p1', undefined, { quotedHoursOverrideReason: 'Assessment found more need than quoted' } as never, { id: 'c1', permissions: [] } as never)).rejects.toThrow(/override permission/);
+    const short = withQuote('12');
+    await expect(short.service.activate('m1', 'su1', 'p1', undefined, { quotedHoursOverrideReason: 'more' } as never, manager)).rejects.toThrow(/at least 20/);
+    const ok = withQuote('12');
+    await ok.service.activate('m1', 'su1', 'p1', undefined, { quotedHoursOverrideReason: 'Assessment found more need than quoted; council agreed' } as never, manager);
+    expect((ok.service as any).audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'visit_plan_quoted_hours_overridden', metadata: expect.objectContaining({ quotedHours: 10, planHours: 12 }) }));
+    expect(ok.tx.serviceUserVisitPlan.update).toHaveBeenCalled();
   });
 });

@@ -140,6 +140,19 @@ export class CrmController {
     return this.service.move(user, id, dto, getRequestAuditMeta(req));
   }
 
+  @Post(':id/side-effects/:effectId/retry')
+  @EnquiryScope('id')
+  @Permissions('crm.manage')
+  @ApiOperation({ summary: 'Retry a conversion step that did not complete (draft initial assessment or care package; RP-13)' })
+  retrySideEffect(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Param('effectId') effectId: string,
+    @Req() req: Request,
+  ) {
+    return this.conversion.retrySideEffect(user, id, effectId, getRequestAuditMeta(req));
+  }
+
   @Post(':id/assessment-outcome')
   @EnquiryScope('id')
   @Permissions('crm.manage')
@@ -209,7 +222,7 @@ export class CrmController {
     @Req() req: Request,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.service.startInitialAssessment(user, id, getRequestAuditMeta(req), idempotencyKey);
+    return this.conversion.startInitialAssessment(user, id, getRequestAuditMeta(req), idempotencyKey);
   }
 
   @Post(':id/pre-admission')
@@ -240,7 +253,7 @@ export class CrmController {
     @Req() req: Request,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.service.activateServiceUserFromEnquiry(user, id, getRequestAuditMeta(req), { reason: dto.overrideReason }, idempotencyKey);
+    return this.conversion.activateFromEnquiry(user, id, getRequestAuditMeta(req), { reason: dto.overrideReason }, idempotencyKey);
   }
 
   @Post(':id/notes')

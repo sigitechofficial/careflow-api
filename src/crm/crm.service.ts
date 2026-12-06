@@ -29,6 +29,7 @@ import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
 import { InitialAssessmentsService } from '../initial-assessments/initial-assessments.service';
 import { QuoteBillingCarryOverService } from '../billing/quote-billing-carry-over.service';
 import { EnquiryStageService } from './enquiry-stage.service';
+import { enqueueConversionSideEffect } from './conversion-side-effects.util';
 import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { syncServiceUserActiveFlag } from '../service-users/service-user-active-flag.util';
 import {
@@ -1236,6 +1237,8 @@ export class CrmService {
       override?: CareStartOverrideRequest;
       idempotencyKey?: string | null;
       action?: string;
+      /** RP-13: record the draft care package from the accepted quote as a side effect of this conversion. */
+      createCarePackage?: boolean;
     },
     meta?: RequestAuditMeta,
   ) {
@@ -1343,6 +1346,17 @@ export class CrmService {
             },
           },
         });
+        // RP-13: the draft care package is a side effect recorded in this transaction (never lost),
+        // made straight after the commit and retried until it is made or shown as failed.
+        if (version && opts.createCarePackage) {
+          await enqueueConversionSideEffect(tx, {
+            enquiryId: id,
+            serviceUserId,
+            kind: 'CARE_PACKAGE_DRAFT',
+            quotationVersionId: version.id,
+            createdById: actor.id,
+          });
+        }
         // RP-05: Won only through conversion, written by the stage service (event + audit).
         await this.stages.transition(tx, { enquiryId: id, to: EnquiryStage.WON, cause: 'CONVERSION', actor, note: agreement, meta });
         // Anyone asked to convert it has nothing left to do.
@@ -1547,14 +1561,10 @@ export class CrmService {
     );
 
     if (!linked.created) {
-      return { message: 'Enquiry already has a service user', data: { serviceUserId: linked.serviceUserId } };
+      return { message: 'Enquiry already has a service user', data: { serviceUserId: linked.serviceUserId, created: false } };
     }
-    try {
-      await this.initialAssessments.createSubmission(actor, linked.serviceUserId, {}, meta);
-    } catch {
-      // The link is made; the assessment page offers "Start new assessment" if the draft failed.
-    }
-    return { message: 'Pre-admission service user created', data: { serviceUserId: linked.serviceUserId } };
+    // The draft initial assessment is an outbox side effect (EnquiryConversionService runs it).
+    return { message: 'Pre-admission service user created', data: { serviceUserId: linked.serviceUserId, created: true } };
   }
 
   /**
@@ -1594,6 +1604,9 @@ export class CrmService {
         const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', null);
         if (replay.action === 'INITIAL_ASSESSMENT') {
           await this.stages.milestone(tx, id, 'ASSESSMENT_STARTED', actor, { meta });
+          // RP-13: the draft initial assessment is recorded here, in the transaction that makes the
+          // person, and made straight after it (retried until made or shown as failed).
+          await enqueueConversionSideEffect(tx, { enquiryId: id, serviceUserId: su.id, kind: 'INITIAL_ASSESSMENT_DRAFT', createdById: actor.id });
         }
         await tx.enquiry.update({
           where: { id },

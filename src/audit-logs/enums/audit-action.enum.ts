@@ -603,6 +603,8 @@ export enum AuditAction {
   ENQUIRY_UPDATED = 'enquiry_updated',
   ENQUIRY_STAGE_CHANGED = 'enquiry_stage_changed',
   ENQUIRY_REOPENED = 'enquiry_reopened',
+  CONVERSION_SIDE_EFFECT_FAILED = 'conversion_side_effect_failed',
+  VISIT_PLAN_QUOTED_HOURS_OVERRIDDEN = 'visit_plan_quoted_hours_overridden',
   ENQUIRY_ASSESSMENT_OUTCOME_RECORDED = 'enquiry_assessment_outcome_recorded',
   ENQUIRY_CONVERSION_REQUESTED = 'enquiry_conversion_requested',
   ENQUIRY_CONVERTED = 'enquiry_converted',

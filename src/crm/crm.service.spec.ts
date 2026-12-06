@@ -65,6 +65,7 @@ describe('CrmService', () => {
   const prisma: any = {
     enquiry: { findFirst: jest.fn(), update: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn(), findUnique: jest.fn() },
     roleTask: { count: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
+    conversionSideEffect: { upsert: jest.fn().mockResolvedValue({ id: 'se1' }) },
     role: { findMany: jest.fn() },
     user: { findMany: jest.fn() },
     serviceUserFundingType: { findMany: jest.fn() },
@@ -582,20 +583,24 @@ describe('CrmService', () => {
     prisma.serviceUserStatus.findFirst.mockResolvedValue({ id: 'status-pre' });
     prisma.serviceUser.create.mockResolvedValue({ id: 'su-new', firstName: 'Jo', lastName: 'Bloggs', statusId: 'status-pre', locationId: 'loc-a' });
     const res = await service.startInitialAssessment(admin, 'e1');
-    expect(res.data).toEqual({ serviceUserId: 'su-new' });
+    expect(res.data).toEqual({ serviceUserId: 'su-new', created: true });
     expect(prisma.serviceUser.create.mock.calls[0][0].data).toEqual(
       expect.objectContaining({ firstName: 'Jo', lastName: 'Bloggs', statusId: 'status-pre', locationId: 'loc-a', fundingTypeId: 'f1' }),
     );
     const update = prisma.enquiry.update.mock.calls[0][0].data;
     expect(update.convertedServiceUserId).toBe('su-new');
     expect(update.stage).toBeUndefined();
-    expect(initialAssessments.createSubmission).toHaveBeenCalledWith(expect.objectContaining({ id: 'u1' }), 'su-new', {}, undefined);
+    // RP-13: the draft assessment is recorded as a side effect in the same transaction (made after commit).
+    expect(initialAssessments.createSubmission).not.toHaveBeenCalled();
+    expect(prisma.conversionSideEffect.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: expect.objectContaining({ enquiryId: 'e1', serviceUserId: 'su-new', kind: 'INITIAL_ASSESSMENT_DRAFT', createdById: 'u1' }),
+    }));
   });
 
   it('opens the linked service user instead of creating another one', async () => {
     prisma.enquiry.findFirst.mockResolvedValue(row({ convertedServiceUserId: 'su-old' }));
     const res = await service.startInitialAssessment(admin, 'e1');
-    expect(res.data).toEqual({ serviceUserId: 'su-old' });
+    expect(res.data).toEqual({ serviceUserId: 'su-old', created: false });
     expect(prisma.serviceUser.create).not.toHaveBeenCalled();
     expect(initialAssessments.createSubmission).not.toHaveBeenCalled();
   });

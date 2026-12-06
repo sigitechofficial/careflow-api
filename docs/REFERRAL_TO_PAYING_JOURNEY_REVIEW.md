@@ -521,6 +521,21 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - Every swallowed failure creates a visible task.
 
 - **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56.
+- **Status (2026-12-07, batch 4, continued): Fixed** (with RP-14). Migration `20270305080000_onboarding_care_package_and_side_effects`.
+  - **Outbox:** new table `ConversionSideEffect` (kind INITIAL_ASSESSMENT_DRAFT / CARE_PACKAGE_DRAFT, status PENDING / DONE / FAILED, attempts, lastError, resultId, nextAttemptAt; one row per conversion and kind).
+    - The row is written **in the conversion's transaction**: `CrmService.convert` writes the draft care package when there is an accepted quote and a package was asked for, and Start initial assessment writes the draft initial assessment in the transaction that makes the Pre-admission person. It cannot be lost.
+    - `ConversionSideEffectsService` runs it straight after the commit, from `EnquiryConversionService` (convert, Mark as won, Start initial assessment, and the quote page's Create service user, which now goes through the same flow).
+    - Each attempt takes a 10-minute lease. Success → DONE with what it made. Failure → error kept and retried with back-off (1, 5, 15, 60 minutes) by the new `conversion-side-effects` job, every 2 minutes. The job is in the catalogue, Azure Functions, the deploy workflow and the README.
+    - After 5 attempts → FAILED. That writes a timeline event "… not made" with the error and an audit row `conversion_side_effect_failed`.
+    - `POST /crm/enquiries/:id/side-effects/:effectId/retry` (`crm.manage`, enquiry scope) runs it again on demand.
+    - The conversion response returns `sideEffects` and keeps `carePackage` {visitPlanId, created, error, status}.
+  - The silent `catch {}` in `startInitialAssessment` is gone: the draft assessment is the outbox side effect. An assessment started by hand meanwhile counts as done.
+  - **Crash between plan and link:**
+    - The plan is created with its source version (unique), so a retry finds an unlinked plan and links it ("found unlinked and linked now"). There is never a second plan.
+    - The claim is a lease: one left by a stopped process is taken over after 10 minutes. It used to be 409 forever.
+    - Link, event and audit are one transaction.
+  - **Tests:** `conversion-side-effects.service.spec.ts` (6: recorded once per conversion and kind; runs after commit and records the result; a failure is kept and retried with back-off; FAILED after 5 attempts with event and audit, and a retry runs it; the draft assessment is not duplicated; the job runs what is due on behalf of the converter). `crm.service.spec.ts` (Start initial assessment records the side effect instead of calling the IA service). Job catalogue and registry specs (20 jobs).
+  - **Found and fixed during live start-up:** importing the outbox service into CrmService made a circular import (CrmService → side effects → QuotationsService → CrmService) and Nest could not build QuotationsService. The enqueue function now lives in `conversion-side-effects.util.ts`, which imports no services. The unit specs construct services by hand, so only booting the app shows this.
 
 ### D. Assessment, care package and onboarding visibility
 
@@ -543,6 +558,27 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - Activation above the quoted hours needs an override.
 
 - **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56.
+- **Status (2026-12-07, batch 4, continued): Fixed** (with RP-13). Migration `20270305080000_onboarding_care_package_and_side_effects`.
+  - **One onboarding package per admission, held by the database:**
+    - `ServiceUserVisitPlan.onboarding` marks the draft care package an admission starts from.
+    - Partial unique index `ServiceUserVisitPlan_one_onboarding_draft` (serviceUserId WHERE onboarding AND DRAFT AND live). Existing drafts made from a quote or an assessment became the onboarding draft (one person on careadmin_integration).
+    - A readmission starts a new one once the previous package is active or ended.
+  - **The second source merges:**
+    - The accepted quote's package is created as the onboarding draft. If the initial assessment already made one, the quote adopts it: linked to the quote, weekly hours and carers from the quote, a note with the old figure, DOM Care hours synced (audited).
+    - An initial assessment reviewed after the quote package exists makes no second draft. Its preferred visit times are noted on the existing draft for the manager to compare, and the review returns `visitPlanDraft: merged`.
+  - **Weekly hours from the accepted quote:**
+    - `quoted-hours.util.ts` is the one figure for conversion and activation: the quote's weekly coverage or, on a total-amount quote, its visits. Fortnightly and four-weekly visits count by their weekly average; one-offs are excluded. The old figure counted one-offs and treated fortnightly as weekly.
+    - The quote's package is created with `hoursFromAgreement`, so its hours become the person's DOM Care hours (synced and audited). Before, it was refused when DOM Care held other hours.
+  - **Above the quote:**
+    - Visit plan activation compares the package's hours with the accepted quote it came from, else the person's source enquiry's accepted quote. The package's hours are the declared weekly hours or, if higher, the enabled visits' weekly minutes.
+    - Above the quote → 409 `QUOTED_HOURS_EXCEEDED` (both figures, `canOverride`).
+    - `quotedHoursOverrideReason` needs `service_users.care_start.override` and the care-start reason length, and is audited as `visit_plan_quoted_hours_overridden`.
+    - Admin: `QuotedHoursExceededDialog` on the Visit plan tab ("This package is 12h a week; the client agreed 10h", with the manager override).
+  - **Tests:**
+    - `quoted-hours.util.spec.ts` (3).
+    - `visit-plan-care-start.spec.ts` RP-14 block (3: within / above with both figures; visits counted when above the declared hours; override needs the permission and the reason length, and is audited).
+    - Real-database `onboarding-draft.db.spec.ts` (`CAREFLOW_DB_RACE=1`): the database refuses a second DRAFT onboarding package, while an ordinary draft and an active one are allowed.
+    - Admin `QuotedHoursExceededDialog.test.tsx` (3).
 
 #### RP-15 — Medium — Assessment and care plan journey not linked back to the enquiry; legacy IA still in the nav; confusing queue names
 - **Sources:** UX-19, UX-21 (part).

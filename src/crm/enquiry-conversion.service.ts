@@ -4,6 +4,8 @@ import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { CrmService } from './crm.service';
 import { QuotationsService } from './quotations/quotations.service';
 import type { ConvertEnquiryDto } from './dto/convert-enquiry.dto';
+import { ConversionSideEffectsService, type SideEffectView } from './conversion-side-effects.service';
+import type { CareStartOverrideRequest } from '../care-start-readiness/care-start-readiness.service';
 
 /**
  * RP-10: the one conversion flow every entry point launches (enquiry "Convert to service user", Mark
@@ -18,7 +20,64 @@ export class EnquiryConversionService {
   constructor(
     private readonly crm: CrmService,
     private readonly quotations: QuotationsService,
+    private readonly sideEffects: ConversionSideEffectsService,
   ) {}
+
+  /** The draft care package step as the conversion response has always shown it, from its side effect. */
+  private static carePackageOf(effects: SideEffectView[]) {
+    const e = effects.find((x) => x.kind === 'CARE_PACKAGE_DRAFT');
+    if (!e) return null;
+    return { visitPlanId: e.status === 'DONE' ? e.resultId : null, created: e.status === 'DONE', error: e.status === 'DONE' ? null : e.lastError, status: e.status };
+  }
+
+  /** Runs the conversion's side effects straight after its commit (failures stay recorded and retried). */
+  private async afterCommit(enquiryId: string, serviceUserId: string | null | undefined, actor: RequestUser, meta?: RequestAuditMeta) {
+    if (!serviceUserId) return [];
+    return this.sideEffects.runForConversion(enquiryId, serviceUserId, actor, meta);
+  }
+
+  /** POST /crm/enquiries/:id/initial-assessment: the Pre-admission person, then their draft assessment (outbox). */
+  async startInitialAssessment(actor: RequestUser, enquiryId: string, meta?: RequestAuditMeta, idempotencyKey?: string | null) {
+    const r = await this.crm.startInitialAssessment(actor, enquiryId, meta, idempotencyKey);
+    const sideEffects = await this.afterCommit(enquiryId, r.data.serviceUserId, actor, meta);
+    return { ...r, data: { ...r.data, sideEffects } };
+  }
+
+  /** "Mark as won" (activate) through the same flow, running its side effects. */
+  async activateFromEnquiry(actor: RequestUser, enquiryId: string, meta?: RequestAuditMeta, override?: CareStartOverrideRequest, idempotencyKey?: string | null) {
+    const r = await this.crm.activateServiceUserFromEnquiry(actor, enquiryId, meta, override, idempotencyKey);
+    const sideEffects = await this.afterCommit(enquiryId, r.data.serviceUserId, actor, meta);
+    return { ...r, data: { ...r.data, sideEffects } };
+  }
+
+  /**
+   * The quote page's "Create service user" (after acceptance): the conversion with activation from
+   * this accepted version, and its draft care package as a side effect (RP-10 / RP-13).
+   */
+  async fromQuote(
+    actor: RequestUser,
+    enquiryId: string,
+    versionId: string,
+    opts: { createCarePackage: boolean; override?: CareStartOverrideRequest },
+    meta?: RequestAuditMeta,
+  ) {
+    const v = await this.quotations.acceptedVersionForConversion(actor, enquiryId, versionId);
+    const result = await this.crm.convert(
+      actor,
+      enquiryId,
+      { serviceStartDate: v.proposedStartDate, quotationVersionId: v.id, override: opts.override, activate: true, action: 'ACTIVATE', createCarePackage: opts.createCarePackage },
+      meta,
+    );
+    const sideEffects = await this.afterCommit(enquiryId, result.serviceUserId, actor, meta);
+    return {
+      message: result.created ? 'Service user created' : 'Service user made active',
+      data: { serviceUserId: result.serviceUserId, created: result.created, carePackage: EnquiryConversionService.carePackageOf(sideEffects) ?? { created: false, error: null }, billing: result.billing, sideEffects },
+    };
+  }
+
+  async retrySideEffect(actor: RequestUser, enquiryId: string, effectId: string, meta?: RequestAuditMeta) {
+    return this.sideEffects.retry(actor, enquiryId, effectId, meta);
+  }
 
   async convert(actor: RequestUser, enquiryId: string, dto: ConvertEnquiryDto, meta?: RequestAuditMeta, idempotencyKey?: string | null) {
     const result = await this.crm.convert(
@@ -38,20 +97,16 @@ export class EnquiryConversionService {
         activate: dto.activate === true,
         override: { reason: dto.overrideReason },
         idempotencyKey,
+        createCarePackage: dto.createCarePackage !== false,
       },
       meta,
     );
-    let carePackage: { visitPlanId: string | null; created: boolean; error: string | null } | null = null;
-    if (result.quotationVersionId && dto.createCarePackage !== false) {
-      carePackage = await this.quotations.carePackageForConversion(actor, enquiryId, result.quotationVersionId, meta).catch((e: unknown) => {
-        const error = e instanceof Error ? e.message : 'The draft care package could not be made';
-        this.log.warn(`Draft care package not created on converting enquiry ${enquiryId}: ${error}`);
-        return { visitPlanId: null, created: false, error };
-      });
-    }
+    // RP-13: the draft care package was recorded in the conversion's transaction; it is made now,
+    // and a failure stays recorded (retried by the job, shown on the person's onboarding), never lost.
+    const sideEffects = await this.afterCommit(enquiryId, result.serviceUserId, actor, meta);
     return {
       message: result.created ? 'Service user created from the enquiry' : 'Enquiry converted to its service user',
-      data: { ...result, carePackage },
+      data: { ...result, carePackage: EnquiryConversionService.carePackageOf(sideEffects), sideEffects },
     };
   }
 }
