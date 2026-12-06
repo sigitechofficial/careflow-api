@@ -8,9 +8,10 @@ import { ServiceUserVisitPlansModule } from '../service-user-visit-plans/service
 import { InitialAssessmentsModule } from '../initial-assessments/initial-assessments.module';
 import { QuotationsController } from './quotations/quotations.controller';
 import { QuotationsService } from './quotations/quotations.service';
+import { ServiceUserBillingSetupModule } from '../billing/service-user-billing-setup.module';
 
 @Module({
-  imports: [PrismaModule, AuditLogsModule, OrganisationGeneralSettingsModule, ServiceUserVisitPlansModule, InitialAssessmentsModule],
+  imports: [PrismaModule, AuditLogsModule, OrganisationGeneralSettingsModule, ServiceUserVisitPlansModule, InitialAssessmentsModule, ServiceUserBillingSetupModule],
   controllers: [CrmController, QuotationsController],
   providers: [CrmService, QuotationsService],
   exports: [CrmService, QuotationsService],

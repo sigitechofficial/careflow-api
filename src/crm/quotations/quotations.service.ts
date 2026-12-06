@@ -2935,10 +2935,11 @@ export class QuotationsService {
       throw new ConflictException(
         "Record the client's acceptance before creating the service user",
       );
-    const { serviceUserId, created } = await this.crm.activateServiceUser(
+    // The person, their funding lines, quoted-rates charge card and agreed extras in one transaction (RP-19).
+    const { serviceUserId, created, billing } = await this.crm.activateServiceUser(
       actor,
       enquiryId,
-      { serviceStartDate: v.proposedStartDate },
+      { serviceStartDate: v.proposedStartDate, quotationVersionId: v.id },
       meta,
     );
     let carePackage: { created: boolean; error: string | null } = {
@@ -2967,7 +2968,7 @@ export class QuotationsService {
     }
     return {
       message: created ? 'Service user created' : 'Service user made active',
-      data: { serviceUserId, created, carePackage },
+      data: { serviceUserId, created, carePackage, billing },
     };
   }
 

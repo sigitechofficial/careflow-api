@@ -27,6 +27,7 @@ import { ListEnquiriesQueryDto } from './dto/list-enquiries-query.dto';
 import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
 import { LinkServiceUserDto } from './dto/link-service-user.dto';
 import { InitialAssessmentsService } from '../initial-assessments/initial-assessments.service';
+import { QuoteBillingCarryOverService } from '../billing/quote-billing-carry-over.service';
 import { canMove } from './crm-workflow.util';
 import { syncServiceUserActiveFlag } from '../service-users/service-user-active-flag.util';
 
@@ -169,6 +170,7 @@ export class CrmService {
     private readonly audit: AuditLogsService,
     private readonly orgScope: OrgScopeService,
     private readonly initialAssessments: InitialAssessmentsService,
+    private readonly quoteBilling: QuoteBillingCarryOverService,
   ) {}
 
   private parseDate(value: string | null | undefined): Date | null | undefined {
@@ -847,8 +849,16 @@ export class CrmService {
         userAgent: meta?.userAgent ?? undefined,
       });
 
+      // RP-19: an accepted quote's payers, rates and extras become the person's billing, in this transaction.
+      const billing = await this.quoteBilling.applyInTx(tx, {
+        actorId: userId,
+        serviceUserId: dto.serviceUserId,
+        enquiryId: id,
+        meta,
+      });
+
       const [data] = await this.present([updated]);
-      return { message: 'Enquiry linked to service user', data };
+      return { message: 'Enquiry linked to service user', data, billing };
     });
   }
 
@@ -960,12 +970,14 @@ export class CrmService {
   /**
    * After the client accepts: the enquiry's person becomes an active service user. The Pre-admission
    * service user made for the initial assessment is made active (its missing details filled from the
-   * enquiry); otherwise one is created. The enquiry is linked and marked Won. Safe to repeat.
+   * enquiry); otherwise one is created. The enquiry is linked and marked Won. When the enquiry has an
+   * accepted quote (`quotationVersionId`, or its latest accepted one), its payers, rates and extras are
+   * carried into billing in the same transaction (RP-19). Safe to repeat.
    */
   async activateServiceUser(
     actor: RequestUser,
     id: string,
-    opts: { serviceStartDate: Date | null },
+    opts: { serviceStartDate: Date | null; quotationVersionId?: string | null },
     meta?: RequestAuditMeta,
   ) {
     const userId = actor.id;
@@ -1079,7 +1091,15 @@ export class CrmService {
         ipAddress: meta?.ipAddress ?? undefined,
         userAgent: meta?.userAgent ?? undefined,
       });
-      return { serviceUserId: serviceUserId!, created };
+      // RP-19: the accepted quote's payers, rates and extras become the person's billing, in this transaction.
+      const billing = await this.quoteBilling.applyInTx(tx, {
+        actorId: userId,
+        serviceUserId: serviceUserId!,
+        enquiryId: id,
+        quotationVersionId: opts.quotationVersionId ?? null,
+        meta,
+      });
+      return { serviceUserId: serviceUserId!, created, billing };
     });
   }
 
