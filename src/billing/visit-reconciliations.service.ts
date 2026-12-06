@@ -2988,6 +2988,15 @@ export class VisitReconciliationsService {
       await tx.invoiceRunClaim.deleteMany({
         where: lineWhere ?? { visitReconciliationId: { not: null } },
       });
+      if (!lineWhere) {
+        // RP-19: clearing every invoice line clears agreed-charge lines too; their claims go with them
+        // and one-off agreed charges they invoiced are owed again.
+        await tx.invoiceRunClaim.deleteMany({ where: { agreedChargeId: { not: null } } });
+        await tx.serviceUserAgreedCharge.updateMany({
+          where: { status: 'INVOICED', invoiceRunId: { not: null } },
+          data: { status: 'ACTIVE', invoicedAt: null, invoiceRunId: null },
+        });
+      }
       const invoiceRunLines = await tx.invoiceRunLine.deleteMany(
         lineWhere ? { where: lineWhere } : undefined,
       );

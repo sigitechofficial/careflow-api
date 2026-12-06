@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { InvoiceRunClaimKind, InvoiceRunLineType, Prisma } from '@prisma/client';
 import { claimConflictMessage } from './invoice-lock-messages.util';
+import { agreedChargeClaimKey } from './invoice-agreed-charges.util';
 
 /**
  * RP-22: what an invoice run bills is owned by exactly one run.
@@ -23,6 +24,7 @@ export const timebankWeekClaimKey = (serviceUserId: string, weekStartIso: string
   `TIMEBANK_WEEK:${serviceUserId}:${weekStartIso}:${settlement}`;
 export const timebankWeekRef = (serviceUserId: string, weekStartIso: string) =>
   `${serviceUserId}|${weekStartIso}`;
+export { agreedChargeClaimKey } from './invoice-agreed-charges.util';
 
 export type InvoiceRunClaimInput = {
   kind: InvoiceRunClaimKind;
@@ -31,6 +33,8 @@ export type InvoiceRunClaimInput = {
   visitReconciliationId: string | null;
   scheduledJobCancellationId: string | null;
   timebankWeekStart: Date | null;
+  /** AGREED_CHARGE: the agreed charge whose occurrence is claimed. */
+  agreedChargeId?: string | null;
   /** How the claim is named to a person (visit ref, cancellation, week). */
   label: string;
 };
@@ -43,6 +47,9 @@ export type ClaimableRunLine = {
   timebankWeekStart?: Date | string | null;
   visitRef?: string | null;
   exceptionMessage?: string | null;
+  agreedChargeId?: string | null;
+  agreedChargeOccurrence?: Date | string | null;
+  description?: string | null;
 };
 
 const isoDay = (d: Date | string) => (typeof d === 'string' ? d.slice(0, 10) : d.toISOString().slice(0, 10));
@@ -77,6 +84,24 @@ export function claimsForRunLines(
           scheduledJobCancellationId: null,
           timebankWeekStart: new Date(`${week}T00:00:00.000Z`),
           label: `timebank week of ${week}`,
+        });
+      }
+      continue;
+    }
+    if (line.lineType === InvoiceRunLineType.AGREED_CHARGE) {
+      // RP-19: one claim per occurrence of an agreed charge; an exception line never claims.
+      if (hasException || !line.agreedChargeId || !line.agreedChargeOccurrence) continue;
+      const claimKey = agreedChargeClaimKey(line.agreedChargeId, isoDay(line.agreedChargeOccurrence));
+      if (!out.has(claimKey)) {
+        out.set(claimKey, {
+          kind: InvoiceRunClaimKind.AGREED_CHARGE,
+          claimKey,
+          serviceUserId: line.serviceUserId,
+          visitReconciliationId: null,
+          scheduledJobCancellationId: null,
+          timebankWeekStart: null,
+          agreedChargeId: line.agreedChargeId,
+          label: line.description ? `agreed charge "${line.description}"` : `agreed charge ${line.agreedChargeId}`,
         });
       }
       continue;
@@ -216,6 +241,7 @@ export async function claimForRun(
         visitReconciliationId: c.visitReconciliationId,
         scheduledJobCancellationId: c.scheduledJobCancellationId,
         timebankWeekStart: c.timebankWeekStart,
+        agreedChargeId: c.agreedChargeId ?? null,
       })),
     });
   } catch (err) {

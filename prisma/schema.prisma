@@ -10460,8 +10460,11 @@ enum AgreedChargeStatus {
 }
 
 /// A charge agreed with the client on top of the visits — set-up fee, mileage, discount or other (RP-19).
-/// Carried over from the accepted quotation's extras so it is not re-keyed. Invoice runs bill ACTIVE rows
-/// (one-off once, recurring per period); that pick-up belongs to the invoice-run work.
+/// Carried over from the accepted quotation's extras so it is not re-keyed. Invoice runs bill ACTIVE rows:
+/// a one-off once on its date, a weekly / monthly £ charge once per week / month in force, a percentage
+/// discount on the visits and recurring charges billed to its payer line on the run. Each £ occurrence is
+/// claimed (InvoiceRunClaim AGREED_CHARGE:<id>:<date>) so it can never be billed twice; an approved run
+/// marks a one-off INVOICED.
 model ServiceUserAgreedCharge {
   id                       String                @id @default(uuid()) @db.Uuid
   serviceUserId            String                @db.Uuid
@@ -10481,7 +10484,7 @@ model ServiceUserAgreedCharge {
   effectiveTo              DateTime?             @db.Date
   status                   AgreedChargeStatus    @default(ACTIVE)
   invoicedAt               DateTime?
-  /// Invoice run that billed a one-off charge (no foreign key: set by the invoice-run work).
+  /// Invoice run that billed a one-off charge (set when that run is approved).
   invoiceRunId             String?               @db.Uuid
   sourceQuotationVersionId String?               @db.Uuid
   sourceQuotationExtraId   String?               @unique @db.Uuid
@@ -10495,6 +10498,9 @@ model ServiceUserAgreedCharge {
   serviceUserFunding     ServiceUserFunding?      @relation(fields: [serviceUserFundingId], references: [id], onDelete: SetNull)
   sourceQuotationVersion EnquiryQuotationVersion? @relation(fields: [sourceQuotationVersionId], references: [id], onDelete: SetNull)
   sourceQuotationExtra   EnquiryQuotationExtra?   @relation(fields: [sourceQuotationExtraId], references: [id], onDelete: SetNull)
+  invoiceRun             InvoiceRun?              @relation("AgreedChargeInvoiceRun", fields: [invoiceRunId], references: [id], onDelete: SetNull)
+  invoiceRunLines        InvoiceRunLine[]
+  invoiceRunClaims       InvoiceRunClaim[]
 
   @@index([serviceUserId, status])
   @@index([serviceUserFundingId])
@@ -10911,6 +10917,10 @@ enum InvoiceRunLineType {
   TIMEBANK_HOURS
   /// The part of a visit paid from timebank hours already charged (negative, so it costs nothing).
   TIMEBANK_USED
+  /// A charge agreed with the client (ServiceUserAgreedCharge): set-up fee, mileage, other extra, or a
+  /// discount (negative). One line per occurrence (one-off date, week or month) or, for a percentage
+  /// discount, per payer line on the run.
+  AGREED_CHARGE
 
   @@schema("billing")
 }
@@ -11429,6 +11439,7 @@ model InvoiceRun {
   paymentAllocations    PaymentAllocation[]
   timebankCharges       ServiceUserTimebankCharge[]
   claims                InvoiceRunClaim[]
+  invoicedAgreedCharges ServiceUserAgreedCharge[]   @relation("AgreedChargeInvoiceRun")
 
   @@index([status])
   @@index([periodStart, periodEnd])
@@ -11517,14 +11528,22 @@ model InvoiceRunLine {
   exceptionMessage           String?
   /// TIMEBANK_HOURS: Monday of the week whose timebank hours the line charges.
   timebankWeekStart          DateTime?          @db.Date
+  /// AGREED_CHARGE: the agreed charge billed.
+  agreedChargeId             String?            @db.Uuid
+  /// AGREED_CHARGE: the occurrence billed (one-off date, Monday of the week, 1st of the month; for a
+  /// percentage discount the run's first day).
+  agreedChargeOccurrence     DateTime?          @db.Date
   createdAt                  DateTime           @default(now())
 
   invoiceRun               InvoiceRun                @relation(fields: [invoiceRunId], references: [id], onDelete: Cascade)
   visitReconciliation      VisitReconciliation?      @relation(fields: [visitReconciliationId], references: [id], onDelete: Restrict)
   scheduledJobCancellation ScheduledJobCancellation? @relation(fields: [scheduledJobCancellationId], references: [id], onDelete: Restrict)
+  agreedCharge             ServiceUserAgreedCharge?  @relation(fields: [agreedChargeId], references: [id], onDelete: Restrict)
 
   @@unique([invoiceRunId, visitReconciliationId, serviceUserFundingId, lineType])
   @@unique([invoiceRunId, scheduledJobCancellationId, serviceUserFundingId, lineType], map: "InvoiceRunLine_cancellation_funding_line_key")
+  @@unique([invoiceRunId, agreedChargeId, agreedChargeOccurrence, serviceUserFundingId], map: "InvoiceRunLine_agreed_charge_occurrence_key")
+  @@index([agreedChargeId])
   @@index([invoiceRunId])
   @@index([visitReconciliationId])
   @@index([scheduledJobCancellationId])
@@ -11545,6 +11564,9 @@ enum InvoiceRunClaimKind {
   /// The nth settlement of a service user's timebank week (TIMEBANK_WEEK:<service user>:<Monday>:<n>);
   /// n is one more than the CHARGED timebank rows already recorded for that week.
   TIMEBANK_WEEK
+  /// One occurrence of an agreed charge (AGREED_CHARGE:<charge id>:<occurrence date>); a one-off
+  /// percentage discount is claimed once (AGREED_CHARGE:<charge id>:once).
+  AGREED_CHARGE
 
   @@schema("billing")
 }
@@ -11559,14 +11581,18 @@ model InvoiceRunClaim {
   serviceUserId              String              @db.Uuid
   /// TIMEBANK_WEEK: Monday of the week.
   timebankWeekStart          DateTime?           @db.Date
+  /// AGREED_CHARGE: the agreed charge whose occurrence is claimed.
+  agreedChargeId             String?             @db.Uuid
   createdAt                  DateTime            @default(now())
 
   invoiceRun               InvoiceRun                @relation(fields: [invoiceRunId], references: [id], onDelete: Cascade)
   visitReconciliation      VisitReconciliation?      @relation(fields: [visitReconciliationId], references: [id], onDelete: Restrict)
   scheduledJobCancellation ScheduledJobCancellation? @relation(fields: [scheduledJobCancellationId], references: [id], onDelete: Restrict)
+  agreedCharge             ServiceUserAgreedCharge?  @relation(fields: [agreedChargeId], references: [id], onDelete: Restrict)
 
   @@index([invoiceRunId])
   @@index([serviceUserId])
+  @@index([agreedChargeId])
   @@schema("billing")
 }
 

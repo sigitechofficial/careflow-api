@@ -932,8 +932,9 @@ export class QuoteBillingCarryOverService {
           percent: c.percent?.toString() ?? null,
           status: c.status,
           effectiveFrom: isoDay(c.effectiveFrom),
-          /** Invoice runs do not add agreed charges yet (part of the invoice-run work). */
-          addedToInvoicesAutomatically: false,
+          effectiveTo: c.effectiveTo ? isoDay(c.effectiveTo) : null,
+          /** RP-19: invoice runs bill ACTIVE charges; a one-off becomes INVOICED when its run is approved. */
+          invoicedAt: c.invoicedAt?.toISOString() ?? null,
         })),
         splitViolations,
         readiness: carried ? null : await this.readinessFor(this.prisma, version, (await this.prisma.enquiry.findUnique({ where: { id: enquiryId }, select: { fundingTypeId: true } }))?.fundingTypeId ?? null),

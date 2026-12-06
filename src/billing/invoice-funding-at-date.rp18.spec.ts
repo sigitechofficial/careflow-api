@@ -154,6 +154,8 @@ describe('RP-18 invoice run calculation bills each visit by its day', () => {
       serviceUser: { findMany: jest.fn(async () => [{ id: 'su-1', invoiceBillingFrequency: 'WEEKLY' }]) },
       serviceUserFunding: { findMany: jest.fn(async () => fundings) },
       scheduledJobCancellation: { findMany: jest.fn(async () => []) },
+      // RP-19: no agreed charges in these cases.
+      serviceUserAgreedCharge: { findMany: jest.fn(async () => []) },
       invoiceRunClaim: {
         deleteMany: jest.fn(async () => ({ count: 0 })),
         findMany: jest.fn(async () => []),

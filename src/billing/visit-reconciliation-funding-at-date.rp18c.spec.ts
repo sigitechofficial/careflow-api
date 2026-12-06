@@ -145,6 +145,8 @@ describe('RP-18 invoicing reuses the funding line the visit was priced on', () =
       serviceUser: { findMany: jest.fn(async () => [{ id: 'su-1', invoiceBillingFrequency: 'WEEKLY' }]) },
       serviceUserFunding: { findMany: jest.fn(async () => fundings) },
       scheduledJobCancellation: { findMany: jest.fn(async () => []) },
+      // RP-19: no agreed charges in these cases.
+      serviceUserAgreedCharge: { findMany: jest.fn(async () => []) },
       invoiceRunClaim: {
         deleteMany: jest.fn(async () => ({})),
         findMany: jest.fn(async () => []),

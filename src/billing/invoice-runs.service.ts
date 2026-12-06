@@ -54,6 +54,15 @@ import {
   lateCancellationPercent,
 } from './invoice-late-cancellation.util';
 import { isTimebankChargeableCancellation } from '../scheduled-jobs-housekeeping/visit-cancellation-policy.util';
+import {
+  agreedChargeAmount,
+  agreedChargeClaimKey,
+  agreedChargeCoversDay,
+  agreedChargeLineDescription,
+  agreedChargeOccurrences,
+  isPercentageDiscount,
+  percentageDiscountAmount,
+} from './invoice-agreed-charges.util';
 import { dayKeyInTimeZone } from '../common/utils/operational-day.util';
 import { BillingRunsQueryDto } from './dto/billing-runs.dto';
 import {
@@ -2026,6 +2035,7 @@ export class InvoiceRunsService {
             lineType: true,
             funderId: true,
             amount: true,
+            agreedChargeOccurrence: true,
           },
         },
       },
@@ -2243,7 +2253,7 @@ export class InvoiceRunsService {
             visitRef: cancelledJob
               ? `Late cancellation — ${line.visitRef ?? ''}`
               : line.description?.trim() || line.visitRef,
-            plannedStart: cancelledJob?.scheduledStartDateTime ?? row.periodStart,
+            plannedStart: cancelledJob?.scheduledStartDateTime ?? line.agreedChargeOccurrence ?? row.periodStart,
             plannedEnd: cancelledJob?.scheduledEndDateTime ?? null,
             actualStart: null,
             actualEnd: null,
@@ -2887,6 +2897,23 @@ export class InvoiceRunsService {
       timeZone,
     });
 
+    // RP-19: the charges agreed with the client (set-up fee, mileage, extras, discounts), after the
+    // visit lines, which a percentage discount reads.
+    exceptionCount += await this.addAgreedChargeLines({
+      runId: id,
+      lineData,
+      serviceUserIds,
+      funderIds,
+      periodStartIso,
+      periodEndIso,
+      openWindows,
+      runCadence,
+      timeZone,
+      visitDayByReconciliation: new Map(
+        eligibleRecons.map((r) => [r.id, dayKeyInTimeZone(r.approvedBillStart ?? r.plannedStartDateTime, timeZone)]),
+      ),
+    });
+
     const netTotal = sumLineAmounts(lineData);
     let exportStatus: BillingRunExportStatus =
       BillingRunExportStatus.NOT_STARTED;
@@ -2957,6 +2984,210 @@ export class InvoiceRunsService {
   }
 
   /**
+   * RP-19: lines for the ACTIVE charges agreed with the client (see invoice-agreed-charges.util.ts).
+   *
+   * - People follow the run's cadence filter, like their visits.
+   * - A £ occurrence already claimed by another run is left out (the claim is checked again, under the
+   *   claim lock and the unique key, when the lines are written); an occurrence before the period is a
+   *   late charge unless another open run's period covers its day.
+   * - The payer is the charge's funding line, or the person's primary line, as in force on the
+   *   occurrence's first day (the dated resolver, RP-18); funderId follows the line, so the run's single
+   *   bill-to resolver addresses it. A missing / not-in-force payer or a charge with no amount is an
+   *   exception line (it claims nothing and goes to the next run once fixed, RP-23).
+   * Returns the number of exception lines added.
+   */
+  private async addAgreedChargeLines(ctx: {
+    runId: string;
+    lineData: Prisma.InvoiceRunLineCreateManyInput[];
+    serviceUserIds: Set<string>;
+    funderIds: Set<string>;
+    periodStartIso: string;
+    periodEndIso: string;
+    openWindows: Array<{ start: Date; end: Date }>;
+    runCadence: 'WEEKLY' | 'MONTHLY' | null;
+    timeZone: string;
+    visitDayByReconciliation: Map<string, string>;
+  }): Promise<number> {
+    let charges = await this.prisma.serviceUserAgreedCharge.findMany({
+      where: {
+        status: 'ACTIVE',
+        deletedAt: null,
+        effectiveFrom: { lte: new Date(`${ctx.periodEndIso}T00:00:00.000Z`) },
+        serviceUser: { deletedAt: null },
+      },
+      orderBy: [{ serviceUserId: 'asc' }, { effectiveFrom: 'asc' }, { createdAt: 'asc' }],
+    });
+    if (!charges.length) return 0;
+
+    if (ctx.runCadence) {
+      const cadence = new Map(
+        (
+          await this.prisma.serviceUser.findMany({
+            where: { id: { in: [...new Set(charges.map((c) => c.serviceUserId))] } },
+            select: { id: true, invoiceBillingFrequency: true },
+          })
+        ).map((s) => [s.id, s.invoiceBillingFrequency]),
+      );
+      charges = charges.filter((c) => (cadence.get(c.serviceUserId) ?? BillingFrequency.WEEKLY) === ctx.runCadence);
+      if (!charges.length) return 0;
+    }
+
+    const claimedElsewhere = new Set(
+      (
+        await this.prisma.invoiceRunClaim.findMany({
+          where: { agreedChargeId: { in: charges.map((c) => c.id) }, invoiceRunId: { not: ctx.runId } },
+          select: { claimKey: true },
+        })
+      ).map((c) => c.claimKey),
+    );
+    const fundingOn = await this.loadInvoiceFundingResolver(
+      charges.map((c) => c.serviceUserId),
+      ctx.timeZone,
+    );
+    const dayStart = (dayIso: string) => operationalDayBounds(dayIso, ctx.timeZone).start;
+    const coveredByAnotherOpenRun = (dayIso: string) => {
+      const at = dayStart(dayIso);
+      return ctx.openWindows.some((w) => at >= w.start && at <= w.end);
+    };
+    /** The payer line of a charge on a day, or why there is none. */
+    const payerOn = (
+      c: (typeof charges)[number],
+      dayIso: string,
+    ): { line: InvoiceFundingLine | null; issue: string | null } => {
+      const onDay = fundingOn(c.serviceUserId, dayStart(dayIso));
+      if (c.serviceUserFundingId) {
+        const line = onDay.inForce.find((l) => l.id === c.serviceUserFundingId);
+        if (line) return { line, issue: null };
+        const named = onDay.all.find((l) => l.id === c.serviceUserFundingId);
+        return {
+          line: null,
+          issue: `${c.description}: its payer (${named ? fundingLineName(named) : 'a funding line that has been removed'}) has no funding in force on ${dayIso}. Add the dates to the funding line (Funding tab)`,
+        };
+      }
+      const primary = onDay.inForce.find((l) => l.isPrimary) ?? (onDay.inForce.length === 1 ? onDay.inForce[0] : null);
+      if (primary) return { line: primary, issue: null };
+      return {
+        line: null,
+        issue: `${c.description}: ${
+          onDay.inForce.length
+            ? `no primary funding line on ${dayIso} to bill it to. Mark the payer as primary (Funding tab)`
+            : (invoiceFundingIssue(onDay, fundingLineName) ?? `No funding in force on ${dayIso}`)
+        }`,
+      };
+    };
+
+    let exceptions = 0;
+    const push = (
+      c: (typeof charges)[number],
+      occurrenceKey: string,
+      description: string,
+      amount: Prisma.Decimal,
+      line: InvoiceFundingLine | null,
+      issue: string | null,
+    ) => {
+      if (issue) exceptions += 1;
+      ctx.serviceUserIds.add(c.serviceUserId);
+      if (!issue && line?.funderId) ctx.funderIds.add(line.funderId);
+      ctx.lineData.push({
+        invoiceRunId: ctx.runId,
+        serviceUserId: c.serviceUserId,
+        serviceUserFundingId: line?.id ?? null,
+        funderId: line?.funderId ?? null,
+        lineType: InvoiceRunLineType.AGREED_CHARGE,
+        agreedChargeId: c.id,
+        agreedChargeOccurrence: new Date(`${occurrenceKey}T00:00:00.000Z`),
+        description,
+        amount: issue ? 0 : amount,
+        exceptionMessage: issue,
+      });
+    };
+
+    // £ charges (set-up fee, mileage, other extras, £ discounts): one line per occurrence.
+    const percentCharges: typeof charges = [];
+    for (const c of charges) {
+      if (isPercentageDiscount(c)) {
+        percentCharges.push(c);
+        continue;
+      }
+      const amount = agreedChargeAmount(c);
+      const occurrences = agreedChargeOccurrences(c, ctx.periodEndIso).filter(
+        (o) =>
+          !claimedElsewhere.has(agreedChargeClaimKey(c.id, o.key)) &&
+          (o.dayIso >= ctx.periodStartIso || !coveredByAnotherOpenRun(o.dayIso)),
+      );
+      for (const o of occurrences) {
+        const late = o.dayIso < ctx.periodStartIso;
+        const description = agreedChargeLineDescription(c, o, late);
+        if (amount == null) {
+          push(c, o.key, description, new Prisma.Decimal(0), null, `${c.description}: no amount recorded for this agreed charge`);
+          continue;
+        }
+        if (amount.isZero()) continue;
+        const payer = payerOn(c, o.dayIso);
+        push(c, o.key, description, amount, payer.line, payer.issue);
+      }
+    }
+
+    // Percentage discounts: a share of what this run bills the discount's payer line.
+    if (percentCharges.length) {
+      const chargeById = new Map(charges.map((c) => [c.id, c]));
+      const isPrimaryLine = new Map<string, boolean>();
+      for (const c of percentCharges) {
+        for (const l of fundingOn(c.serviceUserId, dayStart(ctx.periodEndIso)).all) isPrimaryLine.set(l.id, l.isPrimary);
+      }
+      for (const c of percentCharges) {
+        const oneOff = c.frequency === 'ONE_OFF';
+        const occurrenceKey = oneOff ? c.effectiveFrom.toISOString().slice(0, 10) : ctx.periodStartIso;
+        if (claimedElsewhere.has(agreedChargeClaimKey(c.id, occurrenceKey))) continue;
+        const base = new Map<string, Prisma.Decimal>();
+        for (const l of ctx.lineData) {
+          if (l.serviceUserId !== c.serviceUserId || l.exceptionMessage || !l.serviceUserFundingId) continue;
+          if (c.serviceUserFundingId ? l.serviceUserFundingId !== c.serviceUserFundingId : !isPrimaryLine.get(l.serviceUserFundingId)) {
+            continue;
+          }
+          let counts = false;
+          if (l.lineType === InvoiceRunLineType.VISIT_CHARGE && !oneOff && l.visitReconciliationId) {
+            const day = ctx.visitDayByReconciliation.get(l.visitReconciliationId);
+            counts = Boolean(day && agreedChargeCoversDay(c, day));
+          } else if (l.lineType === InvoiceRunLineType.AGREED_CHARGE && l.agreedChargeId) {
+            const other = chargeById.get(l.agreedChargeId);
+            const occ = l.agreedChargeOccurrence ? new Date(l.agreedChargeOccurrence).toISOString().slice(0, 10) : null;
+            counts = Boolean(
+              other &&
+                other.kind !== 'DISCOUNT' &&
+                (oneOff ? other.frequency === 'ONE_OFF' : other.frequency !== 'ONE_OFF') &&
+                occ &&
+                (oneOff || agreedChargeCoversDay(c, occ)),
+            );
+          }
+          if (!counts) continue;
+          base.set(
+            l.serviceUserFundingId,
+            (base.get(l.serviceUserFundingId) ?? new Prisma.Decimal(0)).plus(new Prisma.Decimal(l.amount as Prisma.Decimal.Value)),
+          );
+        }
+        for (const [fundingId, baseAmount] of base) {
+          if (!baseAmount.gt(0)) continue;
+          const discount = percentageDiscountAmount(baseAmount, c.percent!);
+          if (discount.isZero()) continue;
+          // The base lines were billed to this line, so it is one of the person's funding lines.
+          const line = fundingOn(c.serviceUserId, dayStart(ctx.periodEndIso)).all.find((x) => x.id === fundingId);
+          if (!line) continue;
+          push(
+            c,
+            occurrenceKey,
+            `${c.description.trim()} (${new Prisma.Decimal(c.percent!).toFixed()}% of ${formatMoney(baseAmount.toFixed(2))})`,
+            discount,
+            line,
+            null,
+          );
+        }
+      }
+    }
+    return exceptions;
+  }
+
+  /**
    * RP-23: approval separates the clean lines from the exceptions. Exception lines (a visit or
    * cancellation that could not be priced, e.g. no funding) are taken off the run in the approval
    * transaction: they never claimed their visits, so those visits go to the next run (as late
@@ -2988,6 +3219,8 @@ export class InvoiceRunsService {
       const excluded = await this.excludeExceptionLines(tx, id, userId, reason, approvedAt);
       // RP-24: from approval on, the charge of every visit the run bills is frozen.
       await this.lockChargesOfRun(tx, id, approvedAt);
+      // RP-19: a one-off agreed charge the run bills is now invoiced (never billed again).
+      await this.markOneOffAgreedChargesInvoiced(tx, id, approvedAt);
       await recordInvoiceRunAuditEvent(tx, {
         invoiceRunId: id,
         action: InvoiceRunAuditAction.APPROVED,
@@ -3002,6 +3235,34 @@ export class InvoiceRunsService {
       });
     });
     return this.getById(id);
+  }
+
+  /**
+   * RP-19: inside the approval transaction, every one-off agreed charge the run bills moves ACTIVE ->
+   * INVOICED with this run, guarded on its status: if one was cancelled or invoiced elsewhere since the
+   * run was calculated, nothing is approved (409) and the run must be calculated again.
+   */
+  private async markOneOffAgreedChargesInvoiced(tx: Prisma.TransactionClient, id: string, at: Date): Promise<void> {
+    const lines = await tx.invoiceRunLine.findMany({
+      where: {
+        invoiceRunId: id,
+        lineType: InvoiceRunLineType.AGREED_CHARGE,
+        exceptionMessage: null,
+        agreedCharge: { is: { frequency: 'ONE_OFF' } },
+      },
+      select: { agreedChargeId: true },
+    });
+    const ids = [...new Set(lines.map((l) => l.agreedChargeId).filter((v): v is string => Boolean(v)))];
+    if (!ids.length) return;
+    const moved = await tx.serviceUserAgreedCharge.updateMany({
+      where: { id: { in: ids }, status: 'ACTIVE', deletedAt: null },
+      data: { status: 'INVOICED', invoicedAt: at, invoiceRunId: id },
+    });
+    if (moved.count !== ids.length) {
+      throw new ConflictException(
+        'An agreed charge on this run was cancelled or invoiced on another run after the run was calculated. Nothing was approved: calculate the run again.',
+      );
+    }
   }
 
   /**
@@ -3135,6 +3396,11 @@ export class InvoiceRunsService {
     // Test reset only: refused in production and unless the server opts in (SI-06).
     assertFinancialResetEnvironment();
     const deleted = await this.prisma.$transaction(async (tx) => {
+      // RP-19: one-off agreed charges invoiced by the deleted runs are owed again.
+      await tx.serviceUserAgreedCharge.updateMany({
+        where: { status: 'INVOICED', invoiceRunId: { not: null } },
+        data: { status: 'ACTIVE', invoicedAt: null, invoiceRunId: null },
+      });
       await tx.paymentAllocation.deleteMany({});
       await tx.payment.updateMany({
         data: { matchedAmount: 0, matchStatus: PaymentMatchStatus.UNMATCHED },
@@ -3373,6 +3639,9 @@ export class InvoiceRunsService {
           timebankWeekStart: true,
           visitRef: true,
           exceptionMessage: true,
+          agreedChargeId: true,
+          agreedChargeOccurrence: true,
+          description: true,
         },
       });
       // RP-23: exception lines are never invoiced: they claim nothing and their visits are not
@@ -3440,7 +3709,7 @@ export class InvoiceRunsService {
     await tx.invoiceRunClaim.deleteMany({
       where: {
         invoiceRunId: id,
-        kind: { in: [InvoiceRunClaimKind.VISIT, InvoiceRunClaimKind.LATE_CANCELLATION] },
+        kind: { in: [InvoiceRunClaimKind.VISIT, InvoiceRunClaimKind.LATE_CANCELLATION, InvoiceRunClaimKind.AGREED_CHARGE] },
         claimKey: { notIn: billedClaimKeys },
       },
     });
