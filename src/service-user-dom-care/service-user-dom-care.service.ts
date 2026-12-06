@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { revealKeySafeCode } from '../service-user-addresses/key-safe.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -274,7 +275,28 @@ export class ServiceUserDomCareService {
     if (!payload.accommodationType) {
       payload.accommodationType = await this.readAccommodationTypeFromIa(serviceUserId);
     }
-    return { data: { ...payload, authorisedWeeklyHours: await this.authorisedHours(serviceUserId) } };
+    return {
+      data: {
+        ...payload,
+        doorCodeDiffersFromKeySafe: await this.doorCodeDiffersFromKeySafe(serviceUserId, payload.doorCode),
+        authorisedWeeklyHours: await this.authorisedHours(serviceUserId),
+      },
+    };
+  }
+
+  /**
+   * Whether the old DOM Care door code differs from the Home & access key-safe code carers see. Worked out
+   * here because the key-safe code is encrypted and never sent to the office app (RP-41).
+   */
+  private async doorCodeDiffersFromKeySafe(serviceUserId: string, doorCode: string | null): Promise<boolean> {
+    const legacy = (doorCode ?? '').replace(/\s+/g, '').toLowerCase();
+    if (!legacy) return false;
+    const address = await this.prisma.serviceUserAddress.findFirst({
+      where: { serviceUserId, deletedAt: null },
+      select: { keySafeNumber: true },
+    });
+    const master = (revealKeySafeCode(address?.keySafeNumber) ?? '').replace(/\s+/g, '').toLowerCase();
+    return legacy !== master;
   }
 
   /** Active employees with personal details; scoped to DOM care read (no `employees.read` required). */

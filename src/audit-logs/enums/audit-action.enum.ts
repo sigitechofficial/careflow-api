@@ -104,6 +104,7 @@ export enum AuditAction {
   SERVICE_USER_COMMUNICATION_NOTE_CREATED = 'service_user_communication_note_created',
   SERVICE_USER_COMMUNICATION_NOTE_DELETED = 'service_user_communication_note_deleted',
   SERVICE_USER_ADDRESS_UPDATED = 'service_user_address_updated',
+  SERVICE_USER_KEY_SAFE_REVEALED = 'service_user_key_safe_revealed',
   SERVICE_USER_ASSIGNMENT_UPDATED = 'service_user_assignment_updated',
   SERVICE_USER_PHOTO_UPLOADED = 'service_user_photo_uploaded',
   SERVICE_USER_PHOTO_DELETED = 'service_user_photo_deleted',

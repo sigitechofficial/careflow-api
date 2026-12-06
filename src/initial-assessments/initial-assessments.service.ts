@@ -173,6 +173,7 @@ import {
 } from '../service-user-documents/legal-authority-coverage.util';
 import { promoteIaAssessmentsOnSubmit } from '../service-user-assessments/ia-assessment-promotion.util';
 import { decideKeySafeProposal } from './initial-assessment-key-safe.util';
+import { encryptKeySafeCode, revealKeySafeCode } from '../service-user-addresses/key-safe.util';
 import { buildLoneWorkerSystemFacts } from './initial-assessment-lone-worker-facts.util';
 
 const submissionUserSelect = {
@@ -1729,13 +1730,14 @@ export class InitialAssessmentsService {
       where: { serviceUserId },
       select: { id: true, keySafeNumber: true, deletedAt: true },
     });
-    const master = address && !address.deletedAt ? address.keySafeNumber : null;
+    const master = address && !address.deletedAt ? revealKeySafeCode(address.keySafeNumber) : null;
     const decision = decideKeySafeProposal(iaCode, master);
     if (decision === 'fill_master') {
       const saved = await tx.serviceUserAddress.upsert({
         where: { serviceUserId },
-        create: { serviceUserId, keySafeNumber: iaCode, createdById: userId, updatedById: userId },
-        update: { keySafeNumber: iaCode, updatedById: userId },
+        // RP-41: the master code is stored encrypted, like the assessment's own secure answer.
+        create: { serviceUserId, keySafeNumber: encryptKeySafeCode(iaCode), createdById: userId, updatedById: userId },
+        update: { keySafeNumber: encryptKeySafeCode(iaCode), updatedById: userId },
         select: { id: true },
       });
       await this.audit.logAudit({

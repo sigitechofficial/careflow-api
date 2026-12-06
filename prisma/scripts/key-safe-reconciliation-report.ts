@@ -6,6 +6,7 @@
  *   npm run report:key-safe-reconciliation
  */
 import { PrismaClient } from '@prisma/client';
+import { revealKeySafeCode } from '../../src/service-user-addresses/key-safe.util';
 
 function normalise(code: string | null | undefined): string {
   return (code ?? '').replace(/\s+/g, '').toLowerCase();
@@ -35,7 +36,8 @@ async function main() {
       const legacy = normalise(r.doorCode);
       if (!legacy) continue;
       const addr = r.serviceUser.address;
-      const master = addr && !addr.deletedAt ? normalise(addr.keySafeNumber) : '';
+      // The master code is stored encrypted (RP-41).
+      const master = addr && !addr.deletedAt ? normalise(revealKeySafeCode(addr.keySafeNumber)) : '';
       if (legacy === master) continue;
       const name = `${r.serviceUser.firstName ?? ''} ${r.serviceUser.lastName ?? ''}`.trim();
       findings.push(
