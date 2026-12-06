@@ -28,12 +28,12 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 17 | 38 | 24 | 5 | 84 |
+| **JRY** | 18 | 38 | 24 | 5 | 85 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 28 | 74 | 50 | 7 | 159 |
+| **All** | 29 | 74 | 50 | 7 | 160 |
 
-Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81). Round 8 added carer observations and complaints (JRY-82..84).
+Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81). Round 8 added carer observations and complaints (JRY-82..84). Round 9 added access control for carers and branch-scoped office staff, and clock-out gates (JRY-85).
 
 ### Critical items
 
@@ -54,6 +54,7 @@ Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquir
 - **JRY-75** — Never withhold planned care to fit a weekly-hours figure; treat over-hours as a funding exception
 - **JRY-78** — Record every medication administration as its own entry; never overwrite a dose
 - **JRY-82** — Judge observations on the server against the person's ranges and escalate deterioration
+- **JRY-85** — Enforce branch scope on every person sub-record endpoint, read and write
 - **SSOT-04** — Stop stale enquiry coordinates being attached to the service user's address, and keep an address history
 - **SSOT-07** — Stop draft initial-assessment answers writing straight into live, carer-facing records
 - **SSOT-10** — Model commissioned hours once, effective-dated and typed, instead of as seven loosely synced copies
@@ -1322,6 +1323,26 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 - **Environment:** at 19:02 local time the API restarted mid-test because files changed on disk; the roughly 140 modified icon files under `uploads/care-pathway/standard` returned to their committed state at the same moment, so something regenerates those files. One request was cut off; it was repeated after the restart and the result is the one recorded. Not a product defect, but a watcher that restarts on generated files makes local testing flaky.
 - **Works as intended:** complaint references are generated (CMP-2026-0001) with acknowledgement and response deadlines; observations accept an "unable to record" outcome from a reason catalogue.
 - **Local test data:** four test observations on Doris's 17:00 visit (SpO2 82 % and 250 %, temperature 39.8 °C and −5 °C); complaint CMP-2026-0001 about Chloe Mensah.
+
+### JRY-85 — Enforce branch scope on every person sub-record endpoint, read and write
+- **Severity:** Critical
+- **Journey stage:** cross-stage (access control)
+- **Where:** about 30 controllers under `service-users/:id/…` (address, allergies, assignments, absences, communication-notes, contacts, documents, dom-care, flash-message, initial-assessment(s), inventory, live-in-profile, medication-allergies, medication-events, medication-packs, medication-reviews, medication-supply, medication-support-profile, medications, nfc-tags, observations, privacy, visit-tasks, …) whose modules never call `assertServiceUserInScope` / `assertServiceUserAccessible`; contrast `GET /service-users/:id` (`service-users.controller.ts:89`), which is scoped
+- **Current behaviour:** Logged in as the Greenwich operations manager (`om.greenwich`, scoped to Greenwich), I asked for Doris Clarke, who belongs to Merton. `GET /service-users/<Doris>` returned **404** (correctly scoped), but 26 sub-record endpoints returned **200 with her data**: home address and **key safe code**, her daughter's contact details, observations, initial assessment (reason for admission, medical history), medications and medication events. A write also succeeded: `POST /service-users/<Doris>/allergies` added an allergy to her clinical record ("Allergy recorded").
+- **Root cause:** Branch scope is checked per handler rather than once for every route that names a service user; sub-record modules were added without the check, and nothing tests for it.
+- **Why it matters:** Staff in one branch can read and change the records of people they have no relationship with, including how to enter their homes. This is a personal data breach risk under UK GDPR (Article 5(1)(f), Article 32) and a breach of the need-to-know principle (Caldicott); unauthorised clinical writes corrupt the record.
+- **Enterprise fix:** A single guard (or route-level policy) that resolves any `:id` / `:serviceUserId` parameter to the person and enforces the caller's location scope before any handler runs, for every HTTP method; an automated test that enumerates every route with a person id and asserts out-of-scope callers get 404; audit of out-of-scope attempts.
+- **Acceptance criteria:**
+  - [ ] Every endpoint that takes a service user id returns 404 to a caller whose scope excludes that person, for GET, POST, PATCH and DELETE.
+  - [ ] A test fails the build when a new person-scoped route lacks the guard.
+- **Related:** QM-SEC (branch scope in the quality module), JRY-72
+- **Verified:** observed via the admin API as a branch-scoped manager; code read
+
+### Walkthrough notes (6 Dec 2026, round 9)
+
+- **Works as intended:** the carer app is correctly scoped. Amina got 403 "You are not allocated to this visit" on six endpoints of Chloe's visit and 403 "Client is not on your round" on eight client endpoints for a person not on her round; Chloe got 403 on a visit she had been unallocated from. Clock-out is gated on the server: completion was refused with "Outstanding medication (0/1)" while a scheduled dose was unresolved, and refused without a check-in ("Actual start and end times are required").
+- **Repeat evidence for JRY-78:** recording Metformin again as "G" overwrote the earlier "ZZ" outcome on the same record.
+- **Local test data:** test allergy "Walkthrough test cross-branch write" on Doris, added by the Greenwich manager.
 
 ---
 
