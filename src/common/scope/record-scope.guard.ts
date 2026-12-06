@@ -82,6 +82,8 @@ export class RecordScopeGuard implements CanActivate {
       case 'location':
       case 'employee':
       case 'employeeDocument':
+      case 'bodyMapRecord':
+      case 'bodyMapMarker':
       case 'serviceUserArea': {
         // Company-wide users are never restricted; skip the lookups (existence is the service's job).
         if (scope.locationIds === null) return;
@@ -98,6 +100,8 @@ export class RecordScopeGuard implements CanActivate {
         if (rule.kind === 'serviceUserArea') return this.orgScope.assertServiceUserAreaInScope(scope, raw);
         if (rule.kind === 'employee') return this.orgScope.assertEmployeeInScope(scope, raw);
         if (rule.kind === 'employeeDocument') return this.orgScope.assertEmployeeDocumentInScope(scope, raw);
+        if (rule.kind === 'bodyMapRecord') return this.orgScope.assertBodyMapRecordInScope(scope, raw);
+        if (rule.kind === 'bodyMapMarker') return this.orgScope.assertBodyMapMarkerInScope(scope, raw);
         this.orgScope.assertLocationAccess(scope, raw);
         return;
       }

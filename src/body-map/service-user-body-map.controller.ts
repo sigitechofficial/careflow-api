@@ -52,10 +52,11 @@ export class ServiceUserBodyMapController {
   @AnyPermission('service_users.body_map.review', 'service_users.body_map.close')
   @ApiOperation({ summary: 'Dismiss a body map governance alert' })
   dismissAlert(
+    @Param('serviceUserId') serviceUserId: string,
     @Param('alertId') alertId: string,
     @CurrentUser() user: RequestUser,
   ) {
-    return this.service.dismissAlert(user.id, alertId);
+    return this.service.dismissAlert(user.id, serviceUserId, alertId);
   }
 
   @Get('export')

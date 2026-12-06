@@ -166,6 +166,35 @@ export class OrgScopeService {
     }
   }
 
+  /**
+   * The service-user filter for a cross-person list (review queues, analytics). `null` is an
+   * organisation-level system caller (set-up checklist, reminder jobs) and is not filtered; a signed-in
+   * user is limited to people in their branches (home or assignment); no branches = nobody.
+   */
+  serviceUserAudienceWhere(actor: RequestUser | null): Prisma.ServiceUserWhereInput | undefined {
+    if (actor === null) return undefined;
+    return this.serviceUserScopeWhere(this.fromRequestUser(actor)) as Prisma.ServiceUserWhereInput | undefined;
+  }
+
+  /** A body map record by id: scoped through its service user. */
+  async assertBodyMapRecordInScope(scope: OrgScope, recordId: string): Promise<void> {
+    if (scope.locationIds === null) return;
+    const row = await this.prisma.bodyMapRecord.findFirst({ where: { id: recordId }, select: { serviceUserId: true } });
+    if (!row) throw new NotFoundException('Body map record not found');
+    await this.assertServiceUserInScope(scope, row.serviceUserId);
+  }
+
+  /** A body map marker by id: scoped through its record's service user. */
+  async assertBodyMapMarkerInScope(scope: OrgScope, markerId: string): Promise<void> {
+    if (scope.locationIds === null) return;
+    const row = await this.prisma.bodyMapMarker.findFirst({
+      where: { id: markerId },
+      select: { bodyMapRecord: { select: { serviceUserId: true } } },
+    });
+    if (!row) throw new NotFoundException('Body map marker not found');
+    await this.assertServiceUserInScope(scope, row.bodyMapRecord.serviceUserId);
+  }
+
   /** A staff document (EmployeeDocument, incl. HR documents) by id: scoped through its employee. */
   async assertEmployeeDocumentInScope(scope: OrgScope, documentId: string): Promise<void> {
     if (scope.locationIds === null) return;

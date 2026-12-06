@@ -13,6 +13,8 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { CreateBodyMapMarkerDto } from './dto/create-body-map-marker.dto';
 import { BodyMapSafeguardingCheckDto } from './dto/body-map-safeguarding.dto';
 import {
@@ -236,6 +238,7 @@ export class BodyMapService {
     private readonly config: ConfigService,
     private readonly medicationSiteService: BodyMapMedicationSiteService,
     private readonly alertsService: BodyMapAlertsService,
+    private readonly orgScope: OrgScopeService,
   ) {}
 
   private photoUploadRoot(): string {
@@ -959,12 +962,13 @@ export class BodyMapService {
     return this.alertsService.listForServiceUser(serviceUserId);
   }
 
-  dismissAlert(userId: string, alertId: string) {
-    return this.alertsService.dismiss(alertId, userId);
+  dismissAlert(userId: string, serviceUserId: string, alertId: string) {
+    return this.alertsService.dismiss(serviceUserId, alertId, userId);
   }
 
-  branchGovernanceAlerts() {
-    return this.alertsService.listBranchGovernanceAlerts();
+  /** Governance alerts; `actor` limits them to the user's branches (`null` = organisation-level caller). */
+  branchGovernanceAlerts(actor: RequestUser | null) {
+    return this.alertsService.listBranchGovernanceAlerts(this.orgScope.serviceUserAudienceWhere(actor));
   }
 
   async closeRecord(userId: string, recordId: string, dto: CloseBodyMapRecordDto) {
@@ -1274,10 +1278,13 @@ export class BodyMapService {
     return { pdf, filename: `body-map-cqc-${serviceUserId.slice(0, 8)}.pdf` };
   }
 
-  async analytics() {
+  /** Counts and samples across records; `actor` limits them to the user's branches. */
+  async analytics(actor: RequestUser | null) {
     const now = new Date();
+    const audience = this.orgScope.serviceUserAudienceWhere(actor);
     const baseWhere: Prisma.BodyMapRecordWhereInput = {
       isArchived: false,
+      ...(audience ? { AND: [{ serviceUser: audience }] } : {}),
       status: {
         notIn: [BodyMapRecordStatus.CLOSED, BodyMapRecordStatus.RESOLVED],
       },
@@ -1305,7 +1312,7 @@ export class BodyMapService {
         }),
       ]);
 
-    const queue = await this.reviewQueue();
+    const queue = await this.reviewQueue(actor);
 
     const gapSample = await this.prisma.bodyMapRecord.findMany({
       where: baseWhere,
@@ -1521,11 +1528,20 @@ export class BodyMapService {
     return buildBodyMapRecordTypeCatalogLookups(this.prisma);
   }
 
-  async reviewQueue(opts?: { overdueOnly?: boolean; serviceUserId?: string; locationId?: string }) {
+  /**
+   * Manager review queue. `actor` limits it to people in the user's branches (RP-38 follow-up: body map
+   * photos and injuries are special-category data); `null` is an organisation-level system caller.
+   */
+  async reviewQueue(
+    actor: RequestUser | null,
+    opts?: { overdueOnly?: boolean; serviceUserId?: string; locationId?: string },
+  ) {
     const now = new Date();
+    const audience = this.orgScope.serviceUserAudienceWhere(actor);
     const rows = await this.prisma.bodyMapRecord.findMany({
       where: {
         isArchived: false,
+        ...(audience ? { AND: [{ serviceUser: audience }] } : {}),
         status: { notIn: [BodyMapRecordStatus.CLOSED, BodyMapRecordStatus.RESOLVED] },
         ...(opts?.serviceUserId ? { serviceUserId: opts.serviceUserId } : {}),
         ...(opts?.locationId

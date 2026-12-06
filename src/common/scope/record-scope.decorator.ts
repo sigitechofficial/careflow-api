@@ -45,6 +45,9 @@ export type RecordScopeRule =
   | { kind: 'employee'; source?: RecordScopeSource; key: string; optional?: boolean }
   /** A staff document (employee or HR document) by id: scoped through its employee. */
   | { kind: 'employeeDocument'; source?: RecordScopeSource; key: string; optional?: boolean }
+  /** A body map record / marker by id: scoped through its service user. */
+  | { kind: 'bodyMapRecord'; source?: RecordScopeSource; key: string; optional?: boolean }
+  | { kind: 'bodyMapMarker'; source?: RecordScopeSource; key: string; optional?: boolean }
   /** A service user area (round) named in the request; scoped through its schedule area's branch. */
   | { kind: 'serviceUserArea'; source?: RecordScopeSource; key: string; optional?: boolean }
   /** A list filtered by `locationId`: a branch-limited user must name one of their branches. */
