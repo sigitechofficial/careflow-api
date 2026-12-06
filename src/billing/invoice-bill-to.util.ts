@@ -74,3 +74,31 @@ export function pickFundingLineForPeriod<
   });
   return ranked[0] ?? null;
 }
+
+/**
+ * Who a direct / family invoice (a funding line with no funder) is addressed to: the funding line's
+ * own billing details, or null when it has none (the office must add them, or enter an address).
+ */
+export function resolveDirectBillTo(line: LineBilling | null): InvoiceBillTo | null {
+  if (!line) return null;
+  const addressLines = [
+    line.billingAddressLine1,
+    line.billingAddressLine2,
+    line.billingTown,
+    line.billingCounty,
+    line.billingPostcode,
+  ]
+    .map(t)
+    .filter((v): v is string => Boolean(v));
+  const name = t(line.billingContactName);
+  const email = t(line.billingContactEmail);
+  if (!name && !email && !addressLines.length) return null;
+  return {
+    name: name ?? 'Direct / family',
+    attention: name,
+    email,
+    addressLines,
+    purchaseOrderNumber: t(line.purchaseOrderNumber),
+    fundingReference: t(line.fundingReference),
+  };
+}

@@ -65,7 +65,12 @@ import { formatOrganisationIsoDate } from '../common/utils/organisation-display-
 import { serviceUserIdsForLocation } from './billing-location-scope.util';
 import { operationalDayBounds, operationalTodayIso } from '../common/utils/operational-day.util';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
-import { pickFundingLineForPeriod, resolveInvoiceBillTo, type InvoiceBillTo } from './invoice-bill-to.util';
+import {
+  pickFundingLineForPeriod,
+  resolveDirectBillTo,
+  resolveInvoiceBillTo,
+  type InvoiceBillTo,
+} from './invoice-bill-to.util';
 import {
   computeInvoiceDueDate,
   utcDateOnly,
@@ -112,12 +117,16 @@ function fundingLinesUsedOnRun(
 ): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
   for (const l of lines) {
-    if (!l.funderId || !l.serviceUserFundingId) continue;
-    const key = `${l.serviceUserId}|${l.funderId}`;
+    if (!l.serviceUserFundingId) continue;
+    const key = billToKey(l.serviceUserId, l.funderId);
     out.set(key, (out.get(key) ?? new Set()).add(l.serviceUserFundingId));
   }
   return out;
 }
+
+/** Key of one payer share of a person's invoice: the funder, or `direct` for direct / family. */
+const billToKey = (serviceUserId: string, funderId: string | null) =>
+  `${serviceUserId}|${funderId ?? 'direct'}`;
 
 /** Exact sum of line amounts (each line is stored to the penny). */
 function sumLineAmounts(
@@ -1816,8 +1825,8 @@ export class InvoiceRunsService {
   }
 
   /**
-   * Add who each invoice is addressed to: per funder share, the funder's billing details (Settings → Funders)
-   * or the funding line's own, plus its PO number and funding reference. `billTo` is set when one funder pays.
+   * Add who each invoice is addressed to: per payer share, the bill-to from the one resolver
+   * (`loadBillToResolver`). `billTo` is set when one payer pays.
    */
   private async withBillTo<
     S extends { serviceUserId: string; funders: Array<{ funderId: string | null }> },
@@ -1826,42 +1835,59 @@ export class InvoiceRunsService {
     periodStart: Date,
     periodEnd: Date,
     /**
-     * RP-18: per `serviceUserId|funderId`, the funding lines the run's lines were billed to (the
-     * lines in force on the visits' days). The bill-to comes from those lines when given.
+     * RP-18: per `serviceUserId|funderId` (`|direct` for direct / family), the funding lines the
+     * run's lines were billed to. The bill-to comes from those lines when given.
      */
     usedFundingIds?: Map<string, Set<string>>,
   ) {
-    const pairs = summaries.flatMap((s) =>
-      s.funders.filter((f) => f.funderId).map((f) => ({ serviceUserId: s.serviceUserId, funderId: f.funderId! })),
+    const billFor = await this.loadBillToResolver(
+      summaries.flatMap((s) => s.funders.map((f) => ({ serviceUserId: s.serviceUserId, funderId: f.funderId }))),
+      periodStart,
+      periodEnd,
+      usedFundingIds,
     );
-    if (!pairs.length) {
-      return summaries.map((s) => ({
-        ...s,
-        billTo: null as InvoiceBillTo | null,
-        funders: s.funders.map((f) => ({ ...f, billTo: null as InvoiceBillTo | null })),
-      }));
-    }
-    const funderIds = [...new Set(pairs.map((p) => p.funderId))];
+    return summaries.map((s) => {
+      const funders = s.funders.map((f) => ({ ...f, billTo: billFor(s.serviceUserId, f.funderId) }));
+      return { ...s, funders, billTo: funders.length === 1 ? funders[0].billTo : null };
+    });
+  }
+
+  /**
+   * The one bill-to resolver (invoice-bill-to.util) behind the run page, the PDF / CSV bill-to, the
+   * email recipient list and every invoice email. For a funder share: the funding line's own billing
+   * details when it has any, otherwise the funder's (Settings > Funders). For direct / family lines:
+   * the funding line's own billing details, if any. The funding line is the one the run billed
+   * (`usedFundingIds`), else the line live in the period.
+   */
+  private async loadBillToResolver(
+    pairs: Array<{ serviceUserId: string; funderId: string | null }>,
+    periodStart: Date,
+    periodEnd: Date,
+    usedFundingIds?: Map<string, Set<string>>,
+  ): Promise<(serviceUserId: string, funderId: string | null) => InvoiceBillTo | null> {
+    if (!pairs.length) return () => null;
+    const funderIds = [...new Set(pairs.map((p) => p.funderId).filter((v): v is string => Boolean(v)))];
     const [funderRows, fundingRows] = await Promise.all([
-      this.prisma.funder.findMany({
-        where: { id: { in: funderIds } },
-        select: {
-          id: true,
-          name: true,
-          contactName: true,
-          email: true,
-          addressLine1: true,
-          addressLine2: true,
-          town: true,
-          county: true,
-          postcode: true,
-        },
-      }),
+      funderIds.length
+        ? this.prisma.funder.findMany({
+            where: { id: { in: funderIds } },
+            select: {
+              id: true,
+              name: true,
+              contactName: true,
+              email: true,
+              addressLine1: true,
+              addressLine2: true,
+              town: true,
+              county: true,
+              postcode: true,
+            },
+          })
+        : Promise.resolve([]),
       this.prisma.serviceUserFunding.findMany({
         where: {
           deletedAt: null,
           serviceUserId: { in: [...new Set(pairs.map((p) => p.serviceUserId))] },
-          funderId: { in: funderIds },
         },
         select: {
           id: true,
@@ -1884,26 +1910,17 @@ export class InvoiceRunsService {
       }),
     ]);
     const funderById = new Map(funderRows.map((f) => [f.id, f]));
-    const billFor = (serviceUserId: string, funderId: string | null): InvoiceBillTo | null => {
-      if (!funderId) return null;
-      const funder = funderById.get(funderId);
-      if (!funder) return null;
+    return (serviceUserId, funderId) => {
       const candidates = fundingRows.filter(
-        (r) => r.serviceUserId === serviceUserId && r.funderId === funderId,
+        (r) => r.serviceUserId === serviceUserId && (r.funderId ?? null) === (funderId ?? null),
       );
-      const used = usedFundingIds?.get(`${serviceUserId}|${funderId}`);
+      const used = usedFundingIds?.get(billToKey(serviceUserId, funderId));
       const billed = used ? candidates.filter((r) => used.has(r.id)) : [];
-      const line = pickFundingLineForPeriod(
-        billed.length ? billed : candidates,
-        periodStart,
-        periodEnd,
-      );
-      return resolveInvoiceBillTo(funder, line);
+      const line = pickFundingLineForPeriod(billed.length ? billed : candidates, periodStart, periodEnd);
+      if (!funderId) return resolveDirectBillTo(line);
+      const funder = funderById.get(funderId);
+      return funder ? resolveInvoiceBillTo(funder, line) : null;
     };
-    return summaries.map((s) => {
-      const funders = s.funders.map((f) => ({ ...f, billTo: billFor(s.serviceUserId, f.funderId) }));
-      return { ...s, funders, billTo: funders.length === 1 ? funders[0].billTo : null };
-    });
   }
 
   /** Build a downloadable CSV or Excel of the invoice run's visits (one row per visit × funder). */
@@ -3460,35 +3477,22 @@ export class InvoiceRunsService {
     });
     if (!su) throw new NotFoundException('Service user not found');
 
+    // Exception lines are never issued (RP-23).
     const lines = await this.prisma.invoiceRunLine.findMany({
-      where: { invoiceRunId: runId, serviceUserId },
-      select: { amount: true, funderId: true },
+      where: { invoiceRunId: runId, serviceUserId, exceptionMessage: null },
+      select: { amount: true, funderId: true, serviceUserFundingId: true },
     });
     if (!lines.length) {
       throw new NotFoundException('No invoice lines for this service user on the run');
     }
-
-    const funderIds = [
-      ...new Set(lines.map((l) => l.funderId).filter((id): id is string => Boolean(id))),
-    ];
     const hasDirect = lines.some((l) => !l.funderId);
-    const [fundings, funders] = await Promise.all([
-      this.prisma.serviceUserFunding.findMany({
-        where: { serviceUserId, deletedAt: null },
-        select: {
-          billingContactEmail: true,
-          billingContactName: true,
-          funderId: true,
-        },
-      }),
-      funderIds.length
-        ? this.prisma.funder.findMany({
-            where: { id: { in: funderIds } },
-            select: { id: true, name: true, email: true },
-          })
-        : Promise.resolve([]),
-    ]);
-    const funderMap = new Map(funders.map((f) => [f.id, f]));
+    // The recipient of each share is its bill-to: the same resolver as the run page and the PDF.
+    const billToFor = await this.loadBillToResolver(
+      [...new Set(lines.map((l) => l.funderId ?? null))].map((funderId) => ({ serviceUserId, funderId })),
+      run.periodStart,
+      run.periodEnd,
+      fundingLinesUsedOnRun(lines.map((l) => ({ ...l, serviceUserId }))),
+    );
 
     type Suggestion = { email: string; source: string; label: string };
     const pushSuggestion = (
@@ -3504,10 +3508,10 @@ export class InvoiceRunsService {
       list.push({ email: e, source, label });
     };
 
-    const amountByFunder = new Map<string, number>();
+    const amountByFunder = new Map<string, Prisma.Decimal>();
     for (const line of lines) {
       const key = line.funderId ?? '__direct__';
-      amountByFunder.set(key, (amountByFunder.get(key) ?? 0) + Number(line.amount));
+      amountByFunder.set(key, (amountByFunder.get(key) ?? new Prisma.Decimal(0)).plus(line.amount));
     }
 
     const funderShares: Array<{
@@ -3519,54 +3523,37 @@ export class InvoiceRunsService {
       suggestions: Suggestion[];
     }> = [];
 
-    const keys = [...amountByFunder.keys()].sort((a, b) => {
-      if (a === '__direct__') return 1;
-      if (b === '__direct__') return -1;
-      const na = funderMap.get(a)?.name ?? a;
-      const nb = funderMap.get(b)?.name ?? b;
-      return na.localeCompare(nb);
-    });
-
-    for (const key of keys) {
+    for (const key of amountByFunder.keys()) {
       const funderId = key === '__direct__' ? null : key;
-      const funderName =
-        funderId == null
-          ? 'Direct / family'
-          : (funderMap.get(funderId)?.name ?? 'Unknown funder');
-
-      // Invoice email goes to the funding billing contact for that funder.
-      // Do not fall back to funder master email or service-user email as the default.
-      let billingEmail: string | null = null;
-      let billingLabel = 'Funding billing contact';
-      for (const f of fundings) {
-        if ((f.funderId ?? null) !== funderId) continue;
-        const email = f.billingContactEmail?.trim().toLowerCase() || null;
-        if (email) {
-          billingEmail = email;
-          billingLabel = f.billingContactName?.trim() || 'Funding billing contact';
-          break;
-        }
-      }
-
-      const suggestions: Suggestion[] = [];
-      if (billingEmail) {
-        suggestions.push({
-          email: billingEmail,
-          source: 'funding_billing_contact',
-          label: billingLabel,
-        });
-      }
-
-      const subtotalValue = Math.round((amountByFunder.get(key) ?? 0) * 100) / 100;
+      const billTo = billToFor(serviceUserId, funderId);
+      const funderName = funderId
+        ? (billTo?.name ?? 'Unknown funder')
+        : 'Direct / family';
+      const billingEmail = billTo?.email?.trim().toLowerCase() || null;
+      const suggestions: Suggestion[] = billingEmail
+        ? [
+            {
+              email: billingEmail,
+              source: 'bill_to',
+              label: billTo?.attention ?? billTo?.name ?? 'Billing contact',
+            },
+          ]
+        : [];
+      const subtotal = (amountByFunder.get(key) ?? new Prisma.Decimal(0)).toDecimalPlaces(2);
       funderShares.push({
         funderId,
         funderName,
-        subtotal: formatMoney(subtotalValue),
-        subtotalValue,
+        subtotal: formatMoney(subtotal.toFixed(2)),
+        subtotalValue: Number(subtotal.toFixed(2)),
         defaultToEmail: billingEmail,
         suggestions,
       });
     }
+    funderShares.sort((a, b) => {
+      if (a.funderId == null) return 1;
+      if (b.funderId == null) return -1;
+      return a.funderName.localeCompare(b.funderName);
+    });
 
     const allSuggestions: Suggestion[] = [];
     const allSeen = new Set<string>();
@@ -3576,7 +3563,9 @@ export class InvoiceRunsService {
       }
     }
 
-    const subtotal = lines.reduce((sum, l) => sum + Number(l.amount), 0);
+    const subtotal = Number(
+      lines.reduce((sum, l) => sum.plus(l.amount), new Prisma.Decimal(0)).toFixed(2),
+    );
     const name =
       su.preferredName?.trim() || `${su.firstName} ${su.lastName}`.trim();
 
