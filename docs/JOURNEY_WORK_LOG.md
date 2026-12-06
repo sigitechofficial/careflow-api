@@ -28,12 +28,12 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 10 | 26 | 20 | 5 | 61 |
+| **JRY** | 12 | 31 | 21 | 5 | 69 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 21 | 62 | 46 | 7 | 136 |
+| **All** | 23 | 67 | 47 | 7 | 144 |
 
-Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61).
+Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69).
 
 ### Critical items
 
@@ -47,6 +47,8 @@ Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquir
 - **JRY-44** — Price commissioned visits from the funder contract, not a private premium card
 - **JRY-49** — Refuse to pick between competing charge cards instead of choosing the last-edited one
 - **JRY-54** — End care, visits and carer access when a death is recorded
+- **JRY-66** — Refuse to allocate visits for a person who has died or left the service
+- **JRY-67** — Block allocation when legally required pre-employment checks are missing
 - **SSOT-04** — Stop stale enquiry coordinates being attached to the service user's address, and keep an address history
 - **SSOT-07** — Stop draft initial-assessment answers writing straight into live, carer-facing records
 - **SSOT-10** — Model commissioned hours once, effective-dated and typed, instead of as seven loosely synced copies
@@ -940,6 +942,126 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 - **Still missing on those candidates:** no due date or clock (confirms QM-NOT-01).
 - **Not product defects (reviewer errors, corrected):** an "Advance" care plan was opened by a mis-targeted scripted click; a medication saved as type "Spray" because the reviewer's click landed on the wrong dropdown item — the body-map prompt for it was correct.
 - **QA demo data spread:** the service user's portal email became `qa.client@example.net` from the assessment demo filler (same chain as JRY-36).
+
+### JRY-62 — Free or flag a carer's existing visits when sickness is recorded
+- **Severity:** High
+- **Journey stage:** allocation
+- **Where:** `/employee/absences` → Record absence (Sickness, Amina Yusuf, 08/12/2026 00:00–23:59, ABS-0001); `employee-absences.service.ts` create/update (no call to `ScheduleLifecycleImpactService`); rota timeline `schedule-timelines.service.ts:343-358` (reads `EmployeeHoliday` only)
+- **Current behaviour:** After the sickness was saved, Amina's three visits that day stayed **CONFIRMED / ALLOCATED**. The rota row for 8 Dec shows the three visits and no time-off marker. The dialog has no "apply to schedule" choice and no preview of affected visits. Yet a new allocation for the same day is hard-blocked ("Employee is off sick for this visit date", `EMPLOYEE_ON_LEAVE`, `hardBlock: true`), so the system enforces a rule on new work that it ignores for existing work.
+- **Root cause:** Only holidays and non-core activities call `unallocateEmployeeJobsInRange`; absence records have no schedule impact, and the rota timeline reads a different time-off table.
+- **Why it matters:** Sickness is the most common last-minute absence. Visits stay assigned to a carer who will not come, so they are missed rather than re-covered, and call monitoring only notices after the visit is late.
+- **Enterprise fix:** One time-off service (see JRY-63) whose every create, edit and delete runs the same schedule impact: list affected visits before saving, unallocate or mark them "needs cover" on save, notify the coordinator and carer, and show time off on every rota view.
+- **Acceptance criteria:**
+  - [ ] Recording sickness or casual leave shows the affected visits before saving and frees them on save.
+  - [ ] The rota shows the carer as off for that period.
+  - [ ] Existing and new allocations follow the same rule.
+- **Related:** JRY-63, JRY-64
+- **Verified:** observed in the running app, allocate API and DB
+
+### JRY-63 — Keep carer time off in one record that scheduling, HR and payroll all read
+- **Severity:** High
+- **Journey stage:** allocation
+- **Where:** `EmployeeHoliday` (employee record → Holidays; scheduling), `EmployeeAbsenceRecord` (`/employee/absences`; UKVI tracker), `EmployeeLeaveEntry` (`/payroll/employees/:id/leave-entries`; leave balance). Allocation rules: `allocation-rule-hits.util.ts:82-139` (holiday check reads `EmployeeHoliday`; leave check reads absence records of types `Sickness`, `Casual leave` and authorised parental leave only, `employee-absence.dto.ts:30`)
+- **Current behaviour:** A holiday recorded in the absence tracker for Chloe Mensah on 9 Dec (ABS-0002, type "Holiday") is invisible to allocation: she was then allocated a visit that day with no time-off warning. Her existing three visits that day stayed allocated, and the rota showed no marker. A holiday booked on the employee record does mirror into the tracker and unallocates visits, but neither path writes a payroll leave entry (leave entries stayed empty), and the employee has no leave terms, so the leave balance never moves. The tracker also offers "Days Off", "Unauthorised" and "Other", which no rule reads.
+- **Root cause:** Three tables model the same fact; only one direction is synchronised (holiday → tracker), and each consumer reads a different one.
+- **Why it matters:** Whether a carer is treated as away depends on which screen the office used. Carers are rostered on booked leave, holiday pay and entitlement are wrong or off-system, and UKVI absence reporting can disagree with the rota.
+- **Enterprise fix:** One time-off record (type, period, status, approval, evidence) with derived views for UKVI tracking and payroll leave; every type has a defined rota effect; all consumers read it; migrate the three stores into it.
+- **Acceptance criteria:**
+  - [ ] A holiday recorded anywhere blocks allocation, shows on the rota and reduces the leave balance.
+  - [ ] Each time-off type has a documented rota and pay effect.
+  - [ ] There is one table for carer time off.
+- **Related:** JRY-61, JRY-62, JRY-64
+- **Verified:** observed in the running app, allocate API, payroll leave API and DB; code read
+
+### JRY-64 — Re-run the schedule impact when a holiday is changed or cancelled
+- **Severity:** High
+- **Journey stage:** allocation
+- **Where:** `employee-holidays.service.ts` `update` (from line 121) and `remove` (from line 145), versus `create` (from line 89); `PATCH`/`DELETE /employees/:id/holidays/:holidayId`
+- **Current behaviour:** Booking a 10 Dec holiday for Chloe unallocated her three visits that day (correct). Extending it to 11 Dec left her three 11 Dec visits **CONFIRMED / ALLOCATED**. Cancelling the holiday left the three 10 Dec visits **UNALLOCATED**, with no prompt to restore her and no "needs cover" signal. The create response did not include the list of visits that were freed.
+- **Root cause:** Only `create` calls the schedule impact service; `update` and `remove` change dates without recomputing which visits are affected.
+- **Why it matters:** Extended leave silently leaves visits with an absent carer; cancelled leave silently leaves visits uncovered. Both end as missed visits.
+- **Enterprise fix:** Every change to time off computes the difference between old and new periods: unallocate newly covered visits, offer to restore visits that are no longer covered (where nobody else has taken them), and show the coordinator a summary of what changed.
+- **Acceptance criteria:**
+  - [ ] Extending time off frees the newly covered visits.
+  - [ ] Shortening or cancelling time off offers to restore the carer to the freed visits.
+  - [ ] The response and UI list the visits affected.
+- **Related:** JRY-62, JRY-63
+- **Verified:** observed via the admin API and DB; code read
+
+### JRY-65 — Derive the sickness flag from the absence type
+- **Severity:** Medium
+- **Journey stage:** allocation
+- **Where:** `careflow-admin/src/features/employees/components/EmployeeAbsenceFormDialog.tsx:76,228` (default `sicknessFlag: false`, always sent; no control for it in the dialog); API default `employee-absences.service.ts:343` (`dto.sicknessFlag ?? dto.absenceType === 'Sickness'`); consumers: tracker "Sickness" tile and "Sickness only" filter (`:236,265`), dashboard staff-off count (`home-signals.service.ts` `staffOff`)
+- **Current behaviour:** ABS-0001 has type **Sickness** but **Sickness Flag: No**; the tracker's Sickness tile shows **0**, the "Sickness only" filter hides it, and the dashboard's staff-off sickness count will not include it.
+- **Root cause:** A derived fact is stored as a separate field, and the form sends a default that overrides the server's derivation.
+- **Why it matters:** Sickness reporting, Bradford scores and absence-management triggers undercount every sickness recorded in the UI.
+- **Enterprise fix:** Remove the stored flag (derive it from the type) or make the server ignore client values that contradict the type; backfill existing rows.
+- **Acceptance criteria:**
+  - [ ] Every absence of type Sickness counts as sickness in the tracker, filters and dashboard.
+- **Related:** JRY-63
+- **Verified:** observed in the running app and DB; code read
+
+### JRY-66 — Refuse to allocate visits for a person who has died or left the service
+- **Severity:** Critical
+- **Journey stage:** allocation
+- **Where:** `POST /scheduled-jobs/:id/allocate` → `allocation-checks.service.ts` (no service-user status check); Margaret Okafor-Test recorded deceased (date of death 05/12/2026); visit 731cc4dc (9 Dec 17:00)
+- **Current behaviour:** Chloe Mensah was allocated to Margaret's 9 Dec visit four days after her recorded death. The response warned only about compliance ("20 compliance item(s) requiring attention") and created the allocation (`PENDING_CONFIRMATION`). Nothing mentioned that the person has died.
+- **Root cause:** Allocation checks cover the carer (leave, skills, compliance, hours) but not the person's lifecycle status; status is a plain profile field (SSOT-18).
+- **Why it matters:** A carer can be sent to the home of someone who has died, the same harm as JRY-54 but created after the death was recorded.
+- **Enterprise fix:** A hard, non-overridable allocation block (and visit-generation block) for people who are deceased or discharged, based on the lifecycle model in JRY-54 and SSOT-18.
+- **Acceptance criteria:**
+  - [ ] Allocating any visit dated on or after a person's date of death or discharge is refused with a clear reason.
+- **Related:** JRY-54, SSOT-18
+- **Verified:** observed via the admin allocate API and DB
+
+### JRY-67 — Block allocation when legally required pre-employment checks are missing
+- **Severity:** Critical
+- **Journey stage:** allocation
+- **Where:** Settings → `OrganisationGeneralSettings.complianceAllocationMode` = **WARN** (schema default, `schema.prisma` "Existing orgs stay WARN so rotas are not surprise-blocked"); `allocation-compliance.util.ts:235` (blocks only when mode is BLOCK); 21 requirements marked `blocksAllocation`, including DBS, Right to Work, Reference 1 and 2, ID, Safeguarding Adults (and "Medication Training" listed twice)
+- **Current behaviour:** Both seeded carers have 20 blocking items outstanding and are allocated with a yellow warning only. With WARN as the default, a new organisation allocates carers who have no DBS or Right to Work on file.
+- **Root cause:** Legal pre-employment checks are treated as configurable preferences; the default favours not disrupting rotas.
+- **Why it matters:** Regulation 19 and Schedule 3 of the Health and Social Care Act 2008 (Regulated Activities) Regulations 2014 require these checks before a person works; working without a valid Right to Work check exposes the provider to civil penalties. Every carer showing the same warning also trains coordinators to ignore it.
+- **Enterprise fix:** Statutory checks (DBS, Right to Work, references, identity) always block and cannot be configured to warn; the organisation setting applies only to non-statutory items. Default new organisations to BLOCK; give existing ones a dated migration with a readiness report; de-duplicate requirement rows.
+- **Acceptance criteria:**
+  - [ ] A carer without a valid DBS or Right to Work record cannot be allocated, whatever the setting.
+  - [ ] The requirement list has one row per compliance type.
+- **Related:** JMAP-02
+- **Verified:** observed via the allocate API and DB; code read
+
+### JRY-68 — Report what bulk approval actually did
+- **Severity:** High
+- **Journey stage:** billing
+- **Where:** `/billing/visit-reconciliation` → Bulk approve all → Pay & bill; `careflow-admin/src/features/billing/components/BillingVisitReconciliationPanel.tsx:291-300`
+- **Current behaviour:** The toast said **"Approved 1 visit(s) — Pay & bill."** The API replied `"Approved 0 visit(s)"`, `skipped: [{reason: "Blocking exceptions present: FUNDING_SETUP_INCOMPLETE"}]`. The visit stayed Pending Review. The confirmation dialog did not mention that the selected visit had blocking exceptions.
+- **Root cause:** The toast counts the ids sent, not the `approved` and `skipped` lists returned.
+- **Why it matters:** Finance believes visits are approved for pay and billing; they are missing from payroll and invoice runs, and nobody is told why.
+- **Enterprise fix:** Show approved and skipped counts with reasons and links; warn in the dialog when selected visits have blocking exceptions; treat partial success as a warning, not a success.
+- **Acceptance criteria:**
+  - [ ] The message after bulk approval matches the server's result, including skipped visits and reasons.
+- **Related:** JRY-45, JRY-69
+- **Verified:** observed in the running app and network response; code read
+
+### JRY-69 — Make a manager override either approve the visit or fail, and record it honestly
+- **Severity:** High
+- **Journey stage:** billing
+- **Where:** row action "Approve despite exceptions (FUNDING_SETUP_INCOMPLETE) — manager override"; `visit-reconciliations.service.ts:2136-2280` (`approve` sets the status, then `evaluateInternal` in the same transaction); audit row `visit_reconciliation_approved` 13:14:04
+- **Current behaviour:** The override dialog is identical to a normal approval (reason optional, no mention of the exception). After confirming, the API returned 201 "Request successful" with status **PENDING_REVIEW**; the exceptions were deleted and re-created. The audit log records **"visit_reconciliation_approved", `managerOverride: true`**, with `status: PENDING_REVIEW`.
+- **Root cause:** The override is not stored as a resolution of the exception, so re-evaluation immediately puts the visit back to pending; the audit entry is written regardless of the outcome.
+- **Why it matters:** The audit trail says a manager overrode an exception and approved billing when nothing was approved, which is exactly what an auditor relies on. The user sees no error. Overrides with no reason weaken financial controls.
+- **Enterprise fix:** An override resolves named exceptions with a required reason and the approver's identity, and evaluation honours it; non-overridable exceptions (such as "no payer") are refused with a clear message; the audit records the final state only after it is committed.
+- **Acceptance criteria:**
+  - [ ] An override either results in an approved visit or returns an error explaining why it cannot be overridden.
+  - [ ] A reason is required for every override.
+  - [ ] The audit entry matches the saved status.
+- **Related:** JRY-68, JMAP (financial controls)
+- **Verified:** observed in the running app, network response, DB and audit log; code read
+
+### Walkthrough notes (6 Dec 2026, round 4)
+
+- **Works as intended:** a new allocation for a carer recorded off sick is hard-blocked; booking a holiday on the employee record unallocates that day's visits and mirrors into the absence tracker; allocation judges compliance expiry on the visit date, not today.
+- **Evidence for JRY-36:** the reconciliation and invoice address for Margaret is "14 Hilltop Road, Greenwich, London **Little Woodhouse**"; "Little Woodhouse" is `QA_DEMO_ADDRESS_LINE2` from the assessment demo autofill (`dev-tools/ia-autofill-build.util.ts:136`), so the demo filler's data now reaches billing.
+- **Invoice runs:** a draft run that has never been sent is labelled "Not sent"; recalculating INV-1001 again gave 0 lines and £0.00 with no explanation (JRY-45).
+- **Servers:** the earlier API and admin processes ended when the previous session closed (no crash in the logs). Another session's API runs from `wt/pricing-api` on port 3300 with its own database, so it does not affect these results, but two TypeScript compilers at about 3.8 GB each made start-up take several minutes.
 
 ---
 
