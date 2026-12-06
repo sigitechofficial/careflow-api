@@ -322,6 +322,13 @@ describe('RP-19 accepted quote → service user → billing at the quoted price'
     expect(su.defaultChargeCardId).toBe(card.id);
     expect(su.currentFundingId).toBe(lines[0]!.id);
 
+    // RP-29: invoice frequency set at conversion (no funder template → the organisation card's MONTHLY).
+    expect(su.invoiceBillingFrequency).toBe('MONTHLY');
+    expect(result.billing.status === 'APPLIED' && result.billing.summary.invoiceBillingFrequency).toEqual({
+      value: 'MONTHLY',
+      source: 'BRANCH_OR_ORGANISATION_CHARGE_CARD',
+    });
+
     // Extras: the £50 set-up fee and the 10% discount, linked to their quote rows.
     const charges = db.rows('serviceUserAgreedCharge').filter((c) => c.serviceUserId === suId);
     expect(charges.map((c) => [c.kind, c.frequency, c.amount?.toFixed(2) ?? null, c.percent?.toString() ?? null])).toEqual([
@@ -393,7 +400,7 @@ describe('RP-19 accepted quote → service user → billing at the quoted price'
     expect(billed).toMatchObject({ source: 'MATCHED', amount: '21.38' }); // £28.50 × 45 min, not the quoted £18.00
   });
 
-  it('mixed council + client quote: two lines with the quoted split, and split billing that adds up to the quoted visit', async () => {
+  it('mixed council + client quote: two lines with the quoted split, council invoice frequency, and split billing that adds up to the quoted visit', async () => {
     const { db, crm, carryOver } = setup();
     const mixed: QuoteSpec = {
       hourlyRate: 25,
@@ -420,6 +427,7 @@ describe('RP-19 accepted quote → service user → billing at the quoted price'
       ['KCC', '60.00', 'APPROVED', true, 'KCC-123'],
       ['Client', '40.00', 'APPROVED', false, null],
     ]);
+    expect(db.table('serviceUser').get(suId)!.invoiceBillingFrequency).toBe('FOUR_WEEKLY');
 
     // Visit reconciliation's per-funder pricing (2+ lines with a split) uses each line's card.
     const start = combineOperationalDateAndHm('2027-04-05', '09:00', TZ);

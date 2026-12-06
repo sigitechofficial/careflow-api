@@ -537,9 +537,10 @@ export class QuoteBillingCarryOverService {
       created = true;
     }
 
-    /* the person: default card */
+    /* the person: default card, invoice frequency (first carry-over only) */
     const suPatch: Prisma.ServiceUserUncheckedUpdateInput = {};
     if (card && !su.defaultChargeCardId) suPatch.defaultChargeCardId = card.id;
+    if (!previous) suPatch.invoiceBillingFrequency = frequency.frequency;
     if (Object.keys(suPatch).length) {
       await tx.serviceUser.update({ where: { id: su.id }, data: { ...suPatch, updatedById: actorId } });
     }
@@ -608,6 +609,7 @@ export class QuoteBillingCarryOverService {
           chargeCardId: cardCreated ? card?.id : null,
           agreedCharges: agreedCharges.filter((c) => c.created).map((c) => c.id),
           privateFunderId: privateFunder?.created ? privateFunder.id : null,
+          invoiceBillingFrequency: previous ? undefined : frequency.frequency,
         },
         metadata: { enquiryId, quotationVersionId: version.id, carryOverId: record.id },
         ipAddress: input.meta?.ipAddress,
