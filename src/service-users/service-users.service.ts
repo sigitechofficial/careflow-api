@@ -1,5 +1,5 @@
 import { DataAccessType, ServiceUserCarePlanInstanceStatus, type Prisma } from '@prisma/client';
-import { Injectable, Logger, NotFoundException, BadRequestException, OnModuleInit, Optional } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
@@ -131,6 +131,29 @@ export class ServiceUsersService implements OnModuleInit {
       where: { id, deletedAt: null, isActive: true },
     });
     if (!loc) throw new BadRequestException(`Location ${id} not found or inactive`);
+  }
+
+  /**
+   * Branch scope (RP-39), checked again behind the route's RecordScopeGuard: a branch-limited actor
+   * may only change people in their branches (404 otherwise, so other branches' records stay hidden).
+   */
+  private async assertActorInScope(actor: RequestUser, serviceUserId: string) {
+    await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), serviceUserId);
+  }
+
+  /**
+   * The branch a person is being placed in or moved to must be one of the actor's (404 otherwise), so
+   * a branch user cannot move another branch's person into theirs, nor theirs out of sight. A branch
+   * user may not leave a person with no branch at all: nobody but company-wide staff could see them.
+   */
+  private assertTargetBranchInScope(actor: RequestUser, locationId: string | null | undefined) {
+    if (locationId === undefined) return;
+    const scope = this.orgScope.fromRequestUser(actor);
+    if (scope.locationIds === null) return;
+    if (locationId === null) {
+      throw new ForbiddenException('Choose one of your branches for this person: your access is limited to your own branches.');
+    }
+    this.orgScope.assertLocationAccess(scope, locationId);
   }
 
   /** When an area is set, derive the branch locationId from that area’s schedule area. */
@@ -689,9 +712,14 @@ export class ServiceUsersService implements OnModuleInit {
     return { data: mapServiceUserDetail(user, scheduleAreaByLocation) };
   }
 
-  async create(userId: string, dto: CreateServiceUserDto, meta?: RequestAuditMeta) {
+  async create(actor: RequestUser, dto: CreateServiceUserDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
     const fromArea = await this.resolveLocationFromServiceUserArea(dto.serviceUserAreaId);
-    const locationId = fromArea?.locationId ?? dto.locationId;
+    const scope = this.orgScope.fromRequestUser(actor);
+    // A branch user with one branch places new people there by default; with several they must choose.
+    const locationId =
+      fromArea?.locationId ?? dto.locationId ?? (scope.locationIds?.length === 1 ? scope.locationIds[0] : dto.locationId);
+    this.assertTargetBranchInScope(actor, locationId ?? null);
     const serviceUserAreaId = fromArea?.serviceUserAreaId ?? null;
     await this.validateAssignments({
       keyWorkerId: dto.keyWorkerId,
@@ -842,7 +870,9 @@ export class ServiceUsersService implements OnModuleInit {
     });
   }
 
-  async update(userId: string, id: string, dto: UpdateServiceUserDto, meta?: RequestAuditMeta) {
+  async update(actor: RequestUser, id: string, dto: UpdateServiceUserDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, id);
     await this.ensureExists(id);
     const areaFieldProvided = dto.serviceUserAreaId !== undefined;
     const fromArea = areaFieldProvided
@@ -853,6 +883,7 @@ export class ServiceUsersService implements OnModuleInit {
       : dto.locationId !== undefined
         ? dto.locationId
         : undefined;
+    this.assertTargetBranchInScope(actor, resolvedLocationId);
     await this.validateAssignments({
       keyWorkerId: dto.keyWorkerId,
       namedNurseId: dto.namedNurseId,
@@ -1000,7 +1031,9 @@ export class ServiceUsersService implements OnModuleInit {
     });
   }
 
-  async softDelete(userId: string, id: string, meta?: RequestAuditMeta, reason?: string) {
+  async softDelete(actor: RequestUser, id: string, meta?: RequestAuditMeta, reason?: string) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, id);
     await this.ensureExists(id);
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {
@@ -1154,7 +1187,9 @@ export class ServiceUsersService implements OnModuleInit {
     await syncServiceUserActiveFlag(tx, id);
   }
 
-  async updateStatus(userId: string, id: string, dto: UpdateServiceUserStatusDto, meta?: RequestAuditMeta) {
+  async updateStatus(actor: RequestUser, id: string, dto: UpdateServiceUserStatusDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, id);
     await this.ensureExists(id);
     return this.prisma.$transaction(async (tx) => {
       const before = await tx.serviceUser.findFirst({ where: { id, deletedAt: null } });
@@ -1190,11 +1225,13 @@ export class ServiceUsersService implements OnModuleInit {
   }
 
   async patchFundingRefs(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     dto: PatchServiceUserFundingRefsDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureExists(serviceUserId);
     if (dto.socialServicesRef === undefined && dto.nhsNumber === undefined) {
       throw new BadRequestException('Provide socialServicesRef and/or nhsNumber to update');

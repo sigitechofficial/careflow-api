@@ -6,6 +6,8 @@ import {
 } from '@nestjs/common';
 import { FundingStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
@@ -59,7 +61,16 @@ export class ServiceUserFundingService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly visitReconciliations: VisitReconciliationsService,
+    private readonly orgScope: OrgScopeService,
   ) {}
+
+  /**
+   * Branch scope (RP-39), checked again behind the route's RecordScopeGuard: funding of a person
+   * outside a branch-limited actor's branches is not found (404). Every funding change re-prices visits.
+   */
+  private async assertActorInScope(actor: RequestUser, serviceUserId: string) {
+    await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), serviceUserId);
+  }
 
   /**
    * Funding readiness drives visit-reconciliation exceptions. Refresh unlocked
@@ -268,7 +279,8 @@ export class ServiceUserFundingService {
     return data;
   }
 
-  async findAllForServiceUser(serviceUserId: string, query: ServiceUserFundingQueryDto) {
+  async findAllForServiceUser(actor: RequestUser, serviceUserId: string, query: ServiceUserFundingQueryDto) {
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureServiceUser(serviceUserId);
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
@@ -310,13 +322,16 @@ export class ServiceUserFundingService {
     return { data: rows, meta: buildPaginationMeta({ page, limit, total }) };
   }
 
-  async findOneForServiceUser(serviceUserId: string, fundingId: string) {
+  async findOneForServiceUser(actor: RequestUser, serviceUserId: string, fundingId: string) {
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureServiceUser(serviceUserId);
     const row = await this.loadFundingOrThrow(serviceUserId, fundingId);
     return { data: row };
   }
 
-  async createForServiceUser(userId: string, serviceUserId: string, dto: CreateServiceUserFundingDto, meta?: RequestAuditMeta) {
+  async createForServiceUser(actor: RequestUser, serviceUserId: string, dto: CreateServiceUserFundingDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureServiceUser(serviceUserId);
     await this.ensureFundingType(dto.fundingTypeId);
     if (dto.funderId) await this.ensureFunder(dto.funderId);
@@ -396,12 +411,14 @@ export class ServiceUserFundingService {
   }
 
   async updateForServiceUser(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     fundingId: string,
     dto: UpdateServiceUserFundingDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const existing = await this.loadFundingOrThrow(serviceUserId, fundingId);
     if (dto.fundingTypeId) await this.ensureFundingType(dto.fundingTypeId);
     if (dto.funderId) await this.ensureFunder(dto.funderId);
@@ -459,7 +476,9 @@ export class ServiceUserFundingService {
     return result;
   }
 
-  async softDeleteForServiceUser(userId: string, serviceUserId: string, fundingId: string, meta?: RequestAuditMeta) {
+  async softDeleteForServiceUser(actor: RequestUser, serviceUserId: string, fundingId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const existing = await this.loadFundingOrThrow(serviceUserId, fundingId);
     const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
@@ -495,12 +514,14 @@ export class ServiceUserFundingService {
   }
 
   async updateStatus(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     fundingId: string,
     dto: UpdateServiceUserFundingStatusDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const existing = await this.loadFundingOrThrow(serviceUserId, fundingId);
     const result = await this.prisma.$transaction(async (tx) => {
       const notePatch =
@@ -537,7 +558,9 @@ export class ServiceUserFundingService {
     return result;
   }
 
-  async setPrimary(userId: string, serviceUserId: string, fundingId: string, meta?: RequestAuditMeta) {
+  async setPrimary(actor: RequestUser, serviceUserId: string, fundingId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.loadFundingOrThrow(serviceUserId, fundingId);
     const result = await this.prisma.$transaction(async (tx) => {
       await this.unsetOtherPrimaries(tx, serviceUserId, fundingId, userId);
@@ -566,12 +589,14 @@ export class ServiceUserFundingService {
   }
 
   async approveFunding(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     fundingId: string,
     dto: ApproveServiceUserFundingDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const existing = await this.loadFundingOrThrow(serviceUserId, fundingId);
     const now = new Date();
     const start = existing.startDate ? new Date(existing.startDate) : null;
@@ -619,12 +644,14 @@ export class ServiceUserFundingService {
   }
 
   async endFunding(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     fundingId: string,
     dto: EndServiceUserFundingDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const existing = await this.loadFundingOrThrow(serviceUserId, fundingId);
     const end = this.parseDay(dto.endDate);
     this.assertStartBeforeEnd(existing.startDate, end);

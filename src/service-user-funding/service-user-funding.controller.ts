@@ -27,10 +27,13 @@ import { UpdateServiceUserFundingDto } from './dto/update-service-user-funding.d
 import { UpdateServiceUserFundingStatusDto } from './dto/update-service-user-funding-status.dto';
 import { ApproveServiceUserFundingDto } from './dto/approve-service-user-funding.dto';
 import { EndServiceUserFundingDto } from './dto/end-service-user-funding.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Funding')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users')
 export class ServiceUserFundingController {
   constructor(private readonly funding: ServiceUserFundingService) {}
@@ -39,15 +42,15 @@ export class ServiceUserFundingController {
   @AnyPermission('service_users.funding.read', 'service_users.read')
   @ApiOperation({ summary: 'List funding arrangements for a service user' })
   @ApiResponse({ status: 200 })
-  list(@Param('id') serviceUserId: string, @Query() query: ServiceUserFundingQueryDto) {
-    return this.funding.findAllForServiceUser(serviceUserId, query);
+  list(@CurrentUser() user: RequestUser, @Param('id') serviceUserId: string, @Query() query: ServiceUserFundingQueryDto) {
+    return this.funding.findAllForServiceUser(user, serviceUserId, query);
   }
 
   @Get(':id/funding/:fundingId')
   @AnyPermission('service_users.funding.read', 'service_users.read')
   @ApiOperation({ summary: 'Get one funding record' })
-  getOne(@Param('id') serviceUserId: string, @Param('fundingId') fundingId: string) {
-    return this.funding.findOneForServiceUser(serviceUserId, fundingId);
+  getOne(@CurrentUser() user: RequestUser, @Param('id') serviceUserId: string, @Param('fundingId') fundingId: string) {
+    return this.funding.findOneForServiceUser(user, serviceUserId, fundingId);
   }
 
   @Post(':id/funding')
@@ -60,7 +63,7 @@ export class ServiceUserFundingController {
     @Body() dto: CreateServiceUserFundingDto,
     @Req() req: Request,
   ) {
-    return this.funding.createForServiceUser(user.id, serviceUserId, dto, getRequestAuditMeta(req));
+    return this.funding.createForServiceUser(user, serviceUserId, dto, getRequestAuditMeta(req));
   }
 
   @Patch(':id/funding/:fundingId')
@@ -73,7 +76,7 @@ export class ServiceUserFundingController {
     @Body() dto: UpdateServiceUserFundingDto,
     @Req() req: Request,
   ) {
-    return this.funding.updateForServiceUser(user.id, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
+    return this.funding.updateForServiceUser(user, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
   }
 
   @Delete(':id/funding/:fundingId')
@@ -85,7 +88,7 @@ export class ServiceUserFundingController {
     @Param('fundingId') fundingId: string,
     @Req() req: Request,
   ) {
-    return this.funding.softDeleteForServiceUser(user.id, serviceUserId, fundingId, getRequestAuditMeta(req));
+    return this.funding.softDeleteForServiceUser(user, serviceUserId, fundingId, getRequestAuditMeta(req));
   }
 
   @Patch(':id/funding/:fundingId/status')
@@ -98,7 +101,7 @@ export class ServiceUserFundingController {
     @Body() dto: UpdateServiceUserFundingStatusDto,
     @Req() req: Request,
   ) {
-    return this.funding.updateStatus(user.id, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
+    return this.funding.updateStatus(user, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
   }
 
   @Patch(':id/funding/:fundingId/set-primary')
@@ -110,7 +113,7 @@ export class ServiceUserFundingController {
     @Param('fundingId') fundingId: string,
     @Req() req: Request,
   ) {
-    return this.funding.setPrimary(user.id, serviceUserId, fundingId, getRequestAuditMeta(req));
+    return this.funding.setPrimary(user, serviceUserId, fundingId, getRequestAuditMeta(req));
   }
 
   @Patch(':id/funding/:fundingId/approve')
@@ -123,7 +126,7 @@ export class ServiceUserFundingController {
     @Body() dto: ApproveServiceUserFundingDto,
     @Req() req: Request,
   ) {
-    return this.funding.approveFunding(user.id, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
+    return this.funding.approveFunding(user, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
   }
 
   @Patch(':id/funding/:fundingId/end')
@@ -136,6 +139,6 @@ export class ServiceUserFundingController {
     @Body() dto: EndServiceUserFundingDto,
     @Req() req: Request,
   ) {
-    return this.funding.endFunding(user.id, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
+    return this.funding.endFunding(user, serviceUserId, fundingId, dto, getRequestAuditMeta(req));
   }
 }
