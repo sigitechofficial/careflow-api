@@ -636,16 +636,26 @@ export class QuotationsService {
   }
 
   /**
-   * Whether the version can become someone's billing (RP-19): a named payer for any client share.
+   * Whether the version can become someone's billing (RP-19): a named payer for any client share, and
+   * a third-party payer (or a recorded reason) when the enquiry's funding type is council / NHS / DP.
    */
-  private billingReadiness(v: VersionRow) {
+  private async billingReadiness(db: Tx, enquiry: EnquiryRow, v: VersionRow) {
+    const route = enquiry.fundingTypeId
+      ? await db.serviceUserFundingType.findUnique({
+          where: { id: enquiry.fundingTypeId },
+          select: { name: true, billingFundingType: { select: { code: true } } },
+        })
+      : null;
     const snap = this.snapshotOf(v);
     return assessQuoteBillingReadiness({
+      enquiryFundingTypeCode: route?.billingFundingType?.code ?? null,
+      enquiryFundingTypeName: route?.name ?? null,
       fundings: v.fundings,
       fundingCategory: v.fundingCategory,
       weeklyTotal: snap?.pricing?.weeklyTotal ?? v.weeklyTotal,
       clientWeeklyLiability: snap?.pricing?.clientWeeklyLiability ?? v.clientWeeklyLiability,
       clientPayer: clientPayerOf(v),
+      clientPaysReason: v.clientPaysReason,
     });
   }
 
@@ -928,7 +938,14 @@ export class QuotationsService {
             : null,
         serviceUserId: enquiry.convertedServiceUserId,
         clientPayer: clientPayerOf(v),
-        billingReadiness: this.billingReadiness(v),
+        clientPaysReason: v.clientPaysReason
+          ? {
+              reason: v.clientPaysReason,
+              at: v.clientPaysReasonAt?.toISOString() ?? null,
+              byName: v.clientPaysReasonById ? ((await this.userNames([v.clientPaysReasonById])).get(v.clientPaysReasonById) ?? null) : null,
+            }
+          : null,
+        billingReadiness: await this.billingReadiness(this.prisma, enquiry, v),
         /** A family / self enquiry's contact as a starting point for the payer form; never a referrer. */
         suggestedClientPayer: suggestedClientPayer(enquiry),
         enquiryStage: enquiry.stage,
@@ -2691,7 +2708,7 @@ export class QuotationsService {
     };
   }
 
-  /* ─── who pays the client share ─────────────────────────────────────── */
+  /* ─── who pays the client share / why the client pays ───────────────── */
 
   /**
    * The paying person or family for the client share (invoice contact). Not a price term, so it can be
@@ -2751,6 +2768,55 @@ export class QuotationsService {
     });
     return {
       message: 'Payer recorded',
+      data: (await this.getVersion(actor, enquiryId, quotationId, versionId)).data,
+    };
+  }
+
+  /**
+   * The enquiry says a council / NHS / direct payment funds the care but the client will pay: a person
+   * who can approve funding records why (kept on the version, the timeline and the audit log).
+   */
+  async recordClientPaysReason(
+    actor: RequestUser,
+    enquiryId: string,
+    quotationId: string,
+    versionId: string,
+    dto: { reason: string },
+    meta?: RequestAuditMeta,
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      const v = await this.version(actor, enquiryId, quotationId, versionId, tx);
+      const enquiry = await this.enquiry(actor, enquiryId, tx);
+      const readiness = await this.billingReadiness(tx, enquiry, v);
+      if (!readiness.thirdPartyExpected) {
+        throw new BadRequestException("The enquiry's funding type is not council, NHS or direct payment; no reason is needed");
+      }
+      const reason = dto.reason.trim();
+      await tx.enquiryQuotationVersion.update({
+        where: { id: v.id },
+        data: { clientPaysReason: reason, clientPaysReasonById: actor.id, clientPaysReasonAt: new Date(), updatedById: actor.id },
+      });
+      await this.event(
+        tx,
+        enquiryId,
+        'Client pays recorded',
+        `${v.quotation.quotationNumber} V${v.versionNumber} — ${reason}`,
+        actor.id,
+        v.id,
+      );
+      await this.logAudit(
+        tx,
+        actor.id,
+        AuditAction.ENQUIRY_QUOTE_UPDATED,
+        AuditEventType.UPDATE,
+        v.id,
+        'Recorded why the client pays although the enquiry is third-party funded',
+        meta,
+        { oldValues: { clientPaysReason: v.clientPaysReason }, newValues: { clientPaysReason: reason } },
+      );
+    });
+    return {
+      message: 'Reason recorded',
       data: (await this.getVersion(actor, enquiryId, quotationId, versionId)).data,
     };
   }

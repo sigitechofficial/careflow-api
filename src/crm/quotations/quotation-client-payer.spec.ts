@@ -1,8 +1,8 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { QuotationsService } from './quotations.service';
 
-/** Recording who pays the client share (RP-19 follow-up). */
-describe('QuotationsService — client payer', () => {
+/** Recording who pays the client share, and why the client pays on a council-funded enquiry (RP-19 follow-up). */
+describe('QuotationsService — client payer and client-pays reason', () => {
   const version: any = {
     id: 'v1',
     quotationId: 'q1',
@@ -23,6 +23,7 @@ describe('QuotationsService — client payer', () => {
     clientPayerAddressLine2: null,
     clientPayerTown: null,
     clientPayerPostcode: null,
+    clientPaysReason: null,
   };
   const tx: any = {
     enquiryQuotationVersion: { findFirst: jest.fn(), update: jest.fn() },
@@ -61,5 +62,18 @@ describe('QuotationsService — client payer', () => {
     await expect(service.setClientPayer(actor, 'e1', 'q1', 'v1', dto)).rejects.toThrow(ConflictException);
     tx.quoteBillingCarryOver.findUnique.mockResolvedValueOnce({ id: 'c1' });
     await expect(service.setClientPayer(actor, 'e1', 'q1', 'v1', dto)).rejects.toThrow(/Funding tab/);
+  });
+
+  it('records why the client pays only when the enquiry is third-party funded', async () => {
+    tx.serviceUserFundingType.findUnique.mockResolvedValue({ name: 'Local authority — spot purchase', billingFundingType: { code: 'LOCAL_AUTHORITY' } });
+    await service.recordClientPaysReason(actor, 'e1', 'q1', 'v1', { reason: '  Over the capital threshold until reassessed  ' });
+    expect(tx.enquiryQuotationVersion.update).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      data: expect.objectContaining({ clientPaysReason: 'Over the capital threshold until reassessed', clientPaysReasonById: 'u1' }),
+    });
+    expect(tx.enquiryEvent.create.mock.calls[0][0].data.action).toBe('Client pays recorded');
+
+    tx.serviceUserFundingType.findUnique.mockResolvedValue({ name: 'Self-funded', billingFundingType: { code: 'SELF_FUNDED' } });
+    await expect(service.recordClientPaysReason(actor, 'e1', 'q1', 'v1', { reason: 'not needed here at all' })).rejects.toThrow(BadRequestException);
   });
 });

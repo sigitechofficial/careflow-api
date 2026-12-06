@@ -17585,6 +17585,10 @@ model EnquiryQuotationVersion {
   clientPayerAddressLine2 String?
   clientPayerTown         String?
   clientPayerPostcode     String?
+  /// Why the client pays when the enquiry says a council / NHS / direct payment funds the care (recorded by someone who can approve funding).
+  clientPaysReason        String?   @db.Text
+  clientPaysReasonById    String?   @db.Uuid
+  clientPaysReasonAt      DateTime?
   /// Draft care package created from this version (service_users.ServiceUserVisitPlan).
   convertedVisitPlanId  String?   @db.Uuid
   convertedAt           DateTime?

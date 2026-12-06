@@ -100,6 +100,7 @@ type QuoteSpec = {
   enquiryKind?: 'ENQUIRY' | 'REFERRAL';
   /** ServiceUserFundingType id on the enquiry (see setup(): route-la, route-self). */
   fundingRouteId?: string | null;
+  clientPaysReason?: string | null;
 };
 
 /** The paying son — deliberately not the enquiry contact (Susan), so the spec proves where billing details come from. */
@@ -184,6 +185,7 @@ function seedAcceptedQuote(db: InMemoryPrisma, spec: QuoteSpec, n = 1) {
     quotationId,
     versionNumber: 2,
     ...payerColumns(spec.payer === undefined ? DEFAULT_PAYER : spec.payer),
+    clientPaysReason: spec.clientPaysReason ?? null,
     status: 'ACCEPTED',
     clientLayout: 'DETAILED',
     manualWeeklyTotal: null,
@@ -648,6 +650,38 @@ describe('RP-19 who pays the client share is named on the quote, never taken fro
     const res = await crm.activateServiceUser(admin, enquiryId, { serviceStartDate: null, quotationVersionId: versionId });
     const line = db.rows('serviceUserFunding').find((l) => l.serviceUserId === res.serviceUserId)!;
     expect(line).toMatchObject({ billingContactName: 'Margaret Hughes', billingContactPhone: '01233 000000', billingContactEmail: null });
+  });
+
+  it('a council-funded referral whose quote has no council payer is not billed 100% to the client', async () => {
+    const { db, crm } = setup();
+    const { enquiryId, versionId } = seedAcceptedQuote(db, { ...simple, enquiryKind: 'REFERRAL', fundingRouteId: 'route-la' }, 14);
+    const err = await crm.activateServiceUser(admin, enquiryId, { serviceStartDate: null, quotationVersionId: versionId }).catch((e) => e);
+    expect(err.getStatus()).toBe(409);
+    expect(err.getResponse().blockers).toEqual([expect.objectContaining({ code: 'FUNDING_TYPE_MISMATCH' })]);
+    expect(err.getResponse().message).toContain('Local authority — spot purchase');
+    expect(billingRows(db)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('…unless the council is on the quote, or someone who approves funding recorded why the client pays', async () => {
+    const { db, crm } = setup();
+    const withCouncil = seedAcceptedQuote(
+      db,
+      {
+        ...simple,
+        enquiryKind: 'REFERRAL',
+        fundingRouteId: 'route-la',
+        fundingCategory: 'MIXED',
+        fundings: [{ payerType: 'LOCAL_AUTHORITY', payerName: 'Kent County Council', funderId: 'funder-kcc', method: 'PERCENTAGE', amount: 100, status: 'CONFIRMED' }],
+        payer: null, // no client share, so no client payer is needed
+      },
+      15,
+    );
+    const a = await crm.activateServiceUser(admin, withCouncil.enquiryId, { serviceStartDate: null, quotationVersionId: withCouncil.versionId });
+    expect(a.billing.status).toBe('APPLIED');
+
+    const withReason = seedAcceptedQuote(db, { ...simple, enquiryKind: 'REFERRAL', fundingRouteId: 'route-la', clientPaysReason: 'Council assessed her as over the capital threshold; she self-funds until reassessed.' }, 16);
+    const b = await crm.activateServiceUser(admin, withReason.enquiryId, { serviceStartDate: null, quotationVersionId: withReason.versionId });
+    expect(b.billing.status).toBe('APPLIED');
   });
 
   it("another person's private payer account is never matched by name for a quote payer", async () => {

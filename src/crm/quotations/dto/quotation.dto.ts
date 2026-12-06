@@ -33,6 +33,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 
@@ -692,4 +693,13 @@ export class SetClientPayerDto {
   @IsString()
   @MaxLength(12)
   postcode!: string;
+}
+
+/** Why the client pays although the enquiry says a council / NHS / direct payment funds the care. */
+export class ClientPaysReasonDto {
+  @ApiProperty({ minLength: 10, maxLength: 1000 })
+  @IsString()
+  @MinLength(10)
+  @MaxLength(1000)
+  reason!: string;
 }

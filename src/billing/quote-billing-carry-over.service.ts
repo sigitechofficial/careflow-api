@@ -198,8 +198,8 @@ export class QuoteBillingCarryOverService {
     const frozen = frozenQuoteRates(version);
     const patterns = quotePatternInputs(version.patterns);
 
-    /* ready to bill? (a named payer for any client share) */
-    const readiness = this.readinessFor(version);
+    /* ready to bill? (named client payer; council-funded referrals not silently billed to the client) */
+    const readiness = await this.readinessFor(tx, version, enquiry.fundingTypeId);
     if (!readiness.ready) {
       throw new ConflictException({
         message: `Billing cannot be set up from ${label} yet. ${readiness.blockers.map((b) => b.message).join(' ')}`,
@@ -656,14 +656,27 @@ export class QuoteBillingCarryOverService {
   }
 
   /** Readiness of an accepted version to become billing (see quote-billing-readiness.util). */
-  readinessFor(version: VersionRow): QuoteBillingReadiness {
+  async readinessFor(
+    db: Tx,
+    version: VersionRow,
+    enquiryFundingRouteId: string | null,
+  ): Promise<QuoteBillingReadiness> {
+    const route = enquiryFundingRouteId
+      ? await db.serviceUserFundingType.findUnique({
+          where: { id: enquiryFundingRouteId },
+          select: { name: true, billingFundingType: { select: { code: true } } },
+        })
+      : null;
     const snapshot = (version.pricingSnapshot ?? null) as QuoteSnapshotLike | null;
     return assessQuoteBillingReadiness({
+      enquiryFundingTypeCode: route?.billingFundingType?.code ?? null,
+      enquiryFundingTypeName: route?.name ?? null,
       fundings: version.fundings,
       fundingCategory: version.fundingCategory,
       weeklyTotal: snapshot?.pricing?.weeklyTotal ?? version.weeklyTotal,
       clientWeeklyLiability: snapshot?.pricing?.clientWeeklyLiability ?? version.clientWeeklyLiability,
       clientPayer: clientPayerOf(version),
+      clientPaysReason: version.clientPaysReason,
     });
   }
 
@@ -923,7 +936,7 @@ export class QuoteBillingCarryOverService {
           addedToInvoicesAutomatically: false,
         })),
         splitViolations,
-        readiness: carried ? null : this.readinessFor(version),
+        readiness: carried ? null : await this.readinessFor(this.prisma, version, (await this.prisma.enquiry.findUnique({ where: { id: enquiryId }, select: { fundingTypeId: true } }))?.fundingTypeId ?? null),
         issues: summary?.issues ?? [],
       },
     };

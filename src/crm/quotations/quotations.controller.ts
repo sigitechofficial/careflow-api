@@ -30,6 +30,7 @@ import {
   QuoteNoteDto,
   ConfirmFundingDto,
   SetClientPayerDto,
+  ClientPaysReasonDto,
   CreateServiceUserFromQuoteDto,
   ReconcileLegacyQuoteDto,
   RecordResponseDto,
@@ -453,6 +454,23 @@ export class QuotationsController {
     @Req() req: Request,
   ) {
     return this.service.setClientPayer(user, enquiryId, quotationId, versionId, dto, getRequestAuditMeta(req));
+  }
+
+  @Put('quotations/:quotationId/versions/:versionId/client-pays-reason')
+  @Permissions('crm.manage', 'service_users.funding.approve')
+  @ApiOperation({
+    summary:
+      'Record why the client pays although the enquiry is council / NHS / direct-payment funded (funding approvers only)',
+  })
+  recordClientPaysReason(
+    @CurrentUser() user: RequestUser,
+    @Param('enquiryId', uuid) enquiryId: string,
+    @Param('quotationId', uuid) quotationId: string,
+    @Param('versionId', uuid) versionId: string,
+    @Body() dto: ClientPaysReasonDto,
+    @Req() req: Request,
+  ) {
+    return this.service.recordClientPaysReason(user, enquiryId, quotationId, versionId, dto, getRequestAuditMeta(req));
   }
 
   @Post('quotations/:quotationId/versions/:versionId/service-user')

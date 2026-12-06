@@ -8,7 +8,19 @@ import { planQuoteFundingLines, type QuoteFundingRowLike } from './quote-billing
  *   named on the quote with a way to reach them and an invoice address. It is never taken from the
  *   enquiry contact: on a referral that is the referring professional, and even on a family enquiry
  *   the caller is not necessarily the payer.
+ * - FUNDING_TYPE_MISMATCH — the enquiry says a council, the NHS or a direct payment funds the care,
+ *   but the quote has no such payer, so converting would bill the client for all of it. Cleared by
+ *   adding the third-party payer to the quote, or by someone who approves funding recording why the
+ *   client pays.
  */
+
+/** Billing funding types paid by a third party (FundingType.code, via the enquiry's funding route). */
+export const THIRD_PARTY_FUNDING_TYPE_CODES: ReadonlySet<string> = new Set([
+  'LOCAL_AUTHORITY',
+  'NHS',
+  'DIRECT_PAYMENT',
+  'MIXED',
+]);
 
 export type ClientPayerContact = {
   name: string | null;
@@ -22,7 +34,7 @@ export type ClientPayerContact = {
 };
 
 export type QuoteBillingBlocker = {
-  code: 'CLIENT_PAYER_MISSING';
+  code: 'CLIENT_PAYER_MISSING' | 'FUNDING_TYPE_MISMATCH';
   message: string;
   /** CLIENT_PAYER_MISSING: the details still needed, in words. */
   missing?: string[];
@@ -33,6 +45,9 @@ export type QuoteBillingReadiness = {
   blockers: QuoteBillingBlocker[];
   /** The client pays at least part of the care (a private funding line will be created). */
   clientShare: boolean;
+  /** The enquiry's funding type is council / NHS / direct payment / mixed. */
+  thirdPartyExpected: boolean;
+  clientPaysReason: string | null;
 };
 
 const filled = (v: string | null | undefined) => Boolean(v?.trim());
@@ -70,11 +85,15 @@ export function clientPayerOf(v: {
 }
 
 export function assessQuoteBillingReadiness(input: {
+  /** FundingType.code behind the enquiry's funding route (null when not recorded). */
+  enquiryFundingTypeCode: string | null;
+  enquiryFundingTypeName: string | null;
   fundings: QuoteFundingRowLike[];
   fundingCategory: string;
   weeklyTotal: Prisma.Decimal | number;
   clientWeeklyLiability: Prisma.Decimal | number;
   clientPayer: ClientPayerContact;
+  clientPaysReason: string | null;
 }): QuoteBillingReadiness {
   const blockers: QuoteBillingBlocker[] = [];
   const plan = planQuoteFundingLines({
@@ -84,10 +103,17 @@ export function assessQuoteBillingReadiness(input: {
     clientWeeklyLiability: input.clientWeeklyLiability,
   });
   const clientShare = plan.lines.some((l) => l.payerType === 'PRIVATE_CLIENT');
+  const thirdPartyExpected = !!input.enquiryFundingTypeCode && THIRD_PARTY_FUNDING_TYPE_CODES.has(input.enquiryFundingTypeCode);
   const thirdPartyOnQuote = input.fundings.some(
     (f) => f.payerType !== 'PRIVATE_CLIENT' && new Prisma.Decimal(f.amount).gt(0),
   );
 
+  if (thirdPartyExpected && !thirdPartyOnQuote && !filled(input.clientPaysReason)) {
+    blockers.push({
+      code: 'FUNDING_TYPE_MISMATCH',
+      message: `The enquiry's funding type is "${input.enquiryFundingTypeName ?? input.enquiryFundingTypeCode}", but the quote has no council, NHS or other funder, so the client would be billed for all of the care. Add the funder to the quote (revise it), or record why the client pays.`,
+    });
+  }
   if (clientShare) {
     const missing = missingClientPayerDetails(input.clientPayer);
     if (missing.length) {
@@ -102,6 +128,8 @@ export function assessQuoteBillingReadiness(input: {
     ready: blockers.length === 0,
     blockers,
     clientShare,
+    thirdPartyExpected,
+    clientPaysReason: input.clientPaysReason?.trim() || null,
   };
 }
 

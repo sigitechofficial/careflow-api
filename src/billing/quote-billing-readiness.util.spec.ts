@@ -12,7 +12,7 @@ const payer: ClientPayerContact = {
 };
 const none: ClientPayerContact = { name: null, relationship: null, email: null, phone: null, addressLine1: null, addressLine2: null, town: null, postcode: null };
 const council = { id: 'f1', payerType: 'LOCAL_AUTHORITY' as const, payerName: 'Council', funderId: 'c', reference: null, method: 'PERCENTAGE' as const, amount: 100, status: 'CONFIRMED' as const, weeklyAmount: 300, sortOrder: 0 };
-const base = { fundings: [], fundingCategory: 'PRIVATE', weeklyTotal: 300, clientWeeklyLiability: 300, clientPayer: payer };
+const base = { enquiryFundingTypeCode: null, enquiryFundingTypeName: null, fundings: [], fundingCategory: 'PRIVATE', weeklyTotal: 300, clientWeeklyLiability: 300, clientPayer: payer, clientPaysReason: null };
 
 describe('quote billing readiness (RP-19 follow-up)', () => {
   it('needs a named payer with contact and invoice address whenever the client pays something', () => {
@@ -26,6 +26,16 @@ describe('quote billing readiness (RP-19 follow-up)', () => {
 
   it('needs no client payer when third parties pay it all', () => {
     expect(assessQuoteBillingReadiness({ ...base, fundingCategory: 'MIXED', fundings: [council], clientWeeklyLiability: 0, clientPayer: none })).toMatchObject({ ready: true, clientShare: false });
+  });
+
+  it('flags a council / NHS / direct-payment enquiry whose quote has no third-party payer, until a reason is recorded', () => {
+    for (const code of ['LOCAL_AUTHORITY', 'NHS', 'DIRECT_PAYMENT', 'MIXED']) {
+      const r = assessQuoteBillingReadiness({ ...base, enquiryFundingTypeCode: code, enquiryFundingTypeName: code });
+      expect(r.blockers.map((b) => b.code)).toEqual(['FUNDING_TYPE_MISMATCH']);
+    }
+    expect(assessQuoteBillingReadiness({ ...base, enquiryFundingTypeCode: 'LOCAL_AUTHORITY', clientPaysReason: 'Over the capital threshold' }).ready).toBe(true);
+    expect(assessQuoteBillingReadiness({ ...base, enquiryFundingTypeCode: 'LOCAL_AUTHORITY', fundingCategory: 'MIXED', fundings: [council], clientWeeklyLiability: 0 }).ready).toBe(true);
+    expect(assessQuoteBillingReadiness({ ...base, enquiryFundingTypeCode: 'SELF_FUNDED' }).thirdPartyExpected).toBe(false);
   });
 
   it('suggests the enquiry contact as payer only on a family / self enquiry, never on a referral', () => {
