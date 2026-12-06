@@ -187,6 +187,75 @@ export class OrgScopeService {
     }
   }
 
+  /**
+   * Prisma fragment for CRM enquiries in scope. A branch-limited user sees their branches' enquiries
+   * plus the ones they recorded themselves (an enquiry taken before a branch is chosen stays with the
+   * person who took it). `locationIds` narrows a company-wide user to a header branch.
+   */
+  enquiryScopeWhere(scope: OrgScope, locationIds?: string[]): Prisma.EnquiryWhereInput | undefined {
+    if (scope.locationIds === null) {
+      return locationIds ? { locationId: { in: locationIds } } : undefined;
+    }
+    const ids = locationIds ?? scope.locationIds;
+    const or: Prisma.EnquiryWhereInput[] = [];
+    if (ids.length) or.push({ locationId: { in: ids } });
+    if (scope.userId) or.push({ recordedById: scope.userId });
+    return or.length ? { OR: or } : { id: { in: [] } };
+  }
+
+  /** Throws NotFoundException when the enquiry does not exist or is outside scope (IDOR-safe). */
+  async assertEnquiryInScope(scope: OrgScope, enquiryId: string): Promise<void> {
+    const fragment = this.enquiryScopeWhere(scope);
+    const row = await this.prisma.enquiry.findFirst({
+      where: { id: enquiryId, deletedAt: null, ...(fragment ? { AND: [fragment] } : {}) },
+      select: { id: true },
+    });
+    if (!row) throw new NotFoundException('Enquiry not found');
+  }
+
+  /**
+   * Prisma fragment for referral inbox emails in scope (RP-02). An email belongs to the branch it was
+   * placed in (`locationId`, from the postcode or chosen by staff) or, until it is placed, to its
+   * mailbox's default branch. An email with neither is visible only to company-wide users.
+   */
+  referralEmailScopeWhere(scope: OrgScope): Prisma.ReferralEmailWhereInput | undefined {
+    if (scope.locationIds === null) return undefined;
+    if (scope.locationIds.length === 0) return { id: { in: [] } };
+    const ids = scope.locationIds;
+    return {
+      OR: [
+        { locationId: { in: ids } },
+        { locationId: null, mailbox: { defaultLocationId: { in: ids } } },
+      ],
+    };
+  }
+
+  /** Throws NotFoundException when the referral email does not exist or is outside scope (IDOR-safe). */
+  async assertReferralEmailInScope(scope: OrgScope, emailId: string): Promise<void> {
+    const fragment = this.referralEmailScopeWhere(scope);
+    const row = await this.prisma.referralEmail.findFirst({
+      where: { id: emailId, ...(fragment ? { AND: [fragment] } : {}) },
+      select: { id: true },
+    });
+    if (!row) throw new NotFoundException('Referral email not found');
+  }
+
+  /**
+   * A service user area (round) as a target: its branch is the area's schedule-area branch.
+   * Throws NotFoundException when the area does not exist or its branch is outside scope.
+   */
+  async assertServiceUserAreaInScope(scope: OrgScope, serviceUserAreaId: string | null | undefined): Promise<void> {
+    if (!serviceUserAreaId || scope.locationIds === null) return;
+    const area = await this.prisma.serviceUserArea.findFirst({
+      where: { id: serviceUserAreaId, deletedAt: null },
+      select: { scheduleArea: { select: { locationId: true } } },
+    });
+    const locationId = area?.scheduleArea?.locationId;
+    if (!locationId || !scope.locationIds.includes(locationId)) {
+      throw new NotFoundException('Service user area not found');
+    }
+  }
+
   async assertScheduleAreaInScope(scope: OrgScope, scheduleAreaId: string): Promise<void> {
     if (scope.locationIds === null) return;
     const area = await this.prisma.scheduleArea.findFirst({
