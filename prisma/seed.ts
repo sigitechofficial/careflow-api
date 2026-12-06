@@ -703,6 +703,8 @@ async function main() {
     // CRM / Enquiries
     'crm.read',
     'crm.manage',
+    // RP-05: reopen a lost enquiry (managers, with a reason)
+    'crm.enquiries.reopen',
     // Organisation-level: connect/remove referral mailboxes, automation settings for every branch (RP-02)
     'crm.mailboxes.manage',
     // Supervision & appraisals (CQC Reg 18)
@@ -793,7 +795,7 @@ async function main() {
   await assignPermKeys('Manager', incidentManagerKeys);
   // Care start (RP-12, RP-63): managers decide when care starts — make active, re-admit, override a missing check.
   for (const role of ['Admin', 'Manager', 'Registered Manager']) {
-    await assignPermKeys(role, ['service_users.care_start.activate', 'service_users.care_start.override']);
+    await assignPermKeys(role, ['service_users.care_start.activate', 'service_users.care_start.override', 'crm.enquiries.reopen']);
   }
   // Complaints & compliments — coordinators see them, managers and admins record and manage them
   await assignPermKeys('Care Coordinator', ['complaints.read']);

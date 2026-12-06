@@ -602,6 +602,8 @@ export enum AuditAction {
   ENQUIRY_CREATED = 'enquiry_created',
   ENQUIRY_UPDATED = 'enquiry_updated',
   ENQUIRY_STAGE_CHANGED = 'enquiry_stage_changed',
+  ENQUIRY_REOPENED = 'enquiry_reopened',
+  ENQUIRY_CONVERSION_REQUESTED = 'enquiry_conversion_requested',
   ENQUIRY_CONVERTED = 'enquiry_converted',
   CARE_START_READINESS_POLICY_UPDATED = 'care_start_readiness_policy_updated',
   CARE_START_READINESS_OVERRIDDEN = 'care_start_readiness_overridden',

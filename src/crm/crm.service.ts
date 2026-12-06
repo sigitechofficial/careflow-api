@@ -28,7 +28,7 @@ import { ListEnquiriesQueryDto } from './dto/list-enquiries-query.dto';
 import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
 import { InitialAssessmentsService } from '../initial-assessments/initial-assessments.service';
 import { QuoteBillingCarryOverService } from '../billing/quote-billing-carry-over.service';
-import { canMove } from './crm-workflow.util';
+import { EnquiryStageService } from './enquiry-stage.service';
 import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { syncServiceUserActiveFlag } from '../service-users/service-user-active-flag.util';
 import {
@@ -39,6 +39,9 @@ import {
 type EventRow = Prisma.EnquiryEventGetPayload<object>;
 type EnquiryRow = Prisma.EnquiryGetPayload<{ include: { events: true } }>;
 type AnyEnquiryRow = EnquiryRow | Prisma.EnquiryGetPayload<object>;
+
+/** RoleTask.sourceType for "please convert this enquiry" (RP-05). */
+export const ENQUIRY_CONVERSION_TASK = 'ENQUIRY_CONVERSION_REQUEST';
 
 export const LOST_REASON_LABELS: Record<EnquiryLostReason, string> = {
   PRICE: 'Price / cost',
@@ -201,7 +204,12 @@ export class CrmService {
     private readonly initialAssessments: InitialAssessmentsService,
     private readonly quoteBilling: QuoteBillingCarryOverService,
     private readonly careStart: CareStartReadinessService,
-  ) {}
+  ) {
+    this.stages = new EnquiryStageService(audit);
+  }
+
+  /** RP-05: the only writer of an enquiry's stage (shared with quotations and referral automation). */
+  readonly stages: EnquiryStageService;
 
   private parseDate(value: string | null | undefined): Date | null | undefined {
     if (value === undefined) return undefined;
@@ -814,6 +822,11 @@ export class CrmService {
         include: { events: true },
       });
       await this.syncPreAdmissionServiceUser(tx, updated, changedKeys, userId);
+      // RP-05 milestone: booking the assessment visit moves an earlier enquiry to Assessment.
+      const booked =
+        changedKeys.includes('assessmentAt') && updated.assessmentAt
+          ? await this.stages.milestone(tx, id, 'ASSESSMENT_BOOKED', actor, { meta })
+          : null;
 
       await this.audit.logAudit({
         tx,
@@ -828,63 +841,119 @@ export class CrmService {
         userAgent: meta?.userAgent ?? undefined,
       });
 
-      const [mapped] = await this.present([updated]);
+      const fresh = booked?.changed ? await tx.enquiry.findUniqueOrThrow({ where: { id }, include: { events: true } }) : updated;
+      const [mapped] = await this.present([fresh]);
       return { message: 'Enquiry updated', data: mapped };
     });
   }
 
+  /**
+   * POST /crm/enquiries/:id/move — a hand move (board drag, Change stage, Mark as lost). Goes through
+   * the stage policy: never to Won (that is conversion), never out of Won, and a lost enquiry only
+   * moves again when reopened. The refusal says why, so the board can show it.
+   */
   async move(actor: RequestUser, id: string, dto: MoveEnquiryDto, meta?: RequestAuditMeta) {
-    const userId = actor.id;
     return this.prisma.$transaction(async tx => {
-      const before = await this.getInScope(actor, id, tx);
-
-      if (!canMove(before.stage, dto.stage)) {
-        throw new BadRequestException(`Cannot move from ${before.stage} to ${dto.stage}`);
-      }
-
+      await this.getInScope(actor, id, tx);
       const losing = dto.stage === EnquiryStage.LOST;
       const detail = dto.lostReason?.trim() || null;
-      if (losing) {
-        if (!dto.lostReasonCode) {
-          throw new BadRequestException('Choose a reason to mark an enquiry as lost');
-        }
-        if (dto.lostReasonCode === EnquiryLostReason.OTHER && !detail) {
-          throw new BadRequestException('Describe the reason when choosing "Other"');
-        }
-      }
-
-      const note = losing
-        ? [LOST_REASON_LABELS[dto.lostReasonCode!], detail].filter(Boolean).join(' — ')
-        : (dto.note ?? null);
-
-      const updated = await tx.enquiry.update({
-        where: { id },
-        data: {
-          stage: dto.stage,
-          stageChangedAt: new Date(),
-          ...(losing ? { lostReasonCode: dto.lostReasonCode, lostReason: detail } : {}),
-          events: { create: { action: `Moved to ${dto.stage}`, note, userId } },
-        },
-        include: { events: true },
+      const note = losing ? [dto.lostReasonCode ? LOST_REASON_LABELS[dto.lostReasonCode] : null, detail].filter(Boolean).join(' — ') : (dto.note ?? null);
+      await this.stages.transition(tx, {
+        enquiryId: id,
+        to: dto.stage,
+        cause: 'MANUAL',
+        actor,
+        note: note || null,
+        lost: losing ? { code: dto.lostReasonCode as EnquiryLostReason, detail } : undefined,
+        meta,
       });
+      const updated = await tx.enquiry.findUniqueOrThrow({ where: { id }, include: { events: true } });
+      const [data] = await this.present([updated]);
+      return { message: `Enquiry moved to ${dto.stage}`, data };
+    });
+  }
 
+  /**
+   * POST /crm/enquiries/:id/reopen — a manager (crm.enquiries.reopen) reopens a lost enquiry at an
+   * open stage with a reason (audited as enquiry_reopened).
+   */
+  async reopen(actor: RequestUser, id: string, dto: { stage?: EnquiryStage; reason: string }, meta?: RequestAuditMeta) {
+    return this.prisma.$transaction(async tx => {
+      await this.getInScope(actor, id, tx);
+      await this.stages.transition(tx, {
+        enquiryId: id,
+        to: dto.stage ?? EnquiryStage.CONTACTED,
+        cause: 'REOPEN',
+        actor,
+        reason: dto.reason,
+        meta,
+      });
+      const updated = await tx.enquiry.findUniqueOrThrow({ where: { id }, include: { events: true } });
+      const [data] = await this.present([updated]);
+      return { message: 'Enquiry reopened', data };
+    });
+  }
+
+  /**
+   * POST /crm/enquiries/:id/request-conversion — someone who works the enquiry but cannot create
+   * people asks for it to be converted. Raises one open task for each role in the organisation that
+   * may convert (holds crm.manage and service_users.create), at the enquiry's branch; asking again
+   * while a request is open changes nothing. The tasks close when the enquiry is converted.
+   */
+  async requestConversion(actor: RequestUser, id: string, dto: { note?: string | null }, meta?: RequestAuditMeta) {
+    return this.prisma.$transaction(async tx => {
+      const enquiry = await this.lockInScope(actor, id, tx);
+      if (enquiry.convertedServiceUserId && enquiry.stage === EnquiryStage.WON) {
+        throw new ConflictException('This enquiry is already converted');
+      }
+      if (enquiry.stage === EnquiryStage.LOST) throw new ConflictException('This enquiry is lost. Reopen it before asking for conversion.');
+      const open = await tx.roleTask.count({
+        where: { sourceType: ENQUIRY_CONVERSION_TASK, sourceId: id, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+      });
+      if (open) return { message: 'Conversion already requested', data: { requested: false, openTasks: open } };
+      const roles = await tx.role.findMany({
+        where: {
+          deletedAt: null,
+          isActive: true,
+          AND: [
+            { rolePermissions: { some: { permission: { key: 'service_users.create', deletedAt: null } } } },
+            { rolePermissions: { some: { permission: { key: 'crm.manage', deletedAt: null } } } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!roles.length) throw new BadRequestException('No role can convert enquiries (needs crm.manage and service_users.create)');
+      const note = dto.note?.trim() || null;
+      const due = new Date(Date.now() + 2 * 86_400_000);
+      for (const role of roles) {
+        await tx.roleTask.create({
+          data: {
+            sourceType: ENQUIRY_CONVERSION_TASK,
+            sourceId: id,
+            roleId: role.id,
+            locationId: enquiry.locationId ?? null,
+            title: `Convert ${enquiry.firstName} ${enquiry.lastName} (${enquiry.referenceNumber}) to a service user`,
+            description: [`Requested by a colleague who cannot create service users.`, note].filter(Boolean).join(' '),
+            link: `/crm/${id}`,
+            dueDate: due,
+          },
+        });
+      }
+      await tx.enquiryEvent.create({ data: { enquiryId: id, action: 'Conversion requested', note, userId: actor.id } });
       await this.audit.logAudit({
         tx,
-        userId,
+        userId: actor.id,
         module: AuditModule.CRM,
-        action: AuditAction.ENQUIRY_STAGE_CHANGED,
+        action: AuditAction.ENQUIRY_CONVERSION_REQUESTED,
         eventType: AuditEventType.UPDATE,
         recordType: 'Enquiry',
         recordId: id,
-        description: `Enquiry ${updated.referenceNumber} moved to ${dto.stage}`,
-        oldValues: auditSnapshot({ stage: before.stage }),
-        newValues: auditSnapshot({ stage: updated.stage }),
+        description: `Conversion of enquiry ${enquiry.referenceNumber} requested`,
+        metadata: { roles: roles.length, ...(note ? { note } : {}) },
         ipAddress: meta?.ipAddress ?? undefined,
         userAgent: meta?.userAgent ?? undefined,
       });
-
-      const [data] = await this.present([updated]);
-      return { message: `Enquiry moved to ${dto.stage}`, data };
+      return { message: 'Conversion requested', data: { requested: true, openTasks: roles.length } };
     });
   }
 
@@ -1191,7 +1260,6 @@ export class CrmService {
         }
 
         /* 3. Won and linked */
-        const becomesWon = before.stage !== EnquiryStage.WON;
         const agreement = version
           ? `accepted quote ${version.quotation.quotationNumber} V${version.versionNumber}`
           : commissioningNote ?? `commissioning ${before.commissioningReference}`;
@@ -1199,7 +1267,6 @@ export class CrmService {
           where: { id },
           data: {
             convertedServiceUserId: serviceUserId,
-            ...(becomesWon ? { stage: EnquiryStage.WON, stageChangedAt: new Date() } : {}),
             events: {
               create: {
                 action: 'Converted to service user',
@@ -1208,6 +1275,13 @@ export class CrmService {
               },
             },
           },
+        });
+        // RP-05: Won only through conversion, written by the stage service (event + audit).
+        await this.stages.transition(tx, { enquiryId: id, to: EnquiryStage.WON, cause: 'CONVERSION', actor, note: agreement, meta });
+        // Anyone asked to convert it has nothing left to do.
+        await tx.roleTask.updateMany({
+          where: { sourceType: ENQUIRY_CONVERSION_TASK, sourceId: id, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+          data: { status: 'DONE' },
         });
         await this.audit.logAudit({
           tx,
@@ -1439,6 +1513,9 @@ export class CrmService {
       return this.idempotent(tx, actor, id, replay.action, replay.idempotencyKey, async () => {
         if (before.convertedServiceUserId) return { serviceUserId: before.convertedServiceUserId, created: false };
         const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', null);
+        if (replay.action === 'INITIAL_ASSESSMENT') {
+          await this.stages.milestone(tx, id, 'ASSESSMENT_STARTED', actor, { meta });
+        }
         await tx.enquiry.update({
           where: { id },
           data: {

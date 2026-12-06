@@ -63,7 +63,9 @@ describe('CrmService', () => {
   };
 
   const prisma: any = {
-    enquiry: { findFirst: jest.fn(), update: jest.fn(), findMany: jest.fn() },
+    enquiry: { findFirst: jest.fn(), update: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn() },
+    roleTask: { count: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
+    role: { findMany: jest.fn() },
     user: { findMany: jest.fn() },
     serviceUserFundingType: { findMany: jest.fn() },
     location: { findMany: jest.fn() },
@@ -94,6 +96,10 @@ describe('CrmService', () => {
     prisma.serviceUser.findMany.mockResolvedValue([]);
     prisma.initialAssessmentSubmission.findMany.mockResolvedValue([]);
     prisma.$transaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(prisma));
+    prisma.enquiry.updateMany.mockResolvedValue({ count: 1 });
+    prisma.enquiry.findUniqueOrThrow.mockImplementation(async () => row());
+    prisma.roleTask.count.mockResolvedValue(0);
+    prisma.roleTask.updateMany.mockResolvedValue({ count: 0 });
     careStart.lockServiceUser.mockResolvedValue({ id: 'su-old', statusCode: 'PRE_ADMISSION' });
     prisma.serviceUserContact.findMany.mockResolvedValue([]);
     prisma.relationshipType.findFirst.mockResolvedValue(null);
@@ -130,20 +136,58 @@ describe('CrmService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('stores the lost reason code and labels the timeline note', async () => {
+  it('stores the lost reason code and labels the timeline note (through the stage service, compare-and-set)', async () => {
     prisma.enquiry.findFirst.mockResolvedValue(row());
-    prisma.enquiry.update.mockResolvedValue(row({ stage: 'LOST', lostReasonCode: 'PRICE' }));
     await service.move(admin, 'e1', { stage: 'LOST', lostReasonCode: 'PRICE' } as any);
-    const data = prisma.enquiry.update.mock.calls[0][0].data;
-    expect(data).toEqual(expect.objectContaining({ stage: 'LOST', lostReasonCode: 'PRICE' }));
-    expect(data.events.create.note).toBe('Price / cost');
+    const call = prisma.enquiry.updateMany.mock.calls[0][0];
+    expect(call.where).toEqual(expect.objectContaining({ id: 'e1', stage: 'CONTACTED' }));
+    expect(call.data).toEqual(expect.objectContaining({ stage: 'LOST', lostReasonCode: 'PRICE' }));
+    expect(prisma.enquiryEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'Moved to LOST', note: 'Price / cost' }) });
+    expect(audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'enquiry_stage_changed', metadata: expect.objectContaining({ cause: 'MANUAL' }) }));
   });
 
-  it('moves between open stages and to WON', async () => {
+  it('RP-05: moves between open stages by hand, but never to Won (that is conversion)', async () => {
     prisma.enquiry.findFirst.mockResolvedValue(row({ stage: 'OFFER' }));
-    prisma.enquiry.update.mockResolvedValue(row({ stage: 'WON' }));
-    await service.move(admin, 'e1', { stage: 'WON' } as any);
-    expect(prisma.enquiry.update.mock.calls[0][0].data.stage).toBe('WON');
+    await service.move(admin, 'e1', { stage: 'CONTACTED' } as any);
+    expect(prisma.enquiry.updateMany.mock.calls[0][0].data.stage).toBe('CONTACTED');
+    prisma.enquiry.updateMany.mockClear();
+    const err = await service.move(admin, 'e1', { stage: 'WON' } as any).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.getResponse()).toEqual(expect.objectContaining({ code: 'ENQUIRY_WON_NEEDS_CONVERSION' }));
+    expect(prisma.enquiry.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('RP-05: a won enquiry never moves (409 with guidance); a lost one moves only when reopened by a manager', async () => {
+    prisma.enquiry.findFirst.mockResolvedValue(row({ stage: 'WON', convertedServiceUserId: 'su1' }));
+    const won = await service.move(admin, 'e1', { stage: 'LOST', lostReasonCode: 'PRICE' } as any).catch((e) => e);
+    expect(won.getStatus()).toBe(409);
+    expect(won.getResponse().code).toBe('ENQUIRY_WON_TERMINAL');
+    prisma.enquiry.findFirst.mockResolvedValue(row({ stage: 'LOST' }));
+    const lost = await service.move(admin, 'e1', { stage: 'CONTACTED' } as any).catch((e) => e);
+    expect(lost.getResponse().code).toBe('ENQUIRY_LOST_REOPEN');
+    const noPerm = await service.reopen(admin, 'e1', { reason: 'Family called back, wants care' }).catch((e) => e);
+    expect(noPerm.getStatus()).toBe(403);
+    const manager = { ...admin, permissions: [...(admin.permissions ?? []), 'crm.enquiries.reopen'] };
+    const short = await service.reopen(manager, 'e1', { reason: 'short' }).catch((e) => e);
+    expect(short).toBeInstanceOf(BadRequestException);
+    expect(prisma.enquiry.updateMany).not.toHaveBeenCalled();
+    await service.reopen(manager, 'e1', { stage: 'ASSESSMENT' as any, reason: 'Family called back, wants care' });
+    expect(prisma.enquiry.updateMany.mock.calls[0][0].data).toEqual(expect.objectContaining({ stage: 'ASSESSMENT', lostReasonCode: null, lostReason: null }));
+    expect(audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'enquiry_reopened', metadata: expect.objectContaining({ reason: 'Family called back, wants care' }) }));
+  });
+
+  it('RP-05: Request conversion raises one task per role that can convert, once, and conversion closes them', async () => {
+    prisma.enquiry.findFirst.mockResolvedValue(row({ stage: 'OFFER', locationId: 'loc-a' }));
+    prisma.role.findMany.mockResolvedValue([{ id: 'r-rm' }, { id: 'r-m' }]);
+    const res = await service.requestConversion(admin, 'e1', { note: 'Quote accepted today' });
+    expect(res.data).toEqual({ requested: true, openTasks: 2 });
+    expect(prisma.roleTask.create).toHaveBeenCalledTimes(2);
+    expect(prisma.roleTask.create.mock.calls[0][0].data).toEqual(expect.objectContaining({ sourceType: 'ENQUIRY_CONVERSION_REQUEST', sourceId: 'e1', roleId: 'r-rm', locationId: 'loc-a', link: '/crm/e1' }));
+    prisma.roleTask.count.mockResolvedValue(2);
+    prisma.roleTask.create.mockClear();
+    const again = await service.requestConversion(admin, 'e1', {});
+    expect(again.data.requested).toBe(false);
+    expect(prisma.roleTask.create).not.toHaveBeenCalled();
   });
 
   /* ─── update events ─── */
@@ -407,7 +451,11 @@ describe('CrmService', () => {
       const commissioning = prisma.enquiry.update.mock.calls[0][0].data;
       expect(commissioning).toEqual(expect.objectContaining({ commissioningReference: 'CP-1234', commissionedBy: 'RBG', commissioningRecordedById: 'u1' }));
       const won = prisma.enquiry.update.mock.calls[1][0].data;
-      expect(won).toEqual(expect.objectContaining({ convertedServiceUserId: 'su-new', stage: 'WON' }));
+      expect(won).toEqual(expect.objectContaining({ convertedServiceUserId: 'su-new' }));
+      // RP-05: Won is written by the stage service with the CONVERSION cause.
+      expect(prisma.enquiry.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ stage: 'WON' }) }));
+      expect(audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'enquiry_stage_changed', metadata: expect.objectContaining({ cause: 'CONVERSION' }) }));
+      expect(prisma.roleTask.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ sourceType: 'ENQUIRY_CONVERSION_REQUEST', sourceId: 'e1' }), data: { status: 'DONE' } }));
       expect(quoteBilling.applyInTx).not.toHaveBeenCalled();
       expect(careStart.assertCanStartCare).not.toHaveBeenCalled();
       expect(res).toEqual(expect.objectContaining({ serviceUserId: 'su-new', created: true, activated: false, status: 'PRE_ADMISSION' }));

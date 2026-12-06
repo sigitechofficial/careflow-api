@@ -924,23 +924,38 @@ export class ReferralAutomationService {
         // A decline closes the enquiry as lost (out of area, or no capacity); anything else means we've made contact.
         // Only moves forward: an enquiry already further on (e.g. Quote sent, just set by the quote above) keeps its stage.
         const outOfArea = ((row.checks as unknown as ReferralCheck[] | null) ?? []).some((c) => c.key === 'area' && c.result === 'FAIL');
-        await this.prisma.enquiry
-          .updateMany({
-            where: {
-              id: row.enquiryId,
-              stage: row.decision === 'NO' ? { notIn: [EnquiryStage.WON, EnquiryStage.LOST] } : EnquiryStage.NEW,
-            },
-            data:
-              row.decision === 'NO'
-                ? {
-                    stage: EnquiryStage.LOST,
-                    lostReasonCode: outOfArea ? EnquiryLostReason.OUT_OF_AREA : EnquiryLostReason.NO_CAPACITY,
-                    lostReason: (row.decisionReasons[0] ?? 'Declined by email').slice(0, 500),
-                    stageChangedAt: new Date(),
-                  }
-                : { stage: EnquiryStage.CONTACTED, stageChangedAt: new Date() },
-          })
-          .catch(() => undefined);
+        // RP-05: through the stage service (event + audit). The reply is already sent, so a stage that
+        // cannot move is recorded on the timeline and logged, never retried as a second send.
+        const enquiryId = row.enquiryId;
+        const actor = sentById ? { id: sentById, permissions: [] as string[] } : null;
+        try {
+          await this.prisma.$transaction((tx) =>
+            row.decision === 'NO'
+              ? this.crm.stages
+                  .transition(tx, {
+                    enquiryId,
+                    to: EnquiryStage.LOST,
+                    cause: 'REFERRAL_DECLINED',
+                    actor,
+                    note: (row.decisionReasons[0] ?? 'Declined by email').slice(0, 500),
+                    lost: {
+                      code: outOfArea ? EnquiryLostReason.OUT_OF_AREA : EnquiryLostReason.NO_CAPACITY,
+                      detail: (row.decisionReasons[0] ?? 'Declined by email').slice(0, 500),
+                    },
+                  })
+                  .catch((e: { getStatus?: () => number }) => {
+                    // Already won or lost: a decline does not change a decided enquiry.
+                    if (e?.getStatus?.() === 409) return null;
+                    throw e;
+                  })
+              : this.crm.stages.milestone(tx, enquiryId, 'CONTACT_MADE', actor),
+          );
+        } catch (err) {
+          this.logger.warn(`Referral reply ${emailId}: enquiry stage not updated: ${(err as Error).message}`);
+          await this.prisma.enquiryEvent.create({
+            data: { enquiryId, action: 'Stage not updated after reply', note: (err as Error).message.slice(0, 1000), userId: sentById },
+          });
+        }
       }
       return { message: production ? `Reply sent to ${realTo}` : `Testing: reply sent to ${to} instead of ${realTo}` };
     } catch (err) {

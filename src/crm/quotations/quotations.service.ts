@@ -1317,21 +1317,11 @@ export class QuotationsService {
         userId,
         version.id,
       );
-      if (enquiry.stage === EnquiryStage.NEW) {
-        // A quote is only made once the person has been spoken to, so a new enquiry is now Contacted.
-        await tx.enquiry.update({
-          where: { id: enquiryId },
-          data: { stage: EnquiryStage.CONTACTED, stageChangedAt: new Date() },
-        });
-        await this.event(
-          tx,
-          enquiryId,
-          `Moved to ${EnquiryStage.CONTACTED}`,
-          `${quotationNumber} created`,
-          userId,
-          version.id,
-        );
-      }
+      // RP-05 milestone: a quote is only made once the person has been spoken to (contact made).
+      await this.crm.stages.milestone(tx, enquiryId, 'CONTACT_MADE', { id: userId, permissions: [] }, {
+        note: `${quotationNumber} created`,
+        quotationVersionId: version.id,
+      });
       await this.logAudit(
         tx,
         userId,
@@ -1816,23 +1806,11 @@ export class QuotationsService {
     versionId: string,
     userId: string,
   ) {
-    if (
-      !OPEN_STAGES.includes(enquiry.stage) ||
-      enquiry.stage === EnquiryStage.OFFER
-    )
-      return;
-    await tx.enquiry.update({
-      where: { id: enquiry.id },
-      data: { stage: EnquiryStage.OFFER, stageChangedAt: new Date() },
+    // RP-05 milestone: forward to Quote sent from an earlier open stage; never out of Won or Lost.
+    await this.crm.stages.milestone(tx, enquiry.id, 'QUOTE_SENT', { id: userId, permissions: [] }, {
+      note: `${label} sent`,
+      quotationVersionId: versionId,
     });
-    await this.event(
-      tx,
-      enquiry.id,
-      `Moved to ${EnquiryStage.OFFER}`,
-      `${label} sent`,
-      userId,
-      versionId,
-    );
   }
 
   /**
@@ -2440,7 +2418,11 @@ export class QuotationsService {
                 ? 'CANCELLED'
                 : 'SUPERSEDED',
             );
-          // The enquiry is NOT marked Won here: Won follows the existing rules (create / link service user, or Mark as won).
+          // RP-05: accepting is a milestone (at least Quote sent); Won comes only from conversion.
+          await this.crm.stages.milestone(tx, enquiryId, 'QUOTE_ACCEPTED', { id: userId, permissions: [] }, {
+            note: `Quote V${v.versionNumber} accepted`,
+            quotationVersionId: v.id,
+          });
           break;
         }
         case 'DECLINED': {
@@ -2457,25 +2439,15 @@ export class QuotationsService {
             enquiry.stage !== EnquiryStage.LOST &&
             enquiry.stage !== EnquiryStage.WON
           ) {
-            await tx.enquiry.update({
-              where: { id: enquiryId },
-              data: {
-                stage: EnquiryStage.LOST,
-                stageChangedAt: new Date(),
-                lostReasonCode: dto.declineReasonCode,
-                lostReason: detail,
-              },
-            });
-            await this.event(
-              tx,
+            await this.crm.stages.transition(tx, {
               enquiryId,
-              `Moved to ${EnquiryStage.LOST}`,
-              [LOST_REASON_LABELS[dto.declineReasonCode], detail]
-                .filter(Boolean)
-                .join(' — '),
-              userId,
-              v.id,
-            );
+              to: EnquiryStage.LOST,
+              cause: 'QUOTE_DECLINED',
+              actor: { id: userId, permissions: [] },
+              note: [LOST_REASON_LABELS[dto.declineReasonCode], detail].filter(Boolean).join(' — '),
+              lost: { code: dto.declineReasonCode, detail },
+              quotationVersionId: v.id,
+            });
           }
           break;
         }
@@ -3374,11 +3346,13 @@ export class QuotationsService {
           legacyQuoteReconciledAt: new Date(),
           legacyQuoteReconciledById: actor.id,
           legacyQuoteReconcileNote: note,
-          ...(moveTo ? { stage: moveTo, stageChangedAt: new Date() } : {}),
         },
       });
       if (!done.count)
         throw new ConflictException('This legacy quote was already reviewed');
+      if (moveTo) {
+        await this.crm.stages.transition(tx, { enquiryId, to: moveTo, cause: 'LEGACY_RECONCILE', actor, note: 'Legacy quote had no quotation record' });
+      }
       await this.event(
         tx,
         enquiryId,
@@ -3387,15 +3361,6 @@ export class QuotationsService {
         actor.id,
         null,
       );
-      if (moveTo)
-        await this.event(
-          tx,
-          enquiryId,
-          `Moved to ${moveTo}`,
-          'Legacy quote had no quotation record',
-          actor.id,
-          null,
-        );
       await this.audit.logAudit({
         tx,
         userId: actor.id,

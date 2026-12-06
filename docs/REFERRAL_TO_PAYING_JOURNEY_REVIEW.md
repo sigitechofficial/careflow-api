@@ -238,6 +238,31 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - Board chips show quote and IA status, and a filter lists won-but-not-active.
 
 - **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56. Groundwork now in place: the enquiry presenter returns `convertedServiceUser` (status), conversion is the only path the admin uses to reach Won, and the board no longer moves a card to Won for users who cannot convert.
+- **Status (2026-12-06, batch 4, continued): Fixed** (API and admin; board chips for quote / IA status are covered by the onboarding stage on Won cards, RP-16). Migration `20270305050000_enquiry_reopen_permission`.
+  - **One transition service:** `EnquiryStageService` (`src/crm/enquiry-stage.service.ts`) is the only writer of `Enquiry.stage` and `stageChangedAt`.
+    - It applies the pure table in `src/crm/enquiry-stage.policy.ts`.
+    - It writes with a compare-and-set on the stage it read, so a concurrent change gets 409 `ENQUIRY_STAGE_CHANGED_MEANWHILE`.
+    - It always writes a "Moved to X" timeline event naming the cause, and an audit row: `enquiry_stage_changed` with `metadata.cause` (and `system: true` for automation), or `enquiry_reopened` with the reason.
+    - Writers moved onto it: hand move, conversion (Won), quote created (contact made), quote sent, quote accepted, quote declined (Lost), legacy quote reconcile, and the referral reply. The referral reply had swallowed every error. It now records "Stage not updated after reply" on the timeline and logs a warning, so the already-sent reply is never retried as a second email. `canMove` (any stage to any stage) is gone.
+  - **Rules:**
+    - Won only through conversion: `/move` to Won → 400 `ENQUIRY_WON_NEEDS_CONVERSION`, which tells staff to use Convert or Request conversion.
+    - Won is terminal: any move → 409 `ENQUIRY_WON_TERMINAL`, which tells staff to discharge the person instead.
+    - A lost enquiry moves only when reopened: `/move` → 409 `ENQUIRY_LOST_REOPEN`. `POST /crm/enquiries/:id/reopen` needs `crm.enquiries.reopen` (granted to Super Admin, Admin, Registered Manager, Manager), a reason of at least 10 characters and an open stage. It clears the lost reason, and the old one is kept in the audit row's old values.
+    - Lost by hand, by a declined quote or by a declined referral, always with a reason code.
+    - Milestones move forward only and never out of Won or Lost. A milestone that does not apply is skipped and never fails the action behind it. The milestones: contact made (quote created, referral reply), assessment booked (enquiry `assessmentAt` set), initial assessment started (Start initial assessment), quote sent, quote accepted.
+  - **Request conversion:** `POST /crm/enquiries/:id/request-conversion` (`crm.manage`) raises one `RoleTask` (`sourceType ENQUIRY_CONVERSION_REQUEST`, link `/crm/:id`, due in 2 days, at the enquiry's branch) for each active role that holds both `crm.manage` and `service_users.create`. It does this once while a request is open, writes a timeline event and audits `enquiry_conversion_requested`. Conversion marks those tasks DONE in its transaction.
+  - **Admin:**
+    - Board: a refused drop shows the server's reason ("Move refused: …"). Dropping on Won without `service_users.create` opens Request conversion. A lost card dropped on an open column opens Reopen (reason, stage) for managers; for others the server refuses with its reason.
+    - Enquiry page: Won shows "Converted to a service user, so the stage no longer changes…" and no stage controls. Lost shows Reopen enquiry for managers. People without create permission get Request conversion instead of a disabled Mark as won.
+  - **Tests:** `enquiry-stage.policy.spec.ts` (every pair of stages for every cause, with and without the reopen permission: 864 cases against an independently written rule; refusal wording; a source scan proving `enquiry-stage.service.ts` is the only file that writes `stageChangedAt` or sets `stage` on an enquiry). `crm.service.spec.ts` (lost via the service with compare-and-set, event and audit; hand moves between open stages but never to Won; Won terminal; lost needs reopen, 403 without permission, short reason 400, reopen clears the lost reason and audits; request conversion raises one task per role, only once; conversion writes Won with cause CONVERSION and closes the tasks). Admin `EnquiryBoardPage.test.tsx` +3 (refused move shows the reason; drop on Won without permission requests conversion; lost card asks to reopen with a reason).
+  - **Live (API :3510) as om.greenwich**, on new enquiry "Stage Rules" (`7649016c-78ea-4ec7-bf60-6cf4f1bb9186`):
+    - `/move` WON → 400 `ENQUIRY_WON_NEEDS_CONVERSION`.
+    - Booking the assessment → Moved to ASSESSMENT ("Assessment booked", cause ASSESSMENT_BOOKED).
+    - By hand to CONTACTED, then Lost (Price), then `/move` NEW → 409 `ENQUIRY_LOST_REOPEN`.
+    - Reopen with a short reason → 400. A proper reason → ASSESSMENT, timeline "Reopened: …", audit `enquiry_reopened` with the reason.
+    - Request conversion → 4 tasks (one per role that can convert).
+    - Won enquiry ENQ-2026-0004 `/move` LOST → 409 `ENQUIRY_WON_TERMINAL`.
+  - **Effect on staff:** nobody can drag a card to Won, out of Won, or out of Lost any more. Managers reopen lost enquiries with a reason, and coordinators without create permission request conversion.
 
 #### RP-06 — High — More than one "accepted" quote per enquiry; quote acceptance not tied to the enquiry
 - **Sources:** BE-13.

@@ -25,7 +25,7 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { CrmService } from './crm.service';
 import { CreateEnquiryDto } from './dto/create-enquiry.dto';
 import { UpdateEnquiryDto } from './dto/update-enquiry.dto';
-import { MoveEnquiryDto } from './dto/move-enquiry.dto';
+import { MoveEnquiryDto, ReopenEnquiryDto, RequestEnquiryConversionDto } from './dto/move-enquiry.dto';
 import { EnquiryNoteDto } from './dto/note-enquiry.dto';
 import { ListEnquiriesQueryDto } from './dto/list-enquiries-query.dto';
 import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
@@ -138,6 +138,32 @@ export class CrmController {
     @Req() req: Request,
   ) {
     return this.service.move(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Post(':id/reopen')
+  @EnquiryScope('id')
+  @Permissions('crm.manage', 'crm.enquiries.reopen')
+  @ApiOperation({ summary: 'Reopen a lost enquiry at an open stage, with a reason (RP-05; audited)' })
+  reopen(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: ReopenEnquiryDto,
+    @Req() req: Request,
+  ) {
+    return this.service.reopen(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Post(':id/request-conversion')
+  @EnquiryScope('id')
+  @Permissions('crm.manage')
+  @ApiOperation({ summary: 'Ask the roles that can convert enquiries to convert this one (RP-05; raises tasks)' })
+  requestConversion(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: RequestEnquiryConversionDto,
+    @Req() req: Request,
+  ) {
+    return this.service.requestConversion(user, id, dto, getRequestAuditMeta(req));
   }
 
   @Post(':id/convert')

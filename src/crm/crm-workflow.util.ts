@@ -8,17 +8,4 @@ export const OPEN_STAGES: EnquiryStage[] = [
   EnquiryStage.OFFER,
 ];
 
-/**
- * Whether the `move` endpoint may set `next` from `current`.
- * Any open stage, WON or LOST is allowed, and a decided enquiry (WON/LOST) can
- * be reopened to an open stage. (LOST additionally requires a reason — enforced
- * in the service.)
- */
-export function canMove(current: EnquiryStage, next: EnquiryStage): boolean {
-  if (next === current) return false;
-  return (
-    next === EnquiryStage.WON ||
-    next === EnquiryStage.LOST ||
-    OPEN_STAGES.includes(next)
-  );
-}
+/** Stage transitions: see enquiry-stage.policy.ts (RP-05), applied by EnquiryStageService. */
