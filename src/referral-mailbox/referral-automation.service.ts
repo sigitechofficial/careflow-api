@@ -1,3 +1,4 @@
+import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { MessageDeliveryService } from '../message-delivery/message-delivery.service';
 import { MessageHeldError } from '../message-delivery/message-held.error';
@@ -478,7 +479,7 @@ export class ReferralAutomationService {
       ? matchFunder(
           t(e.funding.funderName),
           await this.prisma.funder.findMany({
-            where: { deletedAt: null, isActive: true },
+            where: { deletedAt: null, isActive: true, ...ORGANISATION_FUNDERS },
             select: { name: true, defaultChargeCard: { select: { rules: { select: { rateType: true, dayType: true, amount: true, label: true } } } } },
           }),
         )

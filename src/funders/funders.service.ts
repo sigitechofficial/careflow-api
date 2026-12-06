@@ -11,19 +11,28 @@ import { FunderQueryDto } from './dto/funder-query.dto';
 import { CreateFunderDto } from './dto/create-funder.dto';
 import { UpdateFunderDto } from './dto/update-funder.dto';
 import { assertDefaultChargeCard } from '../billing/charge-card-assignment.util';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { fundersVisibleFor } from './funder-scope.util';
 
 @Injectable()
 export class FundersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    private readonly orgScope: OrgScopeService,
   ) {}
 
-  async list(query: FunderQueryDto) {
+  async list(query: FunderQueryDto, actor?: RequestUser) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
-    const where: Prisma.FunderWhereInput = { deletedAt: null };
+    if (query.serviceUserId) {
+      if (!actor) throw new NotFoundException('Service user not found');
+      await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), query.serviceUserId);
+    }
+    // Private payer accounts belong to one person's record; never in the organisation's list.
+    const where: Prisma.FunderWhereInput = { deletedAt: null, AND: [fundersVisibleFor(query.serviceUserId)] };
     if (query.isActive !== undefined) where.isActive = query.isActive;
     if (query.fundingTypeId) where.fundingTypeId = query.fundingTypeId;
     if (query.search?.trim()) {

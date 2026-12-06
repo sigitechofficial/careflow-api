@@ -25,6 +25,7 @@ import {
   lockServiceUserFunding,
 } from '../billing/funding-contract.util';
 import { VisitReconciliationsService } from '../billing/visit-reconciliations.service';
+import { funderUsableFor } from '../funders/funder-scope.util';
 
 const fundingInclude = {
   fundingType: { select: { id: true, name: true, code: true } },
@@ -98,9 +99,10 @@ export class ServiceUserFundingService {
     if (!ft) throw new NotFoundException('Funding type not found');
   }
 
-  private async ensureFunder(id: string) {
+  private async ensureFunder(id: string, serviceUserId: string) {
     const f = await this.prisma.funder.findFirst({ where: { id, deletedAt: null } });
-    if (!f) throw new NotFoundException('Funder not found');
+    // Another person's private payer account is not a funder this person can use.
+    if (!f || !funderUsableFor(f, serviceUserId)) throw new NotFoundException('Funder not found');
   }
 
   private parseDay(s?: string | null): Date | null {
@@ -323,7 +325,7 @@ export class ServiceUserFundingService {
   async createForServiceUser(userId: string, serviceUserId: string, dto: CreateServiceUserFundingDto, meta?: RequestAuditMeta) {
     await this.ensureServiceUser(serviceUserId);
     await this.ensureFundingType(dto.fundingTypeId);
-    if (dto.funderId) await this.ensureFunder(dto.funderId);
+    if (dto.funderId) await this.ensureFunder(dto.funderId, serviceUserId);
     const start = dto.startDate ? this.parseDay(dto.startDate) : null;
     const end = dto.endDate ? this.parseDay(dto.endDate) : null;
     this.assertStartBeforeEnd(start, end);
@@ -411,7 +413,7 @@ export class ServiceUserFundingService {
   ) {
     const existing = await this.loadFundingOrThrow(serviceUserId, fundingId);
     if (dto.fundingTypeId) await this.ensureFundingType(dto.fundingTypeId);
-    if (dto.funderId) await this.ensureFunder(dto.funderId);
+    if (dto.funderId) await this.ensureFunder(dto.funderId, serviceUserId);
 
     const nextStart =
       dto.startDate !== undefined ? this.parseDay(dto.startDate ?? undefined) : existing.startDate;

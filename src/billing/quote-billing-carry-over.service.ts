@@ -221,7 +221,13 @@ export class QuoteBillingCarryOverService {
     for (const line of fundingPlan.lines) {
       if (line.payerType === 'PRIVATE_CLIENT' || line.funderId || !line.payerName?.trim()) continue;
       const matches = await tx.funder.findMany({
-        where: { deletedAt: null, isActive: true, name: { equals: line.payerName.trim(), mode: 'insensitive' } },
+        // Organisation funders only: another person's private payer account is never matched.
+        where: {
+          deletedAt: null,
+          isActive: true,
+          privateClientServiceUserId: null,
+          name: { equals: line.payerName.trim(), mode: 'insensitive' },
+        },
         include: {
           defaultInvoiceTemplate: { select: { billingFrequency: true, deletedAt: true } },
           defaultChargeCard: { select: { billingFrequency: true, deletedAt: true } },

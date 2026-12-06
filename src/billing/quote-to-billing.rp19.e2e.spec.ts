@@ -553,3 +553,27 @@ describe('RP-19 accepted quote → service user → billing at the quoted price'
     await expect(carryOver.apply(admin, res.serviceUserId, { quotationVersionId: 'ver-6b' })).rejects.toThrow(/different version/);
   });
 });
+
+describe('RP-19 private payer accounts stay on their own person', () => {
+  it("another person's private payer account is never matched by name for a quote payer", async () => {
+    const { db, crm } = setup();
+    db.table('funder').set('other-private', {
+      id: 'other-private', name: 'Some Other Council', privateClientServiceUserId: 'someone-else', isActive: true, deletedAt: null, fundingTypeId: 'ft-la',
+    });
+    const { enquiryId, versionId } = seedAcceptedQuote(
+      db,
+      {
+        hourlyRate: 24,
+        rates: null,
+        patterns: [{ label: 'Visit', startTime: '09:00', endTime: '10:00', durationMinutes: 60, daysOfWeek: [1], frequency: 'WEEKLY', carersPerVisit: 1, nightDuty: 'NONE' }],
+        fundings: [{ payerType: 'LOCAL_AUTHORITY', payerName: 'Some Other Council', method: 'PERCENTAGE', amount: 100, status: 'CONFIRMED' }],
+        extras: [],
+        fundingCategory: 'MIXED',
+        start: '2027-04-05',
+      },
+      17,
+    );
+    const res = await crm.activateServiceUser(admin, enquiryId, { serviceStartDate: null, quotationVersionId: versionId });
+    expect(db.rows('serviceUserFunding').find((l) => l.serviceUserId === res.serviceUserId)!.funderId).toBeNull();
+  });
+});

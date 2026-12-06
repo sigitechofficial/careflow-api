@@ -1,3 +1,4 @@
+import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, SurveyStatus, SurveyTargetKind, type Survey } from '@prisma/client';
@@ -269,7 +270,7 @@ export class SurveyOutsidePeopleService {
       type === 'FUNDER'
         ? (
             await this.prisma.funder.findMany({
-              where: { deletedAt: null, isActive: true, ...(q ? { OR: [{ name: { contains: q, mode: 'insensitive' } }, { contactName: { contains: q, mode: 'insensitive' } }] } : {}) },
+              where: { deletedAt: null, isActive: true, ...ORGANISATION_FUNDERS, ...(q ? { OR: [{ name: { contains: q, mode: 'insensitive' } }, { contactName: { contains: q, mode: 'insensitive' } }] } : {}) },
               select: { id: true, name: true, contactName: true, email: true, phone: true },
               take: 200,
               orderBy: { name: 'asc' },
@@ -316,7 +317,7 @@ export class SurveyOutsidePeopleService {
 
   private async sourceDetails(type: string, sourceId: string): Promise<{ name: string; organisation: string | null; role: string | null; email: string | null; mobile: string | null; phone: string | null } | null> {
     if (type === 'FUNDER') {
-      const f = await this.prisma.funder.findFirst({ where: { id: sourceId, deletedAt: null } });
+      const f = await this.prisma.funder.findFirst({ where: { id: sourceId, deletedAt: null, ...ORGANISATION_FUNDERS } });
       if (!f) return null;
       return { name: f.contactName || f.name, organisation: f.name, role: null, email: f.email, mobile: normaliseUkMobile(f.phone), phone: f.phone };
     }

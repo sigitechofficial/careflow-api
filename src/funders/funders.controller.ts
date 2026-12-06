@@ -23,8 +23,8 @@ export class FundersController {
   @Permissions('funders.read')
   @ApiOperation({ summary: 'List funders' })
   @ApiResponse({ status: 200 })
-  list(@Query() query: FunderQueryDto) {
-    return this.service.list(query);
+  list(@Query() query: FunderQueryDto, @CurrentUser() user: RequestUser) {
+    return this.service.list(query, user);
   }
 
   @Get(':id')

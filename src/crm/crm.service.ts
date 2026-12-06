@@ -29,6 +29,7 @@ import { LinkServiceUserDto } from './dto/link-service-user.dto';
 import { InitialAssessmentsService } from '../initial-assessments/initial-assessments.service';
 import { QuoteBillingCarryOverService } from '../billing/quote-billing-carry-over.service';
 import { canMove } from './crm-workflow.util';
+import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { syncServiceUserActiveFlag } from '../service-users/service-user-active-flag.util';
 
 type EventRow = Prisma.EnquiryEventGetPayload<object>;
@@ -320,7 +321,8 @@ export class CrmService {
   /** Active funders (Settings → Funders) for a quote's "who pays", with the quote payer type of each. */
   async funders() {
     const rows = await this.prisma.funder.findMany({
-      where: { isActive: true, deletedAt: null },
+      // Organisation funders only (a private payer account belongs to one person's record).
+      where: { isActive: true, deletedAt: null, ...ORGANISATION_FUNDERS },
       orderBy: { name: 'asc' },
       select: { id: true, name: true, fundingType: { select: { code: true, name: true } } },
     });
