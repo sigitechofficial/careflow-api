@@ -8,6 +8,7 @@ import {
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { hashPassword } from '../common/utils/password.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type { ServiceUserPortalAccountQueryDto } from './dto/service-user-portal-account-query.dto';
@@ -16,7 +17,10 @@ export const SU_PORTAL_SESSION_PERMISSION = 'service_user.portal.session' as con
 
 @Injectable()
 export class ServiceUserPortalAccountsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly orgScope: OrgScopeService,
+  ) {}
 
   async findByEmailForLogin(email: string) {
     const e = email.trim().toLowerCase();
@@ -134,14 +138,17 @@ export class ServiceUserPortalAccountsService {
     };
   }
 
-  async listAdmin(query: ServiceUserPortalAccountQueryDto) {
+  /** Portal accounts for the admin screen; a branch-limited user sees only people in their branches (RP-39). */
+  async listAdmin(query: ServiceUserPortalAccountQueryDto, actor: RequestUser) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const portalStatus = query.portalStatus ?? 'all';
 
-    const baseWhere = {
+    const scopeFragment = this.orgScope.serviceUserScopeWhere(this.orgScope.fromRequestUser(actor));
+    const baseWhere: Prisma.ServiceUserWhereInput = {
       deletedAt: null,
       isActive: true,
+      ...(scopeFragment ? { AND: [scopeFragment as Prisma.ServiceUserWhereInput] } : {}),
     };
 
     const where: Prisma.ServiceUserWhereInput = { ...baseWhere };

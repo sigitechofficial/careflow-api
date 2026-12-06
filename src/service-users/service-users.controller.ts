@@ -48,9 +48,10 @@ export class ServiceUsersController {
 
   @Get('portal-accounts')
   @Permissions('service_users.portal.read')
+  @ScopedInService("ServiceUserPortalAccountsService.listAdmin filters people by the user's branches")
   @ApiOperation({ summary: 'List service user portal accounts for admin management' })
-  listPortalAccounts(@Query() query: ServiceUserPortalAccountQueryDto) {
-    return this.portalAccountsService.listAdmin(query);
+  listPortalAccounts(@CurrentUser() user: RequestUser, @Query() query: ServiceUserPortalAccountQueryDto) {
+    return this.portalAccountsService.listAdmin(query, user);
   }
 
   @Patch(':id/funding')

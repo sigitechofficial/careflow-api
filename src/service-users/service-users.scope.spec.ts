@@ -8,6 +8,7 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { ServiceUsersService } from './service-users.service';
 import { ServiceUserFundingService } from '../service-user-funding/service-user-funding.service';
+import { ServiceUserPortalAccountsService } from '../service-user-portal/service-user-portal-accounts.service';
 
 const branchA: any = { id: 'u-a', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
 const branchAC: any = { ...branchA, id: 'u-ac', assignedLocationIds: ['loc-a', 'loc-c'] };
@@ -140,5 +141,72 @@ describe('Service user funding branch scope (RP-39)', () => {
   it('own branch person: list is served', async () => {
     await expect(funding.findAllForServiceUser(branchA, 'su-a', {} as never)).resolves.toBeDefined();
     expect(prisma.serviceUserFunding.findMany).toHaveBeenCalled();
+  });
+});
+
+describe('Key worker and named nurse must cover the person’s branch (RP-39)', () => {
+  function setup(eligible: boolean) {
+    const prisma = prismaMock();
+    prisma.employee = { findFirst: jest.fn(() => Promise.resolve(eligible ? { id: 'emp-1' } : null)) };
+    const service = new ServiceUsersService(prisma, { logAudit: jest.fn() } as never, new OrgScopeService(prisma));
+    jest.spyOn(service, 'validateAssignments').mockResolvedValue(undefined as never);
+    return { prisma, service };
+  }
+
+  it('create: refused when the key worker does not work in the branch, by the carer-suggestion rule', async () => {
+    const { prisma, service } = setup(false);
+    await expect(service.create(admin, { locationId: 'loc-a', keyWorkerId: 'emp-1' } as never)).rejects.toThrow(
+      "Key worker does not work in this person's branch",
+    );
+    expect(prisma.employee.findFirst.mock.calls[0][0].where).toEqual({
+      id: 'emp-1',
+      deletedAt: null,
+      employment: {
+        is: {
+          deletedAt: null,
+          OR: [
+            { accessAllZones: true },
+            { locationId: { in: ['loc-a'] } },
+            { floorLocations: { some: { locationId: { in: ['loc-a'] } } } },
+          ],
+        },
+      },
+    });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('update: the named nurse is checked against the person’s branches; allowed when they cover it', async () => {
+    const refused = setup(false);
+    await expect(refused.service.update(admin, 'su-a', { namedNurseId: 'emp-1' } as never)).rejects.toThrow(
+      "Named nurse does not work in this person's branch",
+    );
+    const ok = setup(true);
+    await expect(ok.service.update(admin, 'su-a', { namedNurseId: 'emp-1' } as never)).resolves.toBe('written');
+  });
+
+  it('update of unrelated fields does not re-check staff', async () => {
+    const { prisma, service } = setup(false);
+    await expect(service.update(admin, 'su-a', { preferredName: 'Jo' } as never)).resolves.toBe('written');
+    expect(prisma.employee.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('Portal accounts list is branch-filtered (RP-39)', () => {
+  it('a branch user lists only people in their branches; company-wide users everyone', async () => {
+
+    const prisma: any = {
+      serviceUser: { count: jest.fn(() => 0), findMany: jest.fn(() => []) },
+      serviceUserPortalAccount: { count: jest.fn(() => 0) },
+      $transaction: jest.fn((ops: unknown[]) => Promise.all(ops)),
+    };
+    const svc = new ServiceUserPortalAccountsService(prisma, new OrgScopeService(prisma));
+    await svc.listAdmin({} as never, branchA);
+    expect(prisma.serviceUser.findMany.mock.calls[0][0].where.AND).toEqual([
+      { OR: [{ locationId: { in: ['loc-a'] } }, { assignments: { some: { deletedAt: null, locationId: { in: ['loc-a'] } } } }] },
+    ]);
+    expect(prisma.serviceUserPortalAccount.count.mock.calls[0][0].where.serviceUser.AND).toBeDefined();
+    prisma.serviceUser.findMany.mockClear();
+    await svc.listAdmin({} as never, admin);
+    expect(prisma.serviceUser.findMany.mock.calls[0][0].where.AND).toBeUndefined();
   });
 });

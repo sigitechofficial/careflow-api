@@ -6,6 +6,10 @@ import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import {
+  buildEmployeeEmploymentLocationWhere,
+  resolveServiceUserLocationIds,
+} from '../service-user-visit-plans/visit-plan-carer-suggest.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
@@ -176,6 +180,38 @@ export class ServiceUsersService implements OnModuleInit {
       );
     }
     return { serviceUserAreaId: area.id, locationId: area.scheduleArea.locationId };
+  }
+
+  /**
+   * RP-39: a key worker or named nurse must be allowed to work in the person's branch, by the same rule
+   * carer suggestions and allocation use (buildEmployeeEmploymentLocationWhere: all zones, home branch or
+   * a floor branch). A person with no branch yet has nothing to check against.
+   */
+  private async assertStaffServeBranches(
+    staff: Array<{ id: string | null | undefined; role: 'Key worker' | 'Named nurse' }>,
+    locationIds: string[],
+  ): Promise<void> {
+    const employment = buildEmployeeEmploymentLocationWhere(locationIds);
+    if (!employment) return;
+    for (const { id, role } of staff) {
+      if (!id) continue;
+      const ok = await this.prisma.employee.findFirst({
+        where: { id, deletedAt: null, employment: { is: employment as Prisma.EmployeeEmploymentWhereInput } },
+        select: { id: true },
+      });
+      if (!ok) {
+        throw new BadRequestException(`${role} does not work in this person's branch. Choose someone who covers the branch.`);
+      }
+    }
+  }
+
+  /** The person's branches (home and active assignments), for the key worker / named nurse rule. */
+  private async serviceUserBranchIds(serviceUserId: string): Promise<string[]> {
+    const su = await this.prisma.serviceUser.findFirst({
+      where: { id: serviceUserId, deletedAt: null },
+      select: { locationId: true, assignments: { where: { deletedAt: null }, select: { locationId: true } } },
+    });
+    return su ? resolveServiceUserLocationIds(su) : [];
   }
 
   async validateAssignments(dto: {
@@ -720,6 +756,13 @@ export class ServiceUsersService implements OnModuleInit {
     const locationId =
       fromArea?.locationId ?? dto.locationId ?? (scope.locationIds?.length === 1 ? scope.locationIds[0] : dto.locationId);
     this.assertTargetBranchInScope(actor, locationId ?? null);
+    await this.assertStaffServeBranches(
+      [
+        { id: dto.keyWorkerId, role: 'Key worker' },
+        { id: dto.namedNurseId, role: 'Named nurse' },
+      ],
+      locationId ? [locationId] : [],
+    );
     const serviceUserAreaId = fromArea?.serviceUserAreaId ?? null;
     await this.validateAssignments({
       keyWorkerId: dto.keyWorkerId,
@@ -884,6 +927,22 @@ export class ServiceUsersService implements OnModuleInit {
         ? dto.locationId
         : undefined;
     this.assertTargetBranchInScope(actor, resolvedLocationId);
+    // Key worker / named nurse must cover the branch: checked when either of them or the branch changes.
+    if (dto.keyWorkerId !== undefined || dto.namedNurseId !== undefined || resolvedLocationId !== undefined) {
+      const current = await this.prisma.serviceUser.findFirst({
+        where: { id, deletedAt: null },
+        select: { keyWorkerId: true, namedNurseId: true },
+      });
+      const branches =
+        resolvedLocationId !== undefined ? (resolvedLocationId ? [resolvedLocationId] : []) : await this.serviceUserBranchIds(id);
+      await this.assertStaffServeBranches(
+        [
+          { id: dto.keyWorkerId !== undefined ? dto.keyWorkerId : current?.keyWorkerId, role: 'Key worker' },
+          { id: dto.namedNurseId !== undefined ? dto.namedNurseId : current?.namedNurseId, role: 'Named nurse' },
+        ],
+        branches,
+      );
+    }
     await this.validateAssignments({
       keyWorkerId: dto.keyWorkerId,
       namedNurseId: dto.namedNurseId,
