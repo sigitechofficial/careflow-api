@@ -19,6 +19,16 @@ import {
 import type { Response } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { OrganisationScope, RecordScope, ServiceUserScope } from '../common/scope/record-scope.decorator';
+import {
+  BILLING_ORGANISATION_RECORD_MESSAGE,
+  BILLING_ORGANISATION_SCOPE_PERMISSION,
+} from '../common/scope/organisation-scope-permissions';
+
+/** RP-40: a cross-person billing view: a branch user names one of their branches (or holds organisation billing scope). */
+const BillingBranchList = () =>
+  RecordScope({ kind: 'branchList', organisationPermission: BILLING_ORGANISATION_SCOPE_PERMISSION });
 import {
   AnyPermission,
   Permissions,
@@ -38,16 +48,22 @@ import {
 
 @ApiTags('Billing — Invoice runs')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+// RP-40: an invoice run covers every branch (it has no branch of its own and bills people of all of
+// them), so the run itself, its export, calculation, approval, lock, sending and emails are
+// organisation-wide: company-wide users or holders of billing.scope.organisation. Branch users get the
+// branch-filtered list and their own people's invoices (method rules below).
+@OrganisationScope(BILLING_ORGANISATION_SCOPE_PERMISSION, BILLING_ORGANISATION_RECORD_MESSAGE)
 @Controller('billing/invoice-runs')
 export class InvoiceRunsController {
   constructor(private readonly service: InvoiceRunsService) {}
 
   @Get('summary')
   @Permissions('billing.invoice_runs.read')
+  @BillingBranchList()
   @ApiOperation({ summary: 'Invoice run draft summary for dashboard' })
-  summary(@Query('locationId') locationId?: string) {
-    return this.service.getSummary(locationId);
+  summary(@CurrentUser() user: RequestUser, @Query('locationId') locationId?: string) {
+    return this.service.getSummary(locationId, user);
   }
 
   @Get('service-user/:serviceUserId')
@@ -56,31 +72,38 @@ export class InvoiceRunsController {
     'service_users.read',
     'service_users.update',
   )
+  @ServiceUserScope('serviceUserId')
   @ApiOperation({
     summary: 'Invoice runs and funder totals for one service user',
   })
-  forServiceUser(@Param('serviceUserId') serviceUserId: string) {
-    return this.service.getForServiceUser(serviceUserId);
+  forServiceUser(@Param('serviceUserId') serviceUserId: string, @CurrentUser() user: RequestUser) {
+    return this.service.getForServiceUser(serviceUserId, user);
   }
 
   @Get('service-users')
   @Permissions('billing.invoice_runs.read')
+  @BillingBranchList()
   @ApiOperation({
     summary:
       'Per-service-user invoice status across periods (sent vs outstanding)',
   })
   serviceUsersOverview(
+    @CurrentUser() user: RequestUser,
     @Query('month') month?: string,
     @Query('locationId') locationId?: string,
   ) {
-    return this.service.getServiceUserInvoicesOverview({ month, locationId });
+    return this.service.getServiceUserInvoicesOverview({ month, locationId }, user);
   }
 
   @Get()
   @Permissions('billing.invoice_runs.read')
-  @ApiOperation({ summary: 'List invoice runs' })
-  list(@Query() query: BillingRunsQueryDto) {
-    return this.service.list(query);
+  @BillingBranchList()
+  @ApiOperation({
+    summary:
+      "List invoice runs. Filtered to a branch (required for a branch-limited user without organisation billing scope), each row shows that branch's share",
+  })
+  list(@Query() query: BillingRunsQueryDto, @CurrentUser() user: RequestUser) {
+    return this.service.list(query, user);
   }
 
   @Get(':id')

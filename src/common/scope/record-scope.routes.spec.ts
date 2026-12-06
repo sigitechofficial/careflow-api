@@ -123,49 +123,13 @@ const AUTH_EXEMPT: Record<string, string> = {
 };
 
 /**
- * RP-40 pending: billing routes that take a record id are scoped by the billing batch (RP-40), not
- * this one. Listed so the test passes now and fails as soon as one of these changes; RP-40 removes
- * them by applying `RecordScopeGuard` (`@ServiceUserScope`, `@OrganisationScope('billing.scope.organisation')`,
- * `branchList`) or the payroll scope guard. No other exemptions without a written reason.
+ * RP-40 pending: billing routes that took a record id without a scope rule. RP-40 scoped every one of
+ * them (invoice runs and payments organisation-wide, per-person invoices and charge-card resolution by
+ * service user, charge / pay cards by what they are attached to, organisation configuration read by
+ * every branch and changed organisation-wide), so the list is empty and must stay empty: a billing
+ * route with a record id and no rule fails the test below. No exemptions without a written reason.
  */
-const RP40_PENDING_SCOPE: string[] = [
-  // RP-40 pending. Invoice runs, payments, per-person invoices and charge-card resolution need
-  // `@ServiceUserScope` / `@OrganisationScope('billing.scope.organisation')` / `branchList`.
-  // Organisation configuration records (pay cards, charge cards, mileage rates, bank holidays) need
-  // an explicit `@OrganisationScope(...)` or `@ScopedInService(reason)` decision in RP-40.
-  'GET /billing/charge-cards/resolve/:serviceUserId',
-  'GET /billing/charge-cards/:id/assignment-preview',
-  'POST /billing/charge-cards/:id/assign-matching',
-  'GET /billing/charge-cards/:id',
-  'PATCH /billing/charge-cards/:id',
-  'DELETE /billing/charge-cards/:id',
-  'GET /billing/invoice-runs/service-user/:serviceUserId',
-  'GET /billing/invoice-runs/:id',
-  'GET /billing/invoice-runs/:id/export',
-  'POST /billing/invoice-runs/:id/calculate',
-  'POST /billing/invoice-runs/:id/approve',
-  'POST /billing/invoice-runs/:id/lock',
-  'POST /billing/invoice-runs/:id/send',
-  // Added by the invoicing batch (RP-26 bulk email); scoped with the rest of invoice runs in RP-40.
-  'GET /billing/invoice-runs/:id/email-recipients',
-  'POST /billing/invoice-runs/:id/email-invoices',
-  'GET /billing/invoice-runs/:id/service-user-email-preview',
-  'POST /billing/invoice-runs/:id/email-service-user',
-  'PATCH /billing/mileage-rates/:id/approved-amounts',
-  'PATCH /billing/pay-cards/employee-funder-assignments/:id',
-  'DELETE /billing/pay-cards/employee-funder-assignments/:id',
-  'GET /billing/pay-cards/:id/assignment-preview',
-  'POST /billing/pay-cards/:id/assign-matching',
-  'POST /billing/pay-cards/:id/unassign',
-  'GET /billing/pay-cards/:id/versions',
-  'GET /billing/pay-cards/:id',
-  'PATCH /billing/pay-cards/:id',
-  'DELETE /billing/pay-cards/:id',
-  'GET /billing/payments/:id',
-  'POST /billing/payments/:id/allocations',
-  'DELETE /billing/payments/:id/allocations/:allocationId',
-  'PATCH /billing/bank-holidays/:id',
-];
+const RP40_PENDING_SCOPE: string[] = [];
 
 describe('RP-45 route authorisation meta-test', () => {
   const routes = collectRoutes();
@@ -228,7 +192,49 @@ describe('RP-45 route authorisation meta-test', () => {
     expect(failures.filter((f) => !APP_WIDE_KNOWN_UNGUARDED.some((k) => f.startsWith(k)))).toEqual([]);
   });
 
+  it('RP-40: every billing and funder route declares a scope rule enforced by its guard (lists included)', () => {
+    const failures = routes
+      .filter((r) => r.path.startsWith('/billing/') || r.path === '/billing' || r.path.startsWith('/funders'))
+      .filter((r) => !r.isPublic && !AUTH_EXEMPT[key(r)])
+      .filter((r) => {
+        if (r.recordScope?.length) return !r.guards.includes(RecordScopeGuard);
+        if (r.payrollScope) return !r.guards.includes(PayrollScopeGuard);
+        return true;
+      })
+      .map(label);
+    expect(failures).toEqual([]);
+  });
+
+  it('RP-40: invoice run records and actions are organisation-wide; lists are branch lists; per-person invoices follow the person', () => {
+    const rule = (k: string) => journey.find((r) => key(r) === k)?.recordScope;
+    for (const k of [
+      'GET /billing/invoice-runs/:id',
+      'GET /billing/invoice-runs/:id/export',
+      'POST /billing/invoice-runs/:id/calculate',
+      'POST /billing/invoice-runs/:id/approve',
+      'POST /billing/invoice-runs/:id/lock',
+      'POST /billing/invoice-runs/:id/send',
+      'GET /billing/invoice-runs/:id/email-recipients',
+      'POST /billing/invoice-runs/:id/email-invoices',
+      'GET /billing/invoice-runs/:id/service-user-email-preview',
+      'POST /billing/invoice-runs/:id/email-service-user',
+      'GET /billing/payments/:id',
+      'POST /billing/payments/:id/allocations',
+      'DELETE /billing/payments/:id/allocations/:allocationId',
+    ]) {
+      expect([k, rule(k)]).toEqual([k, [expect.objectContaining({ kind: 'organisation', permission: 'billing.scope.organisation' })]]);
+    }
+    expect(rule('GET /billing/invoice-runs')).toEqual([
+      { kind: 'branchList', organisationPermission: 'billing.scope.organisation' },
+    ]);
+    expect(rule('GET /billing/invoice-runs/service-user/:serviceUserId')).toEqual([
+      { kind: 'serviceUser', key: 'serviceUserId' },
+    ]);
+    expect(rule('GET /billing/charge-cards/resolve/:serviceUserId')).toEqual([{ kind: 'serviceUser', key: 'serviceUserId' }]);
+  });
+
   it('RP-40 pending list holds only billing routes that still exist and still lack a rule', () => {
+    expect(RP40_PENDING_SCOPE).toEqual([]);
     expect(RP40_PENDING_SCOPE.filter((k) => !/^(GET|POST|PATCH|PUT|DELETE) \/billing\//.test(k))).toEqual([]);
     const byKey = new Map(journey.map((r) => [key(r), r]));
     // Remove an entry as soon as RP-40 gives the route a rule (or the route goes away).

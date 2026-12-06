@@ -25,10 +25,13 @@ import { SetMetadata } from '@nestjs/common';
  * A rule on a method replaces the class rule for that method. Rules in one declaration are all
  * enforced (AND), e.g. the record itself plus a target branch named in the body.
  *
- * Adding a record type (RP-40 billing: invoice runs, payments, funding contracts): add a `kind` here
- * and a branch resolver in `RecordScopeGuard.check`, backed by an `OrgScopeService` assertion the
- * service also calls. `organisation` (with the area's organisation permission, e.g.
- * `billing.scope.organisation`) and `branchList` already cover organisation-wide records and lists.
+ * Adding a record type: add a `kind` here and a branch resolver in `RecordScopeGuard.check`, backed by
+ * an `OrgScopeService` assertion the service also calls. `organisation` (with the area's organisation
+ * permission, e.g. `billing.scope.organisation`) and `branchList` cover organisation-wide records and
+ * lists. Billing (RP-40, RP-58): invoice runs and payments are `organisation`; configuration records
+ * (funders, charge cards, pay cards) are owned by what they belong to — a person, a branch, a member of
+ * staff or the organisation — and organisation configuration is readable by every branch
+ * (`access: 'read'`) but changed only organisation-wide (`access: 'write'`).
  */
 import type { RecordAccess } from '../org-scope/org-scope.service';
 

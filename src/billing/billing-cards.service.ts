@@ -6,6 +6,9 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { employeeIdsForLocation, serviceUserIdsInBranches } from './billing-location-scope.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import {
   AssignChargeCardMatchingDto,
@@ -210,10 +213,39 @@ export class PayCardsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
+    private readonly orgScope: OrgScopeService,
   ) {}
 
-  async list(query: BillingCardQueryDto) {
+  /**
+   * RP-40: pay cards a branch-limited user may see: organisation pay configuration (role, employment
+   * type, worker type, client/funder, organisation default), their branches' cards and the individual
+   * cards of carers employed in their branches.
+   */
+  private async payCardScopeWhere(actor?: RequestUser): Promise<Prisma.PayCardWhereInput | undefined> {
+    if (!actor) return undefined;
+    const scope = this.orgScope.fromRequestUser(actor);
+    if (scope.locationIds === null) return undefined;
+    const employeeIds = new Set<string>();
+    for (const locationId of scope.locationIds) {
+      for (const id of await employeeIdsForLocation(this.prisma, locationId)) employeeIds.add(id);
+    }
+    return {
+      OR: [
+        { assignmentTargetId: null },
+        { assignmentLevel: { notIn: ['INDIVIDUAL', 'BRANCH'] } },
+        { assignmentLevel: 'BRANCH', assignmentTargetId: { in: scope.locationIds } },
+        { assignmentLevel: 'INDIVIDUAL', assignmentTargetId: { in: [...employeeIds] } },
+      ],
+    };
+  }
+
+  async list(query: BillingCardQueryDto, actor?: RequestUser) {
     const where: Prisma.PayCardWhereInput = { deletedAt: null };
+    const scoped = await this.payCardScopeWhere(actor);
+    if (scoped) where.AND = [scoped];
+    if (query.locationId && actor) {
+      this.orgScope.assertLocationAccess(this.orgScope.fromRequestUser(actor), query.locationId);
+    }
     if (query.status) where.status = query.status;
     if (query.search?.trim()) {
       const s = query.search.trim();
@@ -260,7 +292,14 @@ export class PayCardsService {
     if (clash) throw new ConflictException('A pay card with this code already exists');
   }
 
-  async create(userId: string, dto: CreatePayCardDto, _meta?: RequestAuditMeta) {
+  async create(userId: string, dto: CreatePayCardDto, _meta?: RequestAuditMeta, actor?: RequestUser) {
+    // RP-40: the card's owner (worker, branch or organisation) must be in the user's reach.
+    if (actor) {
+      await this.orgScope.assertPayCardAssignmentInScope(this.orgScope.fromRequestUser(actor), {
+        assignmentLevel: dto.assignmentLevel ?? 'ORGANISATION_DEFAULT',
+        assignmentTargetId: dto.assignmentTargetId ?? null,
+      });
+    }
     await this.assertPayCardCodeFree(dto.code.trim().toUpperCase());
     try {
       const created = await this.prisma.$transaction(async (tx) => {
@@ -325,12 +364,21 @@ export class PayCardsService {
     }
   }
 
-  async update(userId: string, id: string, dto: UpdatePayCardDto, _meta?: RequestAuditMeta) {
+  async update(userId: string, id: string, dto: UpdatePayCardDto, _meta?: RequestAuditMeta, actor?: RequestUser) {
     const existing = await this.prisma.payCard.findFirst({
       where: { id, deletedAt: null },
       include: { rules: { where: { supersededAt: null } } },
     });
     if (!existing) throw new NotFoundException('Pay card not found');
+    if (actor) {
+      // RP-40: the card as it is now, and as it would be attached after the change, must be in reach.
+      const scope = this.orgScope.fromRequestUser(actor);
+      await this.orgScope.assertPayCardAssignmentInScope(scope, existing);
+      await this.orgScope.assertPayCardAssignmentInScope(scope, {
+        assignmentLevel: dto.assignmentLevel ?? existing.assignmentLevel,
+        assignmentTargetId: dto.assignmentTargetId !== undefined ? (dto.assignmentTargetId ?? null) : existing.assignmentTargetId,
+      });
+    }
     if (dto.code !== undefined) await this.assertPayCardCodeFree(dto.code.trim().toUpperCase(), id);
 
     // Rates only change when the submitted rules differ from the current version's rules.
@@ -1651,10 +1699,50 @@ export class PayCardsService {
 
 @Injectable()
 export class ChargeCardsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly orgScope: OrgScopeService,
+  ) {}
 
-  async list(query: BillingCardQueryDto) {
+  /**
+   * RP-40: charge cards a branch-limited user may see: organisation configuration (organisation
+   * default, organisation funders, care package, service type, household), their branches' cards, and
+   * the cards of their branches' people (own card, funding line or private payer account).
+   */
+  private async chargeCardScopeWhere(actor?: RequestUser): Promise<Prisma.ChargeCardWhereInput | undefined> {
+    if (!actor) return undefined;
+    const scope = this.orgScope.fromRequestUser(actor);
+    if (scope.locationIds === null) return undefined;
+    const serviceUserIds = await serviceUserIdsInBranches(this.prisma, scope.locationIds);
+    const [fundingLines, funders] = await Promise.all([
+      this.prisma.serviceUserFunding.findMany({
+        where: { serviceUserId: { in: serviceUserIds } },
+        select: { id: true },
+      }),
+      this.prisma.funder.findMany({
+        where: { OR: [{ privateClientServiceUserId: null }, { privateClientServiceUserId: { in: serviceUserIds } }] },
+        select: { id: true },
+      }),
+    ]);
+    return {
+      OR: [
+        { assignmentTargetId: null },
+        { assignmentLevel: { in: ['CARE_PACKAGE', 'SERVICE_TYPE', 'GROUP_HOUSEHOLD', 'ORGANISATION_DEFAULT'] } },
+        { assignmentLevel: 'BRANCH_REGION', assignmentTargetId: { in: scope.locationIds } },
+        { assignmentLevel: 'SERVICE_USER', assignmentTargetId: { in: serviceUserIds } },
+        { assignmentLevel: 'FUNDING_CONTRACT', assignmentTargetId: { in: fundingLines.map((l) => l.id) } },
+        { assignmentLevel: 'FUNDER', assignmentTargetId: { in: funders.map((f) => f.id) } },
+      ],
+    };
+  }
+
+  async list(query: BillingCardQueryDto, actor?: RequestUser) {
     const where: Prisma.ChargeCardWhereInput = { deletedAt: null };
+    const scoped = await this.chargeCardScopeWhere(actor);
+    if (scoped) where.AND = [scoped];
+    if (query.locationId && actor) {
+      this.orgScope.assertLocationAccess(this.orgScope.fromRequestUser(actor), query.locationId);
+    }
     if (query.status) where.status = query.status;
     if (query.search?.trim()) {
       const s = query.search.trim();
@@ -1695,7 +1783,14 @@ export class ChargeCardsService {
     return { data: row };
   }
 
-  async create(userId: string, dto: CreateChargeCardDto, _meta?: RequestAuditMeta) {
+  async create(userId: string, dto: CreateChargeCardDto, _meta?: RequestAuditMeta, actor?: RequestUser) {
+    // RP-40: the card's owner (person, branch or organisation) must be in the user's reach.
+    if (actor) {
+      await this.orgScope.assertChargeCardAssignmentInScope(this.orgScope.fromRequestUser(actor), {
+        assignmentLevel: dto.assignmentLevel ?? 'ORGANISATION_DEFAULT',
+        assignmentTargetId: dto.assignmentTargetId ?? null,
+      });
+    }
     try {
       const created = await this.prisma.$transaction(async (tx) => {
         const assignment = await buildChargeCardAssignmentData(tx, dto);
@@ -1729,9 +1824,18 @@ export class ChargeCardsService {
     }
   }
 
-  async update(userId: string, id: string, dto: UpdateChargeCardDto, _meta?: RequestAuditMeta) {
+  async update(userId: string, id: string, dto: UpdateChargeCardDto, _meta?: RequestAuditMeta, actor?: RequestUser) {
     const existing = await this.prisma.chargeCard.findFirst({ where: { id, deletedAt: null } });
     if (!existing) throw new NotFoundException('Charge card not found');
+    if (actor) {
+      // RP-40: the card as it is now, and as it would be attached after the change, must be in reach.
+      const scope = this.orgScope.fromRequestUser(actor);
+      await this.orgScope.assertChargeCardAssignmentInScope(scope, existing);
+      await this.orgScope.assertChargeCardAssignmentInScope(scope, {
+        assignmentLevel: dto.assignmentLevel ?? existing.assignmentLevel,
+        assignmentTargetId: dto.assignmentTargetId !== undefined ? (dto.assignmentTargetId ?? null) : existing.assignmentTargetId,
+      });
+    }
     try {
       const updated = await this.prisma.$transaction(async (tx) => {
         if (dto.rules) {

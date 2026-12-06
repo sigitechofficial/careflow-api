@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -63,7 +64,10 @@ import {
   type InvoiceRunExportModel,
 } from './invoice-run-export.util';
 import { formatOrganisationIsoDate } from '../common/utils/organisation-display-format.util';
-import { serviceUserIdsForLocation } from './billing-location-scope.util';
+import { serviceUserIdsInBranches } from './billing-location-scope.util';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { BILLING_ORGANISATION_SCOPE_PERMISSION } from '../common/scope/organisation-scope-permissions';
 import { operationalDayBounds, operationalTodayIso } from '../common/utils/operational-day.util';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import {
@@ -249,7 +253,15 @@ export type InvoiceRunRow = {
   lastCalculationErrorAt?: string | null;
   /** RP-25: while CALCULATING, when the calculation's lease runs out. */
   calculationLeaseExpiresAt?: string | null;
+  /**
+   * RP-40: set when the list was filtered to one branch. The figures (people, payers, total,
+   * exceptions, invoices and paid) are then that branch's share of the run, not the whole run.
+   */
+  branchLocationId?: string | null;
 };
+
+/** RP-40: the branch a run list is narrowed to, and the people (home or assigned) of that branch. */
+type RunListBranch = { locationId: string; serviceUserIds: Set<string> };
 
 @Injectable()
 export class InvoiceRunsService {
@@ -261,15 +273,46 @@ export class InvoiceRunsService {
     private readonly orgSettings: OrganisationGeneralSettingsService,
     private readonly chargeCards: ChargeCardsService,
     private readonly invoiceTimebank: InvoiceTimebankService,
+    private readonly orgScope: OrgScopeService,
   ) {}
 
-  async list(query?: BillingRunsQueryDto) {
+  /**
+   * RP-40: a branch-limited user without `billing.scope.organisation` must name one of their own
+   * branches for a cross-person billing view (the route's `branchList` rule says the same). The
+   * branch is no longer an optional client filter that decides what is visible: for such users it is
+   * required and checked; for organisation-wide users it is a view filter.
+   */
+  private assertBillingBranchFilter(locationId: string | undefined, actor: RequestUser | undefined): void {
+    if (!actor) return;
+    const scope = this.orgScope.fromRequestUser(actor);
+    if (this.orgScope.hasOrganisationAccess(scope, [BILLING_ORGANISATION_SCOPE_PERMISSION])) return;
+    if (!locationId?.trim()) {
+      throw new ForbiddenException('Choose one of your branches: your access is limited to your own branches.');
+    }
+    this.orgScope.assertLocationAccess(scope, locationId.trim());
+  }
+
+  /** RP-40: the branch a run list is narrowed to (checked), with that branch's people. */
+  private async resolveRunListBranch(
+    locationId: string | undefined,
+    actor: RequestUser | undefined,
+  ): Promise<RunListBranch | null> {
+    this.assertBillingBranchFilter(locationId, actor);
+    const requested = locationId?.trim() || undefined;
+    if (!requested) return null;
+    const ids = await serviceUserIdsInBranches(this.prisma, [requested]);
+    return { locationId: requested, serviceUserIds: new Set(ids) };
+  }
+
+  /**
+   * Invoice runs cover every branch. Filtered to a branch (always, for a branch-limited user without
+   * organisation billing scope), each row shows that branch's share of the run.
+   */
+  async list(query?: BillingRunsQueryDto, actor?: RequestUser) {
+    const branch = await this.resolveRunListBranch(query?.locationId, actor);
     const where: Prisma.InvoiceRunWhereInput = {};
-    if (query?.locationId) {
-      const suIds = await serviceUserIdsForLocation(
-        this.prisma,
-        query.locationId,
-      );
+    if (branch) {
+      const suIds = [...branch.serviceUserIds];
       where.OR = [
         { lines: { none: {} } },
         ...(suIds.length
@@ -286,6 +329,7 @@ export class InvoiceRunsService {
             serviceUserId: true,
             funderId: true,
             amount: true,
+            exceptionMessage: true,
           },
         },
         paymentAllocations: {
@@ -297,7 +341,7 @@ export class InvoiceRunsService {
           },
         },
         documents: {
-          select: { invoiceNumber: true },
+          select: { invoiceNumber: true, serviceUserId: true },
           orderBy: { sequenceValue: 'asc' },
         },
       },
@@ -338,20 +382,26 @@ export class InvoiceRunsService {
         const paymentStats = this.computeListPaymentStats(
           r.lines,
           r.paymentAllocations,
+          branch?.serviceUserIds,
         );
-        const docNumbers = r.documents.map((d) => d.invoiceNumber);
+        const documents = branch
+          ? r.documents.filter((d) => branch.serviceUserIds.has(d.serviceUserId))
+          : r.documents;
+        const docNumbers = documents.map((d) => d.invoiceNumber);
         const invoiceNumbers =
           docNumbers.length > 0
             ? docNumbers
-            : r.invoiceNumber
+            : r.invoiceNumber && !branch
               ? [r.invoiceNumber]
               : [];
-        return this.mapRow(r, paymentStats, actorMap, invoiceNumbers);
+        const mapped = this.mapRow(r, paymentStats, actorMap, invoiceNumbers);
+        return branch ? this.branchShareOfRow(mapped, r.lines, branch) : mapped;
       }),
     };
   }
 
-  async getSummary(locationId?: string) {
+  async getSummary(locationId?: string, actor?: RequestUser) {
+    this.assertBillingBranchFilter(locationId, actor);
     const where: Prisma.InvoiceRunWhereInput = {
       status: {
         in: [
@@ -363,7 +413,7 @@ export class InvoiceRunsService {
       },
     };
     if (locationId) {
-      const suIds = await serviceUserIdsForLocation(this.prisma, locationId);
+      const suIds = await serviceUserIdsInBranches(this.prisma, [locationId]);
       where.OR = [
         { lines: { none: {} } },
         ...(suIds.length
@@ -379,7 +429,11 @@ export class InvoiceRunsService {
    * Invoice history for one service user — runs that include their lines,
    * with funder rollups and ready-to-invoice visit count.
    */
-  async getForServiceUser(serviceUserId: string) {
+  async getForServiceUser(serviceUserId: string, actor?: RequestUser) {
+    // RP-40: per-person invoices follow the person's branch (the route declares the same rule).
+    if (actor) {
+      await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), serviceUserId);
+    }
     const serviceUser = await this.prisma.serviceUser.findFirst({
       where: { id: serviceUserId, deletedAt: null },
       select: {
@@ -864,7 +918,8 @@ export class InvoiceRunsService {
   async getServiceUserInvoicesOverview(params: {
     month?: string;
     locationId?: string;
-  } = {}) {
+  } = {}, actor?: RequestUser) {
+    this.assertBillingBranchFilter(params.locationId, actor);
     const runWhere: Prisma.InvoiceRunWhereInput = {};
     if (params.month && /^\d{4}-\d{2}$/.test(params.month)) {
       const [year, month] = params.month.split('-').map(Number);
@@ -875,7 +930,7 @@ export class InvoiceRunsService {
     }
 
     const locationSuIds = params.locationId
-      ? await serviceUserIdsForLocation(this.prisma, params.locationId)
+      ? await serviceUserIdsInBranches(this.prisma, [params.locationId])
       : undefined;
     if (params.locationId && locationSuIds && !locationSuIds.length) {
       return { data: { months: [], serviceUsers: [] } };
@@ -1298,9 +1353,9 @@ export class InvoiceRunsService {
 
     const scopedLocationId = locationId?.trim() || undefined;
     if (scopedLocationId) {
-      const locationSuIds = await serviceUserIdsForLocation(
+      const locationSuIds = await serviceUserIdsInBranches(
         this.prisma,
-        scopedLocationId,
+        [scopedLocationId],
       );
       const locationSuSet = new Set(locationSuIds);
       row.lines = row.lines.filter((line) =>
@@ -4505,15 +4560,18 @@ export class InvoiceRunsService {
         funderId: string | null;
       } | null;
     }>,
+    /** RP-40: count only these people's invoices (a branch's share); payer totals stay whole-run. */
+    onlyServiceUserIds?: Set<string>,
   ): {
     invoicesPaid: number;
     invoicesUnpaid: number;
     invoicesPartPaid: number;
     paidAmountValue: number;
   } {
-    const paidAmountValue = Math.round(
+    let paidAmountValue = Math.round(
       allocations.reduce((sum, a) => sum + Number(a.amount), 0) * 100,
     ) / 100;
+    let branchPaid = 0;
 
     const suTotals = new Map<string, number>();
     const funderTotals = new Map<string, number>();
@@ -4562,6 +4620,7 @@ export class InvoiceRunsService {
     let invoicesPartPaid = 0;
 
     for (const [serviceUserId, subtotalValue] of suTotals) {
+      if (onlyServiceUserIds && !onlyServiceUserIds.has(serviceUserId)) continue;
       let paidRaw = paidByServiceUserDirect.get(serviceUserId) ?? 0;
       for (const line of linesBySu.get(serviceUserId) ?? []) {
         const key = line.funderId ?? '__direct__';
@@ -4572,6 +4631,7 @@ export class InvoiceRunsService {
         }
       }
       const paid = Math.min(Math.round(paidRaw * 100) / 100, subtotalValue);
+      branchPaid += paid;
       const outstanding = Math.max(
         0,
         Math.round((subtotalValue - paid) * 100) / 100,
@@ -4581,11 +4641,38 @@ export class InvoiceRunsService {
       else invoicesPartPaid += 1;
     }
 
+    if (onlyServiceUserIds) paidAmountValue = Math.round(branchPaid * 100) / 100;
     return {
       invoicesPaid,
       invoicesUnpaid,
       invoicesPartPaid,
       paidAmountValue,
+    };
+  }
+
+  /**
+   * RP-40: a run row narrowed to one branch: people, payers, total and exceptions of that branch's
+   * lines only (summed exactly), so a branch view never shows another branch's figures.
+   */
+  private branchShareOfRow(
+    row: InvoiceRunRow,
+    lines: Array<{
+      serviceUserId: string;
+      funderId: string | null;
+      amount: Prisma.Decimal | number;
+      exceptionMessage: string | null;
+    }>,
+    branch: RunListBranch,
+  ): InvoiceRunRow {
+    const mine = lines.filter((l) => branch.serviceUserIds.has(l.serviceUserId));
+    const total = sumLineAmounts(mine);
+    return {
+      ...row,
+      serviceUsers: new Set(mine.map((l) => l.serviceUserId)).size,
+      funders: new Set(mine.map((l) => l.funderId ?? 'direct')).size,
+      netTotal: formatMoney(total.toNumber()),
+      exceptions: mine.filter((l) => l.exceptionMessage).length,
+      branchLocationId: branch.locationId,
     };
   }
 

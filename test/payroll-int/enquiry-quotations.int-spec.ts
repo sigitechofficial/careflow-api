@@ -22,7 +22,7 @@ const quoteBilling = new QuoteBillingCarryOverService(
   audit.service as never,
   orgScope,
   { getOperationalTimezone: async () => 'Europe/London' } as never,
-  new ChargeCardsService(prisma),
+  new ChargeCardsService(prisma, orgScope),
   { reEvaluateForServiceUser: async () => ({ reEvaluated: 0 }) } as never,
 );
 // Not used here: only startInitialAssessment needs the initial assessments service.

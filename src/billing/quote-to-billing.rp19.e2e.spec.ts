@@ -36,7 +36,7 @@ function setup() {
   const audit = { logAudit: jest.fn() };
   const orgScope = new OrgScopeService(db as never);
   const orgSettings = { getOperationalTimezone: async () => TZ };
-  const chargeCards = new ChargeCardsService(db as never);
+  const chargeCards = new ChargeCardsService(db as never, orgScope);
   const recon = { reEvaluateForServiceUser: jest.fn() };
   const carryOver = new QuoteBillingCarryOverService(
     db as never,

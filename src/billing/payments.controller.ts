@@ -2,6 +2,12 @@ import { Body, Controller, Delete, Get, Param, Post, Query, UseGuards } from '@n
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { OrganisationScope } from '../common/scope/record-scope.decorator';
+import {
+  BILLING_ORGANISATION_RECORD_MESSAGE,
+  BILLING_ORGANISATION_SCOPE_PERMISSION,
+} from '../common/scope/organisation-scope-permissions';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
@@ -10,7 +16,11 @@ import { AddPaymentAllocationDto, CreatePaymentDto, PaymentsQueryDto } from './d
 
 @ApiTags('Billing — Payments')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+// RP-40: payments are money received by the organisation (a council remittance covers people of every
+// branch) and are allocated to invoice runs, which are organisation-wide; receivables and aged debt
+// are organisation figures. Company-wide users or holders of billing.scope.organisation only.
+@OrganisationScope(BILLING_ORGANISATION_SCOPE_PERMISSION, BILLING_ORGANISATION_RECORD_MESSAGE)
 @Controller('billing/payments')
 export class PaymentsController {
   constructor(private readonly service: PaymentsService) {}

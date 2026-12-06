@@ -3,7 +3,9 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { FundingContractsQueryDto } from './dto/funding-contracts.dto';
-import { serviceUserIdsForLocation } from './billing-location-scope.util';
+import { serviceUserIdsInBranches } from './billing-location-scope.util';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import {
   assessFundingBillingReadiness,
   formatAuthorisedHours,
@@ -148,25 +150,37 @@ function buildRow(serviceUserId: string, lines: FundingLine[]): FundingContractR
 
 @Injectable()
 export class FundingContractsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly orgScope: OrgScopeService,
+  ) {}
 
-  async list(query: FundingContractsQueryDto) {
+  /**
+   * RP-40: the people whose funding a user may see. A requested branch is checked (404 outside the
+   * user's branches) and narrows the view; with no branch, a branch-limited user sees the people of all
+   * their branches (home or assignment), a company-wide user everyone. `undefined` = no restriction.
+   */
+  private async scopedServiceUserIds(locationId: string | undefined, actor?: RequestUser): Promise<string[] | undefined> {
+    const scope = actor ? this.orgScope.fromRequestUser(actor) : null;
+    if (locationId) {
+      if (scope) this.orgScope.assertLocationAccess(scope, locationId);
+      return serviceUserIdsInBranches(this.prisma, [locationId]);
+    }
+    if (!scope || scope.locationIds === null) return undefined;
+    return serviceUserIdsInBranches(this.prisma, scope.locationIds);
+  }
+
+  async list(query: FundingContractsQueryDto, actor?: RequestUser) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
     const search = query.search?.trim().toLowerCase();
 
-    let scopedServiceUserIds: string[] | undefined;
-    if (query.locationId) {
-      scopedServiceUserIds = await serviceUserIdsForLocation(
-        this.prisma,
-        query.locationId,
-      );
-      if (!scopedServiceUserIds.length) {
-        return {
-          data: [],
-          meta: buildPaginationMeta({ page, limit, total: 0 }),
-        };
-      }
+    const scopedServiceUserIds = await this.scopedServiceUserIds(query.locationId, actor);
+    if (scopedServiceUserIds && !scopedServiceUserIds.length) {
+      return {
+        data: [],
+        meta: buildPaginationMeta({ page, limit, total: 0 }),
+      };
     }
 
     const fundings = await this.prisma.serviceUserFunding.findMany({
@@ -218,20 +232,17 @@ export class FundingContractsService {
     };
   }
 
-  async getSummary(locationId?: string) {
-    let scopedServiceUserIds: string[] | undefined;
-    if (locationId) {
-      scopedServiceUserIds = await serviceUserIdsForLocation(this.prisma, locationId);
-      if (!scopedServiceUserIds.length) {
-        return {
-          activeServiceUsers: 0,
-          serviceUsersWithFunding: 0,
-          ready: 0,
-          incomplete: 0,
-          ended: 0,
-          missingFundingContracts: 0,
-        };
-      }
+  async getSummary(locationId?: string, actor?: RequestUser) {
+    const scopedServiceUserIds = await this.scopedServiceUserIds(locationId, actor);
+    if (scopedServiceUserIds && !scopedServiceUserIds.length) {
+      return {
+        activeServiceUsers: 0,
+        serviceUsersWithFunding: 0,
+        ready: 0,
+        incomplete: 0,
+        ended: 0,
+        missingFundingContracts: 0,
+      };
     }
 
     const suWhere: Prisma.ServiceUserWhereInput = {

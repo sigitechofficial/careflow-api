@@ -3,6 +3,13 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { OrganisationReference, OrganisationScope } from '../common/scope/record-scope.decorator';
+import {
+  BILLING_ORGANISATION_SCOPE_PERMISSION,
+  ORGANISATION_CONFIGURATION_MESSAGE,
+  PAYROLL_ORGANISATION_SCOPE_PERMISSION,
+} from '../common/scope/organisation-scope-permissions';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
@@ -21,13 +28,17 @@ import {
 
 @ApiTags('Billing — Wage types')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+// RP-40: wage types and travel-gap settings are organisation pay configuration: read by every branch,
+// changed only by company-wide users or holders of payroll.scope.organisation.
+@OrganisationScope(PAYROLL_ORGANISATION_SCOPE_PERMISSION, ORGANISATION_CONFIGURATION_MESSAGE)
 @Controller('billing/wage-types')
 export class WageTypesController {
   constructor(private readonly service: WageTypesService) {}
 
   @Get()
   @Permissions('billing.pay_cards.read')
+  @OrganisationReference('Wage types and travel-gap settings are one organisation set that every branch pays carers with')
   @ApiOperation({ summary: 'Wage type catalogue with current support level' })
   list() {
     return this.service.list();
@@ -35,6 +46,7 @@ export class WageTypesController {
 
   @Get('travel-gaps')
   @Permissions('billing.pay_cards.read')
+  @OrganisationReference('Wage types and travel-gap settings are one organisation set that every branch pays carers with')
   @ApiOperation({ summary: 'Limits for paying the gap between two visits as waiting or travel time' })
   travelGaps() {
     return this.service.getTravelGapSettings();
@@ -66,13 +78,21 @@ export class WageTypesController {
 
 @ApiTags('Billing — Bank holidays')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+// RP-40: the bank holiday calendar prices visits and pays carers in every branch: read by every
+// branch, changed only by company-wide users or holders of billing.scope.organisation or
+// payroll.scope.organisation.
+@OrganisationScope(
+  [BILLING_ORGANISATION_SCOPE_PERMISSION, PAYROLL_ORGANISATION_SCOPE_PERMISSION],
+  ORGANISATION_CONFIGURATION_MESSAGE,
+)
 @Controller('billing/bank-holidays')
 export class BankHolidaysController {
   constructor(private readonly service: BankHolidaysService) {}
 
   @Get()
   @Permissions('billing.pay_cards.read')
+  @OrganisationReference('The bank holiday calendar is one organisation calendar that prices visits and pays carers in every branch')
   @ApiOperation({ summary: 'Bank holiday calendar (filter by nation and year)' })
   list(@Query() query: BankHolidayQueryDto) {
     return this.service.list(query);
@@ -87,6 +107,7 @@ export class BankHolidaysController {
 
   @Get('status')
   @Permissions('billing.pay_cards.read')
+  @OrganisationReference('The bank holiday calendar is one organisation calendar that prices visits and pays carers in every branch')
   @ApiOperation({
     summary: 'Is each nation\'s calendar complete, and how are holidays on a weekend paid',
   })
@@ -96,6 +117,7 @@ export class BankHolidaysController {
 
   @Get('day-priority')
   @Permissions('billing.pay_cards.read')
+  @OrganisationReference('The bank holiday calendar is one organisation calendar that prices visits and pays carers in every branch')
   @ApiOperation({ summary: 'Carer pay: priority per day type when rules for different days compete' })
   dayPriority() {
     return this.service.getDayTypePriority();

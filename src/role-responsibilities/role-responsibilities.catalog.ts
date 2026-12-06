@@ -28,6 +28,9 @@ export type RoleResponsibility = {
 /** Organisation-wide pay access (see PayrollScopeGuard). */
 const PAYROLL_ORGANISATION_SCOPE = 'payroll.scope.organisation';
 
+/** Organisation-wide billing access (RP-40: invoice runs, payments, organisation billing configuration). */
+const BILLING_ORGANISATION_SCOPE = 'billing.scope.organisation';
+
 export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
   {
     key: 'approve-pay',
@@ -105,7 +108,8 @@ export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
   {
     key: 'invoices',
     label: 'Invoices & funder billing',
-    description: 'Invoice runs, invoice templates, charge cards and payments.',
+    description:
+      'Invoice runs, invoice templates, charge cards and payments. An invoice run and a payment cover every branch, so the role sees billing across the organisation.',
     view: [
       'billing.invoice_runs.read',
       'billing.invoice_templates.read',
@@ -119,6 +123,7 @@ export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
       'billing.charge_cards.manage',
       'billing.payments.manage',
     ],
+    scope: [BILLING_ORGANISATION_SCOPE],
   },
   {
     key: 'visit-reconciliation',
