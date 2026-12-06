@@ -248,25 +248,31 @@ export class QuoteBillingCarryOverService {
     const quoteCard = quoteCardId
       ? await tx.chargeCard.findFirst({ where: { id: quoteCardId, deletedAt: null }, select: { billingFrequency: true } })
       : null;
+    const matchContext = {
+      serviceUserId: su.id,
+      locationId: su.locationId,
+      fundingId: null,
+      funderId: primaryFunder?.id ?? null,
+      packageName: null,
+      householdKey: null,
+      serviceTypeKey: su.careLevel === 'COMPLEX' ? 'Complex care' : su.careLevel === 'STANDARD' ? 'Standard care' : null,
+    };
+    const sharedCards = await tx.chargeCard.findMany({ where: { deletedAt: null, assignmentLevel: { not: 'SERVICE_USER' } } });
+    // The main payer's card: its own default, else a card attached to that funder (Charge cards → attach to funder).
+    const funderCard = primaryFunder
+      ? primaryFunder.defaultChargeCard && !primaryFunder.defaultChargeCard.deletedAt
+        ? primaryFunder.defaultChargeCard
+        : pickBestMatchingChargeCard(matchContext, sharedCards.filter((c) => c.assignmentLevel === 'FUNDER'))
+      : null;
     const fallbackCard = pickBestMatchingChargeCard(
-      {
-        serviceUserId: su.id,
-        locationId: su.locationId,
-        fundingId: null,
-        funderId: null,
-        packageName: null,
-        householdKey: null,
-        serviceTypeKey: su.careLevel === 'COMPLEX' ? 'Complex care' : su.careLevel === 'STANDARD' ? 'Standard care' : null,
-      },
-      await tx.chargeCard.findMany({ where: { deletedAt: null, assignmentLevel: { not: 'SERVICE_USER' } } }),
+      { ...matchContext, funderId: null },
+      sharedCards.filter((c) => c.assignmentLevel !== 'FUNDER'),
     );
     const frequency = resolveInvoiceBillingFrequency({
       primaryFunderTemplateFrequency: primaryFunder?.defaultInvoiceTemplate?.deletedAt
         ? null
         : primaryFunder?.defaultInvoiceTemplate?.billingFrequency,
-      primaryFunderCardFrequency: primaryFunder?.defaultChargeCard?.deletedAt
-        ? null
-        : primaryFunder?.defaultChargeCard?.billingFrequency,
+      primaryFunderCardFrequency: funderCard?.billingFrequency,
       quoteCardFrequency: quoteCard?.billingFrequency,
       fallbackCardFrequency: fallbackCard?.billingFrequency,
     });
@@ -566,8 +572,12 @@ export class QuoteBillingCarryOverService {
       chargeCard: card ? { id: card.id, code: card.code, rules: card._count.rules, created: cardCreated } : null,
       agreedCharges,
       privateFunder,
+      // Decided once, at the first carry-over; a re-run keeps what was recorded then.
       invoiceBillingFrequency: previous
-        ? { value: su.invoiceBillingFrequency, source: 'UNCHANGED' }
+        ? ((previous.summary as QuoteBillingCarryOverSummary | null)?.invoiceBillingFrequency ?? {
+            value: su.invoiceBillingFrequency,
+            source: 'UNCHANGED',
+          })
         : { value: frequency.frequency, source: frequency.source },
       issues: [...new Set([...issues, ...(fundingNotCarried ? [fundingNotCarried] : [])])],
     };

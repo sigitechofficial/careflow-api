@@ -451,6 +451,36 @@ describe('RP-19 accepted quote → service user → billing at the quoted price'
     expect(check.data.status).toBe('MATCHES');
   });
 
+  it('RP-29: a council with no invoice template takes the frequency of the card attached to it, and a re-run keeps the recorded source', async () => {
+    const { db, crm } = setup();
+    db.table('funder').get('funder-kcc')!.defaultInvoiceTemplateId = null;
+    db.table('chargeCard').set('card-kcc', {
+      id: 'card-kcc', name: 'KCC framework', code: 'KCC-2027', assignmentLevel: 'FUNDER', assignmentTargetId: 'funder-kcc',
+      assignmentTargetKey: null, status: 'ACTIVE', effectiveFrom: day('2020-01-01'), effectiveTo: null, billingFrequency: 'FOUR_WEEKLY',
+      defaultChargeMethod: 'HOURLY_PRO_RATA', deletedAt: null, updatedAt: new Date(),
+    });
+    const { enquiryId, versionId } = seedAcceptedQuote(
+      db,
+      {
+        hourlyRate: 25,
+        rates: null,
+        patterns: [{ label: 'Visit', startTime: '09:00', endTime: '10:00', durationMinutes: 60, daysOfWeek: [2], frequency: 'WEEKLY', carersPerVisit: 1, nightDuty: 'NONE' }],
+        fundings: [{ payerType: 'LOCAL_AUTHORITY', payerName: 'Kent County Council', funderId: 'funder-kcc', method: 'PERCENTAGE', amount: 100, status: 'CONFIRMED' }],
+        extras: [],
+        fundingCategory: 'MIXED',
+        start: '2027-04-06',
+      },
+      7,
+    );
+    const first = await crm.activateServiceUser(admin, enquiryId, { serviceStartDate: null, quotationVersionId: versionId });
+    expect(db.table('serviceUser').get(first.serviceUserId)!.invoiceBillingFrequency).toBe('FOUR_WEEKLY');
+    const again = await crm.activateServiceUser(admin, enquiryId, { serviceStartDate: null, quotationVersionId: versionId });
+    expect(again.billing.status === 'ALREADY_APPLIED' && again.billing.summary.invoiceBillingFrequency).toEqual({
+      value: 'FOUR_WEEKLY',
+      source: 'FUNDER_CHARGE_CARD',
+    });
+  });
+
   it('pending council funding stays PENDING for approval; an unknown council is flagged, not guessed', async () => {
     const { db, crm } = setup();
     const { enquiryId, versionId } = seedAcceptedQuote(
