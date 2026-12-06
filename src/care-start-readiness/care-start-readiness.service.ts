@@ -35,6 +35,42 @@ import {
 
 type Db = Prisma.TransactionClient | PrismaService;
 
+/** Legacy enquiry funding enum → billing funding type code. */
+const ENQUIRY_FUNDING_TO_BILLING: Record<string, string | null> = {
+  SELF_FUNDED: 'SELF_FUNDED',
+  LOCAL_AUTHORITY: 'LOCAL_AUTHORITY',
+  NHS_CHC: 'NHS',
+  MIXED: 'MIXED',
+  UNKNOWN: null,
+};
+/** Who commissioned a referral → the billing type that pays (a hospital referral says nothing about the payer). */
+const COMMISSIONER_TO_BILLING: Record<string, string | null> = {
+  LOCAL_AUTHORITY: 'LOCAL_AUTHORITY',
+  NHS: 'NHS',
+  PRIVATE: 'PRIVATE',
+  HOSPITAL: null,
+};
+
+/**
+ * Who is expected to pay before any funding line exists: the person's funding type, else the source
+ * enquiry's funding type (lookup, then the legacy field), else who commissioned the referral.
+ */
+function expectedPayerOf(
+  personCode: string | null,
+  enquiry: { enquiryType: string | null; fundingType: string | null; fundingTypeId: string | null } | null,
+  billingCodeOf: Map<string, string | null>,
+): CareStartReadinessInput['expectedPayer'] {
+  if (personCode) return { code: personCode, source: 'PERSON' };
+  if (!enquiry) return null;
+  const enquiryCode =
+    (enquiry.fundingTypeId ? billingCodeOf.get(enquiry.fundingTypeId) : null) ??
+    (enquiry.fundingType ? ENQUIRY_FUNDING_TO_BILLING[enquiry.fundingType] : null) ??
+    null;
+  if (enquiryCode) return { code: enquiryCode, source: 'ENQUIRY_FUNDING' };
+  const commissioned = enquiry.enquiryType ? COMMISSIONER_TO_BILLING[enquiry.enquiryType] : null;
+  return commissioned ? { code: commissioned, source: 'REFERRAL_COMMISSIONER' } : null;
+}
+
 export const CARE_START_OVERRIDE_PERMISSION = 'service_users.care_start.override';
 
 export type CareStartContext = 'ACTIVATION' | 'VISIT_PLAN_ACTIVATION' | 'SCHEDULING' | 'CONVERSION';
@@ -193,6 +229,9 @@ export class CareStartReadinessService {
         where: { convertedServiceUserId: { in: ids }, deletedAt: null },
         select: {
           convertedServiceUserId: true,
+          enquiryType: true,
+          fundingType: true,
+          fundingTypeId: true,
           quotations: {
             select: { versions: { where: { status: 'ACCEPTED' }, select: { agreementReceivedAt: true } } },
           },
@@ -204,6 +243,16 @@ export class CareStartReadinessService {
       }),
     ]);
 
+    // The enquiry's funding type comes from the shared lookup (its billing type), as on the quote (RP-19).
+    const enquiryFundingTypeIds = [...new Set(enquiries.map((e) => e.fundingTypeId).filter((x): x is string => !!x))];
+    const enquiryFundingTypes = enquiryFundingTypeIds.length
+      ? await db.serviceUserFundingType.findMany({
+          where: { id: { in: enquiryFundingTypeIds } },
+          select: { id: true, billingFundingType: { select: { code: true } } },
+        })
+      : [];
+    const billingCodeOf = new Map(enquiryFundingTypes.map((t) => [t.id, t.billingFundingType?.code ?? null]));
+
     for (const su of people) {
       const start = su.serviceStartDate && su.serviceStartDate > today ? su.serviceStartDate : today;
       const quoteAgreementAt =
@@ -213,6 +262,7 @@ export class CareStartReadinessService {
           .filter((d): d is Date => d != null)
           .sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
       const plans = carePlans.filter((p) => p.serviceUserId === su.id);
+      const sourceEnquiry = enquiries.find((e) => e.convertedServiceUserId === su.id) ?? null;
       const assessment = assessments.find((a) => a.serviceUserId === su.id) ?? null;
       const input: CareStartReadinessInput = {
         serviceUserId: su.id,
@@ -223,6 +273,7 @@ export class CareStartReadinessService {
         careLevel: su.careLevel,
         serviceUserDefaultChargeCardId: su.defaultChargeCardId,
         serviceUserFundingTypeCode: su.fundingType?.billingFundingType?.code ?? null,
+        expectedPayer: expectedPayerOf(su.fundingType?.billingFundingType?.code ?? null, sourceEnquiry, billingCodeOf),
         assessment: assessment ? { id: assessment.id, status: assessment.status, metadata: assessment.metadata } : null,
         fundingLines: fundings
           .filter((f) => f.serviceUserId === su.id)

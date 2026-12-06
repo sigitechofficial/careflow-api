@@ -1,7 +1,13 @@
 import type { ChargeCard, FundingStatus, InitialAssessmentStatus, Prisma } from '@prisma/client';
 import { evaluateCareActivation } from '../initial-assessments/initial-assessment-care-activation.util';
 import { assessFundingBillingReadiness } from '../billing/funding-contract.util';
-import { isChargeCardEffective, pickBestMatchingChargeCard } from '../billing/charge-card-assignment.util';
+import {
+  describeChargeCardSource,
+  isChargeCardEffective,
+  resolveChargeCardForPayer,
+  type ChargeCardResolution,
+} from '../billing/charge-card-assignment.util';
+import { THIRD_PARTY_FUNDING_TYPE_CODES } from '../billing/quote-billing-readiness.util';
 import {
   CARE_START_GATE_LABELS,
   CARE_START_GATES,
@@ -62,6 +68,12 @@ export type CareStartReadinessInput = {
   serviceUserDefaultChargeCardId: string | null;
   /** The person's own funding type code (demographic lookup's billing type), used when they have no funding line. */
   serviceUserFundingTypeCode: string | null;
+  /**
+   * Who is expected to pay, when no funding line is in force: the person's funding type, else the
+   * source enquiry's funding type, else who commissioned the referral (council / NHS). Billing funding
+   * type code (LOCAL_AUTHORITY, NHS, SELF_FUNDED, …) and where it came from, for the gate detail.
+   */
+  expectedPayer?: { code: string; source: 'PERSON' | 'ENQUIRY_FUNDING' | 'REFERRAL_COMMISSIONER' } | null;
   assessment: { id: string; status: InitialAssessmentStatus; metadata: Prisma.JsonValue | null } | null;
   /** Every live funding line (the evaluator picks the ones in force on `at`). */
   fundingLines: ReadinessFundingLine[];
@@ -130,40 +142,86 @@ export function fundingLinesInForce(lines: ReadinessFundingLine[], at: Date): Re
 }
 
 /**
- * The charge card that would price this person's visits on `at` — the same order as
- * ChargeCardsService.resolveForServiceUser: the funding line's card, the person's card, the funder's
- * card, then the best matching assignment (person / branch / funder / package / care level).
+ * The charge card that would price this person's visits on `at` for one funding line (or, with no
+ * line, for the person): billing's own order (`resolveChargeCardForPayer`, shared with
+ * ChargeCardsService.resolveForServiceUser) — the line's card, the person's card, the funder's card,
+ * then the best matching assignment. Only ACTIVE cards in force on `at` count.
  */
 export function resolveReadinessChargeCard(
   input: Pick<CareStartReadinessInput, 'serviceUserId' | 'locationId' | 'careLevel' | 'serviceUserDefaultChargeCardId' | 'chargeCards'>,
   line: ReadinessFundingLine | null,
   at: Date,
-): { source: 'FUNDING' | 'SERVICE_USER' | 'FUNDER' | 'MATCHED' | 'NONE'; card: ChargeCard | null } {
-  const usable = (id: string | null | undefined) => {
-    if (!id) return null;
-    const c = input.chargeCards.find((x) => x.id === id);
-    return c && c.status === 'ACTIVE' && isChargeCardEffective(c, at) ? c : null;
-  };
-  const fromLine = usable(line?.defaultChargeCardId);
-  if (fromLine) return { source: 'FUNDING', card: fromLine };
-  const fromPerson = usable(input.serviceUserDefaultChargeCardId);
-  if (fromPerson) return { source: 'SERVICE_USER', card: fromPerson };
-  const fromFunder = usable(line?.funder?.defaultChargeCardId);
-  if (fromFunder) return { source: 'FUNDER', card: fromFunder };
-  const matched = pickBestMatchingChargeCard(
-    {
-      serviceUserId: input.serviceUserId,
+): ChargeCardResolution<ChargeCard> {
+  const byId = (id: string | null | undefined) => (id ? (input.chargeCards.find((x) => x.id === id) ?? null) : null);
+  return resolveChargeCardForPayer({
+    serviceUser: {
+      id: input.serviceUserId,
       locationId: input.locationId,
-      fundingId: line?.id ?? null,
-      funderId: line?.funderId ?? null,
-      packageName: line?.packageName ?? null,
-      householdKey: null,
-      serviceTypeKey: input.careLevel === 'COMPLEX' ? 'Complex care' : input.careLevel === 'STANDARD' ? 'Standard care' : null,
+      careLevel: input.careLevel,
+      defaultChargeCard: byId(input.serviceUserDefaultChargeCardId),
     },
-    input.chargeCards,
-    { at },
-  );
-  return matched ? { source: 'MATCHED', card: matched } : { source: 'NONE', card: null };
+    funding: line
+      ? {
+          id: line.id,
+          funderId: line.funderId,
+          packageName: line.packageName,
+          defaultChargeCard: byId(line.defaultChargeCardId),
+          funderDefaultChargeCard: byId(line.funder?.defaultChargeCardId),
+        }
+      : null,
+    cards: input.chargeCards,
+    at,
+    explicitCardUsable: (c) => c.status === 'ACTIVE' && isChargeCardEffective(c, at),
+  });
+}
+
+/**
+ * CHARGE_CARD gate. Met only when, for every payer in force, the card billing would use was set up for
+ * that payer: the funding line's, the person's or the funder's own card, or one attached to that line,
+ * person, funder or package. A general card (organisation default, branch, service type, household)
+ * matches everyone, so it does not show anyone priced this person's care for their funder — the review
+ * found a council-funded person passing on "Private Client — Premium" (an organisation default).
+ * With no funding line in force the person is the payer, unless their funding type says a council, the
+ * NHS or a direct payment pays (the RP-19 FUNDING_TYPE_MISMATCH rule): then there is no payer to price for.
+ */
+function chargeCardGate(input: CareStartReadinessInput, at: Date): { met: boolean; detail: string; fix: CareStartGateResult['fix'] } {
+  const inForce = fundingLinesInForce(input.fundingLines, at);
+  const fixCard = { tab: 'charge-card', label: 'Assign a charge card' };
+  const expected = input.expectedPayer ?? (input.serviceUserFundingTypeCode ? { code: input.serviceUserFundingTypeCode, source: 'PERSON' as const } : null);
+  if (!inForce.length && expected && THIRD_PARTY_FUNDING_TYPE_CODES.has(expected.code)) {
+    const why =
+      expected.source === 'PERSON'
+        ? 'their funding type says'
+        : expected.source === 'ENQUIRY_FUNDING'
+          ? "the enquiry's funding type says"
+          : 'the referral was commissioned by a council or the NHS, so';
+    return {
+      met: false,
+      detail: `No funding line in force on ${fmtDay(at)}, and ${why} a third party pays: there is no funder to price visits for yet (add the funding line, then the card agreed with the funder)`,
+      fix: { tab: 'funding', label: 'Add the funding line' },
+    };
+  }
+  const payers: Array<{ line: ReadinessFundingLine | null; name: string }> = inForce.length
+    ? inForce.map((l) => ({ line: l, name: l.funder?.name ?? l.packageName ?? 'Funding line' }))
+    : [{ line: null, name: 'The person (no funding line in force)' }];
+  const ok: string[] = [];
+  const gaps: string[] = [];
+  for (const p of payers) {
+    const r = resolveReadinessChargeCard(input, p.line, at);
+    const where = describeChargeCardSource(r);
+    if (!r.chargeCard) {
+      gaps.push(`${p.name}: no charge card in force on ${fmtDay(at)}`);
+    } else if (!r.payerSpecific) {
+      gaps.push(
+        `${p.name}: only the general card "${r.chargeCard.name}" (${where}) would apply; it is not set for this ${p.line ? 'funder' : 'person'}, so assign the card agreed for ${p.line ? 'the funding line, the person or the funder' : 'the person'}`,
+      );
+    } else {
+      ok.push(`${p.name}: ${r.chargeCard.name} (${where})`);
+    }
+  }
+  return gaps.length
+    ? { met: false, detail: gaps.join('; '), fix: fixCard }
+    : { met: true, detail: `Priced for each payer: ${ok.join('; ')}`, fix: null };
 }
 
 /** Whether the person pays (in part) for their own care: a private payer line in force, else their funding type. */
@@ -228,24 +286,8 @@ function gateState(input: CareStartReadinessInput, code: CareStartGateCode): { m
         ? { met: false, detail: problems.join('; '), fix: { tab: 'funding', label: 'Complete the funding line' } }
         : { met: true, detail: `${inForce.length} funding line${inForce.length === 1 ? '' : 's'} in force and ready to bill`, fix: null };
     }
-    case 'CHARGE_CARD': {
-      const inForce = fundingLinesInForce(input.fundingLines, at);
-      const lines: Array<ReadinessFundingLine | null> = inForce.length ? inForce : [null];
-      const missing: string[] = [];
-      const found: string[] = [];
-      for (const l of lines) {
-        const r = resolveReadinessChargeCard(input, l, at);
-        if (r.card) found.push(r.card.name);
-        else missing.push(l?.funder?.name ?? (l ? 'Funding line' : 'The person'));
-      }
-      return missing.length
-        ? {
-            met: false,
-            detail: `No charge card in force on ${fmtDay(at)} for ${missing.join(', ')}`,
-            fix: { tab: 'charge-card', label: 'Assign a charge card' },
-          }
-        : { met: true, detail: `Priced by ${[...new Set(found)].join(', ')}`, fix: null };
-    }
+    case 'CHARGE_CARD':
+      return chargeCardGate(input, at);
     case 'CARE_PLAN':
       return input.carePlans.current > 0
         ? { met: true, detail: `${input.carePlans.current} current care plan${input.carePlans.current === 1 ? '' : 's'}`, fix: null }

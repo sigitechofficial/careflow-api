@@ -122,11 +122,11 @@ describe('RP-12 care-start readiness — evaluation', () => {
 
   it('charge card: resolved in billing order (line, person, funder, best match), active and in force', () => {
     const base = input();
-    expect(resolveReadinessChargeCard(base, line(), AT).source).toBe('FUNDING');
-    expect(resolveReadinessChargeCard({ ...base, serviceUserDefaultChargeCardId: 'c1' }, line({ defaultChargeCardId: null }), AT).source).toBe('SERVICE_USER');
+    expect(resolveReadinessChargeCard(base, line(), AT).source).toBe('EXPLICIT_FUNDING');
+    expect(resolveReadinessChargeCard({ ...base, serviceUserDefaultChargeCardId: 'c1' }, line({ defaultChargeCardId: null }), AT).source).toBe('EXPLICIT_SERVICE_USER');
     expect(
       resolveReadinessChargeCard(base, line({ defaultChargeCardId: null, funder: { ...line().funder!, defaultChargeCardId: 'c1' } }), AT).source,
-    ).toBe('FUNDER');
+    ).toBe('EXPLICIT_FUNDER');
     expect(resolveReadinessChargeCard(base, line({ defaultChargeCardId: null }), AT).source).toBe('MATCHED');
     // A card that has not started yet, or is not active, does not count.
     const notYet = { ...base, chargeCards: [card('c1', { effectiveFrom: day('2027-01-01') })] };
@@ -251,5 +251,64 @@ describe('RP-61 care-start refusal message', () => {
     expect(rosterRefusalMessage(['Pre-admission people are not put on the rota', 'Funding: none.'])).toBe(
       'Visits cannot be put on the rota for this person yet: Pre-admission people are not put on the rota; Funding: none.',
     );
+  });
+});
+
+describe('RP-62 charge card gate: met only by a card set up for the payer in force', () => {
+  const orgDefault = card('org', { name: 'Private Client — Premium', assignmentLevel: 'ORGANISATION_DEFAULT', assignmentTargetId: null });
+
+  it('a council line priced only by an organisation default card is not met, and says why', () => {
+    const r = evaluateCareStartReadiness(input({ fundingLines: [line({ defaultChargeCardId: null })], chargeCards: [orgDefault] }), policy);
+    const g = gate(r, 'CHARGE_CARD');
+    expect(g.met).toBe(false);
+    expect(g.detail).toBe(
+      'Greenwich Council: only the general card "Private Client — Premium" (organisation default) would apply; it is not set for this funder, so assign the card agreed for the funding line, the person or the funder',
+    );
+    expect(r.blocking).toEqual(['CHARGE_CARD']);
+  });
+
+  it('a card attached to the funder (or the line, person or package) is met and names where it came from', () => {
+    const funderCard = card('fc', { name: 'Greenwich LA rates', assignmentLevel: 'FUNDER', assignmentTargetId: 'funder1' });
+    const r = evaluateCareStartReadiness(input({ fundingLines: [line({ defaultChargeCardId: null })], chargeCards: [orgDefault, funderCard] }), policy);
+    expect(gate(r, 'CHARGE_CARD')).toEqual(expect.objectContaining({ met: true, detail: 'Priced for each payer: Greenwich Council: Greenwich LA rates (attached to this funder)' }));
+    const explicit = evaluateCareStartReadiness(input(), policy);
+    expect(gate(explicit, 'CHARGE_CARD').detail).toBe("Priced for each payer: Greenwich Council: Card c1 (the funding line's card)");
+  });
+
+  it('every payer in force needs its own card: a council share priced, a private share not, is not met', () => {
+    const council = line();
+    const privateShare = line({ id: 'f2', defaultChargeCardId: null, funderId: 'payer2', fundingTypeCode: 'PRIVATE', funder: { name: 'Jo Smith (paying for Ann)', defaultChargeCardId: null, contactName: 'Jo', email: null, privateClientServiceUserId: 'su1' } });
+    const r = evaluateCareStartReadiness(input({ fundingLines: [council, privateShare], chargeCards: [card('c1', { assignmentLevel: 'FUNDING_CONTRACT', assignmentTargetId: 'f1' }), orgDefault] }), policy);
+    expect(gate(r, 'CHARGE_CARD').met).toBe(false);
+    expect(gate(r, 'CHARGE_CARD').detail).toMatch(/^Jo Smith \(paying for Ann\): only the general card/);
+  });
+
+  it('no funding line and a council-commissioned referral: no funder to price for (the coordinator case)', () => {
+    const r = evaluateCareStartReadiness(
+      input({ fundingLines: [], expectedPayer: { code: 'LOCAL_AUTHORITY', source: 'REFERRAL_COMMISSIONER' }, chargeCards: [orgDefault] }),
+      policy,
+    );
+    expect(gate(r, 'CHARGE_CARD').met).toBe(false);
+    expect(gate(r, 'CHARGE_CARD').detail).toContain('the referral was commissioned by a council or the NHS, so a third party pays');
+  });
+
+  it('no funding line and a council funding type: no funder to price for, even with a general card', () => {
+    const r = evaluateCareStartReadiness(
+      input({ fundingLines: [], serviceUserFundingTypeCode: 'LOCAL_AUTHORITY', chargeCards: [orgDefault] }),
+      policy,
+    );
+    expect(gate(r, 'CHARGE_CARD').met).toBe(false);
+    expect(gate(r, 'CHARGE_CARD').detail).toMatch(/^No funding line in force on 10 Dec 2026, and their funding type says a third party pays/);
+    expect(gate(r, 'CHARGE_CARD').fix?.tab).toBe('funding');
+  });
+
+  it('no funding line and a private person: their own card is met, a general card is not', () => {
+    const own = evaluateCareStartReadiness(
+      input({ fundingLines: [], serviceUserFundingTypeCode: 'SELF_FUNDED', serviceUserDefaultChargeCardId: 'c1', chargeCards: [card('c1'), orgDefault] }),
+      policy,
+    );
+    expect(gate(own, 'CHARGE_CARD').met).toBe(true);
+    const general = evaluateCareStartReadiness(input({ fundingLines: [], serviceUserFundingTypeCode: 'SELF_FUNDED', chargeCards: [orgDefault] }), policy);
+    expect(gate(general, 'CHARGE_CARD').met).toBe(false);
   });
 });

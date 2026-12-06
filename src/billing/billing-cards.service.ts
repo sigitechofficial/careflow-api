@@ -73,7 +73,7 @@ import {
   buildChargeCardBulkAssignTarget,
   chargeCardListInclude,
   normalizeChargeCardAssignmentInput,
-  pickBestMatchingChargeCard,
+  resolveChargeCardForPayer,
   resolveChargeAssignmentLabel,
 } from './charge-card-assignment.util';
 
@@ -2020,77 +2020,31 @@ export class ChargeCardsService {
           }
         : found;
 
-    if (serviceUser.currentFunding?.defaultChargeCard) {
-      return {
-        data: {
-          source: 'EXPLICIT_FUNDING' as const,
-          chargeCard: serviceUser.currentFunding.defaultChargeCard,
-          matchedLevel: null,
-        },
-      };
-    }
-
-    if (serviceUser.defaultChargeCard) {
-      return {
-        data: {
-          source: 'EXPLICIT_SERVICE_USER' as const,
-          chargeCard: serviceUser.defaultChargeCard,
-          matchedLevel: null,
-        },
-      };
-    }
-
-    if (serviceUser.currentFunding?.funder?.defaultChargeCard) {
-      return {
-        data: {
-          source: 'EXPLICIT_FUNDER' as const,
-          chargeCard: serviceUser.currentFunding.funder.defaultChargeCard,
-          matchedLevel: null,
-        },
-      };
-    }
-
-    const cards = await this.prisma.chargeCard.findMany({
-      where: { deletedAt: null },
-      include: chargeCardListInclude,
-    });
-    const matched = pickBestMatchingChargeCard(
-      {
-        serviceUserId: serviceUser.id,
-        locationId: serviceUser.locationId,
-        fundingId: serviceUser.currentFunding?.id ?? null,
-        funderId: serviceUser.currentFunding?.funderId ?? null,
-        packageName: serviceUser.currentFunding?.packageName ?? null,
-        householdKey: null,
-        // Care level drives a SERVICE_TYPE charge-card default: a Complex/Standard care
-        // card (assignmentTargetKey "Complex care" / "Standard care") applies when nothing
-        // more specific (funding / service user / funder) is set.
-        serviceTypeKey:
-          serviceUser.careLevel === 'COMPLEX'
-            ? 'Complex care'
-            : serviceUser.careLevel === 'STANDARD'
-              ? 'Standard care'
-              : null,
-      },
-      cards,
-    );
-
-    if (!matched) {
-      return {
-        data: {
-          source: 'NONE' as const,
-          chargeCard: null,
-          matchedLevel: null,
-        },
-      };
-    }
-
+    // The one card-choice order (shared with care-start readiness): funding line → person → funder → best match.
+    const f = serviceUser.currentFunding;
+    const explicit = f?.defaultChargeCard ?? serviceUser.defaultChargeCard ?? f?.funder?.defaultChargeCard ?? null;
+    const cards = explicit
+      ? []
+      : await this.prisma.chargeCard.findMany({ where: { deletedAt: null }, include: chargeCardListInclude });
     return {
-      data: {
-        source: 'MATCHED' as const,
-        chargeCard: matched,
-        matchedLevel: matched.assignmentLevel,
-      },
+      data: resolveChargeCardForPayer({
+        serviceUser: {
+          id: serviceUser.id,
+          locationId: serviceUser.locationId,
+          careLevel: serviceUser.careLevel,
+          defaultChargeCard: serviceUser.defaultChargeCard,
+        },
+        funding: f
+          ? {
+              id: f.id,
+              funderId: f.funderId,
+              packageName: f.packageName,
+              defaultChargeCard: f.defaultChargeCard,
+              funderDefaultChargeCard: f.funder?.defaultChargeCard ?? null,
+            }
+          : null,
+        cards,
+      }),
     };
   }
 

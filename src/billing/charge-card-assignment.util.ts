@@ -238,3 +238,111 @@ export function pickBestMatchingChargeCard<T extends ChargeCard>(
     });
   return eligible[0] ?? null;
 }
+
+/** Care level → the SERVICE_TYPE key a Complex / Standard care card is attached to. */
+export function serviceTypeKeyForCareLevel(careLevel: string | null | undefined): string | null {
+  return careLevel === 'COMPLEX' ? 'Complex care' : careLevel === 'STANDARD' ? 'Standard care' : null;
+}
+
+/**
+ * Attach-to levels that name this person's payer: the funding line itself, the person, the funder,
+ * or the funding line's package. A card found only at a broader level (branch, service type,
+ * household, organisation default) is a general tariff that happens to match everyone, so it does not
+ * show that anyone set up pricing for this payer.
+ */
+export const PAYER_SPECIFIC_ASSIGNMENT_LEVELS: ReadonlySet<ChargeCardAssignmentLevel> = new Set<ChargeCardAssignmentLevel>([
+  'FUNDING_CONTRACT',
+  'SERVICE_USER',
+  'FUNDER',
+  'CARE_PACKAGE',
+]);
+
+export type ChargeCardResolutionSource = 'EXPLICIT_FUNDING' | 'EXPLICIT_SERVICE_USER' | 'EXPLICIT_FUNDER' | 'MATCHED' | 'NONE';
+
+export type ChargeCardResolution<T> = {
+  source: ChargeCardResolutionSource;
+  chargeCard: T | null;
+  matchedLevel: ChargeCardAssignmentLevel | null;
+  /** The card was chosen for this payer (explicit, or matched at a payer-specific level), not as a general tariff. */
+  payerSpecific: boolean;
+};
+
+/**
+ * The one order in which a charge card is chosen to price a person's visits for one funding line
+ * (billing's bill-to resolution, care-start readiness and anything else that asks "which card prices
+ * these visits?"): the funding line's own card, the person's card, the funder's card, then the best
+ * matching assignment by level priority (funding contract → person → funder → package → branch →
+ * service type → household → organisation default).
+ *
+ * `explicitCardUsable` filters the three explicit cards (billing has always used them as set;
+ * readiness passes a status / effective-date check so an expired card does not count).
+ */
+export function resolveChargeCardForPayer<T extends ChargeCard>(input: {
+  serviceUser: { id: string; locationId: string | null; careLevel: string | null; defaultChargeCard: T | null };
+  funding: {
+    id: string;
+    funderId: string | null;
+    packageName: string | null;
+    defaultChargeCard: T | null;
+    funderDefaultChargeCard: T | null;
+  } | null;
+  cards: T[];
+  at?: Date;
+  explicitCardUsable?: (card: T) => boolean;
+}): ChargeCardResolution<T> {
+  const usable = (c: T | null | undefined): c is T => !!c && (input.explicitCardUsable ? input.explicitCardUsable(c) : true);
+  if (usable(input.funding?.defaultChargeCard)) {
+    return { source: 'EXPLICIT_FUNDING', chargeCard: input.funding!.defaultChargeCard, matchedLevel: null, payerSpecific: true };
+  }
+  if (usable(input.serviceUser.defaultChargeCard)) {
+    return { source: 'EXPLICIT_SERVICE_USER', chargeCard: input.serviceUser.defaultChargeCard, matchedLevel: null, payerSpecific: true };
+  }
+  if (usable(input.funding?.funderDefaultChargeCard)) {
+    return { source: 'EXPLICIT_FUNDER', chargeCard: input.funding!.funderDefaultChargeCard, matchedLevel: null, payerSpecific: true };
+  }
+  const matched = pickBestMatchingChargeCard(
+    {
+      serviceUserId: input.serviceUser.id,
+      locationId: input.serviceUser.locationId,
+      fundingId: input.funding?.id ?? null,
+      funderId: input.funding?.funderId ?? null,
+      packageName: input.funding?.packageName ?? null,
+      householdKey: null,
+      serviceTypeKey: serviceTypeKeyForCareLevel(input.serviceUser.careLevel),
+    },
+    input.cards,
+    { at: input.at },
+  );
+  if (!matched) return { source: 'NONE', chargeCard: null, matchedLevel: null, payerSpecific: false };
+  return {
+    source: 'MATCHED',
+    chargeCard: matched,
+    matchedLevel: matched.assignmentLevel,
+    payerSpecific: PAYER_SPECIFIC_ASSIGNMENT_LEVELS.has(matched.assignmentLevel),
+  };
+}
+
+/** Plain-English name of where a resolved card came from (readiness detail, resolve endpoint). */
+export function describeChargeCardSource(r: Pick<ChargeCardResolution<unknown>, 'source' | 'matchedLevel'>): string {
+  switch (r.source) {
+    case 'EXPLICIT_FUNDING':
+      return "the funding line's card";
+    case 'EXPLICIT_SERVICE_USER':
+      return "the person's own card";
+    case 'EXPLICIT_FUNDER':
+      return "the funder's card";
+    case 'MATCHED':
+      return {
+        FUNDING_CONTRACT: 'attached to this funding line',
+        SERVICE_USER: 'attached to this person',
+        FUNDER: 'attached to this funder',
+        CARE_PACKAGE: "attached to the funding line's package",
+        BRANCH_REGION: 'branch card',
+        SERVICE_TYPE: 'service type card',
+        GROUP_HOUSEHOLD: 'household card',
+        ORGANISATION_DEFAULT: 'organisation default',
+      }[r.matchedLevel ?? 'ORGANISATION_DEFAULT'];
+    default:
+      return 'no card';
+  }
+}
