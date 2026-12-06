@@ -161,6 +161,10 @@ function mapEnquiry(row: AnyEnquiryRow, maps: NameMaps = {}) {
     recordedById: row.recordedById,
     recordedByName: user(row.recordedById),
     stageChangedAt: row.stageChangedAt.toISOString(),
+    /** RP-09: what happened at the booked assessment visit. */
+    assessmentOutcome: row.assessmentOutcome ?? null,
+    assessmentOutcomeAt: row.assessmentOutcomeAt?.toISOString() ?? null,
+    assessmentOutcomeNote: row.assessmentOutcomeNote ?? null,
     /** RP-06: the enquiry's one accepted quote version (the agreement conversion and billing use). */
     acceptedQuotationVersionId: row.acceptedQuotationVersionId ?? null,
     createdAt: row.createdAt.toISOString(),
@@ -752,6 +756,10 @@ export class CrmService {
       const prev = before as Record<string, unknown>;
       const changedKeys = Object.keys(data).filter(k => norm(prev[k]) !== norm(data[k]));
       const has = (...keys: string[]) => keys.some(k => changedKeys.includes(k));
+      // RP-09: a new visit time is a new booking; the previous visit's outcome no longer applies.
+      if (changedKeys.includes('assessmentAt')) {
+        Object.assign(data, { assessmentOutcome: null, assessmentOutcomeAt: null, assessmentOutcomeById: null, assessmentOutcomeNote: null });
+      }
       const special = new Set([
         'ownerId', 'nextFollowUpAt', 'nextAction',
         'assessmentAt', 'assessorId', 'assessmentLocation',
@@ -872,6 +880,64 @@ export class CrmService {
       const updated = await tx.enquiry.findUniqueOrThrow({ where: { id }, include: { events: true } });
       const [data] = await this.present([updated]);
       return { message: `Enquiry moved to ${dto.stage}`, data };
+    });
+  }
+
+  /**
+   * POST /crm/enquiries/:id/assessment-outcome (RP-09): what happened at the booked assessment visit
+   * — attended, or it did not happen (no-show, cancelled on the day). Only once the visit time has
+   * passed. Recorded on the booking, the timeline and the audit log; a no-show asks for a new
+   * booking (rebooking clears the outcome). It never counts as the assessment itself: that is the
+   * initial assessment's status.
+   */
+  async recordAssessmentOutcome(actor: RequestUser, id: string, dto: { outcome: 'ATTENDED' | 'NO_SHOW'; note?: string | null }, meta?: RequestAuditMeta) {
+    return this.prisma.$transaction(async tx => {
+      const before = await this.lockInScope(actor, id, tx);
+      if (!before.assessmentAt) throw new ConflictException('No assessment visit is booked on this enquiry');
+      if (before.assessmentAt.getTime() > Date.now()) {
+        throw new ConflictException('The assessment visit has not happened yet. Record the outcome after the visit time.');
+      }
+      if (before.stage === EnquiryStage.WON || before.stage === EnquiryStage.LOST) {
+        throw new ConflictException('This enquiry is decided; its assessment visit outcome no longer changes.');
+      }
+      const note = dto.note?.trim() || null;
+      const at = new Date();
+      await tx.enquiry.update({
+        where: { id },
+        data: {
+          assessmentOutcome: dto.outcome,
+          assessmentOutcomeAt: at,
+          assessmentOutcomeById: actor.id,
+          assessmentOutcomeNote: note,
+          events: {
+            create: {
+              action: dto.outcome === 'ATTENDED' ? 'Assessment visit attended' : 'Assessment visit did not happen',
+              note: [before.assessmentAt.toLocaleString('en-GB', LONDON_DATE_TIME), note, dto.outcome === 'NO_SHOW' ? 'Book the visit again' : null]
+                .filter(Boolean)
+                .join(' · '),
+              userId: actor.id,
+            },
+          },
+        },
+      });
+      await this.audit.logAudit({
+        tx,
+        userId: actor.id,
+        module: AuditModule.CRM,
+        action: AuditAction.ENQUIRY_ASSESSMENT_OUTCOME_RECORDED,
+        eventType: AuditEventType.UPDATE,
+        recordType: 'Enquiry',
+        recordId: id,
+        description: `Assessment visit on enquiry ${before.referenceNumber}: ${dto.outcome === 'ATTENDED' ? 'attended' : 'did not happen'}`,
+        oldValues: auditSnapshot({ assessmentOutcome: before.assessmentOutcome ?? null }),
+        newValues: auditSnapshot({ assessmentOutcome: dto.outcome, assessmentAt: before.assessmentAt.toISOString() }),
+        metadata: note ? { note } : undefined,
+        ipAddress: meta?.ipAddress ?? undefined,
+        userAgent: meta?.userAgent ?? undefined,
+      });
+      const updated = await tx.enquiry.findUniqueOrThrow({ where: { id }, include: { events: true } });
+      const [data] = await this.present([updated]);
+      return { message: dto.outcome === 'ATTENDED' ? 'Assessment visit recorded as attended' : 'Assessment visit recorded as not happened: book it again', data };
     });
   }
 

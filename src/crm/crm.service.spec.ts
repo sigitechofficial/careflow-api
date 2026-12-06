@@ -191,6 +191,34 @@ describe('CrmService', () => {
     expect(prisma.roleTask.create).not.toHaveBeenCalled();
   });
 
+  describe('RP-09 assessment visit outcome', () => {
+    it('is recorded only after the visit time, on the booking, timeline and audit log', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(row({ stage: 'ASSESSMENT', assessmentAt: new Date(Date.now() + 3_600_000) }));
+      await expect(service.recordAssessmentOutcome(admin, 'e1', { outcome: 'ATTENDED' })).rejects.toThrow(/has not happened yet/);
+      prisma.enquiry.findFirst.mockResolvedValue(row({ stage: 'ASSESSMENT', assessmentAt: new Date(Date.now() - 3_600_000) }));
+      await service.recordAssessmentOutcome(admin, 'e1', { outcome: 'NO_SHOW', note: 'Nobody home' });
+      const data = prisma.enquiry.update.mock.calls[0][0].data;
+      expect(data).toEqual(expect.objectContaining({ assessmentOutcome: 'NO_SHOW', assessmentOutcomeById: 'u1', assessmentOutcomeNote: 'Nobody home' }));
+      expect(data.events.create.action).toBe('Assessment visit did not happen');
+      expect(data.events.create.note).toMatch(/Book the visit again/);
+      expect(audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'enquiry_assessment_outcome_recorded' }));
+    });
+
+    it('needs a booking, and a decided enquiry is left alone', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(row({ assessmentAt: null }));
+      await expect(service.recordAssessmentOutcome(admin, 'e1', { outcome: 'ATTENDED' })).rejects.toThrow(/No assessment visit is booked/);
+      prisma.enquiry.findFirst.mockResolvedValue(row({ stage: 'WON', assessmentAt: new Date(Date.now() - 1000) }));
+      await expect(service.recordAssessmentOutcome(admin, 'e1', { outcome: 'ATTENDED' })).rejects.toThrow(/decided/);
+    });
+
+    it('rebooking the visit clears the previous outcome', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(row({ assessmentAt: new Date('2026-12-01T10:00:00Z'), assessmentOutcome: 'NO_SHOW' }));
+      prisma.enquiry.update.mockResolvedValue(row({ assessmentAt: new Date('2026-12-09T10:00:00Z') }));
+      await service.update(admin, 'e1', { assessmentAt: '2026-12-09T10:00:00.000Z' } as any);
+      expect(prisma.enquiry.update.mock.calls[0][0].data).toEqual(expect.objectContaining({ assessmentOutcome: null, assessmentOutcomeAt: null }));
+    });
+  });
+
   /* ─── update events ─── */
 
   it('stores care requirements and funding on update', async () => {

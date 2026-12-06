@@ -603,6 +603,7 @@ export enum AuditAction {
   ENQUIRY_UPDATED = 'enquiry_updated',
   ENQUIRY_STAGE_CHANGED = 'enquiry_stage_changed',
   ENQUIRY_REOPENED = 'enquiry_reopened',
+  ENQUIRY_ASSESSMENT_OUTCOME_RECORDED = 'enquiry_assessment_outcome_recorded',
   ENQUIRY_CONVERSION_REQUESTED = 'enquiry_conversion_requested',
   ENQUIRY_CONVERTED = 'enquiry_converted',
   CARE_START_READINESS_POLICY_UPDATED = 'care_start_readiness_policy_updated',

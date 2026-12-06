@@ -367,6 +367,28 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - The attended or no-show outcome appears on the enquiry timeline.
 
 - **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56.
+- **Status (2026-12-06, batch 4, continued): Fixed** (API and admin). Migration `20270305070000_assessment_visit_outcome`.
+  - **Assessed only from the initial assessment:** `assessmentPrerequisite` (`src/crm/quotations/assessment-prerequisite.util.ts`), used by the quote prerequisites, counts the assessment as done only when the person's initial assessment is SUBMITTED or REVIEWED. A booked visit whose time has passed no longer counts, and neither does the version's `assessmentSubmissionId` on its own. The detail gives the next step:
+    - "Assessment visit date passed · record the outcome"
+    - "Assessment visit attended · submit the initial assessment"
+    - "Assessment visit did not happen · book it again"
+    - plus the existing in-progress / submitted / reviewed wording.
+  - Care-start readiness (RP-12) already read the initial assessment (REVIEWED and approved). Stage milestones read it too: submitting the initial assessment moves the person's source enquiry forward to Assessment (`ASSESSMENT_DONE`, RP-05), never back. The onboarding tracker (RP-16) reads the same status.
+  - **Outcome on the booking:**
+    - New fields on `Enquiry`: `assessmentOutcome` (ATTENDED / NO_SHOW), `assessmentOutcomeAt`, `assessmentOutcomeById`, `assessmentOutcomeNote`.
+    - `POST /crm/enquiries/:id/assessment-outcome` (`crm.manage`, enquiry scope) works only once the visit time has passed, and not on a won or lost enquiry. It writes a timeline event ("Assessment visit attended" / "Assessment visit did not happen · … · Book the visit again") and an audit row `enquiry_assessment_outcome_recorded`.
+    - Changing the visit time is a new booking and clears the outcome. The presenter returns the outcome.
+  - **Admin:**
+    - The enquiry's Plan › Assessment row shows "Booked / Visit attended / Visit missed".
+    - After the visit time it asks "The visit time has passed: record what happened" (Attended / Did not happen, with an optional note).
+    - A missed visit shows "Book it again" with a button to the booking. An attended visit says the assessment counts once the initial assessment is submitted.
+  - **Decision:** what counts as assessed is fixed at SUBMITTED or REVIEWED, not configurable per organisation. Care start already requires REVIEWED with manager approval through the configurable readiness policy, so a second setting would let the two disagree.
+  - **Tests:** `assessment-prerequisite.util.spec.ts` (4: a past visit is not done and asks for the outcome; attended is still not done; a no-show asks for a rebooking; submitted or reviewed is done whatever the booking says; future or no booking). `crm.service.spec.ts` RP-09 block (3: only after the visit time, with booking, event and audit; needs a booking, decided enquiries left alone; rebooking clears the outcome). Admin `AssessmentVisitOutcome.test.tsx` (3).
+  - **Live (API :3510) as om.greenwich** on "Stage Rules" (`7649016c-78ea-4ec7-bf60-6cf4f1bb9186`):
+    - Outcome before the visit time → 409.
+    - Visit moved to the past, then NO_SHOW with "Nobody home" → recorded.
+    - Rebooked for 11 Dec → outcome cleared.
+  - **Effect on staff:** the quote checklist no longer shows a green "Assessment recorded" for a visit nobody attended. Staff record the visit's outcome and submit the initial assessment.
 
 ### C. Conversion to service user and readiness to start care
 

@@ -17408,6 +17408,14 @@ enum EnquiryLostReason {
   @@schema("service_users")
 }
 
+/// RP-09: the outcome of a booked assessment visit.
+enum AssessmentVisitOutcome {
+  ATTENDED
+  NO_SHOW
+
+  @@schema("service_users")
+}
+
 enum EnquiryFundingType {
   SELF_FUNDED
   LOCAL_AUTHORITY
@@ -17475,6 +17483,11 @@ model Enquiry {
   /// Office user carrying out the assessment.
   assessorId             String?             @db.Uuid
   assessmentLocation     String?
+  /// RP-09: what happened at the booked assessment visit (null until recorded; cleared when the visit is rebooked).
+  assessmentOutcome      AssessmentVisitOutcome?
+  assessmentOutcomeAt    DateTime?
+  assessmentOutcomeById  String?             @db.Uuid
+  assessmentOutcomeNote  String?
   lostReasonCode         EnquiryLostReason?
   lostReason             String?
   convertedServiceUserId String?             @db.Uuid

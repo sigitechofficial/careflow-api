@@ -175,6 +175,7 @@ import { promoteIaAssessmentsOnSubmit } from '../service-user-assessments/ia-ass
 import { decideKeySafeProposal } from './initial-assessment-key-safe.util';
 import { encryptKeySafeCode, revealKeySafeCode } from '../service-user-addresses/key-safe.util';
 import { buildLoneWorkerSystemFacts } from './initial-assessment-lone-worker-facts.util';
+import { EnquiryStageService } from '../crm/enquiry-stage.service';
 
 const submissionUserSelect = {
   id: true,
@@ -232,7 +233,12 @@ export class InitialAssessmentsService {
     private readonly carePlanCompose: CarePlanComposeService,
     private readonly orgScope: OrgScopeService,
     @Optional() private readonly carePlanReassessment?: CarePlanReassessmentService,
-  ) {}
+  ) {
+    this.enquiryStages = new EnquiryStageService(audit);
+  }
+
+  /** RP-05: the enquiry stage writer, for the "assessment done" milestone. */
+  private readonly enquiryStages: EnquiryStageService;
 
   /**
    * Branch scope (RP-38), checked again here behind the route's RecordScopeGuard: a branch-limited
@@ -1553,6 +1559,15 @@ export class InitialAssessmentsService {
         },
         include: submissionInclude,
       });
+      // RP-05 / RP-09 milestone: the assessment is done when the initial assessment is submitted;
+      // the person's source enquiry moves forward to Assessment (never back, never out of Won / Lost).
+      const sourceEnquiry = await tx.enquiry.findFirst({
+        where: { convertedServiceUserId: serviceUserId, deletedAt: null },
+        select: { id: true },
+      });
+      if (sourceEnquiry) {
+        await this.enquiryStages.milestone(tx, sourceEnquiry.id, 'ASSESSMENT_DONE', { id: userId, permissions: [] }, { meta });
+      }
       await this.audit.logAudit({
         tx,
         userId,

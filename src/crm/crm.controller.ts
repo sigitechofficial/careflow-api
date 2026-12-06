@@ -25,7 +25,7 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { CrmService } from './crm.service';
 import { CreateEnquiryDto } from './dto/create-enquiry.dto';
 import { UpdateEnquiryDto } from './dto/update-enquiry.dto';
-import { MoveEnquiryDto, ReopenEnquiryDto, RequestEnquiryConversionDto } from './dto/move-enquiry.dto';
+import { MoveEnquiryDto, RecordAssessmentOutcomeDto, ReopenEnquiryDto, RequestEnquiryConversionDto } from './dto/move-enquiry.dto';
 import { EnquiryNoteDto } from './dto/note-enquiry.dto';
 import { ListEnquiriesQueryDto } from './dto/list-enquiries-query.dto';
 import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
@@ -138,6 +138,19 @@ export class CrmController {
     @Req() req: Request,
   ) {
     return this.service.move(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Post(':id/assessment-outcome')
+  @EnquiryScope('id')
+  @Permissions('crm.manage')
+  @ApiOperation({ summary: 'Record what happened at the booked assessment visit: attended or did not happen (RP-09)' })
+  recordAssessmentOutcome(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: RecordAssessmentOutcomeDto,
+    @Req() req: Request,
+  ) {
+    return this.service.recordAssessmentOutcome(user, id, dto, getRequestAuditMeta(req));
   }
 
   @Post(':id/reopen')

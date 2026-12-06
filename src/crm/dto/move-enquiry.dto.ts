@@ -47,3 +47,16 @@ export class RequestEnquiryConversionDto {
   @MaxLength(2000)
   note?: string;
 }
+
+/** RP-09: what happened at the booked assessment visit. */
+export class RecordAssessmentOutcomeDto {
+  @ApiProperty({ enum: ['ATTENDED', 'NO_SHOW'] })
+  @IsIn(['ATTENDED', 'NO_SHOW'])
+  outcome!: 'ATTENDED' | 'NO_SHOW';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  note?: string;
+}

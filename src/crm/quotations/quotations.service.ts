@@ -69,6 +69,7 @@ import type {
   UpdateFollowUpDto,
   SetClientPayerDto,
 } from './dto/quotation.dto';
+import { assessmentPrerequisite } from './assessment-prerequisite.util';
 
 type Tx = Prisma.TransactionClient;
 
@@ -672,13 +673,7 @@ export class QuotationsService {
       (f) => f.payerType !== 'PRIVATE_CLIENT',
     );
     const pendingFunding = thirdParty.filter((f) => f.status !== 'CONFIRMED');
-    const iaDone = iaStatus === 'SUBMITTED' || iaStatus === 'REVIEWED';
-    const assessed =
-      iaDone ||
-      Boolean(v.assessmentSubmissionId) ||
-      Boolean(
-        enquiry.assessmentAt && enquiry.assessmentAt.getTime() <= Date.now(),
-      );
+    const assessment = assessmentPrerequisite(enquiry, iaStatus);
     return [
       {
         key: 'branch',
@@ -689,19 +684,8 @@ export class QuotationsService {
       {
         key: 'assessment',
         label: 'Assessment',
-        done: assessed,
-        detail:
-          iaStatus === 'REVIEWED'
-            ? 'Initial assessment reviewed'
-            : iaStatus === 'SUBMITTED'
-              ? 'Initial assessment submitted · awaiting manager review'
-              : assessed
-                ? 'Assessment recorded'
-                : iaStatus
-                  ? 'Initial assessment in progress, not yet submitted'
-                  : enquiry.assessmentAt
-                    ? 'Assessment booked, not yet carried out'
-                    : 'No assessment booked',
+        done: assessment.done,
+        detail: assessment.detail,
       },
       {
         key: 'funding',
