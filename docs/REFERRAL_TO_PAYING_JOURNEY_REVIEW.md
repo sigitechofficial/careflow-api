@@ -1401,6 +1401,22 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
 - **Fix:** catalogue regenerated (tab "Care start readiness" plus three settings). The start-date row moved into its own "People already receiving care" card, so it is grouped correctly in search and on the page. The per-gate rows take their labels from the API, so search finds them through the tab name rather than one entry per gate.
 - **Status (2026-12-06, batch 4): Fixed.** Admin `37f922b2`. Full admin suite: 390 files, 2547 tests pass. From now on every report runs the full suite.
 
+#### RP-60 — High — Changing the status on the edit page skipped the not-ready dialog and failed the whole details save
+- **Where:** admin `ServiceUserPersonalDetailsForm.tsx` (Status select sent with "Save personal details"); API `ServiceUsersService.update` (PATCH `/service-users/:id` changed the status when `statusId` differed).
+- **Problem:** on `/service-users/:id` (Personal Details), setting Status to Active and saving got a 409. The UI only showed a red "Save failed" toast with the gates run together. There was no gate list and no manager override, and every other change on the form was lost with it. The same route also let anyone with `service_users.update` change a person's status to anything (except Active, which was checked), so the dedicated status permission meant nothing on this path.
+- **Root cause:** status was edited as one more field of the details form, so one generic save carried a care-start decision with its own permission, checks, override and audit.
+- **Fix (decision: split the status change into its own explicit action, which is clearest for staff):**
+  - The edit form shows the status read-only with a **Change status** button, and the note "Changed on its own, not by saving these details." The details save never sends the status, so it always saves the other fields.
+  - **Change status** opens `ServiceUserStatusChangeDialog` (admin `care-start/`):
+    - It lists the statuses this user may choose. Active needs `service_users.care_start.activate`; any other status needs `service_users.status.update`. Deceased is never offered, because it is set by entering the date of death.
+    - Before you submit, it warns how many required checks are not met.
+    - A refusal opens the same `CareStartBlockedDialog` as the dashboard card: summary, gate list with fix links, and the manager override with reason. The override retries the same action.
+    - For a discharged person it shows the re-admission form (reason of at least 10 characters) instead of a status list.
+  - API: PATCH `/service-users/:id` refuses a *different* status with 400 `STATUS_CHANGE_SEPARATE` ("The status is not changed by saving the person's details. Use Change status (or Make active / Re-admit) on their record."), and nothing is written. The same status sent back unchanged is ignored. `UpdateServiceUserDto` no longer accepts `overrideReason` or `confirmDuplicate`, which belong to create and the status routes. A date of death still sets Deceased in the same save, because that is one fact.
+- **Status (2026-12-06, batch 4): Fixed.** API `dfcd11db`; admin `756a1b9a`.
+  - **Tests:** `service-users.care-start.spec.ts` (the general PATCH test now proves a different status is refused with nothing written and the same status is ignored). Admin `ServiceUserStatusChangeDialog.test.tsx` (3: a manager who can start care is offered Active only, the refusal opens the shared dialog and the override retries with the reason; a user with any-status rights changes to On hold through PATCH /status and is never offered Deceased; a discharged person is re-admitted with a reason).
+  - **Live:** as om.greenwich on admin :5187 (own dev server, proxying to API :3510), Aisha Mohammed (`a8cd3808-2b3b-4877-99dc-2b04883da956`) › Personal Details › Change status › Active. The dialog warned "3 required care-start checks are not met". Make active opened "Not ready to make Aisha Mohammed active", headed "3 required checks are not met; 1 recommended check is also open.", with the gate list and override box. Closing it, then Save personal details → "Personal details saved". API: om PATCH `/service-users/6d6821f3-…` with a new `statusId` → 400 `STATUS_CHANGE_SEPARATE`.
+
 #### RP-61 — Low — The care-start refusal message ran the checks together, and the dialog repeated it above the same list
 - **Where:** API `src/care-start-readiness/care-start-readiness.service.ts` (`notReady`, `assertCanRoster`), `src/scheduled-jobs/scheduled-jobs.service.ts` (`createJobsFromBuild`); admin `CareStartBlockedDialog.tsx`.
 - **Problem:** the 409 `message` joined each unmet check with a space, so a toast read "…care start approved: No initial assessment Funding line in force…". It did not name the person. The blocked dialog put that run-on sentence in its header, directly above the gate list that already showed the same checks.
@@ -1424,6 +1440,31 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - **Live (API :3510, careadmin_integration):** Verify Conversion → CHARGE_CARD not met with the council-commissioned detail above (was met by "Private Client — Premium"). The six seeded Active people with no funding line now show the charge card as not met ("only the general card … organisation default"). Their care started before the policy, so their visits continue, and the gap is shown as a warning on their card and in bulk rota.
   - **Effect on staff:** a person priced only by an organisation default or branch card can no longer be made active, have a care package activated or be rostered without a manager override, until a card is set on the funding line, the person or the funder.
   - **Left:** whether billing itself should refuse a lapsed or draft explicit card (today it prices with it).
+
+#### RP-63 — High — Managers could not start care from the person's record
+- **Where:** API `service-users.controller.ts` (PATCH `/:id/status` and POST `/:id/readmit` needed `service_users.status.update`); admin `CareStartReadinessCard.tsx`.
+- **Problem:** only Super Admin holds `service_users.status.update`. So the dashboard "Make active" and "Re-admit" buttons were hidden from Registered Managers and Managers, who hold `service_users.care_start.override` and are the people who start care. They could override a missing check at conversion or on care package activation, but not on the person's own record.
+- **Fix (decision: a dedicated permission, not a wider grant of `status.update`):**
+  - New permission `service_users.care_start.activate`. It allows `POST /service-users/:id/activate` (new: makes the person Active through the same locked, care-start-checked, override-capable and audited path as any change to Active, with an optional note) and `POST /service-users/:id/readmit` (moved from `status.update`).
+  - `PATCH /:id/status` (any status) stays with `service_users.status.update`, so arbitrary status editing remains restricted.
+  - Migration `20270305040000_care_start_activate_permission` is data-driven like the other permission migrations. It grants the new permission to Super Admin, Admin, Registered Manager, Manager, and to any role that already holds `care_start.override`, so a custom role an organisation gave the override can also start care. Additive only.
+  - The seed adds both care-start permissions to the catalogue and grants them to Admin, Manager and Registered Manager (the override was missing from the seed).
+  - Admin: the card's Make active calls `/activate` and, like Re-admit, follows `care_start.activate`. The Change status dialog (RP-60) uses the same rule.
+- **Status (2026-12-06, batch 4): Fixed.** API `b3a9ef79`; admin `91106243`. Migration `20270305040000_care_start_activate_permission`, applied to careadmin_integration: Super Admin, Admin, Manager and Registered Manager hold it.
+  - **Tests:** `service-users.care-start.spec.ts` +2 (activate goes through lock → guard with the override reason → write → audit with the note; route permissions: activate and readmit need `care_start.activate`, PATCH status needs `status.update`, PATCH details needs `service_users.update`).
+  - **Live (API :3510):** om.greenwich (Manager):
+    - PATCH `/status` → 403.
+    - POST `/service-users/6d6821f3-42a0-4da1-a287-8002212b3804/activate` (Batch Four Smoke) with no override → 409 "Cannot make Batch Four Smoke active yet: 3 required checks are not met (…)", `canOverride: true`.
+    - A short override → 400.
+    - A 20+ character override → 201, person Active. Audit shows `care_start_readiness_overridden` (three gates, reason, unmet list) and `service_user_status_changed` (note "Live check RP-63"), both by om.greenwich.
+    - Admin :5187 as om.greenwich: Verify Conversion's dashboard shows **Make active**. Clicking it opens the not-ready dialog with the override (closed without overriding, so that person stays Pre-admission).
+  - **Left:** a Manager signed in before the migration sees the buttons after their next sign-in (permissions come with the session).
+
+#### RP-64 — Low — The Professional Contacts table did not show organisation, role or reference
+- **Where:** admin `ServiceUserContactsTab.tsx` (`ContactTableSection`).
+- **Problem:** RP-56 added organisation, role and professional reference, but the Professional Contacts section used the compact GP layout (Name, Phone, Other Phone, Portal Access). The new fields were only rendered in the personal layout, which never lists professionals.
+- **Fix:** the professional layout now has Name, Organisation, Role (falls back to the relationship type), Their reference, Phone, Other Phone, Portal Access and Action. GP stays compact. The personal layout's third column is now "Notes" (it only ever showed notes for family). The empty row spans the right number of columns.
+- **Status (2026-12-06, batch 4): Fixed.** Admin `d3c7565e`. Tests: `ServiceUserContactsTab.table.test.tsx` (3: headers and values for a referrer; role falls back to the relationship, dash when not recorded; empty row spans 8). Live: Margaret Okafor-Test (`f433af6b-5960-4701-b0cb-2a34ce46aacc`) › Contacts shows Priya Shah with RBG Adult Social Care / Social worker / ASC-77812.
 
 ## 3. Recommended order of work (by capability, not by phase)
 
