@@ -4901,6 +4901,15 @@ model ServiceUserContact {
   isEmergencyContact Boolean @default(false)
   canReceiveUpdates  Boolean @default(false)
   notes              String?
+  /// RP-56: a professional (referrer, social worker, GP, district nurse) rather than family or a friend.
+  /// Professionals never count as the person's family / next of kin.
+  isProfessional     Boolean @default(false)
+  /// Professional only: their organisation, role and their reference for the person.
+  organisation       String?
+  role               String?
+  professionalReference String?
+  /// The enquiry this contact was carried over from (so conversion adds it once).
+  sourceEnquiryId    String? @db.Uuid
 
   isActive    Boolean   @default(true)
   createdAt   DateTime  @default(now())

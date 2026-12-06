@@ -169,6 +169,14 @@ export function payerTypeForFundingType(code: string | null | undefined): Enquir
 
 const digitsOnly = (v: string | null | undefined) => (v ?? '').replace(/\D/g, '');
 
+/** RP-56: relationships that make a contact a professional, never family / next of kin. */
+const PROFESSIONAL_RELATIONSHIP_CODES: ReadonlySet<string> = new Set(['GP', 'SOCIAL_WORKER']);
+/** Relationships that make someone family (or legally acting for the person) for next of kin. */
+const FAMILY_RELATIONSHIP_CODES: ReadonlySet<string> = new Set([
+  'MOTHER', 'FATHER', 'SON', 'DAUGHTER', 'BROTHER', 'SISTER', 'HUSBAND', 'WIFE', 'PARTNER',
+  'NEXT_OF_KIN', 'POWER_OF_ATTORNEY', 'GUARDIAN', 'FRIEND',
+]);
+
 @Injectable()
 export class CrmService {
   constructor(
@@ -935,6 +943,7 @@ export class CrmService {
     enquiry: Prisma.EnquiryGetPayload<object>,
     statusCode: 'PRE_ADMISSION' | 'ACTIVE',
     serviceStartDate: Date | null,
+    quotationVersionId?: string | null,
   ) {
     const locationId = enquiry.locationId ?? this.resolveLocationId(actor, undefined) ?? null;
     const status = await tx.serviceUserStatus.findFirst({
@@ -972,67 +981,142 @@ export class CrmService {
         },
       });
     }
-    await this.copyEnquiryContact(tx, actor, enquiry, su.id);
+    await this.copyEnquiryPeople(tx, actor, enquiry, su.id, quotationVersionId);
     return su;
   }
 
   /**
-   * The enquiry's contact becomes one of the service user's contacts (once, matched by name). Its
-   * relationship is matched to the relationship list by name; a referral's contact with no matching
-   * relationship is kept as "Other" (a professional, such as the referring team). The first contact
-   * is the primary one.
+   * RP-56: who from the enquiry becomes one of the person's contacts (each once, matched by name).
+   * - A REFERRAL's contact is the referrer: a professional contact with the referring organisation,
+   *   their role and reference, never family / next of kin and never the primary contact.
+   * - An ENQUIRY's contact is the person or their family: a family contact (the first family
+   *   contact is the primary one), unless their relationship is itself a professional one.
+   * - The accepted quote's payer, when their relationship is family (not "Self", not a professional),
+   *   is added as a family contact: a real family member the family named.
+   * The family / next-of-kin gap stays open until a real family contact exists.
    */
-  private async copyEnquiryContact(
+  private async copyEnquiryPeople(
     tx: Prisma.TransactionClient,
     actor: RequestUser,
     enquiry: Prisma.EnquiryGetPayload<object>,
     serviceUserId: string,
+    quotationVersionId?: string | null,
   ) {
-    const name = enquiry.contactName?.trim();
-    if (!name) return;
     const existing = await tx.serviceUserContact.findMany({
       where: { serviceUserId, deletedAt: null },
-      select: { firstName: true, lastName: true },
+      select: { firstName: true, lastName: true, isProfessional: true },
     });
     const fullName = (c: { firstName: string; lastName: string | null }) =>
-      [c.firstName, c.lastName].filter(Boolean).join(' ').toLowerCase();
-    if (existing.some(c => fullName(c) === name.toLowerCase())) return;
+      [c.firstName, c.lastName].filter(Boolean).join(' ').trim().toLowerCase();
+    const has = (name: string) => existing.some(c => fullName(c) === name.trim().toLowerCase());
+    let familyCount = existing.filter(c => !c.isProfessional).length;
+    const relationshipFor = async (label: string | null | undefined) => {
+      const relationship = label?.trim() ?? '';
+      const code = relationship.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      if (!code) return null;
+      return tx.relationshipType.findFirst({
+        where: { isActive: true, OR: [{ code }, { name: { equals: relationship, mode: 'insensitive' } }] },
+        select: { id: true, code: true },
+      });
+    };
+    const split = (name: string) => {
+      const space = name.indexOf(' ');
+      return space < 0 ? [name, null] as const : [name.slice(0, space), name.slice(space + 1).trim()] as const;
+    };
 
-    const relationship = enquiry.contactRelationship?.trim() ?? '';
-    const code = relationship.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-    const matched = code
-      ? await tx.relationshipType.findFirst({
-          where: { isActive: true, OR: [{ code }, { name: { equals: relationship, mode: 'insensitive' } }] },
-          select: { id: true, code: true },
-        })
-      : null;
-    const type =
-      matched ??
-      (enquiry.kind === EnquiryKind.REFERRAL
-        ? await tx.relationshipType.findFirst({ where: { code: 'OTHER', isActive: true }, select: { id: true, code: true } })
-        : null);
-    // A person's name is split into first and last; a professional contact (a team or practice) is kept whole.
-    const professional = ['GP', 'SOCIAL_WORKER', 'OTHER'].includes(type?.code ?? '');
-    const space = name.indexOf(' ');
-    const [firstName, lastName] =
-      professional || space < 0 ? [name, null] : [name.slice(0, space), name.slice(space + 1).trim()];
+    const contactName = enquiry.contactName?.trim();
+    if (contactName && !has(contactName)) {
+      if (enquiry.kind === EnquiryKind.REFERRAL) {
+        const roleText = [enquiry.referrerRole, enquiry.contactRelationship].filter(Boolean).join(' ').toLowerCase();
+        const code = /\bgp\b|general practi/.test(roleText) ? 'GP' : /social work/.test(roleText) ? 'SOCIAL_WORKER' : 'OTHER';
+        const type = await tx.relationshipType.findFirst({ where: { code, isActive: true }, select: { id: true } });
+        await tx.serviceUserContact.create({
+          data: {
+            serviceUserId,
+            // A professional's name is kept whole (it may be a team or practice).
+            firstName: contactName,
+            lastName: null,
+            relationshipTypeId: type?.id ?? null,
+            isProfessional: true,
+            organisation: enquiry.referringOrganisation,
+            role: enquiry.referrerRole ?? enquiry.contactRelationship,
+            professionalReference: enquiry.referralReference,
+            phone: enquiry.contactPhone,
+            email: enquiry.contactEmail,
+            isPrimary: false,
+            sourceEnquiryId: enquiry.id,
+            notes: `Referrer on ${enquiry.referenceNumber}`,
+            createdById: actor.id,
+          },
+        });
+      } else {
+        const type = await relationshipFor(enquiry.contactRelationship);
+        const professional = PROFESSIONAL_RELATIONSHIP_CODES.has(type?.code ?? '');
+        const [firstName, lastName] = professional ? [contactName, null] : split(contactName);
+        await tx.serviceUserContact.create({
+          data: {
+            serviceUserId,
+            firstName,
+            lastName,
+            relationshipTypeId: type?.id ?? null,
+            isProfessional: professional,
+            phone: enquiry.contactPhone,
+            email: enquiry.contactEmail,
+            isPrimary: !professional && familyCount === 0,
+            sourceEnquiryId: enquiry.id,
+            notes:
+              enquiry.contactRelationship && !type
+                ? `From enquiry ${enquiry.referenceNumber} (relationship: ${enquiry.contactRelationship})`
+                : `From enquiry ${enquiry.referenceNumber}`,
+            createdById: actor.id,
+          },
+        });
+        if (!professional) familyCount++;
+        existing.push({ firstName, lastName, isProfessional: professional });
+      }
+    }
 
-    await tx.serviceUserContact.create({
-      data: {
-        serviceUserId,
-        firstName,
-        lastName,
-        relationshipTypeId: type?.id ?? null,
-        phone: enquiry.contactPhone,
-        email: enquiry.contactEmail,
-        isPrimary: existing.length === 0,
-        notes:
-          relationship && !matched
-            ? `From enquiry ${enquiry.referenceNumber} (relationship: ${relationship})`
-            : `From enquiry ${enquiry.referenceNumber}`,
-        createdById: actor.id,
+    const version = await tx.enquiryQuotationVersion.findFirst({
+      where: quotationVersionId
+        ? { id: quotationVersionId, quotation: { enquiryId: enquiry.id } }
+        : { status: 'ACCEPTED', quotation: { enquiryId: enquiry.id } },
+      orderBy: { statusChangedAt: 'desc' },
+      select: {
+        clientPayerName: true,
+        clientPayerRelationship: true,
+        clientPayerEmail: true,
+        clientPayerPhone: true,
+        clientPayerAddressLine1: true,
+        clientPayerAddressLine2: true,
+        clientPayerTown: true,
+        clientPayerPostcode: true,
       },
     });
+    const payerName = version?.clientPayerName?.trim();
+    if (payerName && !has(payerName)) {
+      const type = await relationshipFor(version!.clientPayerRelationship);
+      if (type && FAMILY_RELATIONSHIP_CODES.has(type.code)) {
+        const [firstName, lastName] = split(payerName);
+        await tx.serviceUserContact.create({
+          data: {
+            serviceUserId,
+            firstName,
+            lastName,
+            relationshipTypeId: type.id,
+            isProfessional: false,
+            phone: version!.clientPayerPhone,
+            email: version!.clientPayerEmail,
+            address: [version!.clientPayerAddressLine1, version!.clientPayerAddressLine2, version!.clientPayerTown, version!.clientPayerPostcode]
+              .filter(Boolean)
+              .join(', ') || null,
+            isPrimary: familyCount === 0,
+            sourceEnquiryId: enquiry.id,
+            notes: `Pays for care on the accepted quote (${enquiry.referenceNumber})`,
+            createdById: actor.id,
+          },
+        });
+      }
+    }
   }
 
   /**
@@ -1116,9 +1200,9 @@ export class CrmService {
               data: { latitude: before.latitude, longitude: before.longitude },
             });
           }
-          await this.copyEnquiryContact(tx, actor, before, serviceUserId);
+          await this.copyEnquiryPeople(tx, actor, before, serviceUserId, opts.quotationVersionId);
         } else {
-          const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', opts.serviceStartDate);
+          const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', opts.serviceStartDate, opts.quotationVersionId);
           serviceUserId = su.id;
           created = true;
           statusBefore = 'PRE_ADMISSION';

@@ -73,6 +73,9 @@ describe('CrmService', () => {
     enquiryNumberSequence: { upsert: jest.fn() },
     enquiryEvent: { create: jest.fn() },
     enquiryConversionRequest: { findUnique: jest.fn(), create: jest.fn() },
+    serviceUserContact: { findMany: jest.fn(), create: jest.fn() },
+    relationshipType: { findFirst: jest.fn() },
+    enquiryQuotationVersion: { findFirst: jest.fn() },
     $queryRaw: jest.fn().mockResolvedValue([]),
     $transaction: jest.fn(),
   };
@@ -88,6 +91,9 @@ describe('CrmService', () => {
     prisma.initialAssessmentSubmission.findMany.mockResolvedValue([]);
     prisma.$transaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(prisma));
     careStart.lockServiceUser.mockResolvedValue({ id: 'su-old', statusCode: 'PRE_ADMISSION' });
+    prisma.serviceUserContact.findMany.mockResolvedValue([]);
+    prisma.relationshipType.findFirst.mockResolvedValue(null);
+    prisma.enquiryQuotationVersion.findFirst.mockResolvedValue(null);
     careStart.assertCanStartCare.mockResolvedValue({ ready: true, blocking: [] });
     prisma.serviceUser.findUniqueOrThrow.mockResolvedValue({ statusId: 'status-pre' });
     const moduleRef = await Test.createTestingModule({
@@ -383,9 +389,50 @@ describe('CrmService', () => {
     careStart.lockServiceUser.mockResolvedValueOnce({ id: 'su-old', statusCode: 'ACTIVE' });
     prisma.serviceUser.findFirst.mockResolvedValue({ statusId: 'status-active', dateOfBirth: null, locationId: 'loc-a', fundingTypeId: null, serviceStartDate: null });
     prisma.serviceUserAddress.findUnique = jest.fn().mockResolvedValue({ id: 'a1', latitude: 1 });
-    prisma.serviceUserContact = { findMany: jest.fn().mockResolvedValue([]), create: jest.fn() };
     await service.activateServiceUser(admin, 'e1', { serviceStartDate: null });
     expect(careStart.assertCanStartCare).not.toHaveBeenCalled();
+  });
+
+  /* ─── RP-56: the referrer is a professional contact, never family ─── */
+
+  it('RP-56: the referral contact becomes a professional contact with organisation, role and reference', async () => {
+    prisma.enquiry.findFirst.mockResolvedValue(row({
+      locationId: 'loc-a', kind: 'REFERRAL', contactName: 'Priya Shah', contactRelationship: 'social worker',
+      referringOrganisation: 'RBG Adult Social Care', referrerRole: 'Social worker', referralReference: 'ASC-77812',
+      contactEmail: 'priya@council.test',
+    }));
+    prisma.serviceUserStatus.findFirst.mockResolvedValue({ id: 'st' });
+    prisma.relationshipType.findFirst.mockResolvedValue({ id: 'rt-sw', code: 'SOCIAL_WORKER' });
+    prisma.serviceUser.create.mockResolvedValue({ id: 'su-new', firstName: 'Jo', lastName: 'Bloggs', statusId: 'st', locationId: 'loc-a' });
+    await service.startInitialAssessment(admin, 'e1');
+    expect(prisma.relationshipType.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { code: 'SOCIAL_WORKER', isActive: true } }));
+    expect(prisma.serviceUserContact.create).toHaveBeenCalledTimes(1);
+    expect(prisma.serviceUserContact.create.mock.calls[0][0].data).toEqual(expect.objectContaining({
+      firstName: 'Priya Shah', isProfessional: true, isPrimary: false, organisation: 'RBG Adult Social Care',
+      role: 'Social worker', professionalReference: 'ASC-77812', sourceEnquiryId: 'e1',
+    }));
+  });
+
+  it('RP-56: the family enquiry contact is the primary family contact; a family payer on the accepted quote is added; "Self" is not', async () => {
+    prisma.enquiry.findFirst.mockResolvedValue(row({ locationId: 'loc-a', kind: 'ENQUIRY', contactName: 'Ann Bloggs', contactRelationship: 'Daughter' }));
+    prisma.serviceUserStatus.findFirst.mockResolvedValue({ id: 'st' });
+    prisma.relationshipType.findFirst.mockImplementation(async ({ where }: any) => {
+      const name = where.OR?.[1]?.name?.equals?.toLowerCase();
+      return name === 'daughter' ? { id: 'rt-d', code: 'DAUGHTER' } : name === 'son' ? { id: 'rt-s', code: 'SON' } : null;
+    });
+    prisma.enquiryQuotationVersion.findFirst.mockResolvedValue({ clientPayerName: 'Tom Bloggs', clientPayerRelationship: 'Son', clientPayerEmail: 't@x.test' });
+    prisma.serviceUser.create.mockResolvedValue({ id: 'su-new', firstName: 'Jo', lastName: 'Bloggs', statusId: 'st', locationId: 'loc-a' });
+    await service.startInitialAssessment(admin, 'e1');
+    const made = prisma.serviceUserContact.create.mock.calls.map((c: any[]) => c[0].data);
+    expect(made).toEqual([
+      expect.objectContaining({ firstName: 'Ann', lastName: 'Bloggs', isProfessional: false, isPrimary: true, relationshipTypeId: 'rt-d' }),
+      expect.objectContaining({ firstName: 'Tom', lastName: 'Bloggs', isProfessional: false, isPrimary: false, relationshipTypeId: 'rt-s' }),
+    ]);
+    prisma.serviceUserContact.create.mockClear();
+    prisma.enquiry.findFirst.mockResolvedValue(row({ locationId: 'loc-a', kind: 'REFERRAL', contactName: null }));
+    prisma.enquiryQuotationVersion.findFirst.mockResolvedValue({ clientPayerName: 'Jo Bloggs', clientPayerRelationship: 'Self' });
+    await service.startInitialAssessment(admin, 'e1');
+    expect(prisma.serviceUserContact.create).not.toHaveBeenCalled();
   });
 
   it('starts the full initial assessment on a new Pre-admission service user without marking the enquiry Won', async () => {
