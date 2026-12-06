@@ -1248,6 +1248,7 @@ export class CrmService {
           await tx.serviceUser.update({ where: { id: serviceUserId! }, data: { statusId: active!.id, updatedById: userId } });
           await syncServiceUserActiveFlag(tx, serviceUserId!);
           activated = true;
+          readiness = { ...readiness, status: { code: 'ACTIVE', name: 'Active' }, rosterableStatus: true };
           await this.audit.logAudit({
             tx,
             userId,

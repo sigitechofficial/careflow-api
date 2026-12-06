@@ -170,6 +170,15 @@ describe('RP-12 CareStartReadinessService — enforcement', () => {
       expect(tx.organisationGeneralSettings.update).toHaveBeenCalled();
       expect(audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'care_start_readiness_policy_updated' }));
     });
+
+    it('changes only the fields sent: an undefined field from the form keeps the saved value', async () => {
+      tx.organisationGeneralSettings.findFirst.mockResolvedValue({
+        id: 'org', careStartReadinessPolicy: { enforceFrom: '2026-12-06', overrideReasonMinLength: 40 }, timezone: 'Europe/London',
+      });
+      const res = await service.updatePolicy(manager, { gates: { CARE_PLAN: 'BLOCK' }, enforceFrom: undefined, overrideReasonMinLength: undefined } as never);
+      expect(res.data.enforceFrom).toBe('2026-12-06');
+      expect(res.data.overrideReasonMinLength).toBe(40);
+    });
   });
 
   it('revoking an override is guarded on its state (409 when already revoked)', async () => {

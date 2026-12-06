@@ -81,7 +81,8 @@ export class CareStartReadinessSettingsController {
 
   @Put()
   @OrganisationScope(undefined, 'Only a company-wide administrator can change the care-start policy')
-  @Permissions('settings.general.update')
+  // Same permissions as the other General settings (PATCH /settings/general).
+  @AnyPermission('settings.general.update', 'lookups.manage')
   @ApiOperation({ summary: 'Change the care-start readiness policy (audited)' })
   update(@CurrentUser() user: RequestUser, @Body() dto: UpdateCareStartReadinessPolicyDto, @Req() req: Request) {
     return this.service.updatePolicy(user, dto as Partial<CareStartReadinessPolicy>, getRequestAuditMeta(req));

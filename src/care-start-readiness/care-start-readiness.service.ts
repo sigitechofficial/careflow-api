@@ -85,9 +85,11 @@ export class CareStartReadinessService {
       const row = await tx.organisationGeneralSettings.findFirst({ select: { id: true, careStartReadinessPolicy: true } });
       if (!row) throw new NotFoundException('Organisation settings not found');
       const before = parseCareStartReadinessPolicy(row.careStartReadinessPolicy);
+      // Only the fields sent change (the validated DTO carries the others as undefined).
+      const sent = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
       const next = parseCareStartReadinessPolicy({
         ...before,
-        ...input,
+        ...sent,
         gates: { ...before.gates, ...(input.gates ?? {}) },
       });
       await tx.organisationGeneralSettings.update({
