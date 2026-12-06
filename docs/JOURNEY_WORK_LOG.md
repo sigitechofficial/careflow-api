@@ -28,12 +28,12 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 9 | 23 | 16 | 5 | 53 |
+| **JRY** | 10 | 26 | 20 | 5 | 61 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 20 | 59 | 42 | 7 | 128 |
+| **All** | 21 | 62 | 46 | 7 | 136 |
 
-Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Payroll could not be driven past reconciliation because approval silently did nothing (JRY-46).
+Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61).
 
 ### Critical items
 
@@ -46,6 +46,7 @@ Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquir
 - **JRY-40** — Make call-monitoring location checks fail closed and judge timing on the server
 - **JRY-44** — Price commissioned visits from the funder contract, not a private premium card
 - **JRY-49** — Refuse to pick between competing charge cards instead of choosing the last-edited one
+- **JRY-54** — End care, visits and carer access when a death is recorded
 - **SSOT-04** — Stop stale enquiry coordinates being attached to the service user's address, and keep an address history
 - **SSOT-07** — Stop draft initial-assessment answers writing straight into live, carer-facing records
 - **SSOT-10** — Model commissioned hours once, effective-dated and typed, instead of as seven loosely synced copies
@@ -821,6 +822,124 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] A reason not in the catalogue is rejected.
 - **Related:** JRY-40
 - **Verified:** DB query and code read
+
+### JRY-54 — End care, visits and carer access when a death is recorded
+- **Severity:** Critical
+- **Journey stage:** service-user record
+- **Where:** service user → Profile → Status "Deceased" + Date of Death → "Save personal details"; DB after save
+- **Current behaviour:** Before: 55 future open visits, plan ACTIVE, 3 active carer allocations. After recording death (date 05/12/2026): still **55 future open visits, 0 cancelled, plan ACTIVE with no end date, 3 active allocations**, and the carer app still returns the 14 Dec visit normally (HTTP 200, no warning). The save showed no confirmation of consequences. Confirms SSOT-18 live.
+- **Root cause:** Status is a plain profile field; no lifecycle service reacts to it (SSOT-18).
+- **Why it matters:** Carers are sent to the home of a person who has died; missed-visit alerts and safeguarding prompts fire; visits may be paid and invoiced; families receive automated messages; a basic dignity and safety failure.
+- **Enterprise fix:** A death/discharge workflow (date, time, place, who confirmed, expected/unexpected) that, in one transaction, ends the plan, cancels future visits with reason, removes allocations and notifies carers, stops billing from the date, disables portal and messaging, and raises the Reg 16 notification and any safeguarding/duty-of-candour steps.
+- **Acceptance criteria:**
+  - [ ] Recording a death cancels all visits after the date of death and ends the plan and allocations.
+  - [ ] Allocated carers are told; the carer app shows the visit as cancelled.
+  - [ ] No visit, pay line or invoice line can be created after the date of death without an authorised override.
+- **Related:** SSOT-18, JRY-41
+- **Verified:** observed in the running app, carer API and DB
+
+### JRY-55 — Guide status changes and reject records dated after a death
+- **Severity:** Medium
+- **Journey stage:** service-user record
+- **Where:** service user Profile "Status*" dropdown (options include "— None —"); toast "Save failed — Enter the date of death in Personal Details to set the status to Deceased."
+- **Current behaviour:** A required status offers "— None —". Choosing Deceased does not reveal or focus the date-of-death field; the requirement appears only as a toast after a failed save. The system accepted an incident (06/12/2026 00:39) and a completed visit (06/12/2026 00:12) dated after the recorded death (05/12/2026).
+- **Root cause:** Status is edited as a field rather than through transitions with their own required data; no temporal consistency checks between death and other records.
+- **Why it matters:** Wrong or incomplete statuses; contradictory records that an inspector or coroner would question.
+- **Enterprise fix:** Status transitions as dedicated actions with their required fields (JRY-54); cross-record validation against date of death with a reviewed exception path.
+- **Acceptance criteria:**
+  - [ ] Status cannot be blank; choosing Deceased opens the death workflow.
+  - [ ] Records dated after the date of death are flagged for review.
+- **Related:** JRY-54
+- **Verified:** observed in the running app
+
+### JRY-56 — Link the incident to the visit where it happened
+- **Severity:** High
+- **Journey stage:** visit delivery
+- **Where:** `/incidents/raise` → "Visit (where it happened or was discovered)*" after selecting Margaret Okafor-Test: "No visits found around this date" (with Chloe selected and no person, other people's visits were listed)
+- **Current behaviour:** The person had a visit completed by the reporting carer that morning (VIS-L09-20261206-0001) and two more that day, but the picker found none, so the incident had to be recorded as "Not during a visit". The new person's visits have `scheduleAreaId: null` (inferred cause: the picker filters by schedule area or branch model).
+- **Root cause:** Visit lookup depends on a secondary branch model (ScheduleArea) that new packages do not populate (SSOT, two branch models).
+- **Why it matters:** Incidents lose their link to the visit, carer and care being delivered; learning, ECM and safeguarding analysis break; CQC evidence is weaker.
+- **Enterprise fix:** One branch model (SSOT); the picker queries visits by person and date only; visits always carry their branch.
+- **Acceptance criteria:**
+  - [ ] Selecting a person lists their visits around the incident time, whatever their schedule area.
+- **Related:** JRY-57, SSOT (branch)
+- **Verified:** observed in the running app; cause inferred
+
+### JRY-57 — Use one branch list everywhere
+- **Severity:** Medium
+- **Journey stage:** cross-stage
+- **Where:** referral/enquiry branch picker ("London · Greenwich council - Greenwich", …) vs incident branch picker ("Greenwich", "Croydon 1–5", "Cleaning 1", "ALF Private", "Croydon Transport", …); CQC notification candidate shows "Greenwich council - Greenwich" for an incident raised under "Greenwich"
+- **Current behaviour:** Two different branch lists are offered in different modules for the same organisation; one incident shows two branch names depending on the screen.
+- **Root cause:** `Location` and `ScheduleArea` both act as "branch" (SSOT review).
+- **Why it matters:** Reports by branch disagree; staff pick the wrong unit; CQC location-level evidence is unreliable.
+- **Enterprise fix:** One organisational unit model referenced by all modules; schedule areas become sub-units of a branch.
+- **Acceptance criteria:**
+  - [ ] Every branch picker lists the same units with the same names.
+- **Related:** JRY-07, JRY-56
+- **Verified:** observed in the running app
+
+### JRY-58 — Turn the published care plan into carer tasks, and require consent to publish
+- **Severity:** High
+- **Journey stage:** care plan
+- **Where:** service user → Care plan → "Washing and dressing" (published v1); Tasks planner; carer visit detail
+- **Current behaviour:** After publishing (support: "Morning: assist strip wash and dressing; evening: assist undressing"), the carer's visit still showed "0/0 done". Tasks appeared only after adding them separately in the Tasks planner (then "0/2 done"). The publish dialog said "No blocking gaps" with the consent signature empty and the assessment not manager-reviewed. The referral's chosen care areas (Communication, Continence, Mobility) were not among the recommended plans, and the template catalogue includes a template named "Test".
+- **Root cause:** Care plan content and visit tasks are separate stores with no derivation; publish rules do not include consent or assessment review.
+- **Why it matters:** The care plan carers acknowledge and the tasks they perform can drift apart; care is published without consent; double entry for coordinators.
+- **Enterprise fix:** Care plan support actions generate (or link to) visit tasks with timing, and changes propagate as a reviewed diff; publishing requires consent (or a recorded capacity/best-interest route) and a reviewed assessment; template catalogue governed (no test templates in production).
+- **Acceptance criteria:**
+  - [ ] Publishing a care plan with support actions proposes the matching visit tasks.
+  - [ ] A care plan cannot be published without consent or a recorded alternative.
+- **Related:** JRY-34, JRY-42
+- **Verified:** observed in the running app and carer API
+
+### JRY-59 — Store date-only values as dates, not time-zone-shifted timestamps
+- **Severity:** Medium
+- **Journey stage:** care plan
+- **Where:** care plan "Next review date" picked as **31/12/2026**, published view shows **30/12/2026** (browser time zone Asia/Karachi)
+- **Current behaviour:** A date chosen in a non-UK browser time zone is saved a day earlier.
+- **Root cause:** Date-only fields are converted to midnight in the browser's time zone and stored as UTC timestamps, then displayed in the organisation time zone.
+- **Why it matters:** Reviews, MAR dates, DOBs or start dates entered by staff outside the UK (or on misconfigured devices) shift silently; reviews fall due early or late.
+- **Enterprise fix:** Date-only fields stored as `date` (no time) end to end, with a shared date-input component that never converts through local time.
+- **Acceptance criteria:**
+  - [ ] A date picked in any browser time zone is stored and shown as the same calendar date.
+- **Related:** JRY-12
+- **Verified:** observed in the running app
+
+### JRY-60 — Use the UK medicines dictionary and record prescriptions properly
+- **Severity:** High
+- **Journey stage:** visit delivery
+- **Where:** service user → Meds → Add medication; `careflow-api/src/openfda/openfda.service.ts:17` (`https://api.fda.gov/drug/label.json`); saved rows
+- **Current behaviour:** Medication name lookup uses the US FDA label database. The form has no prescriber or source (GP, discharge letter, MAR chart), no structured strength or dose unit (saved dose "2"), and one prescription with two times was stored as two separate medication rows. The morning and evening doses did reach the right carer visits (0/1 each).
+- **Root cause:** No UK medicines terminology (dm+d) integration; the medication model mixes the prescription and its administration schedule.
+- **Why it matters:** Names and strengths will not match UK prescriptions and MAR charts; errors in transcription are a leading cause of medication incidents; changing or stopping a medicine needs edits in several rows.
+- **Enterprise fix:** dm+d-backed product selection (VMP/AMP, strength, form, units), prescription record with prescriber, source document and verification (second check), and one prescription with many scheduled administrations.
+- **Acceptance criteria:**
+  - [ ] Medicines are selected from dm+d with strength and unit.
+  - [ ] Each prescription records its source and who verified the transcription.
+  - [ ] Stopping a medicine ends all its scheduled times in one action.
+- **Related:** SSOT (medication)
+- **Verified:** observed in the running app, code read and DB query
+
+### JRY-61 — Make payroll ready before pay accrues, and say what is missing
+- **Severity:** Medium
+- **Journey stage:** payroll inputs
+- **Where:** `/payroll/runs` → Create run: "No open periods. Generate periods from UK Payroll schedules first."; `/payroll/schedules`: 0 schedules, 0 tax years, 0 open periods; visit reconciliation already holds frozen carer pay (£0.25); "Delete all runs" on payroll runs
+- **Current behaviour:** Carers accrue pay on visits while payroll has no tax year, schedule or period, and nothing on the visit, reconciliation or payroll screens says pay cannot be processed. The create-run dialog does not link to the missing set-up. Payroll runs also have a one-click "Delete all runs".
+- **Root cause:** No organisation readiness model linking operations to payroll configuration; bulk delete conveniences in production UI (JRY-47).
+- **Why it matters:** Carers' pay is delayed or computed off-system; finance discovers the gap at month end.
+- **Enterprise fix:** A payroll readiness check on the organisation dashboard and on reconciliation (tax year, schedules, periods, employer settings), guided set-up, and removal of bulk delete.
+- **Acceptance criteria:**
+  - [ ] When payroll is not configured, reconciliation and the payroll area show what is missing with links to fix it.
+  - [ ] "Delete all runs" does not exist.
+- **Related:** JRY-46, JRY-47
+- **Verified:** observed in the running app
+
+### Walkthrough notes (6 Dec 2026, round 3)
+
+- **Works as intended:** quote visits reach the carer through due time plus the nearest-visit grace (tasks "0/2 done" after the planner); medication morning and evening doses reach the matching visits; a High-severity incident with hospital admission created a "Serious injury" CQC candidate, and recording the death created a "Death of a person using the service" candidate; the manager notification for the incident was created (11 recipients).
+- **Still missing on those candidates:** no due date or clock (confirms QM-NOT-01).
+- **Not product defects (reviewer errors, corrected):** an "Advance" care plan was opened by a mis-targeted scripted click; a medication saved as type "Spray" because the reviewer's click landed on the wrong dropdown item — the body-map prompt for it was correct.
+- **QA demo data spread:** the service user's portal email became `qa.client@example.net` from the assessment demo filler (same chain as JRY-36).
 
 ---
 
