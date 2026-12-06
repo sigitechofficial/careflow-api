@@ -1881,24 +1881,40 @@ export class ChargeCardsService {
     };
   }
 
-  async resolveForServiceUser(serviceUserId: string) {
-    const serviceUser = await this.prisma.serviceUser.findFirst({
+  /**
+   * The charge card for a service user's care. RP-18: pass `fundingId` (the funding line in force on
+   * the visit's day) to resolve from that line instead of the client's current funding; `null`
+   * means no funding was in force, so only the service user's own card or a match applies.
+   */
+  async resolveForServiceUser(serviceUserId: string, options?: { fundingId?: string | null }) {
+    const fundingInclude = {
+      defaultChargeCard: { include: chargeCardListInclude },
+      funder: {
+        include: {
+          defaultChargeCard: { include: chargeCardListInclude },
+        },
+      },
+    } as const;
+    const found = await this.prisma.serviceUser.findFirst({
       where: { id: serviceUserId, deletedAt: null },
       include: {
         defaultChargeCard: { include: chargeCardListInclude },
-        currentFunding: {
-          include: {
-            defaultChargeCard: { include: chargeCardListInclude },
-            funder: {
-              include: {
-                defaultChargeCard: { include: chargeCardListInclude },
-              },
-            },
-          },
-        },
+        currentFunding: { include: fundingInclude },
       },
     });
-    if (!serviceUser) throw new NotFoundException('Service user not found');
+    if (!found) throw new NotFoundException('Service user not found');
+    const serviceUser =
+      options && 'fundingId' in options
+        ? {
+            ...found,
+            currentFunding: options.fundingId
+              ? await this.prisma.serviceUserFunding.findFirst({
+                  where: { id: options.fundingId, serviceUserId, deletedAt: null },
+                  include: fundingInclude,
+                })
+              : null,
+          }
+        : found;
 
     if (serviceUser.currentFunding?.defaultChargeCard) {
       return {

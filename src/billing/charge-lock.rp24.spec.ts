@@ -28,6 +28,7 @@ describe('RP-24 charge lock rules', () => {
       approvedBillEnd: new Date('2026-03-02T10:15:00Z'),
       chargeCardId: 'card-new',
       chargeCardSource: 'FUNDER',
+      serviceUserFundingId: 'funding-new',
       overrunBillBasis: 'ACTUAL',
       payableAmount: 21.5,
       payableMinutes: 75,

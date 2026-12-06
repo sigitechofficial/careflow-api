@@ -135,7 +135,7 @@ import {
   dayKeyInTimeZone,
   operationalDayBounds,
 } from '../common/utils/operational-day.util';
-import { payFunderOn } from './funding-at-date.util';
+import { invoiceFundingIssue, invoiceFundingOn, payFunderOn } from './funding-at-date.util';
 import { chargeFrozenMessage } from './invoice-lock-messages.util';
 import {
   chargeLockedConflict,
@@ -3813,7 +3813,14 @@ export class VisitReconciliationsService {
     }
 
     const tasksIncomplete = await this.hasIncompleteTasks(db, row.scheduledJobId);
-    const funding = await this.loadFundingSnapshot(db, row.serviceUserId);
+    // RP-18: funding (and the charge card it brings) as in force on the visit's local day.
+    const fundingOnDay = await this.loadFundingSnapshot(
+      db,
+      row.serviceUserId,
+      row.approvedBillStart ?? row.plannedStartDateTime,
+      await this.orgSettings.getOperationalTimezone(),
+    );
+    const funding = fundingOnDay.snapshot;
 
     let payCard: {
       id: string;
@@ -3912,6 +3919,7 @@ export class VisitReconciliationsService {
       try {
         const chargeResolved = await this.chargeCardsService.resolveForServiceUser(
           row.serviceUserId,
+          fundingOnDay.hasFunding ? { fundingId: fundingOnDay.fundingLineId } : undefined,
         );
         chargeCardSource = chargeResolved.data.source;
         if (chargeResolved.data.chargeCard) {
@@ -3962,6 +3970,10 @@ export class VisitReconciliationsService {
       }
       if (ex.code === FinanceExceptionCode.CHARGE_CARD_MISSING && chargeCardProblem) {
         ex.message = `The client charge cannot be priced: ${chargeCardProblem}`;
+      }
+      // RP-18: funding exists but none covers the visit's day: say which day.
+      if (ex.code === FinanceExceptionCode.FUNDING_SETUP_INCOMPLETE && !funding && fundingOnDay.issue) {
+        ex.message = fundingOnDay.issue;
       }
     }
 
@@ -4242,6 +4254,8 @@ export class VisitReconciliationsService {
           bankHolidayDates.has(dayKeyInTimeZone(d, timeZone)),
         nightDuty,
         timeZone,
+        // RP-18: split between the funding lines in force on the visit's day.
+        ...(fundingOnDay.hasFunding ? { fundingLineIds: fundingOnDay.inForceIds } : {}),
       });
     }
 
@@ -4490,6 +4504,9 @@ export class VisitReconciliationsService {
         approvedPayEnd,
         approvedBillStart,
         approvedBillEnd,
+        // RP-18: the funding line the charge was priced on (kept while the charge is frozen).
+        serviceUserFundingId:
+          keepFrozenBillable && row.serviceUserFundingId ? row.serviceUserFundingId : fundingOnDay.fundingLineId,
         payableMinutes: payMinutes,
         billableMinutes: billMinutes,
         payableAmount: payableAmount != null ? payableAmount : null,
@@ -4614,57 +4631,77 @@ export class VisitReconciliationsService {
     };
   }
 
-  private async loadFundingSnapshot(db: DbClient, serviceUserId: string) {
+  /**
+   * RP-18: the client's funding for the charge of a visit, resolved for the visit's local day with the
+   * same dated rule invoicing uses (`invoiceFundingOn`). Returns the readiness snapshot of the line
+   * that bills the day (the current line if it is in force, else the primary, else split order), the
+   * ids of every line in force (for multi-funder pricing), and, when the client has funding but none
+   * covers the day, the reason naming the day.
+   */
+  private async loadFundingSnapshot(db: DbClient, serviceUserId: string, at: Date, timeZone: string) {
     const su = await db.serviceUser.findFirst({
       where: { id: serviceUserId, deletedAt: null },
       select: {
-        currentFunding: {
+        currentFundingId: true,
+        fundings: {
+          where: { deletedAt: null },
           select: {
+            id: true,
             status: true,
             isActive: true,
             funderId: true,
             isPrimary: true,
+            splitPriority: true,
+            startDate: true,
+            endDate: true,
+            createdAt: true,
+            packageName: true,
             defaultChargeCardId: true,
             purchaseOrderNumber: true,
             purchaseOrderExpiresAt: true,
             billingContactName: true,
-            funder: { select: { defaultChargeCardId: true, contactName: true, email: true } },
+            funder: { select: { name: true, defaultChargeCardId: true, contactName: true, email: true } },
           },
-        },
-        fundings: {
-          where: { deletedAt: null, isActive: true },
-          select: {
-            funderId: true,
-            isPrimary: true,
-            splitPriority: true,
-            status: true,
-          },
-          orderBy: [{ isPrimary: 'desc' }, { splitPriority: 'asc' }],
-          take: 20,
         },
       },
     });
-    if (!su) return null;
+    const empty = { snapshot: null, fundingLineId: null as string | null, inForceIds: [] as string[], issue: null as string | null, hasFunding: false };
+    if (!su || !su.fundings.length) return empty;
 
-    // Pay resolve uses one funder per visit (primary / current). Invoice split stays on charge side.
-    const funding = su.currentFunding;
-    const fallbackFunding =
-      su.fundings.find((f) => f.isPrimary && f.funderId) ??
-      su.fundings.find((f) => f.funderId) ??
-      null;
-
-    if (!funding && !fallbackFunding) return null;
-
+    const dayOf = (d: Date) => dayKeyInTimeZone(d, timeZone);
+    const onDay = invoiceFundingOn(su.fundings, dayOf(at), dayOf);
+    if (!onDay.inForce.length) {
+      const reason = invoiceFundingIssue(onDay, (l) => l.funder?.name ?? l.packageName ?? 'a funding line');
+      return {
+        ...empty,
+        hasFunding: true,
+        issue: `${reason} — the visit cannot be charged until the funding covers that day (Funding tab)`,
+      };
+    }
+    const [line] = [...onDay.inForce].sort(
+      (a, b) =>
+        Number(b.id === su.currentFundingId) - Number(a.id === su.currentFundingId) ||
+        Number(b.isPrimary) - Number(a.isPrimary) ||
+        a.splitPriority - b.splitPriority,
+    );
     return {
-      status: funding?.status ?? fallbackFunding?.status ?? 'UNKNOWN',
-      isActive: funding?.isActive ?? true,
-      funderId: funding?.funderId ?? fallbackFunding?.funderId ?? null,
-      defaultChargeCardId: funding?.defaultChargeCardId ?? null,
-      funderDefaultChargeCardId: funding?.funder?.defaultChargeCardId ?? null,
-      purchaseOrderNumber: funding?.purchaseOrderNumber ?? null,
-      purchaseOrderExpiresAt: funding?.purchaseOrderExpiresAt ?? null,
-      billingContactName: funding?.billingContactName ?? null,
-      funderBillingContact: funding?.funder?.contactName ?? funding?.funder?.email ?? null,
+      snapshot: {
+        // In force on the visit's day by its dates: a line that has ENDED since still counts as
+        // active for that day (its readiness is judged as it was then).
+        status: line.status === 'ENDED' ? ('ACTIVE' as const) : line.status,
+        isActive: true,
+        funderId: line.funderId,
+        defaultChargeCardId: line.defaultChargeCardId,
+        funderDefaultChargeCardId: line.funder?.defaultChargeCardId ?? null,
+        purchaseOrderNumber: line.purchaseOrderNumber,
+        purchaseOrderExpiresAt: line.purchaseOrderExpiresAt,
+        billingContactName: line.billingContactName,
+        funderBillingContact: line.funder?.contactName ?? line.funder?.email ?? null,
+      },
+      fundingLineId: line.id,
+      inForceIds: onDay.inForce.map((l) => l.id),
+      issue: null,
+      hasFunding: true,
     };
   }
 

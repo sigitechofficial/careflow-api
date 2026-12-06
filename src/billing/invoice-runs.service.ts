@@ -2647,10 +2647,21 @@ export class InvoiceRunsService {
         recon.serviceUserId,
         recon.approvedBillStart ?? recon.plannedStartDateTime,
       );
-      const splits = buildFundingSplits(onDay.inForce, { inForce: true });
+      // RP-18: the visit was priced on the funding line in force on its day; if that line no longer
+      // covers the day (funding edited since), the price may be wrong: re-evaluate before billing.
+      const pricedOn = recon.serviceUserFundingId
+        ? onDay.all.find((l) => l.id === recon.serviceUserFundingId)
+        : undefined;
+      const pricedOnStillInForce =
+        !recon.serviceUserFundingId || onDay.inForce.some((l) => l.id === recon.serviceUserFundingId);
+      const splits = pricedOnStillInForce ? buildFundingSplits(onDay.inForce, { inForce: true }) : [];
 
       if (!splits.length) {
-        issues.push(invoiceFundingIssue(onDay, fundingLineName) ?? 'No funding in force');
+        issues.push(
+          pricedOnStillInForce
+            ? (invoiceFundingIssue(onDay, fundingLineName) ?? 'No funding in force')
+            : `Priced on ${pricedOn ? fundingLineName(pricedOn) : 'a funding line that has since been removed'}, which no longer covers ${onDay.dayKey}. Re-evaluate the visit in Visit reconciliation so it is priced on the funding in force that day`,
+        );
         exceptionCount += 1;
         lineData.push({
           invoiceRunId: id,
@@ -3192,7 +3203,17 @@ export class InvoiceRunsService {
       let chargeCardId: string | null = null;
       let amount: number | null = null;
       try {
-        const card = (await this.chargeCards.resolveForServiceUser(c.serviceUserId)).data.chargeCard;
+        // RP-18: the charge card of the funding in force on the cancelled visit's day.
+        const dayFunding = fundingOn(c.serviceUserId, job.scheduledStartDateTime);
+        const cardFunding = [...dayFunding.inForce].sort(
+          (a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.splitPriority - b.splitPriority,
+        )[0];
+        const card = (
+          await this.chargeCards.resolveForServiceUser(
+            c.serviceUserId,
+            dayFunding.all.length ? { fundingId: cardFunding?.id ?? null } : undefined,
+          )
+        ).data.chargeCard;
         if (!card) issues.push('Charge card missing');
         else {
           chargeCardId = card.id;
@@ -3331,7 +3352,9 @@ export class InvoiceRunsService {
   private async loadInvoiceFundingResolver(
     serviceUserIds: string[],
     timeZone: string,
-  ): Promise<(serviceUserId: string, at: Date) => InvoiceFundingOnDay<InvoiceFundingLine>> {
+  ): Promise<
+    (serviceUserId: string, at: Date) => InvoiceFundingOnDay<InvoiceFundingLine> & { all: InvoiceFundingLine[] }
+  > {
     const ids = [...new Set(serviceUserIds)];
     const rows: InvoiceFundingLine[] = ids.length
       ? await this.prisma.serviceUserFunding.findMany({
@@ -3342,7 +3365,10 @@ export class InvoiceRunsService {
     const bySu = new Map<string, InvoiceFundingLine[]>();
     for (const row of rows) bySu.set(row.serviceUserId, [...(bySu.get(row.serviceUserId) ?? []), row]);
     const dayOf = (d: Date) => dayKeyInTimeZone(d, timeZone);
-    return (serviceUserId, at) => invoiceFundingOn(bySu.get(serviceUserId) ?? [], dayOf(at), dayOf);
+    return (serviceUserId, at) => {
+      const all = bySu.get(serviceUserId) ?? [];
+      return { ...invoiceFundingOn(all, dayOf(at), dayOf), all };
+    };
   }
 
   /**

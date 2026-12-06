@@ -26,6 +26,7 @@ export const CHARGE_FIELDS = [
   'chargeCardSource',
   'overrunBillBasis',
   'currency',
+  'serviceUserFundingId',
 ] as const;
 
 /** Statuses that keep the charge approved (pay can still move: LOCKED is the payroll lock). */

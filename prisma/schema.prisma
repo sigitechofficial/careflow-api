@@ -3527,6 +3527,7 @@ model ServiceUserFunding {
   defaultChargeCard       ChargeCard?             @relation("FundingDefaultChargeCard", fields: [defaultChargeCardId], references: [id], onDelete: SetNull)
   defaultInvoiceTemplate  InvoiceTemplate?        @relation("FundingDefaultInvoiceTemplate", fields: [defaultInvoiceTemplateId], references: [id], onDelete: SetNull)
   invoiceTemplateProfiles InvoiceTemplate[]       @relation("FundingInvoiceTemplateScope")
+  pricedReconciliations   VisitReconciliation[]   @relation("ReconciliationPricedFunding")
 
   @@index([serviceUserId])
   @@index([defaultChargeCardId])
@@ -10615,6 +10616,10 @@ model VisitReconciliation {
   /// guard and database trigger); corrections go through credit notes.
   chargeLockedByInvoiceRunId String?               @db.Uuid
   chargeLockedAt         DateTime?
+  /// RP-18: the client funding line in force on the visit's local day when the charge was priced
+  /// (the primary one when several split it). Invoicing bills the visit by the same dated rule and
+  /// raises an exception if this line is no longer in force on that day.
+  serviceUserFundingId   String?                   @db.Uuid
   createdAt              DateTime                  @default(now())
   updatedAt              DateTime                  @updatedAt
 
@@ -10625,6 +10630,7 @@ model VisitReconciliation {
   includedInPayrollRun PayrollRun?        @relation("ReconciliationPayrollRun", fields: [includedInPayrollRunId], references: [id], onDelete: SetNull)
   includedInInvoiceRun InvoiceRun?        @relation("ReconciliationInvoiceRun", fields: [includedInInvoiceRunId], references: [id], onDelete: SetNull)
   chargeLockedByInvoiceRun InvoiceRun?    @relation("ReconciliationChargeLockRun", fields: [chargeLockedByInvoiceRunId], references: [id], onDelete: SetNull)
+  serviceUserFunding   ServiceUserFunding? @relation("ReconciliationPricedFunding", fields: [serviceUserFundingId], references: [id], onDelete: SetNull)
 
   @@unique([scheduledVisitId, jobAllocationId])
   @@index([scheduledVisitId])
@@ -10638,6 +10644,7 @@ model VisitReconciliation {
   @@index([paidByUkPayrollRunId])
   @@index([includedInInvoiceRunId])
   @@index([chargeLockedByInvoiceRunId])
+  @@index([serviceUserFundingId])
   @@schema("billing")
 }
 
