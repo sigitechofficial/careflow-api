@@ -28,12 +28,12 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 22 | 62 | 39 | 10 | 133 |
+| **JRY** | 26 | 82 | 57 | 13 | 178 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 33 | 98 | 65 | 12 | 208 |
+| **All** | 37 | 118 | 83 | 15 | 253 |
 
-Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81). Round 8 added carer observations and complaints (JRY-82..84). Round 9 added access control for carers and branch-scoped office staff, and clock-out gates (JRY-85). Round 10 added leavers (JRY-86) and three parallel testers: workforce (JRY-87..99), finance (JRY-100..120) and scheduling operations (JRY-121..133).
+Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81). Round 8 added carer observations and complaints (JRY-82..84). Round 9 added access control for carers and branch-scoped office staff, and clock-out gates (JRY-85). Round 10 added leavers (JRY-86) and three parallel testers: workforce (JRY-87..99), finance (JRY-100..120) and scheduling operations (JRY-121..133). Round 11 added clinical records (JRY-134..148), information governance (JRY-149..161) and CRM and reporting (JRY-162..173); re-verification on the updated code (merge 83000607) added JRY-174..178. Re-verified items: 1 fixed, 7 partly fixed, 86 still open, 1 pending.
 
 ### Critical items
 
@@ -59,6 +59,10 @@ Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquir
 - **JRY-100** — Freeze a visit's billing once it is on an approved or locked invoice run, and never lock a visit whose invoice approval was withdrawn
 - **JRY-121** — Never let a delivered visit be reopened or cancelled by a later allocation change
 - **JRY-122** — Never let a two-carer visit start or close with one carer without an exception and an alert
+- **JRY-134** — Check every new medicine against the person's allergies by drug class, show the warning in the office and in the Care app, and block or require a recorded override
+- **JRY-135** — Let the office confirm a DNACPR / ReSPECT decision, and show the confirmed decision to carers on the visit screen
+- **JRY-149** — Never let a user, or a mislabelled notification type, silence missed-visit safeguarding and late-visit alerts
+- **JRY-150** — Provide subject access, rectification, restriction, erasure and retention for people and staff
 - **SSOT-04** — Stop stale enquiry coordinates being attached to the service user's address, and keep an address history
 - **SSOT-07** — Stop draft initial-assessment answers writing straight into live, carer-facing records
 - **SSOT-10** — Model commissioned hours once, effective-dated and typed, instead of as seven loosely synced copies
@@ -1065,6 +1069,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] The audit entry matches the saved status.
 - **Related:** JRY-68, JMAP (financial controls)
 - **Verified:** observed in the running app, network response, DB and audit log; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — re-verifier 2 found the same on the updated code: a manager-override approval returns 201 "Request successful" and writes an "approved" audit row while the visit stays PENDING_REVIEW; it also happens for pay-only approval, so a billing-side funding gap blocks the carer's pay.
 
 ### Walkthrough notes (6 Dec 2026, round 4)
 
@@ -1087,6 +1092,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Unknown severities and types are rejected.
 - **Related:** QM-NOT (statutory notifications), `VisitSafeguardingBanner` false "Reviewed" message (earlier finding)
 - **Verified:** observed via the carer API, DB counts and the running app; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — As Chloe on Edith's visit `dca382f7` (17:54), I raised a safeguarding concern ("ReverifyC-Test: unexplained bruising … relative grabbed her", severity high): - The API returned 201 with `officeNotified:true` and `auditRecordId d8d4352f…`. **No** audit row has that id. - `SafeguardingCase` count is still 0, and no notification was created. - A second concern with severity `catastrophic` was also accepted with 201. - New detail: both concerns were accepted on a visit that was already **completed**.
 
 ### JRY-71 — Give each portal user their own identity, set their own password, and audit portal administration
 - **Severity:** High
@@ -1117,6 +1123,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Every applied change records who requested and who approved it.
 - **Related:** JRY-36, JRY-71, SSOT-07
 - **Verified:** observed via the portal API, carer API, DB and audit log; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Partly fixed** — Fixed (RP-41, commits `0705157a`/`ce6f3b98`): the stored code is now encrypted (`enc:v1:…`) and the portal profile returns only `keySafeNumberMasked "••••"`. Still failing: - Through Edith's portal login, `PATCH /portal/profile {"keySafeNumber":"7319","accessInstructions":"ReverifyC-Test: use side gate"}` returned 200 "Profile updated" and applied **immediately**. - Chloe's carer visit detail at once shows `keySafe.code "7319"` and the new access note. - No change request or review step exists, no audit row was written, no notification was created, and `ServiceUser.updatedById` stays null. - Identity, address and allergy edits use the same unreviewed path (code unchanged apart from encryption).
 
 ### JRY-73 — Refuse portal access for a person who has died or left the service
 - **Severity:** Medium
@@ -1164,6 +1171,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] A plan cannot be activated over commissioned hours without a recorded decision.
 - **Related:** SSOT-10, SSOT-11, JRY-30
 - **Verified:** observed via DB queries of visits and approvals, and in the running app
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open (DB; rolling rota not yet run on new code)** — Doris Clarke (read only), 7 Dec–3 Jan: - Mon–Thu have 2 visits a day. - **Sat 12, Sun 13, and every Fri/Sat/Sun from 18 Dec to 3 Jan have 0 visits.** Fri 11 has 2. - 23 `SERVICE_USER_VISIT_OVER_HOURS` approvals are PENDING, the latest from 13:43 UTC.
 
 ### JRY-76 — Make live package amendments effective-dated, apply them as previewed, and separate request from approval
 - **Severity:** High
@@ -1224,6 +1232,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Every administration has an audit entry at creation.
 - **Related:** JRY-79, JRY-80, JRY-81
 - **Verified:** observed via the carer API, DB and audit log; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Chloe on `917c6df4` (17:56–17:57): - **Three PRN Paracetamol doses** (max 1 per time, 4 h gap) all returned 201 with the **same** `administrationId 63fb0bc4`. The DB holds **one** event. - Metformin was recorded `ZZ` and then `G` 21 s later, with no correction reason. Same event `afd693f5`, now G; the ZZ is gone. - The first PRN record (17:57:11) and the first Metformin record (17:56:58) have **no audit row**; only the overwrites are audited. Their returned `auditRecordId`s match no audit row.
 
 ### JRY-79 — Only accept administrations within the dose window, during the visit
 - **Severity:** High
@@ -1292,6 +1301,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Every alert setting in Settings has server logic and a test.
 - **Related:** JRY-80 (dead "not given" alert setting), JRY-70
 - **Verified:** observed via the carer API and DB; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Observations on `917c6df4`: - SpO₂ **82 %**, sent abnormal/critical with "Called office": stored, **no notification** in the following 20 s+. - Temperature **39.8**, sent without flags: stored `abnormal:false`. - SpO₂ **250 %** and temperature **−5**: both accepted with 201.
 
 ### JRY-83 — Route complaints that allege harm into safeguarding, and alert someone when a complaint arrives
 - **Severity:** High
@@ -1341,6 +1351,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] A test fails the build when a new person-scoped route lacks the guard.
 - **Related:** QM-SEC (branch scope in the quality module), JRY-72
 - **Verified:** observed via the admin API as a branch-scoped manager; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Partly fixed** — As `om.greenwich` I re-ran every GET under `/service-users/:id/**` (127 person-scoped GET routes taken from the route map) against Doris Clarke. 122 now return 404 "Service user not found", including address, contacts, observations, initial assessment(s), medications, medication events, allergies, documents and dom-care; before the update 26 returned 200. Writes are blocked too: on my own Merton person `033b9f24…`, `om.greenwich` and `rm.greenwich` got 404 for POST allergies, POST contacts, PATCH address, PUT flash-message, POST communication-notes, POST observations and PATCH the person. The commits that fixed this are `ad4e3568` (RecordScopeGuard on every `service-users/:id/**` controller), `a79f2d52` and `e95be5d5`. **What still fails:** routes that take a person id outside `/service-users` are not guarded. `GET /service-user-hours/timebank/<Doris>` returns 200 with her name, SU number, branch "Merton - Merton", weekly hours and the full week-by-week ledger. `…/timebank/<Doris>/balance` and `…/over-care?weekStart=` also return 200, and on my Merton person `rm.greenwich` gets 200 too. The new route meta-test (`fb8266da`) covers only `/service-users`, `/crm`, `/referral-mailbox` and `/billing`, so it does not catch these routes. `GET /incidents/service-user/<Doris>/history` returns 200 but with an empty list (the service takes the user), so it leaks nothing.
 
 ### Walkthrough notes (6 Dec 2026, round 9)
 
@@ -1362,6 +1373,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Suspension has one behaviour wherever it is started, and frees visits in its window.
 - **Related:** JRY-62, JRY-63, JRY-83
 - **Verified:** observed via the admin API and DB (Liam Walsh); repeated by tester A via UI (Employment tab), API, DB and log; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I created my own carer, Reverify1-Test Kofi `ab455c99…` (Greenwich), and allocated him to visits on 10, 16 and 20 Dec. I then set his leaving date to 18/12/2026 (`PATCH …/employment` 200; a leaving record was created). The 20 Dec allocation stayed `PENDING_CONFIRMATION`, his status stayed Active and his HR lifecycle stayed Pre-employment. A new allocation on 22 Dec (after the leaving date) was accepted (201) with only "Employee has 20 compliance item(s) requiring attention". The API log shows `VISIT_ASSIGN push … "AgentA-Test visit 2026-12-22"` to him at 22:51:27. The lifecycle code was not touched by the update. Behaviour is unchanged.
 
 ### JRY-87 — Enforce branch scope on every employee sub-record endpoint, read and write
 - **Severity:** Critical
@@ -1388,6 +1400,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] A test fails the build when a new employee-scoped route lacks the guard.
 - **Related:** JRY-85 (same gap on person sub-records), SSOT-33
 - **Verified:** API (3 seeded office roles), DB (E2 address/NI/status changed), code read. UI not used, because the browser is signed in as Super Admin.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Partly fixed** — I tested tester A's Merton carer Marcus `ccaf7b38…` as Greenwich-only users. **Now 404:** `…/personal-details`, `…/compliance` (+ checklist, required-types, item), `…/reviews` (+ next-due, history) and `GET /employees/:id`. This comes from `56edd545` (employee rule on documents, compliance, personal-details, skills, certifications and reviews). **Still 200 for `sa.greenwich` and `om.greenwich`:** `…/employment` (returns NI number `QQ123456D`, start date, branch), `…/emergency-contacts`, `…/holidays`, `…/leaving-records`, `…/non-core-activities`, `…/portal-account`, `…/sign-in-access`, `…/visits`, `…/working-patterns`. `om.greenwich` also gets 200 on `/hr/employees/:id/hr-profile`, `/supervision/employees/:id/summary`, `…/open-actions` and `…/supervisor`. **Still accepted for `rm.greenwich` (Branch Admin):** `PATCH …/employment` 200 (DB `updatedAt` 17:50:07), `PATCH /employees/:id/status` 200 "Employee status updated" (I re-applied his current Inactive status), `PUT …/portal-account {"isEnabled":false}` 200, `PUT …/sign-in-access` 200 and `PATCH /employees/:id` 200 "Employee updated". `PATCH …/personal-details` now gets 404.
 
 ### JRY-88 — Do not deploy people who have not started or are not cleared: apply start date and HR lifecycle to allocation, the Care app and visit notifications
 - **Severity:** High
@@ -1424,6 +1437,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] The Care app shows no client visits to a person who is not deployable on that date.
 - **Related:** JRY-67, JRY-86, JMAP-02
 - **Verified:** API, DB (`job_allocations` CONFIRMED for 10 Dec), log (VISIT_ASSIGN push), UI (Employee overview "Status: Active"; HR profile page showing "Pre-employment"/"Active (Paused)"), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Kofi has a start date of 14/12/2026 and no checks. Allocating him to the 10 Dec visit was accepted (201 "Allocation created — confirmation required"; the only warning was "Employee has 20 compliance item(s) requiring attention"). After I set the HR lifecycle to `PRE_EMPLOYMENT`, a 16 Dec allocation was also accepted with the same compliance-only warning. The log shows `VISIT_ASSIGN push … 2026-12-10` and `… 2026-12-16` to him. `allocation-checks`, `hr-deployment-allocation.util` and `staff-access` are unchanged since 3 Dec.
 
 ### JRY-89 — Judge each compliance requirement on the current record, and supersede old records on renewal
 - **Severity:** High
@@ -1453,6 +1467,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] A carer has at most one current record per compliance type.
 - **Related:** JRY-43
 - **Verified:** UI (Employment Compliance and Overview), API (allocate, HR list), DB (`compliance_reminders` row for `c0c3d602`), log (15:20 job line), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — For Kofi I created and verified DBS `01aae515` (expires 17/12/2026), then a renewal `80eb0f3b` (05/12/2026 to 05/12/2029, VALID). In the UI the Employment Compliance tab shows only the renewal ("DBS* Provided … 05/12/2026 05/12/2029"). But `GET /hr/employees?search=Reverify1` reports `"DBS (EXPIRING_SOON)"`, and both rows stay current in the DB (no supersede). Allocation still uses `records.find(...)` on the first row returned (`allocation-compliance.util.ts:200`, unchanged). At 18:20 UTC the reminder job logged "Compliance expiry reminders: checked=1 sent=1". It created `ComplianceReminder c8da9880` (`EXPIRY_30_DAYS`) for the **superseded** record `01aae515` and sent four managers "DBS expiring — Reverify1-Test Kofi Leaver … expires in 11 days (17 Dec 2026). Upload the renewed document…", although the renewal had been verified 28 minutes earlier.
 
 ### JRY-90 — Require evidence and a second person before a compliance check counts as valid
 - **Severity:** High
@@ -1479,6 +1494,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] A time-limited Right to Work cannot be saved without a follow-up date.
 - **Related:** JRY-67
 - **Verified:** UI (Employment Compliance table), API, DB, code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Super Admin created and verified Kofi's DBS records and a Right to Work record (`63150c38`) with **no document, no expiry and no check type**. All were accepted, and the DB shows `createdById = verifiedById` with `_count.documents = 0`, `status VALID`. The UI shows "Right to Work* Provided … No document uploaded". `compliance-status.calculator.ts` is unchanged.
 
 ### JRY-91 — Chase overdue supervisions and appraisals for existing staff, and report what the reminder job skipped
 - **Severity:** High
@@ -1505,6 +1521,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] The reminder job's log and run record include the number skipped and why.
 - **Related:** (none found in JRY/SSOT/JMAP)
 - **Verified:** UI (Review status page), API (`/employee-reviews/overview`), DB (`supervision_reminder_logs` = 0), log (three job lines), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `/employee-reviews/overview` still lists the seeded Greenwich staff as OVERDUE from 2024. The 18:10 UTC run logged `Supervision reminders (2026-12-06 Europe/London): checked=80 sent=3 already=0 booked=0 none=0 failed=0`, still with no `beforeAdded` count. The 3 sends were all DUE_IN_7 reminders for Owen AgentE-Test, a new starter (dues 08/12/2026). None of the overdue migrated staff got one: `supervision_reminder_logs` holds only those 3 rows. `supervision-reminders.service.ts:100` still skips them as `beforeAdded`.
 
 ### JRY-92 — Make deactivating a carer a confirmed action with a reason, an impact preview and a cover list
 - **Severity:** High
@@ -1544,6 +1561,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] A carer whose end date has passed cannot be set to Active.
 - **Related:** JRY-86, JRY-62
 - **Verified:** UI (staff list switch, no dialog or toast), network (PATCH /status 200 ×2), DB (allocations, statusId, isActive), log (no unassign notification), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — In `tab-8` on `/employee/staff-list?search=Reverify1` I clicked "Set Reverify1-Test Kofi Leaver to inactive". One `PATCH /api/employees/ab455c99…/status → 200` was sent. There was no dialog, no reason field, no toast and no list of affected visits; the row just showed "Inactive". In the DB his allocations became `UNALLOCATED` "Employee status set to inactive", `Employee.isActive` stayed `true`, and the log showed no unassign notification. Earlier, via the API, his status could be set back to Active while his end date (05/12/2026) had passed. `EmployeePage.tsx` `handleStatusToggle` is unchanged.
 
 ### JRY-93 — Retire the legacy Care app endpoint that re-enables access for leavers and inactive or suspended carers
 - **Severity:** High
@@ -1563,6 +1581,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] There is one endpoint for managing employee sign-in access.
 - **Related:** SSOT-33, JRY-86
 - **Verified:** API (both endpoints, carer app login and schedule), DB (`employee_portal_accounts.isEnabled`), code read. No UI path exists for the legacy endpoint.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I set Kofi's end date to 05/12/2026 (passed). `PUT …/sign-in-access {"app":true}` was refused: 400 "Reverify1-Test Kofi has left (end date passed), so sign-in access can't be switched on." Before the update this returned a 200 "No changes", so the correct endpoint is now a clearer refusal. But the legacy `PUT /employees/:id/portal-account {"isEnabled":true}` still returned 200 `isEnabled: true`, and the DB `employee_portal_accounts.isEnabled = true`. I switched it off again afterwards. I did not re-test a Care app login, because I hold no password for this account.
 
 ### JRY-94 — Make the recruitment and compliance settings do what they say, or remove them
 - **Severity:** Medium
@@ -1589,6 +1608,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] With "HR Approval Required", a compliance item verified by a non-HR user stays pending.
 - **Related:** JRY-67
 - **Verified:** UI (settings screen read), DB (`organisation_general_settings` values), code read (grep).
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Code read and live behaviour. `complianceRequiredBy`, `complianceApprovalForNewEmployee`, `mandateComplianceForNewEmployees`, `defaultCarerStatus` and `sendEmailWhenEmployeeActive` are still referenced only in the settings DTO and service. Live: Kofi was created with the status the request sent, and a single Super Admin both entered and verified his compliance items, whatever the "Manager Approval Required" setting says. I did not change the settings (org-wide).
 
 ### JRY-95 — Make HR deployment and lifecycle status act on existing visits and access, and derive them from events
 - **Severity:** High
@@ -1620,6 +1640,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Lifting a suspension never reactivates a carer whose end date has passed.
 - **Related:** JRY-86, JRY-62
 - **Verified:** UI (HR profile page: status chips "Active (Paused)", "Red" and the deployment text), API, DB, code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Kofi had four live allocations. I set his HR deployment to **RED**: a new 18 Dec allocation was hard-blocked (400 "HR status is Red (not deployable)…"), but all four existing allocations stayed `PENDING_CONFIRMATION`. The lifecycle stayed `PRE_EMPLOYMENT` after the leaving date passed and after he was set Inactive. `hr-profile.service.ts` is unchanged.
 
 ### JRY-96 — Re-check already-allocated visits when a check expires, and name them in the expiry reminder
 - **Severity:** Medium
@@ -1639,6 +1660,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] In BLOCK mode they are freed for cover ahead of the expiry date.
 - **Related:** JRY-67, JRY-43
 - **Verified:** API (allocate on 16/18 Dec), DB (`compliance_reminders`), log (15:20 job), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I allocated Kofi to the 18 and 20 Dec visits. Both are after his old DBS expiry of 17 Dec, and his renewed DBS exists. Both allocations were accepted, and no job re-checks them (no change to `allocation-checks` / `compliance-expiry-reminders`). The 18:20 UTC expiry reminder (`COMPLIANCE_EXPIRING`, "expires in 11 days (17 Dec 2026). Upload the renewed document…") lists neither visit, though both fall after that expiry date.
 
 ### JRY-97 — Keep training in one record and judge learning expiry on the visit date
 - **Severity:** Medium
@@ -1662,6 +1684,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Manual Handling (and similar) has one source of truth.
 - **Related:** SSOT-34, JRY-43
 - **Verified:** code read, DB (settings), API (allocation behaviour with compliance-only training).
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Code read, as in the original. `allocation-compliance.util.ts:220-229` and `allocation-compliance.service.ts:140` still read the stored `LearningComplianceSnapshot.complianceStatus` without the visit date. Learning and `EmployeeCompliance` remain separate. The files are unchanged since 3 Dec.
 
 ### JRY-98 — Do not create records when a screen is opened, and count only required items as required
 - **Severity:** Low
@@ -1678,6 +1701,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] The overview counts mandatory items only as "required".
 - **Related:** JRY-43
 - **Verified:** UI, network (ensure-checklist 201), DB (11 rows created 15:12 UTC).
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — In `tab-8`, opening Kofi's Employment Compliance tab sent `POST /api/employees/ab455c99…/compliance/ensure-checklist` (network log). Via the API, the same call created **29** placeholder rows (`"Created 29 compliance placeholder(s)"`), taking his rows from 3 to 32, of which only 21 belong to mandatory requirements. The Overview tile then showed "2 provided of **31 required**, 29 missing or pending".
 
 ### JRY-99 — Scope and make atomic the hire step from candidate to employee
 - **Severity:** Medium
@@ -1695,6 +1719,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] A failure at any step leaves no employee record and the candidate unconverted.
 - **Related:** JMAP-05, JMAP-06 (same pattern on service users)
 - **Verified:** code read only. The full ATS flow was not run, for lack of time.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Code read only, as in the original. `CandidateConversionService.convert` (`candidates.service.ts:1139-1144`) still loads the candidate with `findFirst({ id, deletedAt: null })` and no recruitment scope. Employee, personal details, employment and HR profile are still created by separate service calls; only the candidate update and stage history run in one `$transaction`. The controller (`candidates.controller.ts:213`) has no scope decorator. The only change in the update is UUID file names for CVs.
 
 ---
 
@@ -1718,6 +1743,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] After lock, the visit's billable fields can be changed only by a credit note or re-bill document.
 - **Related:** SSOT-17, JMAP-28, JRY-69
 - **Verified:** UI (approve, lock, record as sent on INV-1002), network (201/200 responses), DB (`VisitReconciliation`, `InvoiceRunLine`), code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Partly fixed** — On my new run INV-1003 (`9aa37d44`), once it was approved, these were refused with 409 "charge is on invoice INV-1003 … approved, so it can no longer be changed": PATCH of the bill window, reject INVOICE and the manual amount. - Evaluate and forced recalculate kept £12.67. Reject BOTH kept the charge (status APPROVED_FOR_INVOICE). - After Lock the same 409s apply. A direct DB update is refused by the trigger: `CHARGE_LOCKED: … its charge cannot change`. - **Still fails:** INV-1002's visits were approved by the old code after the backfill migration ran (14:42), so they have `includedInInvoiceRunId` set but no `chargeLockedByInvoiceRunId`. `PATCH` of tester B's VIS-…-0014 bill window on PAID INV-1002 still returned 200 (I restored it). - Fix commit: 0815bcee. The guard trusts only the lock column; re-run the backfill, or also guard on `includedInInvoiceRunId`.
 
 ### JRY-101 — Provide a credit note and re-bill path for a wrong locked or sent invoice
 - **Severity:** High
@@ -1733,6 +1759,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] No error message refers to an action that does not exist.
 - **Related:** SSOT-17, JRY-47
 - **Verified:** UI (run page actions), network (400 messages), code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — There is still no credit-note, void or re-bill model or route (`grep creditNote` finds nothing). The one improvement: the 409 text now says CareAdmin cannot raise credit notes, instead of offering a non-existent "unlock".
 
 ### JRY-102 — Issue one invoice per debtor, not one per service user, when a package is split between payers
 - **Severity:** High
@@ -1747,6 +1774,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] A private payer's invoice names the paying person or party, not a generic funder.
 - **Related:** SSOT-17, SSOT-40
 - **Verified:** UI (run page), DB (`InvoiceDocument`), API (`serviceUserSummaries`), code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — INV-1003 is a single document for 2 payers: council £13.44 and client £7.40, both "Net 30", due 05/01/2027. The UI shows "INV-1003 · 2 funders · Split". The schema still has `@@unique([invoiceRunId, serviceUserId])`.
 
 ### JRY-103 — Allocate payments to a payer's invoice, and hold overpayments as credit instead of settling another payer's debt
 - **Severity:** High
@@ -1762,6 +1790,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Invoice status is derived from its own balance.
 - **Related:** JRY-102
 - **Verified:** UI (record payment dialog, run page), network, DB (`Payment`, `PaymentAllocation`, run status PAID), API (aged debt)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — A council remittance of £20.84 was accepted against INV-1003, whose council share was £13.44. - The run went to PAID with £0.00 outstanding, while the "Direct / family" payer shows £7.40 UNPAID. - `aged-debt` and `outstanding-invoices` show nothing for this person. - `PaymentAllocation` still links to `invoiceRunId` only.
 
 ### JRY-104 — Require a reason and person approval for manual time or charge changes, audit them, and keep minutes and amount consistent
 - **Severity:** High
@@ -1781,6 +1810,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Billable minutes and billable amount always agree with the card.
 - **Related:** JRY-46, JRY-69, SSOT-25
 - **Verified:** UI (details dialog text, manual charge save), network, DB (`VisitReconciliation`, `AuditLog`), code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I changed VIS-…-0015's pay and bill window to 18:00–19:00 with no reason (200). - Result: `billableMinutes 60` but `billableAmount £8.17` (a correct price is £25.33). The audit row records only the pay fields. - On VIS-…-0020, a time edit with no reason left it `APPROVED_FOR_BOTH`, `approvalSource AUTO_VERIFIED`. - Later re-evaluation rewrote manager-approved 0015 and 0016 to `AUTO_VERIFIED`.
 
 ### JRY-105 — Raise a finance exception for zero-length and out-of-window visits instead of auto-approving them
 - **Severity:** High
@@ -1796,6 +1826,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] "Approved for both" is never shown when an amount cannot be calculated.
 - **Related:** JRY-40, JRY-51, JMAP-24
 - **Verified:** UI, DB, log, notifications table, code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** (small change) — A visit with an exactly zero duration (check-in and completion at the same second) now gets a non-blocking UNVERIFIED_TIMES exception. - Two visits started 4.6 h and 5 h before plan and lasting 26 s (VIS-…-0017) and 4 s (VIS-…-0020) were auto-approved APPROVED_FOR_BOTH / AUTO_VERIFIED with `billableAmount null`. This happened although the log has the ECM alerts "arrived 278 min early" and "stayed 0 min". - The UI details dialog still says "Approved for both — the carer is paid and the client / funders are charged" next to "Amount cannot be calculated". - The invoice run silently skips such a visit (0 min, null amount): there is no exception line.
 
 ### JRY-106 — Keep pay and invoice decisions separate, so rejecting the charge never removes the carer's pay
 - **Severity:** High
@@ -1810,6 +1841,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Rejecting both stores both rejections, and the audit matches.
 - **Related:** JRY-69
 - **Verified:** API (carer app, earnings), DB, audit log, code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Rejecting INVOICE on approved VIS-…-0020 (pay £7.63) set REJECTED_FOR_INVOICE, and the visit disappeared from Liam's `/employee-app/me/salary` and payroll earnings. - Reject BOTH on 0017 stored REJECTED_FOR_PAY. - New evidence 1: a funding change (no funding on the day) moved invoiced 0015 from APPROVED_FOR_BOTH to APPROVED_FOR_INVOICE. Pay approval (£15.25) was lost and did not come back when the funding was restored. - New evidence 2: a pay-only manager-override approval was ignored while the funding exception was open (see JRY-69).
 
 ### JRY-107 — Refuse pay rates below the legal minimum wage, and run the NMW check before pay is shown as earned
 - **Severity:** High
@@ -1824,6 +1856,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] On 1 April changes, cards that fall below are flagged before the date.
 - **Related:** JRY-61
 - **Verified:** UI (pay card editor), DB (pay card rules), API (disruption proposal), code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — ACTIVE pay cards below £12.71 remain: PAY-INT-2026 12.6, PAY-AGY-2026 11.5, PAY-BNK-2026 12.25, PAY-COMPLETE-UK-2026 12.21, PAY-NGT-2026 12.21. No commit touched pay-compliance or card validation.
 
 ### JRY-108 — Make the "pay employee %" cancellation setting drive carer pay, or remove it
 - **Severity:** Medium
@@ -1838,6 +1871,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] There is one place to configure cancellation pay.
 - **Related:** JRY-52 (one setting per rule)
 - **Verified:** API, DB (`ScheduledJobCancellation`, settings), code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `payEmployeePercent` is still referenced only by the settings util, and `/billing/visit-disruptions/rules` → `[]`.
 - **Also observed by tester C:** charged cancellation of a 2-carer visit billed the person 100% while carer pay stayed 0%; the carer cancellation-pay code is never called.
 
 ### JRY-109 — Price every charge for a split-funded person the same way, from each payer's contract
@@ -1853,6 +1887,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Every line's card id is the card that produced its amount.
 - **Related:** SSOT-13, SSOT-14, JRY-44
 - **Verified:** UI (split text), DB (lines), code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Partly fixed** — Visit lines are now priced per payer and store the card actually used. On INV-1003 the family share carries card 854eab6e (my private £30 card) and the council share carries 15222635 (fix 2aefe66b). - **Still fails:** the late cancellation of Finley (7 Dec, picked up by run f0ee57f7) bills the family £4.80, which is 20% of the council's £24 card, not the family card's £30 × 20% = £6.00. The line stores the council card `d427b911`.
 
 ### JRY-110 — Work out the cancellation policy on the server for every cancellation
 - **Severity:** Medium
@@ -1866,6 +1901,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Stored notice, suggestion and snapshot are identical whatever the client sends.
 - **Related:** —
 - **Verified:** code read; rota path observed in DB
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** (code read, as was the original) — `scheduled-jobs-housekeeping.service.ts:1780-1793` still stores `dto.noticeHours`, `dto.suggestedChargePercent` and `dto.policySnapshot` for non-rota cancellations.
 
 ### JRY-111 — Check purchase orders against the visit date, require them where the contract does, and print the PO in force at issue
 - **Severity:** Medium
@@ -1880,6 +1916,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] A council requiring POs cannot be invoiced without one.
 - **Related:** SSOT-17
 - **Verified:** API, DB, code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `funding-contract.util.ts:247-252` still compares PO expiry with today, and `PO_MISSING` is still only mapped, never produced. - After INV-1003 was sent, I changed the council PO to "RVB-PO-2-AFTER-SEND" and the billing address. The sent invoice's bill-to now shows the new PO and "9 ReverifyB Moved Street".
 
 ### JRY-112 — Save the billing address when a funding line is created
 - **Severity:** Medium
@@ -1893,6 +1930,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Creating a line with a billing address returns and stores it.
 - **Related:** JRY-18
 - **Verified:** API (I used the API, not the UI form), DB, code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `POST /service-users/9c34d14e…/funding` with billing address fields returned 201 for both lines, but every address field was null in the response and the DB. A later PATCH saved them. As a result, INV-1003's bill-to `addressLines` were `[]` until the PATCH.
 
 ### JRY-113 — Raise a funding exception when delivered or billed hours exceed the funder's authorised hours
 - **Severity:** High
@@ -1907,6 +1945,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] An alert reaches the responsible manager.
 - **Related:** JRY-75, SSOT-10 (evidence for both)
 - **Verified:** API, DB (notifications), code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I cut the council line to 1 authorised h/week while 2 h were delivered and billed in the week. There was no reconciliation exception and no notification. Funding-usage (month view) shows `hours 4.43, hoursRemaining 2.93`.
 
 ### JRY-114 — Stop duplicate invoice runs and number invoices only when issued
 - **Severity:** Medium
@@ -1921,6 +1960,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Draft runs carry no invoice number.
 - **Related:** JMAP-28, JRY-45
 - **Verified:** UI, DB, code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — A second run overlapping my December run (31 Dec – 31 Dec) was created with no warning. - Draft runs still take numbers: INV-1003 was taken at create, and INV-1004/1005 by the uncalculated-then-calculated draft. - A monthly run is labelled "Week ending 31 Dec 2026". - `sentAt` is still null in the invoice summary after Record as sent.
 
 ### JRY-115 — Do not approve or lock runs with exceptions, and do not send unlocked runs
 - **Severity:** High
@@ -1936,6 +1976,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Send requires lock.
 - **Related:** JRY-45, JMAP-28
 - **Verified:** code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Fixed** (original was code read; partly re-tested live) — On run f0ee57f7, approve without a reason gave 400 "This run has 1 exception line … give a reason". - Edith's exception line ("No funding in force on 2026-12-07") made no claim: only Finley's priced line claimed. - Mark sent from EXCEPTION_FOUND gave 400. `email-invoices` before lock gave 400 "Lock the invoice run before sending invoices". - I did not run approve-with-reason live, because it would have billed AgentB's cancellation on my run. Fix commits: d16375d0, 55bfcdb9, 24b7810c, fc756eb6.
 
 ### JRY-116 — Apply only funding lines in force on the visit date, and never bill more or less than 100%
 - **Severity:** Medium
@@ -1950,6 +1991,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Splits not totalling 100% on a visit date raise an exception.
 - **Related:** SSOT-10, SSOT-14
 - **Verified:** code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Partly fixed** — Fixed parts (a5485036, e655cc4e, 3b0c8077): - Overlapping splits not totalling 100% are refused: 70% + 20% gave 400 FUNDING_SPLIT_COVERAGE "…= 90%. Where funding lines overlap, the splits must total exactly 100%". - A day with no funding raises the blocking FUNDING_SETUP_INCOMPLETE "No funding in force on 2026-12-06". - A line not in force on the day gets no share. - **Still fails:** when only the council line (split 70%) covered 6 Dec, VIS-…-0020's whole £12.67 was shared to it ("70%" stored, 100% billed). This is by design in 3b0c8077 ("a range covered by one line is not constrained"), which contradicts the acceptance criterion "splits not totalling 100% … raise an exception".
 
 ### JRY-117 — Make the invoice export a usable invoice schedule
 - **Severity:** Medium
@@ -1964,6 +2006,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Each line shows the billed units and rate.
 - **Related:** JRY-48, SSOT-17
 - **Verified:** API (the UI "Download CSV" calls the same endpoint), code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — The INV-1003 CSV still repeats Outstanding per line (£7.40 twice), and has no invoice number, PO, billed minutes or rate. Lines show "Actual 0m, Short (-30)" for a 60-minute billed line.
 
 ### JRY-118 — Report funding usage from invoices, not from editable visit amounts
 - **Severity:** Medium
@@ -1977,6 +2020,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] "Invoiced" equals issued invoice lines for the period.
 - **Related:** JRY-100
 - **Verified:** API, DB
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Finley's funding usage still says `invoiced 50.4` against the £49.20 invoice. `funding-usage.service.ts` still derives "invoiced" from reconciliation amounts. New post-lock drift is now blocked by JRY-100.
 
 ### JRY-119 — Show the carer's real pay basis, and apply verified mileage rates
 - **Severity:** Low
@@ -1990,6 +2034,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] The breakdown matches the paid amount.
 - **Related:** —
 - **Verified:** API, DB
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** (partly re-tested) — The CAR_VAN mileage rate is still 0.55/0.25 with "HMRC approved amounts not verified" (`approvedAmountsVerified:false`). I did not re-test the manual-pay breakdown.
 
 ### JRY-120 — Confirm money actions and report their result on the finance screens
 - **Severity:** Low
@@ -2003,6 +2048,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Lock and send ask for confirmation and report the result.
 - **Related:** JRY-68
 - **Verified:** UI, console
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — In the UI, Approve, Lock and "Record as sent" each acted on one click: no confirmation dialog and no toast (network: `/approve` 201, `/lock`, `/send`). After Lock the run reads "Locked · Exported" although nothing was exported. I did not see the pay-card nested `<button>` console error this time (no console errors on the editor).
 
 ---
 
@@ -2020,6 +2066,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Correcting a delivered visit requires a reopen command with reason, recorded in audit.
 - **Related:** JMAP-21, JRY-123, JRY-124
 - **Verified:** UI (Cancel visits dialog listed the delivered visit; toast "visit cancelled"), API (confirm 201), DB (AuditLog, ScheduledJob, ScheduledVisit, EcmVisitEvaluation, JobAllocation, ScheduledJobCancellation), portal API; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Job `737c0664` was COMPLETED (visit COMPLETED, Chloe attended 16:37). At 17:47:55 I confirmed her still-pending allocation `d28da53e`: - The API returned 201 "Allocation confirmed", and the embedded job still read `COMPLETED`. - The DB job flipped to **`ALLOCATED`** while the visit stayed `COMPLETED`. `syncJobAllocationStatus` (`job-allocations.service.ts:490-523`, unchanged) has no terminal-state guard, and `ALLOCATED` is in `CANCELLABLE_JOB_STATUSES`.
 
 ### JRY-122 — Never let a two-carer visit start or close with one carer without an exception and an alert
 - **Severity:** Critical
@@ -2036,6 +2083,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] ECM and portal show "1 of 2 carers attended".
 - **Related:** SSOT-23, JRY-40
 - **Verified:** carer API, DB (ScheduledJob, ScheduledVisit, EcmVisitEvaluation, EcmException, Notification), UI (ECM exception queue card, visit plan slot), portal API; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — New double-up extra `dca382f7` (requiredCarers 2, only Chloe): - The extra-visit dialog path saved it with no under-staffing warning. - Chloe's app showed `requiredCarers 2` with `coCarers` = only herself and no warning. - Check-in at 17:50 (99 min early) was accepted. Complete at 17:50:57 (`fully_delivered`) gave job/visit `COMPLETED`. - ECM `COMPLETED_WITH_EXCEPTION` with only `EARLY_ARRIVAL` and `SHORT_VISIT` exceptions, `operationalExceptionCodes []`, no "short-staffed" exception. - The portal `completed-visits` lists it as COMPLETED by "Chloe Mensah".
 
 ### JRY-123 — Make an allocation awaiting confirmation not count as staffed, block it from delivery, escalate it before the visit, and give carers accept/decline
 - **Severity:** High
@@ -2053,6 +2101,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Carers can accept or decline; a decline frees the visit and alerts the coordinator.
 - **Related:** JRY-67, JMAP-21, JRY-121
 - **Verified:** API, DB (JobAllocation, ScheduledJob, ScheduledVisit, NotificationRecipient), carer API, UI visit page, portal API; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Code unchanged: - `ACTIVE_STATUSES` still includes `PENDING_CONFIRMATION`. - Late-alert, start-reminder and ECM jobs still treat pending allocations as active. - No accept/decline route exists in the employee-app controllers.
 
 ### JRY-124 — Do not let "provider unable to staff" be recorded as a planned cancellation; treat it as unmet need
 - **Severity:** High
@@ -2067,6 +2116,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Such visits appear in missed/unmet-need reports and on the safeguarding review list.
 - **Related:** JRY-74
 - **Verified:** UI (dialog options, Activity → Cancelled), API, DB (ScheduledJobCancellation, VisitPlanSlotException); code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I cancelled `714bb48b` (18:15 today, 0.38 h notice) as AGENCY / `PROVIDER_UNABLE_TO_STAFF` with `welfareChecked:true`, `familyNotified:false`, `commissionerNotified:false`: - The API returned 201 "1 visit cancelled". - `ScheduledJobCancellation a402e2e6`: `NO_CHARGE`, no approver. - No notification was created for it; the only notifications in that window were other testers' and ECM ones. - Same behaviour as the original finding (API only; the original also used the UI dialog).
 
 ### JRY-125 — When a visit is cancelled for hospital admission, record the admission and deal with every visit it affects
 - **Severity:** High
@@ -2081,6 +2131,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] All visits in the absence period are shown for cancellation in one step.
 - **Related:** SSOT-37
 - **Verified:** UI (dialog, toast), DB (ScheduledJobCancellation, absence count, remaining jobs)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I cancelled 12 Dec Midday as SERVICE_USER / `CLIENT_HOSPITAL_ADMISSION` and got 201 "1 visit cancelled". `ServiceUserAbsence` count for Edith is still 0, and 12 Dec Morning, Afternoon and Evening stay on the rota. The original toast and dialog wording were not re-checked (no UI tab).
 
 
 ### JRY-126 — Check extra visits like any other allocation, including real travel time, and place them in the carer's run
@@ -2097,6 +2148,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Extra visits appear in the carer's run with travel legs.
 - **Related:** JMAP-02, JMAP-22
 - **Verified:** UI (Add extra visits dialog, rota board tooltip), API (travel-legs, day-runs), DB (JobAllocation status, scheduleRunId); code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Extra visit `dca382f7` with Chloe was saved with her allocation: - `CONFIRMED`, `isLeadCarer`, `warningTypes null`, `scheduleRunId null`; - result `carerWarnings []`, `carerApprovals []`.
 
 ### JRY-127 — Send late-visit alerts to the people configured for the branch, by the channels configured
 - **Severity:** High
@@ -2112,6 +2164,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Unacknowledged late alerts escalate.
 - **Related:** JMAP-30
 - **Verified:** UI (settings page), DB (LateVisitAlertLog, NotificationRecipient), API log; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Code unchanged: `domLateVisitZoneAlerts` is read only by the settings service and DTO, and the email/SMS channels are still `logger.warn` (`late-visit-alert.job.ts:229-232`). The log in my window shows `[ECM alert EMAIL channel] …` warn lines for every ECM alert and no mail send. Live late-alert result for `91ffa1f2`: see the addendum below.
 
 ### JRY-128 — Tell the coordinator why plan carers were not put on generated visits, and treat "no working pattern" as missing data
 - **Severity:** High
@@ -2127,6 +2180,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Preview counts equal the generate result.
 - **Related:** JMAP-02, JRY-75, JRY-132
 - **Verified:** UI (regenerate preview dialog, toast, rota board), API, DB (JobAllocation empty), code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — On the updated code, preview 6–13 Dec gave `visitsToCreate 6, visitsSkippedOffPattern 0`. Generate gave `visitsCreated 4, visitsWithPatternWarnings 0, patternWarnings []`. All four 13 Dec jobs are `NEEDS_ATTENTION` with **no allocations**, although every slot names Amina or Chloe in `assignedEmployeeIds`. Both carers still have 0 `EmployeeWorkingPattern` rows, and the drop is silent.
 
 ### JRY-129 — Run one missed-visit process: classify a no-show as late when it is late, confirm what happened before the safeguarding decision, and close the visit properly
 - **Severity:** High
@@ -2151,6 +2205,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Every missed visit ends with an outcome and, where needed, a replacement visit or documented reason.
 - **Related:** JRY-52, JRY-74, JRY-40, JRY-127
 - **Verified:** UI (ECM live, Safeguarding list and decision), API (`GET …/decision` returned `NOT_REQUIRED, note null`), DB (EcmVisitEvaluation, EcmException, LateVisitAlertLog, CarerVisitPushReceipt, NotificationRecipient, job metadata, AuditLog), API log (late-alert EMAIL warn line), portal API, carer API; code read
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Re-verification pending** — the live late → missed timeline re-check was still running when this was logged; the code involved (`ecm-missed-visit.job.ts`, `ecm-timing.util.ts`, `safeguarding.service.ts`, `late-visit-alert.job.ts`) is unchanged by the update.
 
 ### JRY-130 — Keep a short-notice deletion of an extra visit under the cancellation policy
 - **Severity:** Medium
@@ -2164,6 +2219,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Removing an extra visit within a charge band creates a cancellation record with charge and pay decisions.
 - **Related:** JRY-108
 - **Verified:** API, DB, UI (Activity → Cancelled)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I deleted the 7 Dec 14:30 extra (Chloe `CONFIRMED`, about 20.6 h notice) with reason "ReverifyC-Test no longer needed" and got 200 "Extra visit deleted". Job `2f9320e9`: `deletedAt` set, status left `ALLOCATED`, allocation `UNALLOCATED`, **0** `ScheduledJobCancellation` rows, no charge or pay decision. The Activity → Cancelled UI was not re-checked.
 
 ### JRY-131 — Show the family what happens to visits: cancelled, unconfirmed and under-staffed, in plain words
 - **Severity:** Medium
@@ -2178,6 +2234,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] No internal status codes are shown.
 - **Related:** JRY-74
 - **Verified:** portal API
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Portal API (Edith): - The dashboard still shows raw `"status":"NEEDS_ATTENTION"` and `"PLANNED"`. - It names Amina and Chloe on `53531809`, where both allocations are pending. - Cancelled visits simply drop out: 7 Dec Midday and the 18:15 extra are absent, with no cancelled entry. - `completed-visits` shows the double-up `dca382f7` as COMPLETED with one carer.
 
 ### JRY-132 — Report generation results honestly in the plan preview
 - **Severity:** Low
@@ -2187,6 +2244,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 - **Acceptance criteria:**
   - [ ] Preview and generate report identical counts per bucket for the same range.
 - **Verified:** API, UI (regenerate dialog and toast)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — For the same range 6–13 Dec: - Preview: `visitsToCreate 6`, `visitsAlreadyExist 19`, `visitsSkippedSkip 7`. - Generate: `visitsCreated 4`, `visitsSkipped 21`.
 
 ### JRY-133 — Show the address without repeating the postcode
 - **Severity:** Low
@@ -2194,6 +2252,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 - **Current behaviour:** "AgentC-Test 3 Crooms Hill, London, SE10 8ER, SE10 8ER".
 - **Fix:** Format from structured address fields once. **Acceptance:** postcode appears once.
 - **Verified:** UI
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open (API data + code; UI not re-viewed)** — `GET /scheduled-jobs/737c0664` returns `address "AgentC-Test 3 Crooms Hill, London, SE10 8ER"` and a separate `postcode "SE10 8ER"`. `CarerVisitHubPage.tsx:317` still renders `[addressLine, postcode].join(', ')`, so the postcode is still shown twice. The admin code is unchanged.
 
 ---
 
@@ -2311,6 +2370,1028 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - Visit plan `893936b3-1368-4b2b-b453-579c43887d4c` (ACTIVE), rota 6–12 Dec (26 jobs) + extra visits `4e6127a2` (deleted), `2f9320e9` (7 Dec 14:30, Chloe).
 - Allocations of Amina/Chloe on Edith's jobs only (6 Dec Afternoon Chloe — delivered late at 16:37 after the missed-visit test; 7 Dec Evening team Amina+Chloe pending; 8 Dec Midday Chloe cancelled); cancellations on 7, 8 (×2), 9, 10, 30 Dec and the 6 Dec Evening; safeguarding missed-visit decision "No concern" on job `737c0664`.
 - Reviewer note: the 6 Dec Evening visit was completed 3 h early on purpose (carer API) to test the double-up path; the cancellation of that delivered visit (JRY-121) was deliberate to prove the defect.
+
+
+### JRY-134 — Check every new medicine against the person's allergies by drug class, show the warning in the office and in the Care app, and block or require a recorded override
+- **Severity:** Critical
+- **Journey stage:** medication prescribing → eMAR → administration
+- **Where:** Meds → Allergies (UI) and Meds → Add medication (UI); `POST /service-users/:id/medications`; `GET /employee-app/visits/:jobId/medication`; `careflow-api/src/service-user-medications/service-user-medications.service.ts:69-80` (`buildAllergyWarnings`), `:337`, `:463`; `careflow-api/src/employee-app/employee-app-visits.service.ts:7264-7283`; `careflow-admin/src/features/service-users/medication/AddMedicationDialog.tsx:444-466` (the success path ignores `meta.allergyWarnings`)
+- **Current behaviour:**
+  - I ticked **Penicillin** on Meds → Allergies. The UI showed "Allergy linked" and this text: "…Medicine warnings check every allergy on that list". Row `ServiceUserAllergy 74cace67-…`.
+  - I added **Amoxicillin** (a penicillin) in the UI. Toast: "Medication added — Saved with 2 administration times (one MAR row per time for carers)." There was no warning (`ServiceUserMedication d986bfa1-…`). Adding **Flucloxacillin** (API) also gave no warning.
+  - I added **Phenoxymethylpenicillin** (API, the same endpoint the UI uses). The server did compute `"Possible interaction with recorded allergy: \"Penicillin\""`, but only in the response `meta` and in audit metadata (`AuditLog medication_created cfc6c008-…`). The admin dialog never reads `meta.allergyWarnings`, and the Records list shows no flag on that row.
+  - Care app: the visit medication list showed Amoxicillin with `"allergyWarning":false,"relatedAllergy":null` under an "ALLERGIES: Penicillin" banner. Amina recorded it **Given** at 17:30 (`administrationId 44c98994-…`). No `allergyAcknowledged` was asked for and nothing was raised to the office.
+- **Root cause:** The cross-check is a case-insensitive substring test between the medicine name and the allergy name (`n.includes(an) || an.includes(n)`), with no drug-class or ingredient knowledge. The result is advisory metadata that no client shows. The Care app repeats the same substring logic (`m.medicationName.toLowerCase().includes(a)`).
+- **Why it matters:** Giving a penicillin to a person with a recorded penicillin allergy is a recognised cause of anaphylaxis and death. It breaches CQC Regulation 12 (safe care and treatment, proper and safe management of medicines). The screen copy tells staff that a check exists, which gives false assurance.
+- **Enterprise fix:**
+  - Code allergies and medicines against the UK dictionary (dm+d / SNOMED CT substance and class hierarchy; see JRY-60).
+  - Run the check on the server at prescribe, edit, pack-add and administration time.
+  - A hit returns a structured, severity-graded conflict. The office must either cancel or record a clinician-authorised override (who authorised it, the reason, and the source document).
+  - The Care app shows a blocking alert and requires `allergyAcknowledged` plus office contact before a dose can be recorded as Given.
+  - Every hit and override is audited and appears on a medication-safety queue.
+- **Acceptance criteria:**
+  - [ ] With Penicillin recorded, adding Amoxicillin, Flucloxacillin, Co-amoxiclav or Phenoxymethylpenicillin shows a blocking conflict in the admin dialog, and saving needs a recorded override.
+  - [ ] The Care app returns `allergyWarning: true` for those medicines and refuses `outcomeCode G` without `allergyAcknowledged: true`.
+  - [ ] An override or acknowledgement creates an office alert and an audit entry naming the people involved.
+- **Related:** SSOT-26 (allergy severity), JRY-60 (US dictionary), SSOT-31
+- **Verified:** UI (allergy tick, add medication, toast, Records list), network (`medication-schedule-preview`, create), DB (`ServiceUserAllergy`, `ServiceUserMedication`, `AuditLog` metadata), carer API (medication list, administration), code read — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — re-confirmed live by tester D on the updated code.
+
+### JRY-135 — Let the office confirm a DNACPR / ReSPECT decision, and show the confirmed decision to carers on the visit screen
+- **Severity:** Critical
+- **Journey stage:** legal and critical alerts → carer at point of care
+- **Where:** Service user → Documents (UI); `PATCH /service-users/:id/documents/legal`; `careflow-api/src/service-user-documents/dto/patch-service-user-legal-documents.dto.ts` (only `dnacprInPlace` and `dnacprStartDate`); `careflow-admin/src/features/service-users/components/ServiceUserDocumentsTab.tsx` (the only screen with DNACPR controls, rendered nowhere); `careflow-api/src/employee-app/employee-app-cpr-status.util.ts`; visit overview `employee-app-visits.service.ts` (`loadOverviewExtras`, no CPR status)
+- **Current behaviour:**
+  - Documents tab (UI): "DNAR / DNACPR status confirmed — UNKNOWN — Confirm whether a DNAR/DNACPR order is in place — even if none exists." The tab has no control to confirm it. The component that has the switch and the "DNAR status confirmed" select (`ServiceUserDocumentsTab`) is not used by any route, and `usePatchServiceUserLegalDocuments` has no other caller.
+  - API: `PATCH …/documents/legal {"dnacprStatusConfirmation":"IN_PLACE"}` gives **400** "property dnacprStatusConfirmation should not exist". No code writes `dnacprStatusConfirmation`. In the DB, all 3 legal-document rows in the organisation are `UNKNOWN` (with `dnacprInPlace: true`).
+  - With the API I set `dnacprInPlace: true`, start date 20/11/2026. Results:
+    - **Admin:** the header shows a red **DNACPR** badge, and the Care plan "Safety information" panel shows "HIGH. DNACPR in place".
+    - **Care app:** Alerts shows "DNACPR / ReSPECT reported — document not verified … Check the current document / contact the office" (tier IMPORTANT, not CRITICAL), and client detail `cprStatus.id = dnacpr_reported_unverified`.
+    - **Visit screen:** the visit detail (`GET /employee-app/visits/:jobId`) has no CPR status. Its "Unresponsive / collapse" protocol tells the carer to "Check DNACPR / ReSPECT on the care plan before starting CPR".
+- **Root cause:** The confirmation enum was added to the schema and the carer logic, but no write path (DTO, service, or mounted UI) was ever built. The office screen that had the controls was orphaned when Documents moved to the document-store page.
+- **Why it matters:** No DNACPR can ever reach carers as verified. Office and carers see different statements about the same decision. In a collapse the carer has to look for the decision in a care plan instead of seeing it on the visit. A wrong resuscitation decision is the gravest possible outcome (Reg 12, Reg 9; NICE NG142 / ReSPECT).
+- **Enterprise fix:** Build the `ResuscitationDecision` record from SSOT-27:
+  - A typed record (type, status, document, decision date, review date, clinician), created and confirmed from the Documents page with the uploaded form.
+  - A server endpoint with permission and audit.
+  - The visit screen and collapse protocol show the live, verified status and the form's location.
+  - The admin badge comes from the same verified status.
+- **Acceptance criteria:**
+  - [ ] An office user can confirm "DNACPR in place", "No DNACPR" or "Unknown" from the Documents page, with a document link. The change is audited.
+  - [ ] After confirmation the Care app shows `dnacpr_verified` on Alerts **and** on the visit screen, including in the collapse protocol.
+  - [ ] The admin header badge and the safety panel show the same verified or unverified wording as the Care app.
+- **Related:** SSOT-27
+- **Verified:** UI (Documents page text, header badge, care plan safety panel), API (400 on confirmation, PATCH legal), DB (`ServiceUserLegalDocument` groupBy), carer API (alerts, client detail, visit detail), code read — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — re-confirmed live by tester D on the updated code.
+
+### JRY-136 — Grade pressure ulcers in the body map and route category 3–4 ulcers and worsening wounds to safeguarding, incidents and CQC notification
+- **Severity:** High
+- **Journey stage:** skin integrity → body map → escalation
+- **Where:** `POST /employee-app/visits/:jobId/body-map/wizard/records`, `POST …/records/:recordId/reviews`; Body map page (UI); `careflow-api/src/body-map/body-map-safeguarding.util.ts` (trigger only for INJURY/SAFEGUARDING records); `careflow-api/src/body-map/dto/body-map-assessments.dto.ts` (pressure assessment has no category); `careflow-api/src/cqc-notifications/cqc-notifications.service.ts:944` and `cqc-notification-links.util.ts:51` (CQC candidates come only from `Incident.categoryDetails.pressureUlcerGrade`)
+- **Current behaviour:**
+  - As Amina (checked in) I recorded a PRESSURE / pressure_ulcer record on the sacrum: "full-thickness skin loss, fat visible, slough … looks like category 3", risk URGENT, non-blanching, skin broken, cause not known, manager informed "No" (`BodyMapRecord 1078dbc6-…`).
+  - The wizard and the DTOs have no category or stage field. Adding `woundAssessment` (size, exudate) was refused: "Wound assessment applies only to WOUND records".
+  - Result: `safeguardingTriggered: false`, status AWAITING_REVIEW, no notification. The only alert was `MISSING_CARE_PLAN_LINK` (MEDIUM): "Wound/pressure record not linked to a care plan".
+  - Next, a carer review: `conditionStatus: WORSENING`, "now 4cm x 3cm, bone may be visible - possible category 4", `escalationRequired: true` (`BodyMapReview b2645fbc-…`). No notification and no new alert followed.
+  - `GET /cqc-notifications/candidates` contains nothing for this person, and no incident was created.
+  - UI: the record shows "AWAITING REVIEW · URGENT risk · Manager review", with no escalation, incident, safeguarding or CQC prompt.
+- **Root cause:** The body map and the incident/CQC module are separate. Pressure grading exists only on incidents, the safeguarding rule ignores PRESSURE and WOUND records, and `escalationRequired` on a review has no consumer.
+- **Why it matters:** CQC must be notified of serious injuries, including category 3/4 pressure ulcers acquired in care (Reg 18, Care Quality Commission (Registration) Regulations 2009). Many local authorities require a safeguarding consideration for category 3/4 ulcers. Today a worsening category 4 ulcer reported by a carer leaves no trace outside the body map.
+- **Enterprise fix:**
+  - Add an NPIAP/EPUAP category (1, 2, 3, 4, unstageable, deep tissue injury) to pressure records and reviews, with structured size and progression for pressure ulcers.
+  - A category ≥3, or any upward change, on a server-side rule: raises an office alert to the branch clinical lead, proposes an incident pre-filled with `pressureUlcerGrade`, and adds a CQC notification candidate and a safeguarding screening task.
+  - `escalationRequired` on a review creates a notification and a task.
+- **Acceptance criteria:**
+  - [ ] A carer can record "Category 3" on a sacral pressure ulcer. The office receives an alert within one minute, and the record appears in CQC candidates and in the safeguarding screening queue.
+  - [ ] A review with `WORSENING` or `escalationRequired: true` creates a notification to the manager on duty.
+  - [ ] Size and progression can be recorded for PRESSURE records.
+- **Related:** JRY-70 (carer concern without alert), JRY-82 (no escalation of deterioration)
+- **Verified:** carer API (wizard, review), DB (`BodyMapRecord`, `BodyMapReview`, `BodyMapAlert`, `Notification`), API (CQC candidates), UI (body map record panel), API log (no body-map line), code read — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — re-confirmed live by tester D on the updated code.
+
+### JRY-137 — Record the real author on every carer-entered clinical record and audit entry
+- **Severity:** High
+- **Journey stage:** carer records → legal record and audit
+- **Where:** `BodyMapRecord.createdById`, `BodyMapAuditLog.actorUserId`, `BodyMapReview.reviewedById`; `employee-app-visits.service.ts:2373` (`this.bodyMap.uploadPhoto(undefined, …)`); `CarePlanVersionAcknowledgement.acknowledgedById`; `careflow-api/src/employee-app/employee-app-client-detail.service.ts:1126-1180`
+- **Current behaviour:**
+  - Body map record `1078dbc6-…` (recorded by Amina in the Care app) has `createdById: null` and `noticedByName: null`. Its audit rows CREATE and PRESSURE_ASSESSMENT have `actorUserId: null`. The UI audit trail reads "CREATE · System · 06/12/2026 17:28". The author survives only as `observationDetails.recordedByEmployeeId` inside JSON.
+  - The worsening review has `reviewedById: null`. The photo upload passes `undefined` as the actor.
+  - Care plan acknowledgement: the row stores `acknowledgedById 4aa2fefd-…`, which is an `EmployeePortalAccount` id, not a `User`. The API log shows `ERROR [AuditLog] Audit entry not written (CARE_PLAN/care_plan_acknowledged … user 4aa2fefd-…): the user no longer exists`. In the DB, `AuditLog` has 0 rows with action `care_plan_acknowledged` across the whole organisation.
+- **Root cause:** Care app identities (`EmployeePortalAccount` / `Employee`) are not `User` rows. Shared services that expect a `User` id either receive null or fail the foreign key, and the audit writer drops the entry.
+- **Why it matters:** Clinical records must say who recorded what and when (CQC Reg 17, good governance and records; NMC/CQC record-keeping). A pressure-ulcer record attributed to "System" cannot be relied on in a safeguarding enquiry or at an inquest. Proof that carers read the care plan is missing from the audit.
+- **Enterprise fix:**
+  - Use one actor model, covering office users and Care app accounts (SSOT-33). Every clinical table stores `recordedByEmployeeId` / `actorId` with type.
+  - The audit service accepts both actor types and never drops an entry silently: failures alert and are retried.
+- **Acceptance criteria:**
+  - [ ] A body map record, review and photo from the Care app show the carer's name in the admin audit trail and in typed columns.
+  - [ ] `care_plan_acknowledged` audit rows exist for every acknowledgement.
+  - [ ] No `Audit entry not written` lines appear for Care app actions.
+- **Related:** SSOT-33, JMAP-31
+- **Verified:** DB (`BodyMapRecord`, `BodyMapAuditLog`, `BodyMapReview`, `CarePlanVersionAcknowledgement`, `AuditLog` count, id lookup across tables), UI (body map audit trail), API log (ERROR line), code read — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Body map record `05069c96` created by Chloe through the Care-app wizard on `917c6df4`: - `createdById null`, `noticedByName null`; marker `createdById null`. - `BodyMapAuditLog` CREATE / ADD_PHOTO / ADD_REVIEW all have `actorUserId null`. - Review: `reviewedById null`. Photo: `uploadedById null`.
+
+### JRY-138 — Store the body side a carer chose, and accept only the view codes the API advertises
+- **Severity:** Medium
+- **Journey stage:** body map recording
+- **Where:** `careflow-api/src/employee-app/body-map/employee-app-body-map-wizard.util.ts:6-17` (`recordViewToApiBodyView`, case-sensitive); wizard lookups `bodyViews: ["FRONT","BACK",…]`
+- **Current behaviour:** I sent the marker with `recordView: "BACK"`, one of the values the wizard lookup returns, for a sacral ulcer. The marker was stored with `bodyView: "FRONT"`, and the admin record reads "Location: Lower back — Sacrum (front) · Pin #1". The function compares only lower-case strings and falls back to FRONT for anything else.
+- **Root cause:** The mapping is case-sensitive and defaults to FRONT instead of rejecting unknown values. The lookup advertises upper-case enum values.
+- **Why it matters:** A pressure ulcer pinned on the wrong side of the body map misleads the next carer and the district nurse, and spoils wound progression comparison.
+- **Enterprise fix:** Validate `recordView` against one shared enum (case-insensitive), reject unknown values with 400, and remove the silent FRONT fallback. Add a contract test between the lookup values and the accepted values.
+- **Acceptance criteria:**
+  - [ ] `recordView: "BACK"` or `"back"` stores `bodyView: BACK`. An unknown value returns 400.
+- **Related:** —
+- **Verified:** carer API (response `markers[0].bodyView`), UI (record panel), code read. The mobile app may send lower case; the defect is in the API contract. — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I sent the wizard marker with `recordView "BACK"` and `canvasView "BACK"`, one of the advertised `bodyViews ["FRONT","BACK",…]`. It was stored as `bodyView FRONT`.
+
+### JRY-139 — Hold risks in a reviewable register with reminders, one review date, and no past dates at creation
+- **Severity:** High
+- **Journey stage:** risk assessment → review
+- **Where:** Initial assessment → Manager review → Risk matrix (§13.7) (UI); `POST /service-users/:id/initial-assessments/:submissionId/risk-records`; `careflow-api/src/initial-assessments/initial-assessment-risk-generation.util.ts:134-196`; `review-reminders/review-reminders.ts`; `ReviewReminderSubject` enum (only `CARE_PLAN` and `ASSESSMENT`)
+- **Current behaviour:**
+  - Risks exist only as rows inside an initial assessment submission. To record a new falls risk for an existing client, the office has to open an assessment; there is no standalone risk register.
+  - UI: I added Falls (MEDIUM/MEDIUM) and Moving & handling (HIGH/HIGH) through "Add risk". The form has no field for controls, review date or owner when creating, and dates are filled from settings (`riskReviewDays` HIGH 14, MEDIUM 30).
+  - Through the same endpoint I created a home-environment risk with `reviewDate: 2026-11-30`, already past, and it was accepted (`9b806dea-…`).
+  - Nothing tracks risk review dates: no job, reminder subject or queue reads `InitialAssessmentRiskRecord.reviewDate`.
+  - Waterlow 21 gave three different review dates for the same risk: risk row 20/12/2026 (14 days), Waterlow `nextReviewDate` 05/01/2027 (30 days), and the on-screen guidance "7 days when the score is 15 or more".
+  - Header and Care plan page: "Risk Profile (0 risks · 0 open actions)" shown directly under a Safety information panel that lists three HIGH risks.
+- **Root cause:** Risk is modelled as an assessment output with a date column and no lifecycle. Review scheduling for Waterlow, the risk matrix and care plans is implemented three times.
+- **Why it matters:** Risk assessments that are never reviewed are a common CQC "Safe" breach (Reg 12(2)(a)-(b)). Overdue reviews go unnoticed, and staff see contradictory risk counts.
+- **Enterprise fix:**
+  - Build the person-level risk register from SSOT-32: type, tool score, level, controls, owner, review date and status, reviewed on its own, with history.
+  - One review-date policy per risk, derived from the scoring tool and level.
+  - Risk reviews join the review-reminder framework (due soon / overdue to owner and manager).
+  - Review dates in the past are refused at creation.
+- **Acceptance criteria:**
+  - [ ] An office user can add or update a risk for an existing client without opening a new assessment.
+  - [ ] A risk whose review date passes appears in a review queue and triggers DUE_SOON/OVERDUE reminders.
+  - [ ] Waterlow ≥15 produces one review date (7 days by default) shared by the risk and the Waterlow record.
+  - [ ] Risk counts agree on every screen.
+- **Related:** SSOT-32 (evidence), JRY-80 pattern (settings with partial effect)
+- **Verified:** UI (risk matrix, add risk, care plan page text), API (create with past date), DB (`InitialAssessmentRiskRecord`, submission metadata), code read (no reminder subject) — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `POST …/initial-assessments/822ae94b…/risk-records` CHOKING HIGH with `reviewDate 2026-11-25` (in the past) returned 201 (`b54b2b25`). `ReviewReminderSubject` is still only `CARE_PLAN | ASSESSMENT`. There is still no standalone risk register (the initial-assessments diff is branch scope only). The Waterlow three-dates issue and the "0 risks" label were not re-viewed (UI).
+
+### JRY-140 — Recalculate the Waterlow recommendation and review date when the score changes
+- **Severity:** High
+- **Journey stage:** risk assessment scoring (Waterlow)
+- **Where:** Initial assessment → Waterlow tab (UI); `careflow-admin/src/features/service-users/initial-assessment/utils/waterlow-scoring.ts:637-657` (`waterlowFollowUpPrefill` fills only blank fields)
+- **Current behaviour:**
+  - I scored Female (2), 81+ (5), BMI <20 (3), poor appetite (1), thin skin + previous ulcer (3), chair-bound (5), incontinent of urine (1), weight loss 0.5–5 kg (1).
+  - The screen showed "TOTAL SCORE Very high risk (20+) 21", "Care plan required (10+)", "Manager review suggested (15+)".
+  - The **Recommendation** box read "Minimal risk (0–9): Follow agency policy." and the saved metadata holds `"score":21,"recommendation":"Minimal risk (0–9): Follow agency policy.","nextReviewDate":"2027-01-05"`. That is 30 days, although the page says 7 days at 15+.
+  - The prefill ran when the first option scored 2 and never updated.
+  - Also: gender (Female) and age (88) are already on the profile but were not prefilled.
+- **Root cause:** The follow-up prefill uses "fill if blank" semantics, so it captures the band at the first non-zero score.
+- **Why it matters:** The legal record states the person is at minimal risk with a monthly review when they are at very high risk with weekly review. Equipment and care decisions may follow the stated recommendation.
+- **Enterprise fix:**
+  - Treat the recommendation and review date as derived values that are recomputed on every score change, until a user edits them. Mark user-edited values and warn when they contradict the band.
+  - Compute the score, band and review date on the server at save.
+  - Prefill gender and age from the profile.
+- **Acceptance criteria:**
+  - [ ] Scoring from 0 to 21 leaves the recommendation reading "Very high risk (20+)" and the review date at assessment date + 7 days.
+  - [ ] The server rejects or flags a saved Waterlow whose recommendation band does not match its score.
+- **Related:** JRY-139
+- **Verified:** UI (Waterlow tab text), DB (`InitialAssessmentSubmission.metadata.waterlow`), code read — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open (code read; original was UI)** — `waterlowFollowUpPrefill` (admin `waterlow-scoring.ts:640-657`, admin unchanged) still fills the recommendation and next review date only when blank. The API has no Waterlow validation at save (no Waterlow logic in the diff). I could not re-run the scoring sequence in the UI (no tab).
+
+### JRY-141 — Show carers every open risk that affects the visit, including home environment, fire, choking and medication
+- **Severity:** Medium
+- **Journey stage:** risks → Care app pre-visit briefing
+- **Where:** `careflow-api/src/employee-app/employee-app-visits.service.ts:6718-6740` (`loadOverviewExtras` risk filter); `employee-app-client-detail.service.ts:115-130`; `employee-app-ia-source.util.ts:43` (`CARER_VISIBLE_RISK_WHERE`)
+- **Current behaviour:**
+  - The visit "Pre-visit safety briefing" lists only the FALLS, HYDRATION, SKIN_INTEGRITY, MOVING_HANDLING and LONE_WORKER risk types. HOME_ENVIRONMENT (my "loose rugs … oxygen concentrator in use"), FIRE, CHOKING, MEDICATION, SAFEGUARDING and INFECTION_CONTROL never appear there. The Alerts tab shows all types.
+  - Every risk is hidden from carers until the assessment is reviewed. Visits were already running for this person (`safetyBriefing.risks: []` on 6 Dec), and nothing tells the carer that risks exist but are not yet approved.
+- **Root cause:** A hard-coded allow-list of risk types, plus all-or-nothing gating on assessment review.
+- **Why it matters:** Choking and oxygen/fire risks are the ones a carer needs before entering the home (Reg 12; HSE lone-working duties).
+- **Enterprise fix:** The briefing shows every open, carer-relevant risk, using a per-type "carer-facing" flag held in the register rather than in code. Unreviewed risks are shown as "reported, awaiting review" instead of being hidden.
+- **Acceptance criteria:**
+  - [ ] An open CHOKING or HOME_ENVIRONMENT risk appears in the visit briefing.
+  - [ ] An unreviewed high risk shows with an "awaiting review" label.
+- **Related:** SSOT-32, JRY-30
+- **Verified:** carer API (visit detail `safetyBriefing`), DB (risk rows), code read — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Amina's carer view of Winifred's 7 Dec Evening visit `b2e9248e` shows `safetyBriefing.risks: []`, while 5 OPEN risks exist: SKIN_INTEGRITY HIGH, FALLS, MOVING_HANDLING HIGH, HOME_ENVIRONMENT HIGH and the new CHOKING HIGH. The assessment is still IN_PROGRESS, and nothing tells the carer that risks are awaiting review. The type allow-list is unchanged in code.
+
+### JRY-142 — Do not publish a care plan with empty required content or a past review date, and show carers the summary the office wrote
+- **Severity:** High
+- **Journey stage:** care plan publish → carer acknowledgement
+- **Where:** Care plan → Falls (UI) → Publish dialog; `POST /service-users/:id/care-plans/:formId/publish`; `GET /employee-app/clients/:id/care-plan/:instanceId`; `careflow-api/src/employee-app/employee-app-care-plan-detail.util.ts:121-127` (`__meta.*` keys hidden from carers); compose evidence label `careflow-api/src/service-user-care-plans/compose/area-care-plans.compose.ts:63-76`
+- **Current behaviour:**
+  - v1 was published with the required "Please support my transfers as follows *" and "Person-centred details about me *" empty. The dialog said "No blocking gaps · 1 warning".
+  - The office-written "Care plan summary" ("frame within reach, check pendant every visit") was stored as `__meta.carePlanSummary`.
+  - Amina's Care app showed `sections: []` and `summary: "Falls"`, yet she was asked to acknowledge, and did acknowledge, v1 (`acknowledgedAt 17:23:34`).
+  - Next review date 30/11/2026, already past, was accepted. The plan was "Review overdue" from the moment it was published (`nextReviewDueAt 2026-11-30`), and v2 kept the same past date.
+  - After I filled the transfer field, the v2 publish dialog still listed it as a gap ("1 warning — Please support my transfers as follows"), so the gap list is stale.
+  - The Sources panel says "Initial Assessment — Submitted assessment on file" while the assessment is IN_PROGRESS. When `submittedAt` is null the label falls back to "Submitted assessment on file".
+- **Root cause:** Gaps are computed in the browser at compose time and trusted by the server (JMAP-03). Required fields are not validated on publish, summary fields are kept as internal metadata, and the review date is not validated.
+- **Why it matters:** Carers sign that they have read a plan that tells them nothing, and the office believes the summary reached them. Plans published already overdue defeat the review process (Reg 9, Reg 17).
+- **Enterprise fix:**
+  - The server validates required fields and the review date (must be in the future, within the policy interval) at publish.
+  - Gaps are recomputed on the server.
+  - The care plan summary is a carer-facing field shown first in the Care app.
+  - A plan with no carer-facing content cannot request acknowledgement.
+  - The evidence label shows the true assessment status.
+- **Acceptance criteria:**
+  - [ ] Publishing with an empty required field, or a review date in the past, returns 400 naming the field.
+  - [ ] The Care app shows the care plan summary.
+  - [ ] Evidence for an in-progress assessment reads "In progress — not submitted".
+- **Related:** JMAP-03 (evidence: client-trusted gaps, compose from in-progress assessment), JRY-58
+- **Verified:** UI (publish dialog text, view page), DB (`ServiceUserCarePlanInstance`, `PublishedVersion.valuesJson`, acknowledgements), carer API (care plan list and detail, acknowledge), code read — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open (partly re-tested)** — The Care app (Amina, `GET /employee-app/clients/…/care-plan/580d6f1f…`) still gives `summary "Falls"`, not the office-written care plan summary. Instance `nextReviewDueAt` is still `2026-11-30` (past). The publish code still trusts client `gapsJson` and checks neither required fields nor the review date (`service-user-care-plans.service.ts` publish, unchanged apart from scope). A fresh publish could not be attempted: "Save a draft before publishing", and saving a draft needs the UI.
+
+### JRY-143 — Show the office who has acknowledged each care plan version, and what changed between versions
+- **Severity:** Medium
+- **Journey stage:** care plan versioning → governance
+- **Where:** Care plan view → Version history (UI); `CarePlanVersionAcknowledgement` (no admin read endpoint; only `employee-app-client-detail.service.ts` and `care-plan-carer-notification.service.ts` touch it)
+- **Current behaviour:**
+  - Versioning itself works: v1 was superseded at v2's publish time, and a new acknowledgement row was created for Amina on v2 (`acknowledgedAt null`) while v1's stayed acknowledged.
+  - In the admin, Version history lists only "v2 Current · 06/12/2026 · Falls / v1 · 06/12/2026 · Falls". It does not show who published, approval, acknowledgements, or a diff. The view page says "What changed in this version: Falls".
+  - No admin screen or API lists acknowledgements. In the Care app a carer sees only the current version's status, not which version they acknowledged before.
+- **Root cause:** Acknowledgement rows were built for the Care app only. The change summary defaults to the form name.
+- **Why it matters:** A manager cannot evidence that staff read the current plan, or chase those who have not (Reg 17, staff awareness of changed needs).
+- **Enterprise fix:**
+  - Add a version panel showing: publisher, approver, a required "what changed" summary, a field-level diff, and a per-carer acknowledgement table (notified, acknowledged, overdue).
+  - Chase carers who have not acknowledged before their next visit.
+- **Acceptance criteria:**
+  - [ ] The office can see, per version, which allocated carers have and have not acknowledged it.
+  - [ ] Publishing v2 needs a change summary that is shown to carers.
+- **Related:** JMAP-03, JRY-137
+- **Verified:** UI (version history, view page), DB (acknowledgement rows), code read (no admin endpoint) — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open (code read)** — `CarePlanVersionAcknowledgement` is still read only by `employee-app-client-detail.service.ts` and `care-plan-carer-notification.service.ts`. No admin endpoint or screen lists acknowledgements; the only admin reference is the publish dialog text.
+
+### JRY-144 — Warn when a medicine's dose times match no visit, and stop counting those doses as due on the MAR
+- **Severity:** High
+- **Journey stage:** prescribing → visit attachment → MAR
+- **Where:** Meds → Add medication (UI); `careflow-api/src/employee-app/employee-app-visits.service.ts:7047-7060` (doses attach only when `dueTime` falls inside the visit clock window); `POST /service-users/:id/medication-schedule-preview`
+- **Current behaviour:**
+  - The Add medication dialog defaults to time slots Morning 08:00 / Evening 18:00. The person's visits are 10:00 and 19:30.
+  - Saving Amoxicillin at 08:00/18:00 showed the toast "Saved with 2 administration times (one MAR row per time for carers)". No dose reached any visit (Care app `medsTotal: 0`).
+  - The Records list showed only a small status pill, "Not linked with any visit".
+  - The weekly MAR (`GET …/medication-chart/regular?dateFrom=2026-12-06&dateTo=2026-12-12`) shows Flucloxacillin and Phenoxymethylpenicillin 08:00 as **Due** on every day, although no carer will ever see them.
+  - In the dialog the schedule preview failed with "Could not load schedule preview". The network call `POST …/medication-schedule-preview` returned 400 "property dose should not exist" (a mismatch between the admin and API contracts).
+- **Root cause:** Medicine schedules and visit times are matched by clock window at read time, not checked when the prescription is saved. The preview DTO and the admin payload disagree.
+- **Why it matters:** A prescribed medicine can silently go ungiven for days while the save message promises carers will see it (Reg 12 medicines).
+- **Enterprise fix:**
+  - On save, validate every dose time against the active visit plan.
+  - A dose with no covering visit needs an explicit choice: move the time to a visit, add a visit, or mark it as given by family or self. This creates an office exception until resolved.
+  - Fix the preview contract and show the dose-to-visit mapping before saving.
+- **Acceptance criteria:**
+  - [ ] Saving a dose time outside every visit window shows a blocking prompt listing the uncovered doses.
+  - [ ] The schedule preview returns 200 for the dialog's payload and shows which visit each dose attaches to.
+- **Related:** SSOT-36
+- **Verified:** UI (dialog, toast, Records list, preview error), network (400 body), carer API (`medsTotal 0`), API (MAR chart), code read — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `POST /service-users/:id/medication-schedule-preview` with a schedule item containing `dose` (as the admin dialog sends it) still returns 400 "property dose should not exist"; without `dose` it returns 200. The weekly MAR for 7–8 Dec still shows Flucloxacillin and Phenoxymethylpenicillin at 08:00 (and Co-amoxiclav at 19:30) as `Due` on every day.
+
+### JRY-145 — Make stopping a medicine a confirmed clinical action with a reason, and keep doses already given visible on the open visit
+- **Severity:** Medium
+- **Journey stage:** stopping a medicine mid-course
+- **Where:** Meds → Edit medication → Workflow → "Stop (end today)" (UI); `medication_status_changed` audit; Care app visit medication
+- **Current behaviour:**
+  - "Stop (end today)" ended Amoxicillin at once, with no confirmation dialog and no reason, prescriber or source field (`status ENDED, statusEndReason "MANUAL"`, 17:30:48).
+  - Good: future doses left the 7 Dec visits, and the MAR kept the 6 Dec 19:30 **G**.
+  - But on the visit that was still in progress, where Amina had given the dose 30 seconds earlier, the medication tab dropped from `medsLabel 1/1` to `0/0` and the given dose vanished from her screen.
+  - The MAR also shows the 10:00 dose on 6 Dec as **Due**, although the medicine was only prescribed at 17:11 that day, which lowers compliance to 25%.
+- **Root cause:** Stop is a status flip with no clinical metadata. Visit medication sections filter on `status: ACTIVE` instead of "due or recorded on this visit". Date-only start dates make earlier doses that day due.
+- **Why it matters:** A medicine stop needs an authorising clinician and a reason (NICE SC1). A carer who no longer sees the dose they gave may record it again elsewhere, and false "due" doses pollute MAR audits.
+- **Enterprise fix:**
+  - Stop asks for a reason (catalogue), who authorised it (GP, pharmacist, hospital), the source document, and an effective date-time, with an impact preview of the visits and packs affected.
+  - The visit medication list always includes doses already recorded on that visit.
+  - The start time controls the first due dose.
+- **Acceptance criteria:**
+  - [ ] Stop cannot be saved without a reason and an authoriser.
+  - [ ] A dose recorded on a visit stays listed on that visit after the medicine is stopped.
+  - [ ] A medicine started at 17:11 has no 10:00 dose due that day.
+- **Related:** JRY-78 (MAR integrity), JRY-59 (date-only)
+- **Verified:** UI (workflow button, no dialog), DB (`ServiceUserMedication` status, schedules, events, audit), carer API (before and after stop), API (MAR chart) — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `PATCH /service-users/<Edith>/medications/9c860b32…/status {"status":"ENDED"}` succeeded with no reason or authoriser (`statusEndReason "MANUAL"`). On the still-open visit `917c6df4`, where the dose had just been recorded G, the carer MAR dropped from `medsLabel 1/1` to `0/0` and the Metformin row disappeared.
+
+### JRY-146 — Give medication reviews a screen, a reviewer and reminders, or remove the settings and dashboard figures that imply them
+- **Severity:** Medium
+- **Journey stage:** medication reviews
+- **Where:** `service-users/:id/medication-reviews` (API); Settings → Reviews "Medication review due soon within" (UI); `careflow-api/src/dashboard/medication-overview.service.ts:270`; admin has no caller of `medication-reviews` (the Meds "Review queue" tab is a queue of MAR events)
+- **Current behaviour:**
+  - No admin screen can record or list a structured medication review.
+  - Through the API I created one (`22fb08ee-…`) with `nextReviewDate 2026-12-01`, already past, and it was accepted, with `reviewedById null`.
+  - The settings value and dashboard "due soon" counts read a table that office staff cannot fill.
+- **Root cause:** The backend was built without the UI. Settings exist with no workflow behind them.
+- **Why it matters:** Regular medication review is NICE SC1 guidance, and CQC expects evidence of it. The dashboard can say "0 due" because none can be entered.
+- **Enterprise fix:** Add a Meds → Reviews tab: reviewer (clinician), purpose, findings, changes made (linked to medication changes), and next review date (future only). The next review date feeds the review-reminder framework.
+- **Acceptance criteria:**
+  - [ ] An office user can record and list medication reviews in the UI. A past next-review date is refused.
+  - [ ] An overdue medication review triggers a reminder.
+- **Related:** JRY-80, JRY-94 (settings with no code behind them)
+- **Verified:** API (create), code read (no admin caller), UI (settings label) — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `POST /service-users/<Winifred>/medication-reviews` with `nextReviewDate 2026-11-20` (in the past) returned 201 (`d90eaf55`) with `reviewedById null`. There is still no admin caller of `medication-reviews`.
+
+### JRY-147 — Record stock movements from deliveries and administrations, or remove the stock page
+- **Severity:** Medium
+- **Journey stage:** medicine stock
+- **Where:** `/medication/stock` (UI "Stock movements"); `MedicationStockRecord` (readers: `medication-overview.service.ts:307`, `medication-reports.service.ts:124`; no writer anywhere)
+- **Current behaviour:**
+  - The page says "Medication received, used, adjusted and wasted, so counts can be checked against the MAR", and shows 0 Added / 0 Used / 0 Adjusted / 0 Wasted, "No stock movements recorded in this period", after a Given dose at 17:30.
+  - The DB has 0 `MedicationStockRecord` rows across the whole organisation. No code creates one, and administrations never decrement stock.
+- **Root cause:** A read-only report over a table that has no write path.
+- **Why it matters:** Stock reconciliation is how a provider detects missed, double or diverted doses (Reg 12; controlled drugs). The page implies a control that does not exist.
+- **Enterprise fix:** Deliveries create "received" movements, each Given or partially given administration creates "used" movements by dose quantity, and adjustments and waste need a reason and a witness. Show a running balance per medicine with a discrepancy alert.
+- **Acceptance criteria:**
+  - [ ] Recording a delivery of 14 and one Given dose shows +14 / −1 and a balance of 13.
+- **Related:** JRY-81 (CD register), JRY-80 pattern
+- **Verified:** UI (page text), DB (counts), code read — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `MedicationStockRecord` count is still **0** after new Given doses at 17:57. No `medicationStockRecord.create/upsert/createMany` exists anywhere in `src`.
+
+### JRY-148 — Check photo consent against the person's recorded consent before a carer photographs their body
+- **Severity:** Medium
+- **Journey stage:** body map photos
+- **Where:** `POST /employee-app/visits/:jobId/body-map/records/:recordId/photos` (`consentStatus` supplied by the carer); wizard `photoConsent: null`; IA question "Will photographs of my skin, wounds or pressure areas be needed?" (unanswered)
+- **Current behaviour:** With no standing photo consent recorded (`photoConsent: null`) and the IA consent question unanswered, Amina uploaded a sacrum photo by sending `consentStatus: GRANTED` (`BodyMapPhoto ca1201e4-…`). It was accepted, with no actor recorded (see JRY-137).
+- **Root cause:** Consent is a value the uploader asserts on each request and is not checked against the consent record.
+- **Why it matters:** Intimate photographs are special-category data and need recorded consent or a best-interests decision (UK GDPR Art. 9; MCA 2005; Reg 11).
+- **Enterprise fix:** Refuse a photo upload unless the person has a current photo consent, or a recorded best-interests decision, covering body or wound photos. Record who took the photo and keep the consent reference on the photo.
+- **Acceptance criteria:**
+  - [ ] Upload returns 403 when no photo consent is on record, whatever `consentStatus` the client sends.
+- **Related:** QM-GOV-19 (photo storage)
+- **Verified:** carer API (upload 201), DB, code read — tested on old API code (before the 47-commit update)
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — The wizard reports `photoConsent: null`, but a photo upload with `consentStatus: GRANTED` was accepted with 201 (`f135c6b8`) and `uploadedById null`. Change since the original: the returned URL is now a signed private URL (`/files/private/body-map/photos/<uuid>.png?exp=…&sig=…`, commit `7f32bb19`/`56edd545` family), so the QM-GOV-19 part (public photo URL) looks addressed. Consent is still not checked.
+
+---
+
+### JRY-149 — Never let a user, or a mislabelled notification type, silence missed-visit safeguarding and late-visit alerts
+- **Severity:** Critical
+- **Journey stage:** Communications: notifications centre and notification preferences
+- **Where:** `careflow-api/src/notifications/notifications.service.ts:65-76` (preference lookup), `:130-146` (send refused); `src/safeguarding/safeguarding-missed-visit-alerts.service.ts:84,94-97`; `src/visit-attendance/late-visit-alert.job.ts:194`; `src/ecm/ecm-alert.service.ts:274`; `src/job-allocations/schedule-allocation-notification.hook.ts:304`; `src/schedule-lifecycle-impact/schedule-lifecycle-notification.hook.ts:110`; admin bell → "Notification preferences" (`careflow-admin/src/features/notifications/components/NotificationPreferencesPanel.tsx:78-118`)
+- **Current behaviour:**
+  - The bell in the admin UI (tab-6, 17:23) listed "Missed visit: safeguarding decision needed — Edith AgentC-Test's visit … has passed with no check-in. Decide whether to raise a safeguarding concern." and "Late visit not started — Doris … 20+ minutes late". In the DB both are stored as `type = SCHEDULE_UNALLOCATED_VISIT`, severity WARNING (CRITICAL when ECM-confirmed). Six different producers (missed-visit safeguarding prompt, late-visit job, ECM alerts, allocation hook, lifecycle impact, office test alerts) all use that one type.
+  - The preferences panel lets every user switch off in-app notifications per type, labelled from the enum ("Schedule unallocated visit"). Switching that one row off silently stops the safeguarding decision prompt, late alerts and ECM alerts too. No type is protected; `SECURITY_ALERT` and `INCIDENT_REPORTED` can also be turned off.
+  - `notifyUsers` drops opted-out recipients, and if nobody is left it throws `BadRequestException('No recipients have in-app notifications enabled for this type')`. It also throws `'One or more recipient user ids are invalid'` if **any one** recipient is inactive or deleted, which loses the alert for all the other recipients.
+  - The missed-visit safeguarding service catches that error, logs it at **DEBUG** ("e.g. everyone has these alerts switched off; still marked below so it is not retried"), and marks the visit as alerted. The decision prompt is lost for good and nothing records it.
+  - `notification_preferences` has 0 rows today, so this has not happened yet, but one click by each manager is enough.
+- **Root cause:** Notification types describe where a message came from (and one is reused for unrelated safety events), not what it means clinically. Delivery treats every type as optional and personal, with no mandatory class, no escalation when nobody receives it, and an all-or-nothing recipient check.
+- **Why it matters:** CQC Reg 12 (safe care) and Reg 13 (safeguarding). A missed visit with no check-in is a possible neglect event. The design lets the prompt to decide on safeguarding disappear without anyone being told, and it leaves no audit trail that can be defended.
+- **Enterprise fix:**
+  - Give each safety event its own type (MISSED_VISIT_SAFEGUARDING, VISIT_LATE, ECM_ALERT, UNALLOCATED_VISIT, …) with a **criticality class** in the type catalogue: mandatory (cannot be muted, only the sound can), default-on, or optional.
+  - Resolve recipients by role and branch from configuration (JRY-127). Skip inactive users one at a time instead of failing the whole send. If no eligible recipient is left for a mandatory type, escalate to the next tier (registered manager, then on-call) and raise a system exception that someone can see.
+  - Record each delivery attempt (recipient, outcome, reason) in the delivery log. Never mark a source event as "alerted" when nobody received it.
+  - Show the preferences screen in plain words, with mandatory types shown locked and explained.
+- **Acceptance criteria:**
+  - [ ] Missed-visit safeguarding prompts, late-visit alerts and ECM alerts have distinct types; none uses SCHEDULE_UNALLOCATED_VISIT.
+  - [ ] A user cannot switch off in-app delivery of a mandatory type (API returns 400, UI shows it locked).
+  - [ ] One inactive user in a recipient list does not stop delivery to the others (test).
+  - [ ] When no recipient is eligible for a mandatory alert, it escalates and an exception appears on the dashboard; the source record is not marked alerted.
+- **Related:** JRY-127, JRY-129, JRY-70 (alerts not reaching anyone), QM-OPS-08
+- **Verified:** UI (bell contents, preferences panel code), DB (`notification.type/severity` for the late and safeguarding titles; `notification_preferences` count 0), API (`GET /notification-preferences`), code read (all producers, `notifyUsers`, safeguarding catch).
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Today's notifications created after 17:45 UTC are still all `type = SCHEDULE_UNALLOCATED_VISIT`, including ECM "Short visit" and "Early arrival" alerts, and at 18:20 UTC "Late visit not started — Edith AgentC-Test … 20+ minutes late". `safeguarding-missed-visit-alerts.service.ts:84` and `late-visit-alert.job.ts:194` still use that type. `notifyUsers` still throws on any invalid recipient (`notifications.service.ts:136`) or when nobody has the type enabled (`:145`). The notifications module is unchanged.
+
+### JRY-150 — Provide subject access, rectification, restriction, erasure and retention for people and staff
+- **Severity:** Critical
+- **Journey stage:** Data subject rights and privacy
+- **Where:** `careflow-api/src/service-user-privacy/*` (controller has only communication needs, sharing, consents, exceptions); `DELETE /service-users/:id` (soft delete, `service-users.service.ts:1003`); Settings → General → Privacy (`GeneralSettingsPrivacyPanel.tsx`); RBAC level / role "Privacy Officer"
+- **Current behaviour:**
+  - Service user profile → "Consent and Privacy" (UI, Iris AgentE-Test) shows Consent record, Information and communication needs, Who we may share information with, and Shared without consent. There is **no** subject access export, rectification request log, restriction flag, erasure or anonymisation action, or retention schedule. `grep` across `src/` and `schema.prisma` finds no SAR, export-everything, anonymise or erasure code. The only retention job is for survey answers (`survey-distribution.job.ts`, `runRetention`).
+  - Deleting a person is a soft delete with a reason. The record, documents (still public on disk, see JRY-151), visits, notes, MAR and audit rows are kept forever, and nothing records why they are kept or until when. Status "Deceased" or "Discharged" changes nothing about retention.
+  - The seeded **Privacy Officer** role has 18 permissions: `audit_logs.read`, notifications, compliance types (create/delete), `lookups.manage`, `settings.company.update`, `task_catalogue.manage`. It has **no** `service_users.read`, no privacy settings permission and no export. A privacy officer cannot open a person's record, so cannot answer a SAR in the product.
+  - Nothing exists for employees either (no export of an employee's HR file, no retention after leaving).
+- **Root cause:** Privacy was built as consent and sharing capture on the care record. Data-subject rights and records retention were never modelled as a capability, with no request entity, no data map across schemas and no retention policy engine.
+- **Why it matters:** UK GDPR Art. 15–18 and 30, with a one-month SAR deadline; Data Protection Act 2018; NHS Records Management Code of Practice (adult social care records: 8 years after care ends, or after death). CQC Reg 17 (records). Families and former staff routinely ask for their records. Today a provider has to collect them by hand across 100+ tables and cannot show the request was answered on time or in full.
+- **Enterprise fix:**
+  - `DataSubjectRequest` entity: type (access, rectification, erasure, restriction, objection, portability), subject (service user, contact, employee, candidate, portal user), identity verification, received date, statutory clock with extensions, owner, outcome, and a disclosure record (links to QM-DPC-04).
+  - A registered **data map**: each module declares the personal data it holds about a subject kind (visits, notes, MAR, observations, body map and photos, documents and files, assessments, incidents, safeguarding, complaints, surveys, portal account and activity, carer-app records, audit and data-access rows, emails and texts sent). A SAR export (PDF bundle plus machine-readable JSON, with redaction workflow for third-party data) is built from this map, so a new module cannot be left out.
+  - Restriction flag that blocks processing other than storage, shown on every screen and in the carer app.
+  - Retention schedules per record class and trigger (care ended, death, employment ended, candidate not hired), with legal-hold override and a scheduled job that anonymises or destroys records and logs evidence of destruction.
+  - Make "Privacy Officer" a real role: SAR queue, read access to the person's whole record (audited), the privacy settings, and the retention report.
+- **Acceptance criteria:**
+  - [ ] Office staff can log a SAR for a person and produce one export containing every module registered in the data map (test fails if a module holding `serviceUserId` is not registered).
+  - [ ] The SAR, its export and its delivery are in the audit log and the person's disclosure history.
+  - [ ] A restricted person cannot be scheduled, messaged or surveyed.
+  - [ ] Records past retention are anonymised by a job, with a destruction certificate. Legal hold stops it.
+  - [ ] The Privacy Officer role can complete a SAR end to end without Admin rights.
+- **Related:** QM-GOV-23 (same gap, quality records only), QM-DPC-04, QM-DPC-08, JRY-54 (death not acted on)
+- **Verified:** UI (Consent and Privacy tab, status options, Privacy settings panel), DB (Privacy Officer role permissions), code read (privacy controller, service-users soft delete, grep for SAR/erasure/retention).
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — The update has no SAR, erasure, anonymisation or retention code (grep of `src` and the schema finds only unrelated survey benchmark matches). The Privacy Officer role still has 18 permissions and none of `service_users.read`, a privacy permission or an export permission.
+
+### JRY-151 — Serve person and staff documents only through an authorised, audited endpoint that honours the document's access level and deletion
+- **Severity:** High
+- **Journey stage:** Documents
+- **Where:** `careflow-api/src/service-user-documents/service-user-document-store.service.ts:132` (`/uploads/...` URL), `:413-430` (soft delete leaves file), `:457-498` (download checks neither access level nor branch); `src/employee-documents/employee-documents.controller.ts:84`, `employee-documents.service.ts:155-180`; admin `ServiceUserDocumentStorePanel.tsx:181-184` ("Open" uses `window.open` on the public URL), `EmployeeDocumentsSection.tsx:324` ("View" likewise)
+- **Current behaviour:**
+  - Uploaded "AgentE-Test LPA H&W" to Iris in the UI with **Access level = Manager only** (doc `b80f3a63-…`, stored `/uploads/service-users/documents/store/doc-1796577231829-403469828.pdf`).
+  - `curl` with **no token**: `http://localhost:3000/uploads/…pdf` → 200 `application/pdf`, `Cache-Control: public, max-age=86400`, `Access-Control-Allow-Origin: *`. Through the admin proxy `/api/uploads/…` → 200 as well.
+  - Through the authenticated download endpoint, the Manager-only document downloaded with 200 as **Staff Allocation** (`sa.greenwich`), **Care Coordinator** (`coordinator@`) and a **Branch Admin of another branch** (`branch.admin@`, ALF Private). `accessLevel` is never checked: its only use outside validation is the carer app filter (`employee-app-client-detail.service.ts:467`).
+  - "Open" in the document store and "View" on employee documents open the public URL directly, so that viewing is **not audited**. Only "Download" writes the DataAccessLog and AuditLog rows (3 downloads logged at 17:14:28–30; my iframe and curl opens are absent).
+  - Deleted documents keep being served. After `DELETE …/document-store/ea56094a-…` ("Document removed") and `DELETE /employees/…/documents/bb80712b-…` ("Document deleted"), both public URLs still return 200. Deletion only sets `deletedAt`, and the file stays on disk at a public path.
+- **Root cause:** Document records hold a public static path, and the UI opens that path. Authorisation, the access-level model and deletion all live on the metadata row, but the file itself is served by the generic `/uploads` static mount, which knows none of them.
+- **Why it matters:** DNACPR, LPA, MCA and DoLS documents and staff ID and right-to-work documents are special-category data. UK GDPR Art. 5(1)(f) and 32. CQC Reg 17. The access level the screen offers ("Manager only") is a control that does nothing, and anyone with a copied link can still get a document after it is deleted.
+- **Enterprise fix:** Store files outside any static root, keyed by an opaque id. Serve them only through `GET /documents/:id/content`, which checks permission, branch scope (JRY-85/87) and the record's access level against the reader's role, logs a VIEW or DOWNLOAD data-access row, and returns `nosniff`, `Content-Disposition` and a restrictive CSP. Or issue short-lived signed URLs from that endpoint. Make "Open" and "View" use it. On delete, move the file to quarantine and purge it after the retention period (JRY-150). Migrate existing `fileUrl` values and remove the `/uploads` mount for these folders.
+- **Acceptance criteria:**
+  - [ ] No person or employee document is reachable without a valid token (a test walks every stored `fileUrl`).
+  - [ ] A Manager-only document returns 403 to Staff Allocation and Care Coordinator roles and to other branches.
+  - [ ] Opening or viewing a document writes a data-access row.
+  - [ ] A deleted document returns 404 from every route.
+- **Related:** QM-GOV-19 (same public mount for governance files), QM-SEC-03, JRY-85, JRY-87, QM-DPC-06
+- **Verified:** UI (upload with Manager only, Open/Download menu), network (201 response with `fileUrl`), curl without auth, API as three other roles, DB (DataAccessLog/AuditLog rows for Iris), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Partly fixed** — **Fixed by `7f32bb19` and `56edd545`:** - The **old** files are no longer public: `/uploads/service-users/documents/store/doc-1796577231829-403469828.pdf`, E's deleted `.html` and the deleted staff file `uploads/employees/documents/1796577305188-864496324.html` now return 404 on :3000, on `/files/uploads/…` and through the :5173 `/api` proxy. - A **new** Manager-only document I uploaded to Iris (`7ae20fd7…`, stored under a UUID name) and a new staff document on Owen (`ee258638…`) also return 404 on their unsigned `/uploads/…` path. API responses now carry signed links (`/files/private/…?exp=&sig=`, about 1 h) served with `Cache-Control: private, no-store` and `nosniff`, as `application/octet-stream`; an HTML file is no longer rendered. - Another branch's admin (`branch.admin@`) gets 404 on the store list and on the download.
+
+### JRY-152 — Record every read of special-category care records, not only the profile and medicines
+- **Severity:** High
+- **Journey stage:** Audit trail
+- **Where:** `GET /service-users/:id` is documented "Service user detail (sensitive — audit logged)" (`service-users.controller.ts:91`) and logs `logDataAccess` plus `SERVICE_USER_PROFILE_VIEWED`. Sub-record controllers for observations, communication notes, medical conditions, contacts, privacy and care plans do not.
+- **Current behaviour:** As Super Admin I called `GET /service-users/7572…/{observations,communication-notes,medical-conditions,contacts,privacy,care-plans,medications}` at 17:17:41. DataAccessLog gained **one** row (`ServiceUserMedication VIEW`). The other six reads left no trace. The document store listing and the public-URL "Open" (JRY-151) are not logged either. Only 25 services call `logDataAccess` at all.
+- **Root cause:** Read logging is opt-in, added per service by hand, rather than a cross-cutting policy driven by data classification.
+- **Why it matters:** UK GDPR Art. 5(2) accountability and Art. 32. NHS DSPT asks for access to care records to be logged and monitored. Without read logs, inappropriate browsing of a person's health conditions or safeguarding notes cannot be detected or investigated, and a SAR (JRY-150) cannot answer "who has seen my record".
+- **Enterprise fix:** Classify each endpoint or model (special-category, personal, operational) in one registry. Add a global interceptor that writes a DataAccessLog row (subject id, record type, access type, purpose and branch) for every classified read, batched to avoid noise, with a test that fails when a classified route has no audit. Add per-person "who accessed this record" reporting and anomaly alerts (QM-SEC-10).
+- **Acceptance criteria:**
+  - [ ] Every GET under `/service-users/:id/**` and `/employees/:id/**` that returns personal data writes one data-access row per request.
+  - [ ] A "Record access" view on the person shows who read what and when.
+- **Related:** QM-GOV-20 (same, quality module), QM-SEC-10
+- **Verified:** API calls and DB (DataAccessLog before and after), code read (grep `logDataAccess`).
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — As Super Admin I called `GET /service-users/<Iris>/{observations,communication-notes,medical-conditions,contacts,privacy,care-plans,medications}`. It wrote exactly one DataAccessLog row (`ServiceUserMedication VIEW`), the same as before.
+
+### JRY-153 — Let the audit log be filtered by person, employee and user, and keep noise out of it
+- **Severity:** High
+- **Journey stage:** Audit trail (`/admin/audit`)
+- **Where:** `careflow-admin` audit page (filters: search, From, To, IP, module, event type); `careflow-api/src/audit-logs/audit-logs.service.ts:504-523`
+- **Current behaviour:**
+  - UI: the page offers no service user, employee or "who" filter. Typing "Iris" in the search box sent `GET /audit-logs?search=Iris` → `total: 0`, and the table showed only headers with **no empty-state message**, although the visible rows read "Service User Document Record Deleted for Iris AgentE-Test". Search matches action, module, description, recordType and IP only. Names are added when the page is read, so they cannot be searched.
+  - The API already supports `serviceUserId` (returned all 11 of Iris's rows) and `userId`, but the UI does not expose them. Employees have no equivalent: `recordId=<employee>` returns only rows whose record is the employee itself, and the "Employee Document Deleted" row has an empty Item and no employee name.
+  - 459 of 1,168 audit rows (39%) are `notification_socket_connected` or `…disconnected`, shown as UPDATE "Notification Socket Disconnected" between real events.
+  - Times display correctly in UK time (17:17 for 17:17Z).
+- **Root cause:** The viewer was built around module and event type. Subject linkage is a JSON `metadata.serviceUserId` added inconsistently, with no employee subject at all. Transport events are written to the same business audit table.
+- **Why it matters:** CQC Reg 17 and UK GDPR accountability. Investigating a complaint, a safeguarding allegation or a SAR starts from "everything that happened to this person or by this member of staff". Today that cannot be done from the screen.
+- **Enterprise fix:** Add first-class `subjectType`/`subjectId` columns (service user, employee, contact, portal user), filled by every `logAudit` call and backfilled from metadata. Add UI filters for person, employee and acting user (pickers, branch-scoped, QM-SEC-02). Store a denormalised display name for searching. Show an empty state. Move socket and session telemetry to a separate operational log.
+- **Acceptance criteria:**
+  - [ ] Choosing a person or employee in the viewer shows every row about them, including sub-records and documents.
+  - [ ] Socket connect and disconnect events no longer appear in the business audit log.
+  - [ ] An empty result says so.
+- **Related:** QM-SEC-02, QM-DPC-01, QM-OPS-16
+- **Verified:** UI (filters, search, rows), network (`search=Iris` → 0), API (`serviceUserId` filter → 11), DB (grouped action counts), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `GET /audit-logs?search=Iris` returns `total: 0`, while `serviceUserId=<Iris>` returns 26. `employeeId=` is rejected ("property employeeId should not exist"). `AuditLogPage.tsx` is unchanged since 18 Nov: it still has no person, employee or user filter and no empty state. Socket connect/disconnect rows are 548 of 1,633 (34%) audit rows, and still being written (10 of 222 since 17:45).
+
+### JRY-154 — End idle sessions and cap session length for office users
+- **Severity:** High
+- **Journey stage:** Accounts and sessions
+- **Where:** `careflow-admin/src/features/auth/components/SessionRefresh.tsx:15-60` (refresh on a timer, on tab focus and on reconnect, "so a long idle period can recover on its own"); `careflow-api/src/auth/auth.service.ts:1059,1074,1089` (each refresh issues a new 7-day refresh token)
+- **Current behaviour:** The access token lasts 15 minutes, but the admin app refreshes it in the background on an interval whether or not the user is doing anything. Each refresh issues a **new** 7-day refresh token, so a session never ends while the tab stays open, and an idle tab picks up again after up to 7 days. There is no idle timeout, no absolute session lifetime, and no re-authentication for sensitive actions such as exports or role changes (grep finds no idle or inactivity code in either repo). Unsaved work is not lost when the token expires; that part works.
+- **Root cause:** The session design keeps the app working on refresh tokens alone. No session policy (idle or absolute) is modelled on the server.
+- **Why it matters:** Office PCs in care branches are shared. An unlocked browser gives full access to special-category records with no limit. NHS DSPT, Cyber Essentials and enterprise buyers expect idle lock (typically 15–30 minutes) and an absolute lifetime. UK GDPR Art. 32.
+- **Enterprise fix:** Store a server-side session (the `sid` already exists) with `lastActivityAt` and an absolute expiry. Refresh is refused after the organisation's idle limit or absolute limit (configurable per role, stricter for admin and export roles). The client refreshes only on user activity, warns before the idle timeout ("you'll be signed out in 2 minutes; save your work"), keeps drafts in local state, and asks for the password again for sensitive actions.
+- **Acceptance criteria:**
+  - [ ] With no user activity for the configured idle period, the next API call returns 401 and the app shows the sign-in screen without losing the draft.
+  - [ ] No session lasts longer than the absolute limit, whatever the refreshes.
+  - [ ] The limits are set in organisation security settings and audited.
+- **Related:** QM-SEC-08 (token storage), QM-SEC-04
+- **Verified:** code read (both repos), API (login and refresh behaviour, token rotation seen in the `refresh_token_used` audit count of 101).
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Logged in as `sa.greenwich`, then called `POST /auth/refresh`. It returned a **new** refresh token with 7.00 days from now, on the same `sid`. There is no idle or absolute limit; auth and `SessionRefresh.tsx` are unchanged.
+
+### JRY-155 — Make the privacy settings act, or remove them
+- **Severity:** High
+- **Journey stage:** Data subject rights and privacy: linked settings
+- **Where:** Settings → General → Privacy (`careflow-admin/src/features/settings/components/GeneralSettingsPrivacyPanel.tsx:99-160`); API `organisation-general-settings.service.ts:213-216,556-561`; `privacy-settings.util.ts`
+- **Current behaviour:** The panel offers "Access non active Service Users for [60] Days", "Send privacy officer notification by: Internal system message / Email", and "Who can view information flagged as sensitive?" (Carer/Domestic by default). The values are saved and parsed, but **no code reads them**: `grep` for `nonActiveServiceUserDays`, `sensitiveViewerRoles` and `notifyInternalMessage` finds only the settings DTO, service and util. Non-active service users stay fully readable forever, nothing is "flagged as sensitive" anywhere, and no privacy-officer notification exists.
+- **Root cause:** Settings were added from a legacy product screen without the behaviour behind them.
+- **Why it matters:** An administrator configuring data minimisation (UK GDPR Art. 5(1)(c)) believes access to discharged people's records ends after 60 days, and that sensitive information is limited by role. Neither is true, and that is worse than having no setting.
+- **Enterprise fix:** Implement them as part of JRY-150 and JRY-152: (a) read access to non-active people ends after N days except for roles with an explicit "archived records" permission, audited; (b) a real "sensitive" classification on fields and records, enforced by the API and the carer app; (c) privacy-officer events (SAR received, sharing without consent recorded, breach logged) delivered through the notification pipeline. Until then, remove the panel.
+- **Acceptance criteria:**
+  - [ ] A Care Coordinator cannot open a person discharged more than N days ago (403 with a clear message); a permitted role can, and it is audited.
+  - [ ] Recording "Shared without consent" notifies the privacy officer by the configured channels.
+- **Related:** JRY-80, JRY-82, JRY-94 (settings with no code)
+- **Verified:** UI (panel), code read (grep).
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `nonActiveServiceUserDays`, `sensitiveViewerRoles` and `notifyInternalMessage` are still referenced only in `privacy-settings.util.ts`. No consumer was added.
+
+### JRY-156 — Tell the administrator when a staff login was created without its access level, and do not tell the new user they have it
+- **Severity:** Medium
+- **Journey stage:** Accounts: giving staff an office login
+- **Where:** Employee → Personal Details → Sign-in access (`StaffSignInAccessSection.tsx`); `careflow-api/src/employee-employment/rbac-employment-sync.service.ts:113-121`; `staff-access.service.ts:328-350`
+- **Current behaviour:** For Owen AgentE-Test (RBAC level "Privacy Officer") I clicked Switch on → "Switch on and email the link". The response said "We’ve emailed Owen a link to choose a password." The API log shows `WARN [RbacEmploymentSyncService] RBAC sync skipped (admin_level_role_needs_manual_grant)`, and the user was created with `roles: []`. The welcome email (in the log) says "Access level: Privacy Officer". After a password was set, the section showed **"Office login (website) — On"** with no warning, and `GET /auth/me` as Owen returned `roles: [], permissions: []`. The reason ("an administrator must give it in Office users") is written only to the server log. Earlier, Save on the Employment tab without Work area or Role showed inline errors, and the first Switch on attempt returned 400 "Choose an RBAC level on the Employment tab first", which appeared only as a toast. Both are fine.
+- **Root cause:** The anti-escalation skip is reported as a log warning, not returned in the access result or stored as pending work.
+- **Why it matters:** New staff sign in to an empty application, and the email they receive states access they do not have. Admins have no list of pending grants, which slows onboarding and invites ad-hoc over-granting.
+- **Enterprise fix:** Return the sync outcome in `SignInAccessResult` and show it on the card ("Office login on, but no access yet: Privacy Officer is an admin-level role, give it in Office users [link]"). Create a pending-grant task for users holding `roles.manage`. Word the welcome email from the roles actually granted.
+- **Acceptance criteria:**
+  - [ ] When the sync is skipped, the card shows a warning with a link and the email does not claim the level.
+  - [ ] A pending-grant list shows logins with no roles.
+- **Related:** QM-SEC-01, QM-GOV-04
+- **Verified:** UI (sign-in access card text), network (PUT 400 then 200 bodies), API log (WARN line, mail log), API (`/auth/me`).
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I switched Owen's office login back on (`PUT …/sign-in-access {"website":true}`). The response was 200 "The office login is back on. Owen can sign in with the password they already have.", with `website.roles: []` and no warning. The log shows `WARN [RbacEmploymentSyncService] RBAC sync skipped (admin_level_role_needs_manual_grant)` at 22:56:37. Owen's `GET /auth/me` returned `roles: [], permissions: []`. I switched the login off again afterwards.
+
+### JRY-157 — Do not show "Given" for survey contact when the person never agreed
+- **Severity:** Medium
+- **Journey stage:** Data subject rights and privacy: consent record; Communications: surveys
+- **Where:** `careflow-api/src/service-user-privacy/service-user-privacy.service.ts:303-312`
+- **Current behaviour:** Iris AgentE-Test, a new person with nothing recorded, shows in Consent and Privacy → Consent record: "Being contacted about surveys | **Given** | No limits recorded. | Survey contact preferences | —". The answer is `GIVEN` whenever no opt-out row exists. The same module's sharing categories define SURVEYS as "Agreed to be asked to take part in our surveys", so the product's own wording treats it as an agreement.
+- **Root cause:** An opt-out model (no objection recorded) is shown on the consent record with consent wording.
+- **Why it matters:** The consent record is evidence. Showing consent that was never given misleads staff and inspectors, and a person or family who later objects can show the record is wrong (UK GDPR Art. 7(1) demonstrability; PECR for email and text invitations). Surveys are lawfully sent under legitimate interests with a right to object, but the record must say so.
+- **Enterprise fix:** Show the lawful basis honestly: "Not asked — surveys sent under legitimate interests; may object" until a choice is recorded. Add "ask" and "record answer" actions. Electronic channels follow PECR rules, consent or soft opt-in, recorded per channel.
+- **Acceptance criteria:**
+  - [ ] A person with no survey preference shows "Not asked" (or the basis), never "Given".
+  - [ ] Recording a choice keeps history like other consents.
+- **Related:** —
+- **Verified:** UI (Consent and Privacy tab), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — My brand-new person Rita Reverify1-Test, with nothing recorded, shows `survey-contact` "Being contacted about surveys" `answer: "GIVEN"`, "No limits recorded." (`service-user-privacy.service.ts:303-312` unchanged).
+
+### JRY-158 — Send flash message alerts only to staff who look after that person's branch
+- **Severity:** Medium
+- **Journey stage:** Communications: flash messages
+- **Where:** `careflow-api/src/service-user-flash-messages/flash-message-notification.hook.ts:33-45,60-110`
+- **Current behaviour:** In the UI (profile → Flash message → Add) I saved "AgentE-Test flash: key safe code changed, ask office" for Iris (Greenwich). PUT 200, but the dialog stayed open with no confirmation. The notification "Flash message set — Iris AgentE-Test" went to `om.greenwich`, `ops.greenwich`, `company.admin` **and `manager@careadmin.local`, whose only branch is Croydon Transport**. `managerUserIds()` selects every Admin and Manager in the organisation with no branch filter. No carer allocated to the person is notified (the hook only reaches key worker, named nurse and managers), so carers learn of a flash message only when they open the visit.
+- **Root cause:** Recipient resolution by global role, not by branch responsibility. The same pattern appears in several hooks.
+- **Why it matters:** UK GDPR Art. 5(1)(f) (need to know): another branch's manager learns a person's name and that a safety message exists. Meanwhile the carers who need the message most, for example about a changed key safe, are not told before they arrive.
+- **Enterprise fix:** One recipient resolver for the whole product (role plus branch scope plus relationship to the person; JRY-127). For flash messages, notify the branch team and push to carers allocated in the message's validity window (respecting JRY-149 criticality). Show a confirmation and close the dialog on save.
+- **Acceptance criteria:**
+  - [ ] No user without scope over the person's branch receives a notification about them (test across all hooks).
+  - [ ] Carers with visits while the flash message is active receive it in the carer app.
+- **Related:** JRY-85, JRY-127, JRY-77
+- **Verified:** UI (flash dialog), network (PUT 200, no toast), DB (notification recipients and their branches), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open, now worse in practice** — I set a flash message on my Merton person Rita (PUT 200). The notification "Flash message set — Rita Reverify1-Test" went to `om.greenwich` and `ops.greenwich` (Greenwich only), `company.admin` and `manager@` (Croydon Transport only). None of them works in Merton, and the Greenwich users now get 404 when they open her record. Only the controller got the scope guard; `flash-message-notification.hook.ts` is unchanged.
+
+### JRY-159 — Record export of personal data from list screens
+- **Severity:** Medium
+- **Journey stage:** Data subject rights / audit trail
+- **Where:** `/service-users` "Export CSV" (`careflow-admin/src/features/service-users/pages/ServiceUsersPage.tsx:489-500`, `utils/service-users-list-export.ts:25-45`); `careflow-api/src/audit-logs/audit-logs.service.ts:433` (`logExport`, called only by platform costs and schedule reports)
+- **Current behaviour:** I clicked "Export CSV" on the service users list (17:25). The file is built in the browser (name, date of birth, status, care type, funding, risk level, key worker, named nurse, flash and absence flags…). No API request was made, `export_logs` stayed at **0 rows** and no audit row was written. Only 2 of the product's many exports call `logExport`.
+- **Root cause:** Client-side exports bypass the server, and export logging is opt-in per feature.
+- **Why it matters:** Bulk extracts are the most common route of data loss. UK GDPR Art. 5(2) and 32; NHS DSPT asks for exports to be recorded and reviewed.
+- **Enterprise fix:** Generate every export of personal data on the server through one export service that checks a dedicated `*.export` permission, applies branch scope, writes an ExportLog row (who, what, filters, row count, purpose), and watermarks the file. Show exports in the audit viewer.
+- **Acceptance criteria:**
+  - [ ] Every export button calls a server endpoint that writes an export log row (a test lists the export buttons).
+  - [ ] Users without the export permission do not see the button.
+- **Related:** QM-SEC-10, JRY-152
+- **Verified:** UI (button, no toast), network (no export request), DB (`export_logs` count before and after), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Code read. The admin export (`service-users-list-export.ts`, unchanged since 18 Nov) still builds the CSV in the browser as a `Blob`, with no API call. `logExport` is still called only by platform costs and schedule reports. I did not click Export in the UI, because that downloads a file.
+
+### JRY-160 — Reject unsupported uploads with a clear message, not "File is required" or a 500
+- **Severity:** Low
+- **Journey stage:** Documents
+- **Where:** `service-user-document-store.controller.ts:52-55,121` (file filter returns false, then "File is required"); `employee-documents.controller.ts:66-84` (filter false, then `file.filename` on undefined)
+- **Current behaviour:** API upload of `note.txt` (text/plain) to the person's document store → 400 "File is required". The same file to `POST /employees/:id/documents` → **500** `{"message":"Cannot read properties of undefined (reading 'filename')"}`, logged as `ERROR [HttpExceptionFilter] TypeError …` at 22:15:04 and 22:15:11 local. The admin UI blocks these types itself ("Choose a PDF, Word, JPEG or PNG file."), so office users do not see it, but integrations, the carer app and scripts do. Size limit works: 11 MB → 400 "File too large".
+- **Root cause:** The multer filter rejects silently, and handlers assume the file exists.
+- **Why it matters:** Misleading errors and raw stack messages in responses (QM-SEC-07).
+- **Enterprise fix:** Part of the platform upload service (QM-SEC-03): typed rejection "This file type is not accepted: allowed PDF, JPEG, PNG, WebP" as 415, with no handler running on a missing file.
+- **Acceptance criteria:**
+  - [ ] Unsupported type → 415 with allowed types listed, on every upload endpoint (parameterised test).
+- **Related:** QM-SEC-03, QM-SEC-07
+- **Verified:** API (curl), API log, UI (client-side rejection text).
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — A `text/plain` upload to the person document store returns 400 "File is required". The same file to `POST /employees/:id/documents` returns **500** "Cannot read properties of undefined (reading 'filename')", logged as `ERROR [HttpExceptionFilter] TypeError` at 22:55:22. The staff document upload also still accepts an HTML file declared as `application/pdf` (stored as `….html`). It is now served as octet-stream with nosniff, so it no longer runs in the admin origin. I deleted it afterwards.
+
+### JRY-161 — Record emails written to the log as "not sent", not "SENT"
+- **Severity:** Low
+- **Journey stage:** Communications: email when mail is not configured
+- **Where:** `careflow-api/src/mail/mail.service.ts:385-390` (log mode returns a message id); Message delivery page (`/message-delivery`); `staff-access.service.ts:337`
+- **Current behaviour:** Locally `MAIL_MODE=log` (expected; production validation refuses log mode, `config/mail-from.validation.spec.ts:37`). The welcome email to Owen was only written to the API log (`[MAIL log] to=agente-test.owen@example.test …`, with the full set-password link in a DEBUG line). Yet the UI said "We’ve emailed Owen a link", the delivery log row is `channel EMAIL, outcome **SENT**`, and the Message delivery page header says "Everything is sent to everyone as normal." By contrast, the text-message test says "written to the log only: no text provider is set up".
+- **Root cause:** Log mode is treated as a successful send.
+- **Why it matters:** In any non-production environment (training, UAT, demo) staff are told people were emailed when they were not, and the delivery log that is meant to be evidence is wrong. Low, because production cannot run in log mode.
+- **Enterprise fix:** Return `outcome: LOGGED_ONLY` from log mode, record it as such, show a banner on Message delivery ("Email is not connected: messages are written to the server log only"), and word user messages accordingly. Never write one-time links to logs, even at DEBUG.
+- **Acceptance criteria:**
+  - [ ] In log mode, the delivery log shows "Logged only" and the staff-access message says the email was not sent.
+- **Related:** —
+- **Verified:** UI (staff-access message, Message delivery page), API (`/message-delivery/log`), API log, code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I switched on Kofi's Care app access, and the response said "We've emailed Reverify1-Test Kofi a link…". The log shows only `[MAIL log] to=reverify1-test.kofi@example.test`, yet `/message-delivery/log` records `EMAIL staff-welcome-app outcome "SENT"`. The DEBUG mail body still contains the full `…/app/set-password?token=…` link. I switched access off again afterwards.
+
+---
+
+### JRY-162 — Report lost and declined enquiries by reason and period, from the server summary
+- **Severity:** Medium
+- **Journey stage:** enquiry outcome / management reporting
+- **Where:** `/crm` board (`careflow-admin/src/features/crm/pages/EnquiryBoardPage.tsx:45-57, 356-372`); `GET /crm/enquiries/summary` (`careflow-api/src/crm/crm.service.ts:398-431`); `useEnquirySummary` (`careflow-admin/src/features/crm/hooks/useCrm.ts:33-38`) is never used.
+- **Current behaviour:**
+  - I marked my referral ENQ-2026-0002 Lost with "We had no capacity" (UI, `POST …/move` 201). The board shows only Total / Open / Won / Win rate "50% · 1 won · 1 lost" / Follow-ups due. It never shows lost reasons anywhere.
+  - The API summary does compute `lostByReason`, but the board ignores the API and works out its own figures in the browser from the list (`pipelineSummary(rows)`). `useEnquirySummary` is dead code; nothing calls it.
+  - Neither the API nor the board has a date range. Win rate and lost counts are all-time only, so nobody can answer "why did we lose referrals last quarter" or "how many did we turn down for no capacity this month".
+  - There is no stage or outcome for "waiting list", and no way to tell a provider decline ("We had no capacity", "We could not meet the care needs") from a person's or commissioner's choice ("Chose another provider", "Funding declined"). Both land in one LOST bucket.
+- **Root cause:** Pipeline reporting is a client-side count of board cards, not a reporting query. Outcome reasons are one flat enum with no "who declined" dimension and no time dimension.
+- **Why it matters:** Unmet need and provider declines ("no capacity") are capacity-planning and commissioning evidence. Councils ask for them in contract monitoring, and CQC Well-led asks how the service knows its capacity. They cannot be reported.
+- **Enterprise fix:** Put a CRM reporting endpoint behind the board, with a period, branch, kind (enquiry/referral) and source filter. It returns conversion by stage, lost by reason, and declined-by-provider vs withdrawn-by-person vs funding-declined, plus time-to-decision. Show it on the board and in Reports with a CSV export. Add a governed "waiting list / unable to place now" outcome with a review date (see JRY-164).
+- **Acceptance criteria:**
+  - [ ] The CRM board shows lost counts by reason for a chosen period and branch, and the figures equal a DB count for the same filters.
+  - [ ] Provider declines are reported separately from the person's or funder's decisions.
+- **Related:** SSOT-19
+- **Verified:** UI (board text after the move), network (`/move` 201), DB (`lostReasonCode=NO_CAPACITY`), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — The board still computes its figures in the browser (`pipelineSummary`; `useEnquirySummary` unused) with no period filter. The board now reads "Win rate 100% · 5 won · 0 lost" after my referral was moved LOST → WON. `/crm/enquiries/summary` still accepts only `locationId`.
+
+### JRY-163 — Answer the referrer when a professional referral is declined or closed
+- **Severity:** High
+- **Journey stage:** referral decision
+- **Where:** `POST /crm/enquiries/:id/move` (`careflow-api/src/crm/crm.service.ts:747-801`); referral detail page "Mark as lost" panel.
+- **Current behaviour:** My REFERRAL ENQ-2026-0002 is from "AgentF-Test Royal Borough of Greenwich ASC", with referrer email agentf-sw@example.test and reference AGF-REF-001. I marked it Lost with "We had no capacity". The only effects are `stage=LOST`, `lostReasonCode=NO_CAPACITY`, one event "Moved to LOST — We had no capacity" and an audit row.
+  - Nothing is sent to the referrer, and no reply is drafted.
+  - There is no task to inform the commissioner.
+  - The UI does not offer or remind about a response, and has no field for "referrer informed on / how".
+  - The only decline-reply path is in the referral mailbox (`referral-automation.service.ts:902-912`), and it works the other way round: an email decline sets the enquiry LOST. A referral typed in, phoned in or reopened in the CRM never gets an answer.
+- **Root cause:** The referral outcome is a Kanban move. It is not a case decision with a required notification to the referring organisation.
+- **Why it matters:** Commissioners and hospital discharge teams need a timely yes or no to place the person elsewhere. A silent decline delays care and hospital discharge (Care Act s.2 and s.4 duties sit with the council; provider frameworks require response SLAs). It also leaves no evidence of the response if the decision is challenged.
+- **Enterprise fix:** Make the decision on a referral one command. It records the decision, the reason, and who told the referrer, when and how. It generates a decline or acknowledgement message from a template, in the thread when there is one, otherwise to the referrer's email, and keeps it held for manager approval when settings require. It creates a task if the referrer has not been told within the SLA. Report "declined, referrer not yet informed".
+- **Acceptance criteria:**
+  - [ ] Closing a REFERRAL as Lost or declined requires either a sent or recorded response to the referrer or a reason why not, and the response is on the referral timeline.
+  - [ ] A referral closed without a response appears on a "referrer not informed" list after the configured SLA.
+- **Related:** JRY-05, JMAP-15
+- **Verified:** UI, network, DB (enquiry and events), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I marked my REFERRAL ENQ-2026-0006 (referrer "ReverifyB-Test Borough ASC") Lost with NO_CAPACITY. The only effect was the event "Moved to LOST — We had no capacity": no message to the referrer, no task, no notification (DB count 0). No commit touched `move`.
+
+### JRY-164 — Stop quoting, admitting and "winning" an enquiry that was closed as lost, and clear the lost reason on reopen
+- **Severity:** High
+- **Journey stage:** enquiry outcome → quote → admission
+- **Where:** `quotations.service.ts:1208-1260` (`create`: no stage check); `:2925-2975` (`createServiceUserFromQuote`); `crm.service.ts:965-1060` (`activateServiceUser` sets WON with no LOST check); detail page actions on a Lost enquiry.
+- **Current behaviour:**
+  - After ENQ-2026-0002 was Lost ("We had no capacity"), the detail page still offered "Start full initial assessment", "Create quotation", "Mark as won" and "Create service user".
+  - Through the API I created quotation EQ-2026-0004 V1 on the Lost enquiry, approved it, recorded it as sent by post, and recorded it as accepted. The enquiry stayed **LOST** throughout, with an open sent quote.
+  - `POST …/versions/9a5cc1c3…/service-user` then created ACTIVE service user `cb6ee557-7fdc-4a4d-af5d-1e0988284be3` and moved the enquiry to WON. The DB now holds `stage=WON, lostReasonCode=NO_CAPACITY`.
+  - `GET /crm/enquiries/summary` now reports `won:3, lost:0, winRate:100`. The original "no capacity" decline has disappeared from reporting, and the won record still carries a lost reason.
+  - Nothing asked for a reason to reopen, and there is no "reopened" event.
+- **Root cause:** Stage is a free label with no invariants (SSOT-19). Quote and admission commands do not check the enquiry's lifecycle, and `move`/`activate` never clear `lostReasonCode`.
+- **Why it matters:** A person the provider declined for lack of capacity can be admitted by a side route, with nobody checking capacity. Lost and declined history, which is evidence of unmet need, is silently rewritten.
+- **Enterprise fix:**
+  - Quote, assessment and admission commands refuse a LOST enquiry.
+  - Reopening is an explicit command with a reason and a manager role. It clears or archives the lost outcome into history and records "Reopened from Lost: <reason>".
+  - Reports count outcomes from the event history, so a later change does not erase an earlier decision.
+- **Acceptance criteria:**
+  - [ ] Creating a quotation or a service user on a LOST enquiry returns 409 with "Reopen the enquiry first".
+  - [ ] Reopening needs a reason, writes an event, and a WON enquiry never carries a lost reason.
+- **Related:** SSOT-19 (stage movable at will; this adds the quote and admission paths and the stale reason)
+- **Verified:** UI (actions offered on the Lost referral), API (quote create, approve, send, accept, service-user all 201), DB, code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — On LOST ENQ-2026-0006, `POST …/quotations` returned 201 (EQ-2026-0007 created). `move` to WON returned 201. The DB now holds `stage WON, lostReasonCode NO_CAPACITY`, with events Lost → Quote created → Won and no reopen reason.
+
+### JRY-165 — Keep personal data of enquiries that do not convert only as long as needed, then erase or anonymise it
+- **Severity:** Medium
+- **Journey stage:** enquiry outcome (data retention)
+- **Where:** `crm.service.ts:1296-1321` (`remove` is a soft delete); no retention job in `careflow-api/src/jobs/job-catalogue.ts` (retention there applies to job-run rows only); `Enquiry` model (`schema.prisma:17134-17214`).
+- **Current behaviour:**
+  - A lost enquiry keeps its full name, date of birth, address, the referrer's and family's names, phones and emails, care needs text, events and referral attachments indefinitely. Nothing has an expiry date.
+  - "Delete" only sets `deletedAt`/`isActive=false`; the data stays in the table.
+  - There is no retention setting for non-converted enquiries, no anonymisation, and no erasure-request path.
+  - The `ReferralEmail` rows (thread, extraction, AI text) are also kept.
+- **Root cause:** There is no retention schedule for the CRM domain.
+- **Why it matters:** UK GDPR Art. 5(1)(e) (storage limitation) and Art. 17 (erasure). Health data about people who never became clients has no lawful basis to be kept indefinitely.
+- **Enterprise fix:** A retention policy per record class: for example, non-converted enquiries and referral emails anonymised N months after close, a configurable N, and a legal-hold flag. Run a scheduled anonymisation job that writes an audit entry. Add an erasure-request workflow. Keep only de-identified outcome facts for reporting (JRY-162).
+- **Acceptance criteria:**
+  - [ ] A lost enquiry older than the configured period has no direct identifiers left, and its outcome still counts in reports.
+  - [ ] An erasure request removes the person's data from the enquiry, events, attachments and referral email, with an audit record.
+- **Related:** none found in the logs
+- **Verified:** DB (lost enquiry intact), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** (code read and DB) — There is still no retention or anonymisation job for enquiries or referral emails, and delete is still a soft delete.
+
+### JRY-166 — Allow only one accepted quotation per enquiry
+- **Severity:** High
+- **Journey stage:** quote acceptance → admission
+- **Where:** `quotations.service.ts:2340-2400` (`recordResponse` ACCEPTED supersedes only versions of the same quotation); `create` (`:1208-1230`) only flips `isCurrent` on older quotations.
+- **Current behaviour:** On my enquiry ENQ-2026-0003 (`a7d22bb8`):
+  - EQ-2026-0002 V1 (£28/h, 3.5 h, £98/wk) was sent, then revised to V2 (£30/h, two visits, 8.75 h, £262.50/wk) and sent. V1 became SUPERSEDED, and accepting V1 was correctly refused: `409 "A response cannot be recorded on a superseded quotation"`. The UI hides the response form on V1 ("Replaced by a newer version").
+  - I then created a second quotation, EQ-2026-0003 V1 (£25/h, weekday lunch, £62.50/wk), approved it and recorded it as sent, while EQ-2026-0002 V2 was still out with the family.
+  - I accepted EQ-2026-0002 V2 in the UI (`POST …/responses` from the Responses tab), then accepted EQ-2026-0003 V1 (API, 201 "Response recorded").
+  - The DB now has **two ACCEPTED versions** on one enquiry: £262.50/wk (`isCurrent=false`) and £62.50/wk (`isCurrent=true`).
+  - Neither page warns that another quotation is open or accepted. The conversion page for EQ-2026-0002 V2 ("Create service user") made service user `e8ba2dcb` from the *non-current* quotation without mentioning the other accepted one.
+  - Converting the second accepted quote into a care package was refused only by an unrelated hours check: "Weekly contracted hours must match the service user's current hours (8.75h)".
+- **Root cause:** Acceptance and supersession are scoped to one quotation, not to the enquiry. `isCurrent` is a display flag that no command enforces.
+- **Why it matters:** The contract with the client is ambiguous. Two accepted prices exist for one person (£262.50 and £62.50 a week). Billing and any future quote-to-billing carry-over can pick the wrong one, and the client can dispute charges.
+- **Enterprise fix:** An enquiry may have at most one ACCEPTED version (a partial unique index or a transactional check). Accepting one version supersedes or withdraws every other open quotation on the enquiry, with an event. Show "Another quotation (EQ-…) is open with the client" on the quote and conversion pages. Conversion uses only the enquiry's single accepted version.
+- **Acceptance criteria:**
+  - [ ] Recording acceptance on a second quotation of the same enquiry is refused, or withdraws the first with a confirmation and an event.
+  - [ ] Every other open quotation becomes Superseded or Withdrawn when one is accepted.
+- **Related:** SSOT-13, SSOT-14, JMAP-11
+- **Verified:** UI (V1 superseded view, V2 accept, conversion page), API, DB (version statuses), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open, and worse** — On ENQ-2026-0005, EQ-2026-0005 V1 (£91/wk) and EQ-2026-0006 V1 (£50/wk) were both accepted. - After conversion, I revised EQ-2026-0005 to V2 (£105/wk) and recorded it as sent and accepted. V1 stayed ACCEPTED (not superseded), so the enquiry now has **three** ACCEPTED versions. - Conversion from EQ-2026-0005 V1 silently carried that version into billing, with no mention of the other accepted quote.
+
+### JRY-167 — Match phone numbers whatever their formatting in duplicate detection
+- **Severity:** Medium
+- **Journey stage:** enquiry (duplicate detection)
+- **Where:** `crm.service.ts:447-519` (`duplicates`: DB pre-filter `contactPhone: { contains: phoneTail }` on the raw stored string); `DuplicateWarning.tsx`.
+- **Current behaviour:**
+  - Enquiry ENQ-2026-0003 stores `contactPhone "07700 900123"`, with a space, as typed in the form. `GET /crm/enquiries/duplicates?phone=07700900123` does **not** return ENQ-2026-0003, because the tail "0900123" is not a substring of "07700 900123".
+  - The same query did return service user Margaret Hughes, another branch, whose mobile is stored without spaces. The match depends on how someone typed the number, not on the number.
+  - The name and DOB match worked in the UI: typing "AgentF-Test / Quoteperson / 21/07/1938" showed "This person may already be on the system — ENQ-2026-0003 (Won), AgentF-Test Quoteperson · born 21/07/1938", and the form allowed saving (ENQ-2026-0004 created).
+  - "Quote-person" (hyphen), "AgentF" (shortened first name) and DOB 22/07 (one-day typo) all returned nothing.
+  - The postcode is never sent to the check.
+- **Root cause:** Phone numbers are stored as free text and compared by substring before normalisation, and only exact equality is used for names.
+- **Why it matters:** Duplicate records split care history (SSOT-03). This defect makes the phone route unreliable even for identical numbers.
+- **Enterprise fix:** Store E.164-normalised phone numbers in a separate column (indexed) and compare normalised values. Include postcode and normalised or phonetic names in the person-match service (JMAP-10).
+- **Acceptance criteria:**
+  - [ ] An enquiry with phone "07700 900123" is found by "07700900123", "+44 7700 900123" and "07700-900123".
+- **Related:** SSOT-03, JMAP-10 (the name/DOB rules and advisory-only behaviour are logged there; the formatting defect is new)
+- **Verified:** UI (warning shown), API (duplicates queries), DB (stored phones), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — ENQ-2026-0005 stores `contactPhone "07700 900456"`. `/crm/enquiries/duplicates?phone=` with "07700900456", "+447700900456", "07700-900456" and even "07700 900456" itself all returned no enquiry. The tail "0900456" is never a substring of the stored text with the space.
+
+### JRY-168 — Count a visit once, from one definition, on every home-dashboard tile, and judge "on time" against the tolerance
+- **Severity:** High
+- **Journey stage:** management reporting (home / call monitoring)
+- **Where:** Home "Right now" tiles (`HomeOverview.tsx:447-449` for "Visits needing carers"); `GET /ecm/visits/live-dashboard` (`ecm-visits.service.ts:1630-1658` `isCompletedEvaluation` / `completionPunctuality`, `:1660-1720` summary); `GET /dashboard/operations-overview` (`operations-overview.service.ts:145-163`); `GET /schedule-timelines/jobs/day-timeline`.
+- **Current behaviour (6 Dec, All locations, about 17:20 UTC):**
+
+  | Figure on screen | Shown | Recomputed from DB / API | Query |
+  |---|---|---|---|
+  | Visits today (Right now) | 27 | 26 not cancelled (4 COMPLETED, 21 ALLOCATED, 1 NEEDS_ATTENTION) + 1 CANCELLED; operations-overview says `visitsToday: 26` | `scheduledJob.groupBy status where scheduledStartDateTime in [2026-12-06Z, 2026-12-07Z)` |
+  | "5 done" | 5 | 4 COMPLETED jobs; the 5th is job `9c7d0405` (Edith AgentC-Test 18:00), status **CANCELLED**, counted done because it has a check-out | live-dashboard `visits[]` with buckets |
+  | "80% on time" | 80% | 4 of 5 counted on time, including Margaret (`7decfe66`, checked in 00:12 for 08:00, **467 min early**), Finley (`bbfa652f`, 231 min early) and the cancelled Edith visit (166 min early). Against the configured early tolerance (10 min) at most 1 of 4 completed visits is on time | `startVarianceMinutes` in the live response |
+  | Visits needing carers (today) | 2 | 1 open under-staffed visit (`8faf26bb`, NEEDS_ATTENTION). The 2nd is the CANCELLED `9c7d0405`, flagged `underAllocated/needsCover`. operations-overview says `unfilledToday: 1` | day-timeline jobs filtered `underAllocated \|\| needsCover` |
+  | Visits needing attention (Care Operations) | 457 | operations-overview `cover.needsAttention` 420 (NEEDS_ATTENTION in the next 28 days); the tile uses housekeeping `jobs-needing-attention` total. Two "needs attention" figures, two definitions, same label | `GET /dashboard/operations-overview`, `GET /scheduled-jobs-housekeeping/jobs-needing-attention` |
+
+  - `completionPunctuality` treats `EARLY_ARRIVAL` as on time whatever its size. The code comment says "Early counts as on time". A visit "done" 8 hours early therefore raises the on-time percentage.
+- **Root cause:** Each tile computes its own figure from a different source (live ECM evaluations, the day timeline, a raw SQL overview, the housekeeping list), each with its own status rules. There is no shared visit-outcome definition, and punctuality ignores the early-arrival tolerance.
+- **Why it matters:** Managers and commissioners read these as delivery KPIs. Counting cancelled and wildly early visits as delivered on time overstates performance and hides visits that may not have happened as planned (CQC Safe / Well-led; council ECM contract KPIs).
+- **Enterprise fix:** One visit-outcome service (planned / delivered / cancelled / missed / unfilled, with ECM punctuality judged against the resolved early and late tolerances) used by every tile, report and export. Early beyond tolerance is its own class, "early (exception)", and is not on time. Every tile links to the list that produces its number.
+- **Acceptance criteria:**
+  - [ ] For a day, "Visits today", "done", "needing carers" and the operations overview agree with one DB query.
+  - [ ] A visit started more than the early tolerance before plan is not counted on time.
+  - [ ] A cancelled visit is never counted as done or as needing a carer.
+- **Related:** JRY-121 (the delivered-then-cancelled job is the cause of the 5th "done"), JRY-40 (client-side timing)
+- **Verified:** UI (home text), network (live-dashboard, operations-overview, day-timeline responses), DB, code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `completionPunctuality` still treats any early arrival as on time (`ecm-visits.service.ts:1639`). Live dashboard now reports `completed 12, completedOnTime 10, 90.9%`, including my visits started 9 min to 5 h early.
+
+### JRY-169 — Show past undelivered visits as missed, not "Pending", in the weekly overview, and apply the branch filter
+- **Severity:** Medium
+- **Journey stage:** management reporting (home)
+- **Where:** Home "Weekly Visits Overview" (`careflow-admin/src/features/home/pages/HomePage.tsx:80-110`).
+- **Current behaviour:**
+  - The widget shows "30/11/2026 – 06/12/2026: 47 Total, 4 Completed, 43 Pending".
+  - DB for the same week: 4 COMPLETED, 1 CANCELLED, 1 NEEDS_ATTENTION, 41 ALLOCATED. Twenty of those are on **5 Dec** with no check-in at all. ECM for 5 Dec reports `potentialMissed: 20, confirmedMissed: 0`.
+  - "Pending" = total − completed, so it includes a cancelled visit and 20 visits from yesterday that never happened. These disappear from "Missed visits today" at midnight and appear nowhere as missed on the home page.
+  - The widget calls `day-timeline?date=…&limit=200` per day with no `locationId`. It ignores the header branch filter (HomePage does not use `useGlobalLocationScope`) and undercounts any day with more than 200 visits, because it uses `jobs.length` instead of `meta.total`.
+- **Root cause:** A client-side aggregate with no outcome model (JRY-168), no scope parameter, and pagination treated as the full set.
+- **Why it matters:** Twenty undelivered visits in one day read as "pending". Missed care is under-reported on the main screen.
+- **Enterprise fix:** Serve the weekly figures from the visit-outcome service (JRY-168), scoped by the header branch, with past visits classified as delivered, missed, cancelled or unresolved. Never page-limit a total.
+- **Acceptance criteria:**
+  - [ ] Past visits with no attendance appear as missed or unresolved, never as pending.
+  - [ ] Choosing a branch changes the weekly figures, and they match the DB for that branch.
+- **Related:** JRY-129
+- **Verified:** UI, network, DB, code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** (code read only; I did not load the home page) — `HomePage.tsx:94` still calls `getJobsDayTimeline(date, { limit: 200 })` per day, with no `useGlobalLocationScope`. No commit touched it.
+
+### JRY-170 — Make the branch filter work on scheduling reports and keep branch users inside their branch
+- **Severity:** High
+- **Journey stage:** management reporting (scheduling reports / capacity)
+- **Where:** `/scheduling/report` (`SchedulingReportPage.tsx:150-165` sends the header `locationId`); `careflow-api/src/scheduling/schedule-report-query.util.ts:40-64` (`locationId` filters `scheduleArea.locationId`); `schedule-reports.service.ts:445-520` (`employeeCapacity`: employees never filtered by branch or by the actor's scope).
+- **Current behaviour:**
+  - All 173 jobs for 7–13 Dec have `scheduleAreaId = null`. Their service users are in Greenwich (54), Haringey (64), Merton (40) and `ca3bf765` (15).
+  - `GET /schedule-reports/scheduled-jobs-status?dateFrom=2026-12-07&dateTo=2026-12-13&locationId=<Greenwich>` returns `countsByStatus: {}`, `total: 0`.
+  - `employee-capacity` with `locationId` Greenwich or Merton returns all 9 staff (including the Merton employee) with **0 hours each**. Without a filter it returns Eleanor 29.5, Sophie 27, Amina 21.5, and so on.
+  - Choosing a branch in the header therefore empties every scheduling report.
+  - Logged in as `om.greenwich@careadmin.local` (assigned only to Greenwich; the service-user list shows 14), `scheduled-jobs-status` for the same week returns 167 jobs, including Michael Patel (Merton), Robert Chen and Enid Morrison (Haringey) and Fatima Al-Rashid. `employee-capacity` returns all 9 staff, including the Merton employee.
+- **Root cause:** Report branch scoping uses the schedule area's branch instead of the service user's or the visit's branch. Report services take `userId` but apply no organisation-scope `where`. Employee rows are never scoped.
+- **Why it matters:**
+  - Wrong figures whenever a branch is chosen.
+  - A branch manager can read other branches' clients' names and visit times: a UK GDPR Art. 5(1)(f) / Art. 32 breach of need-to-know.
+- **Enterprise fix:** One scope builder for reports: the visit's branch is derived from the service user (SSOT-21), and the actor's assigned branches are always intersected with the requested branch. Scope employees by employment branch. Add contract tests per report for "branch user sees only their branch".
+- **Acceptance criteria:**
+  - [ ] With branch X selected, every scheduling report equals a DB count of visits whose service user is in X.
+  - [ ] A branch-assigned user never receives rows for another branch's service users or staff from any `/schedule-reports/*` endpoint.
+- **Related:** JRY-85, JRY-87 (same pattern on sub-records), SSOT-21
+- **Verified:** API (as admin and as om.greenwich), DB (jobs by service-user branch and area), code read. UI: the report page passes the header branch (code read). I did not switch the shared header branch selector, because it is persisted in shared localStorage and would change other testers' tabs.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `scheduled-jobs-status` 7–13 Dec with `locationId` Greenwich gave `total 0`. - As `om.greenwich` with no filter it gave 169 jobs, including Michael Patel (28), Robert Chen (21), Enid Morrison (10) and Fatima Al-Rashid (15). - `employee-capacity` for om.greenwich still lists all staff.
+
+### JRY-171 — Plan capacity from demand and availability, not only allocated hours
+- **Severity:** Medium
+- **Journey stage:** capacity / waiting list
+- **Where:** `GET /schedule-reports/employee-capacity` (`schedule-reports.service.ts:445-540`); home "Capacity" card; `operations-overview` `cover`.
+- **Current behaviour:**
+  - The only "capacity" report lists each carer's allocated hours per weekday next to contracted hours.
+  - It has no unallocated demand, no availability or working-pattern hours, no absence, and no branch or skills breakdown.
+  - For 7–13 Dec the DB has 173 visits, 231 required carer-hours and about 154 allocated. Every Saturday and Sunday visit (19 + 14) is uncovered. The capacity report shows Saturday and Sunday as 0 for every carer and gives no hint that 33 weekend visits need staff.
+  - For ranges over 7 days, `weeklyHours` is the total for the whole range (up to 31 days) under a "weekly" label, and the weekday columns add up across weeks.
+  - The home card says "55 visits needing a carer this week · 179 visits scheduled" but cannot show hours short or who could cover.
+  - No waiting-list or "accepted but not yet startable" capacity view connects to the CRM "We had no capacity" outcome (JRY-162).
+- **Root cause:** No capacity model joins demand (visits, packages, the waiting list) to supply (contracts, availability, absence, skills, travel).
+- **Why it matters:** Providers accept packages they cannot staff, or decline ones they could. Weekend gaps found late lead to missed care.
+- **Enterprise fix:** A capacity report by branch and week: demand hours (allocated / unallocated / waiting list), supply hours (contracted, available, on leave), gap by day and time band and by skill, with a drill-down to unallocated visits. Feed it into the referral decision (JRY-163).
+- **Acceptance criteria:**
+  - [ ] For a chosen week and branch the report shows unallocated hours by day equal to a DB query, and available carer hours net of absence.
+  - [ ] Multi-week ranges show per-week figures, not a sum labelled "weekly".
+- **Related:** JRY-128
+- **Verified:** API, DB (jobs and allocations next week), code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** (API and code) — No commit touched schedule-reports. `employee-capacity` still returns only allocated vs contracted hours per weekday, with no demand, unallocated hours or absence.
+
+### JRY-172 — Audit and record real report exports, and stop logging fake ones
+- **Severity:** Medium
+- **Journey stage:** management reporting (exports)
+- **Where:** `SchedulingReportPage.tsx:175-195` (CSV built in the browser from paged JSON with `export` off); `schedule-reports.service.ts:99-160` (`export=true` writes `SCHEDULE_REPORT_EXPORTED` and `logExport(CSV, fileName "…-report.json", note "JSON export placeholder; file generation pending")`); `schedule-report-export.hook.ts` (returns `supported:false`); API log `[ScheduleReportExportHook] [TODO] Schedule report export (EMPLOYEE_CAPACITY, CSV, 9 rows) — file generation not implemented`.
+- **Current behaviour:**
+  - The CSV download staff actually use is built in the browser from the same JSON pages. It calls the API without `export=true`, so a real download of client names and visit times is audited only as a VIEW, never as an export.
+  - When `export=true` is sent, no file is produced, yet an export of N records is written to the export audit log.
+  - The CSV rows are the JSON rows, so the screen and the export match. However, both inherit the branch defects in JRY-170.
+- **Root cause:** Server export is a stub, and the UI works around it in the browser.
+- **Why it matters:** UK GDPR accountability (Art. 5(2), Art. 30). Exports of personal data must be traceable, and the current log both misses real exports and records exports that never happened.
+- **Enterprise fix:** Generate CSV/Excel on the server, using the same query and scope as the screen, with a signed download. Log each export once with the row count and filters. Remove the client-side export and the placeholder log.
+- **Acceptance criteria:**
+  - [ ] Every CSV or Excel download of a scheduling report creates one export audit row with the user, filters and row count, and its contents equal the on-screen rows for the same filters.
+  - [ ] `export=true` either returns a file or is rejected; it never logs an export that did not happen.
+- **Related:** JMAP-31
+- **Verified:** API, log, code read.
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `employee-capacity?export=true` returned JSON with no file. The log shows `[ScheduleReportExportHook] [TODO] Schedule report export (EMPLOYEE_CAPACITY, CSV, 10 rows) — file generation not implemented`, and the placeholder export audit is still written (`schedule-reports.service.ts`).
+
+### JRY-173 — Use one meaning of "active service users" across dashboards and billing
+- **Severity:** Low
+- **Journey stage:** management reporting
+- **Where:** `GET /billing/funding-contracts/summary` (`activeServiceUsers`); home "Service users on the books"; home Money "Service users not ready to invoice".
+- **Current behaviour:**
+  - The funding summary returns `activeServiceUsers: 28, missingFundingContracts: 27`. The DB has 26 ACTIVE, 1 PRE_ADMISSION, 1 PENDING and 1 DECEASED non-deleted service users. "Active" therefore includes Pre-admission and Pending, and the home Money card counts a pre-admission prospect and an unconfirmed duplicate as "not ready to invoice".
+  - With the Greenwich filter it returns `activeServiceUsers: 14` (DB: 12 ACTIVE + 1 PRE_ADMISSION + 1 PENDING in Greenwich, deceased excluded).
+- **Root cause:** Each figure applies its own status filter, and the label does not match it.
+- **Why it matters:** Finance chases funding for people who are not receiving care. Counts differ between screens.
+- **Enterprise fix:** Shared, named cohorts (receiving care, prospects, ended) defined once and used by every count, with labels that say which cohort is meant.
+- **Acceptance criteria:**
+  - [ ] "Active" on any screen equals the DB count of ACTIVE service users for the same branch.
+- **Related:** SSOT-18
+- **Verified:** API (with and without branch), DB, UI (home text).
+- **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `/billing/funding-contracts/summary` gives `activeServiceUsers 31`, while the DB has 29 Active + 1 Pending + 1 Pre-admission (1 Deceased excluded). Pending and Pre-admission are still counted as "active".
+
+---
+
+### JRY-174 — Guard every route that takes a person id, not only those under /service-users, and widen the route meta-test to match
+- **Severity:** High
+- **Journey stage:** cross-stage (access control, funding hours)
+- **Where:** `src/service-user-hours/service-user-hours.controller.ts` (`GET timebank/:serviceUserId`, `…/balance`), `src/service-user-visit-plans/service-user-over-care.controller.ts` (`…/over-care`); `src/common/scope/record-scope.routes.spec.ts` (covers only `/service-users`, `/crm`, `/referral-mailbox`, `/billing`)
+- **Current behaviour:** `om.greenwich` (Greenwich only) gets 404 on every `/service-users/<Doris>/…` route. But `GET /service-user-hours/timebank/7c121efa…` returns 200 with "Doris Clarke", "SU-TEST-P01", location "Merton - Merton", weekly hours 10.5, start date, the charge-timebank setting and 79 weeks of delivered and banked minutes. `…/balance` (earned 49,230 min) and `…/over-care?weekStart=2026-11-30` also return 200. `rm.greenwich` gets 200 on the same routes for my Merton person `033b9f24…`.
+- **Root cause:** The new `RecordScopeGuard` was applied by controller under the `service-users/:id` prefix. The meta-test that should catch an unguarded person route only scans four prefixes, so person-id routes in other modules (timebank, over-care, and the incident candour routes `incidents/:id/candour/:serviceUserId/*`) are outside its net.
+- **Why it matters:** This is the same need-to-know breach as JRY-85, on funding and care-hours data (UK GDPR Art. 5(1)(f), Art. 32). It also shows the guard depends on route naming, so any new module can reopen the gap.
+- **Enterprise fix:** Apply `@ServiceUserScope('serviceUserId')` (and the guard) to every route whose parameters name a person, whatever its prefix. Change the meta-test to select routes by parameter name (`:serviceUserId`, `:employeeId`, and `:id` on person and employee controllers) across the whole application, not by path prefix.
+- **Acceptance criteria:**
+  - [ ] `GET /service-user-hours/timebank/<other-branch person>` (and `/balance`, `/over-care`) returns 404 to a branch-limited user.
+  - [ ] The meta-test fails when any route in the application with a `:serviceUserId` or `:employeeId` parameter lacks a scope rule.
+- **Related:** JRY-85, JRY-87, RP-45 (`fb8266da`)
+- **Verified:** API (two branch roles, my own Merton person and a read of Doris), code read (controllers, meta-test scope).
+- **Found by:** re-verification on the updated code (merge 83000607)
+
+### JRY-175 — Revoke signed document links when a document is deleted or its access level excludes the reader
+- **Severity:** Medium
+- **Journey stage:** Documents
+- **Where:** `src/common/media/private-media.util.ts` / `private-media.interceptor.ts` (HMAC over path and expiry only); `/files/private/*path`
+- **Current behaviour:** The signed link binds only the file path and expiry (about 1 h). It names no user, document id or deletion state. After `DELETE …/document-store/7ae20fd7…` and `DELETE /employees/…/documents/ee258638…`, the links issued minutes earlier still served the files without a token (200 on :3000 and :5173). The store listing issues these links to roles that the document's access level excludes. Fetching a link writes no data-access row.
+- **Root cause:** The signed links are a transport fix laid over the old public-path model. The checks still live on the metadata rows (permission, deletion, access level), and the file endpoint does not consult them.
+- **Why it matters:** A deleted or restricted document (LPA, DNACPR, staff ID) can still be retrieved by anyone holding a recent link, for up to an hour, and with no trace (UK GDPR Art. 5(1)(f), 32; CQC Reg 17). This is the remaining part of JRY-151, logged separately because the mechanism is new in this update.
+- **Enterprise fix:** Bind each link to the document id and the reader (a claim in the signature). On fetch, resolve the record, refuse it if deleted or if the access level excludes the reader, and write a VIEW data-access row. Filter or redact restricted documents in the listing for roles below the access level. Move deleted files to quarantine.
+- **Acceptance criteria:**
+  - [ ] A signed link for a deleted document returns 404 immediately.
+  - [ ] Staff Allocation and Care Coordinator users are not given links to Manager-only documents and get 403 on `/download`.
+  - [ ] Each signed-link fetch writes a data-access row naming the user.
+- **Related:** JRY-151, QM-SEC-03, QM-GOV-19
+- **Verified:** API (upload, list as three roles, curl without token before and after delete), DB (DataAccessLog), filesystem, code read (commit `7f32bb19` description).
+- **Found by:** re-verification on the updated code (merge 83000607)
+
+### JRY-176 — Re-price a visit's charge when the payer set-up it was priced on was incomplete, instead of re-sharing the frozen partial total
+- **Severity:** High
+- **Journey stage:** visit completion → reconciliation → invoice (split funding)
+- **Where:** `visit-reconciliations.service.ts:3803-3809` (`freezeBillable` once `visitCompleted && billableAmount != null`), `:4292-4318` (the repair runs only when the stored total equals the primary card's gross); 2aefe66b ("a stored … charge that differs from the live per-funder total is shared in those proportions")
+- **Current behaviour:**
+  - Rowan ReverifyB-Test is funded council 70% (card £23.33/h) and family 30%. The family line had no card when VIS-L06-20261206-0015 and 0016 were completed. Evaluation stored `billableAmount £8.17`, the council's share only (23.33 × 0.5 h × 70%), with CHARGE_CARD_MISSING, status PENDING_REVIEW.
+  - I then attached the family card (£30/h). Automatic re-evaluation kept £8.17 and re-shared it in proportion: council £5.27, family £2.90. The correct shares are £8.17 and £4.50 (total £12.67).
+  - Only a forced "Recalculate amounts" fixed 0016 (to £12.67).
+  - For 0015, the office's later time change to 60 min left the amount at £8.17. After approval, INV-1003 billed 60 minutes as council £5.27 + family £2.90 = £8.17. The correct amount is £25.33.
+  - Nothing on screen says the charge is a frozen partial figure: the list shows "£8.17 · Pay over charge −£7.08".
+- **Root cause:** The "freeze on completion" rule treats the first stored figure as final even when it was produced with a blocking pricing exception. RP-28's proportional re-share then spreads an incomplete total across payers. A bill-window change does not re-price.
+- **Why it matters:** The council and the family are invoiced amounts that match neither the contract nor the delivered time. The family is under-billed and the provider loses income. The figures look authoritative in the run and on the invoice.
+- **Enterprise fix:** Freeze a charge only when it was priced with no pricing exception (complete card for every payer in force). A pricing exception leaves the charge unpriced (null) until resolved. Any change to the bill window or the payer set-up re-prices an unlocked visit from each payer's card. A stored figure is kept only for a documented manual override.
+- **Acceptance criteria:**
+  - [ ] A visit priced while a payer's card was missing is re-priced from every payer's card when the card is added, without a forced recalculation.
+  - [ ] Changing an unlocked visit's billable minutes re-prices its charge and shares in the same write.
+  - [ ] Shares on an invoice line always equal each payer's card price × split for the billed minutes, unless a manual override with a reason exists.
+- **Related:** JRY-104, JRY-109, SSOT-14
+- **Verified:** API (recalculate result `billableBefore 8.17 → billableAfter 12.67`), DB (`VisitReconciliation`, `VisitChargeShare`, `InvoiceRunLine` on INV-1003), UI (reconciliation list amounts), code read
+- **Found by:** re-verification on the updated code (merge 83000607)
+
+### JRY-177 — Detect and carry a re-quoted price after conversion; never report "Billing matches quote" against a superseded acceptance
+- **Severity:** High
+- **Journey stage:** quote → service user → billing (price change after start)
+- **Where:** `GET /service-users/:id/quote-billing-check` and `POST /service-users/:id/quote-billing/apply` (`quote-billing-carry-over.service.ts:775-790`: the check uses the version recorded at carry-over; `applyInTx` returns OTHER_VERSION_APPLIED); Funding tab "Billing matches quote" panel
+- **Current behaviour:**
+  - After converting EQ-2026-0005 V1 (£26/h, £91/wk) to service user `d5073e98`, I revised the quote. V2 at £30/h (£105/wk) was approved, recorded as sent and recorded as accepted.
+  - `quote-billing-check` still returns `status MATCHES` against "EQ-2026-0005 V1 · £91.00 a week", with every quoted visit at £13.00 billed £13.00.
+  - The Funding tab shows "Billing matches quote — Accepted quote EQ-2026-0005 V1 · £91.00 a week" and does not mention V2.
+  - `quote-billing/apply` (default, and with `quotationVersionId` of V2) returns 409 "Billing was already carried over from a different version of the quote. Price changes go through a re-quote or a charge card amendment". The re-quote is exactly what was done, and nothing picks it up.
+  - The person keeps being billed £26/h against an accepted £30/h contract (and V1 is still ACCEPTED, JRY-166).
+- **Root cause:** Carry-over is a one-time copy keyed to the first accepted version. The parity check compares billing with that copy, not with the enquiry's current accepted terms. There is no amendment path from a newer accepted version to the card and funding lines.
+- **Why it matters:** The client agreed a new price that is never billed. Or, in the other direction, a reduced price agreed with a family keeps being over-charged (consumer law, Care Act charging transparency). The screen tells staff all is well.
+- **Enterprise fix:**
+  - Accepting a new version on an enquiry with a converted person creates a "billing amendment pending" item. The check compares against the latest accepted version and reports DIFFERS, naming the version.
+  - Apply carries the new version as an effective-dated amendment: a new card version from the agreed start date, and funding split changes and agreed charges with end dates on the old ones. This needs finance approval and an audit entry.
+  - The earlier acceptance is superseded (JRY-166).
+- **Acceptance criteria:**
+  - [ ] After a newer version is accepted, the check reports DIFFERS and names it, and the Funding tab never says "matches" against a superseded version.
+  - [ ] Apply with the newer version creates dated card and funding changes, and visits from the effective date bill at the new price.
+- **Related:** JRY-166, SSOT-13, SSOT-14, JMAP-11
+- **Verified:** API (check and apply responses), DB (version statuses, carry-over row), UI (Funding tab text), code read
+- **Found by:** re-verification on the updated code (merge 83000607)
+
+### JRY-178 — Measure an extra visit's time tolerance against the extra visit's own start time, so office staff can staff it
+- **Severity:** High
+- **Journey stage:** extra visit → manual allocation (including the second carer of a double-up)
+- **Where:** `POST /scheduled-jobs/:id/allocate` and `allocate-team`; `job-allocations/allocation-checks.service.ts:507-530` (`visit_time_tolerance` uses `visit.visitPlanSlot.plannedStartTime`); `visit-plan-date-changes.service.ts:1334-1343` (the extra-visit host slot is created with `plannedStartTime: round.windowStart`)
+- **Current behaviour:** I added extra visits on Edith's plan for today at 19:30 (`dca382f7`, 2 carers) and 18:15 (`714bb48b`, 2 carers). Their host slots `EVENING__X` / `__X2` / `__X3` all store `plannedStartTime "17:00"`, which is the Evening round's window start, not the visit time. Manual allocation then hard-blocks every carer:
+  - Amina on the 19:30 visit: `VISIT_TIME_TOLERANCE` "Visit starts 150 min from the planned time 17:00 (tolerance 30 min)", `hardBlock: true`.
+  - Liam on the 18:15 visit: "Visit starts 75 min from the planned time 17:00", `hardBlock: true`.
+
+  `force` cannot override a hard block. As a result, an extra visit can only get carers through the extra-visit dialog itself, which skips all allocation checks (JRY-126). A double-up extra created with one carer can never have its second carer added from the rota, and an extra created with no carer cannot be staffed at all except by editing the extra.
+- **Root cause:** The extra-visit host slot reuses the round window as its "planned time". The tolerance rule reads the slot's planned time instead of the visit's own planned start (held on the exception or the job).
+- **Why it matters:** Under-staffed double-ups (JRY-122) cannot be corrected by the office. Coordinators are pushed to delete and recreate visits, or to use the unchecked extra path, to get carers on. Either way two-person moving-and-handling visits may go ahead with one carer (CQC Reg 12).
+- **Enterprise fix:** The visit's own planned start (from the exception or job) is the tolerance reference for every visit. Host slots for extras store the actual planned time, or the tolerance check ignores host-slot windows. Add a contract test: allocating to an extra visit at its own time raises no tolerance warning.
+- **Acceptance criteria:**
+  - [ ] Allocating an eligible carer to a 19:30 extra visit raises no `VISIT_TIME_TOLERANCE` warning.
+  - [ ] The second carer can be added to a double-up extra visit from the rota or visit page.
+- **Related:** JRY-126, JRY-122, JMAP-02
+- **Verified:** API (allocate 400 bodies), DB (`VisitPlanSlot` planned times), code read
+- **Found by:** re-verification on the updated code (merge 83000607)
+
+### Walkthrough notes (6 Dec 2026, round 11 and re-verification)
+
+Round 11 was run by three parallel testers: clinical records (JRY-134..148), information governance, documents and communications (JRY-149..161), and CRM and reporting (JRY-162..173). Part-way through, the running API was found to be 47 commits behind its local `main` (fixes merged by the referral-to-paying journey session). The work-log branch was brought up to `main` (merge `83000607`), and three re-verifiers re-ran JRY-85..133, the round 11 findings and selected earlier items live on the updated code. Each re-verified item carries a "Status on updated code (merge 83000607, 6 Dec 2026)" line. The re-verifiers also found JRY-174..178; their R2-02 duplicated JRY-69 and is recorded there. Reviewer spot checks: JRY-134 (allergy check is a name substring match, `employee-app-visits.service.ts` ~7266), JRY-151 (a care document fetched with no login returned 200 on the old code; the public path is gone on the updated code).
+
+#### Tester D (clinical) notes
+#### Evidence for existing items
+- **Evidence for QM-GOV-19:** body-map photos are served without authentication. `GET http://localhost:3000/uploads/body-map/photos/1796578161652-124968395.png` → 200 image/png, and also through `:5173/api/uploads/…`. The file name is `Date.now()-random`.
+- **Evidence for SSOT-26:** the allergy tick stores no severity or reaction (`comment: "Recorded from the Meds tab"`), so JRY-134 cannot grade a hit.
+- **Evidence for SSOT-27:** see JRY-135. The confirmation enum has no writer; the header badge and the carer label disagree.
+- **Evidence for SSOT-32:** see JRY-139 ("Risk Profile (0 risks)" beside three HIGH risks; risks exist only inside an assessment).
+- **Evidence for JMAP-03:** v1 and v2 published with empty required fields, "No blocking gaps", and a stale gap list; the evidence label says "Submitted" for an IN_PROGRESS assessment (JRY-142). `approvalJson: null` on both versions.
+- **Evidence for JRY-30:** the Documents page says "Blocks care plan approval — REQUIRED BEFORE CARE: Service agreement / Consent to care / MCA — MISSING", but the visit plan activated, 15 visits were generated, a carer checked in, and a care plan was published.
+- **Evidence for JRY-40:** check-in accepted 122 minutes early (office notification "Early arrival — Winnie … 122 min early").
+- **Evidence for SSOT-33:** the carer's acting id is an `EmployeePortalAccount` id, which breaks the audit (JRY-137).
+
+#### Works as intended
+- Care plan versioning: v2 supersedes v1 (`supersededAt` set), the published v1 values are unchanged while a draft is edited, and each version gets its own acknowledgement row. The Care app reports `reviewStatus: overdue` from `nextReviewDueAt`.
+- Care plan review reminders: daily job (`care-plan-review-reminders`, 06:00 UTC), with claim-first `ReviewReminderLog` rows (DUE_SOON / OVERDUE_n) and branch managers as recipients. My plan appears in `GET /service-user-care-plans/review-queue` as overdue.
+- Waterlow arithmetic and banding are correct (21 = very high). "Sync from flags" creates a SKIN_INTEGRITY risk (HIGH/HIGH) for Waterlow ≥15.
+- Stopping a medicine removes its future doses from later visits and keeps the MAR history (6 Dec 19:30 G retained).
+- The allergy banner ("ALLERGIES: Penicillin") shows on the carer's visit header and medication tab, and in the Alerts list as CRITICAL.
+- The safeguarding checklist is mandatory for unexplained injuries (`body-map.service.ts:573`, code read).
+- Patch-site validation requires old-patch removal, disposal, next change and rotation confirmation for patch sites (`body-map-patch-safety.util.ts`, code read only).
+- The care plan publish push was not delivered because no device token exists (`NO_DEVICE_TOKEN` WARN). This is expected locally (Firebase not configured).
+
+#### Not tested
+- Blister packs, pack deliveries and supply cycles (no packs exist in the organisation, and time ran out). The stock gap is covered by JRY-147.
+- Patch rotation end to end (no PATCH-type medicine created). Code read only.
+- Assessment submission and manager review, so the risks were never shown to carers after review (JRY-141 is partly a code read).
+- DNACPR shown to carers as verified: impossible to reach (JRY-135).
+- Family portal view of allergies, alerts and body map (portal account is Doris's only).
+
+#### Test data created (all AgentD-Test)
+- **Service user:** Winifred AgentD-Test "Winnie" `0eb8eb6a-fce4-4794-a841-9a0750321c0c` (UI). Address "AgentD-Test 12 Maze Hill".
+- **Visit plan:** `a823b93c-8beb-4010-a9aa-cfac2a7ab1b9` (ACTIVE, API). 15 jobs, 6–13 Dec.
+- **Allocations:** Amina on jobs `11117f26-…` (6 Dec 19:30, checked in 17:27 and **left in progress**, not completed), `bf996d3e-…` and `b2e9248e-…`.
+- **Allergy:** Penicillin `74cace67-…`.
+- **Medicines:**
+  - Amoxicillin `d986bfa1-…`: UI, times edited to 10:00/19:30, Given once, then **stopped**.
+  - Flucloxacillin `…`: API, active, 08:00.
+  - Phenoxymethylpenicillin `cfc6c008-…`: API, active, 08:00.
+- **Medication review:** `22fb08ee-…` (API).
+- **Legal document:** `dnacprInPlace: true`, start 20/11/2026 (API). Row `b824ecba-…`.
+- **Initial assessment:** submission `822ae94b-0abc-4a9b-88ca-af9b406d1c6a` (IN_PROGRESS; Waterlow 21).
+- **Risk records:**
+  - Waterlow auto `5f0d3133-…`
+  - Falls (UI)
+  - Moving & handling (UI)
+  - Home environment `9b806dea-…` (API, past review date)
+- **Care plan:** Falls instance `580d6f1f-…`, v1 `c680667f-…` and v2 `3f7de1a8-…`. Amina acknowledged v1 only.
+- **Body map:**
+  - Record `1078dbc6-…` (sacral pressure ulcer, Care app)
+  - Review `b2645fbc-…`
+  - Photo `ca1201e4-…` (1×1 px test image)
+- **Clean-up needed:** job `11117f26-…` is still checked in (in progress); complete or reset it as needed.
+
+#### Re-check on updated API code (after the 47-commit update, API back 17:45 UTC)
+- **JRY-134 still present (tested on updated API code):** I added Co-amoxiclav `fc3869f6-f896-4de3-90a6-33bd1b40de94` (Evening 19:30) for the penicillin-allergic person: 201 with no warning. The Care app for job `b2e9248e-…` (7 Dec Evening) shows `"name":"Co-amoxiclav","allergyWarning":false`. `buildAllergyWarnings` is still a substring test, and `AddMedicationDialog.tsx` still never reads `allergyWarnings`.
+- **JRY-135 still present (tested on updated API code):** `PATCH /service-users/:id/documents/legal {"dnacprStatusConfirmation":"IN_PLACE"}` still returns 400 "property dnacprStatusConfirmation should not exist". The visit service still has no CPR status.
+- **JRY-136 still present (code read on updated code):** `body-map-assessments.dto.ts` still has no pressure ulcer category or grade field.
+- Not re-run on the updated code: JRY-137 to JRY-148.
+- Extra test data: Co-amoxiclav `fc3869f6-…` (active, 19:30).
+
+#### Tester E (governance) notes
+#### Evidence for existing items
+- **Evidence for QM-SEC-03 (confirmed live, admin origin):** an `.html` uploaded to Iris's document store with `Content-Type: application/pdf` was stored as `doc-1796577282914-849733739.html` and served by the Vite `/api` proxy at `http://localhost:5173/api/uploads/…html` as `text/html`. Loaded in an iframe in tab-6, its script ran (title set to "AgentE-Test-XSS-probe") **in the admin origin** and could read the `care-admin-auth` localStorage key. The same happens on the employee document store (`1796577305188-864496324.html`). An `.exe`-content file named `.pdf` and an HTML file renamed `.pdf` were also accepted (no content check). QM-SEC-03's hypothetical "/api proxy" case is the default local configuration (`VITE_API_BASE_URL=/api`).
+- **Evidence for QM-SEC-04:** 10 wrong passwords on my own test login `agente-test.owen@example.test` → 10 × 401 "Invalid credentials", then the correct password → 201. No lockout or delay. 10 `security_events` rows `failed_login MEDIUM` and 10 `login_history` rows were written, but nothing aggregated or alerted.
+- **Evidence for QM-GOV-19:** the public static mount also serves care-record legal documents (LPA, DNACPR) and staff documents, not only governance files (see JRY-151).
+- **Evidence for JRY-85 / JRY-87:** `branch.admin@careadmin.local` (ALF Private only) downloaded a Greenwich person's Manager-only document via `GET /service-users/7572…/document-store/b80f…/download` → 200.
+- **Evidence for JRY-47 / quality-log note on `DELETE /audit-logs`:** the audit viewer shows a "Clear log" button to Super Admin; `audit_logs.delete` is held by Super Admin and Admin. Not pressed; it is guarded by `ALLOW_FINANCIAL_TEST_RESET`.
+- **Evidence for QM-UX-08 / accessibility:** in the notifications panel every item's two action buttons have no accessible name (`aria-label` empty).
+
+#### Works as intended
+- Switching off an office login (UI inline confirmation) signed the user out at once: the old access token got 401 "You were signed out because this account was switched off" (`APP_ACCESS_BLOCKED`), the refresh token got 401, and a new login got 401.
+- Forgot password returns the same response for unknown and switched-off accounts (no enumeration), and no reset mail was sent to the switched-off account.
+- Expiry of the 15-minute access token does not lose unsaved work: the app refreshes in the background (but see JRY-154).
+- Document store: 10 MB limit enforced ("File too large"); access level cannot be set lower than the type's default; uploads, downloads and deletions are audited; deletion is a soft delete with an audit snapshot.
+- The person's profile read is audited (DataAccessLog VIEW plus `service_user_profile_viewed`).
+- Audit viewer times are shown in UK time correctly.
+- Production refuses `MAIL_MODE=log` (env validation).
+- The survey eligibility code considers care ended, death and opt-outs. No survey is live locally (all drafts, 0 recipients), so the minute job sent nothing. There are no recipient rows for the one deceased person.
+
+#### Not tested / limits
+- Live survey distribution (all surveys are drafts; publishing one would message other people's records), so consent and deceased handling in sending is code-read only.
+- Communication notes: not exercised in the UI (time); branch scope is already JRY-85.
+- MFA: none exists server-side (QM-SEC-04); not re-tested.
+- Deleting in the document store UI uses the browser's native `confirm()`, which the Browser pane cannot answer, so the two deletions were done through the same API endpoints the UI calls.
+- The document date I typed (01/12/2026) was saved as 2026-12-06. I could not confirm whether the date field ignored typed input or I mis-entered it, so I have not reported it.
+- Reviewer note: the first document's title "AgentE-Test-LPA-HWAgentE-Test LPA H&W test document" is my error (the field was pre-filled with the file name and I typed after it).
+- Reviewer note: clicking "Export CSV" in the Browser pane may have saved a CSV of the service user list (fictional data) to the default download folder.
+
+#### Test data created (all AgentE-Test)
+- Service user **Iris AgentE-Test** `7572adc8-881d-4669-b076-49489e2b71f5` (Greenwich, Active; created via `POST /service-users` because the UI has no direct create path). Flash message "AgentE-Test flash: key safe code changed, ask office".
+- Documents on Iris: `b80f3a63-…` (PDF, Manager only), `b6e6e1c8-…` (HTML renamed .pdf), `aaf079df-…` (exe content as .pdf), `ea56094a-…` (.html, deleted; file still on disk).
+- Employee **Owen AgentE-Test** `c0c250af-7344-4918-80e7-0bd7b2fbf29c` (created via API; employment set via API: Administration / Privacy Officer / Greenwich, start 1 Dec 2026). Office user `f0ea9d93-…` (switched off at the end, roles none). Password in `scratchpad\agent-e-test.env`. 10 failed logins and 2 successful logins recorded against it.
+- Employee document `bb80712b-…` (.html, deleted; file still on disk at `uploads/employees/documents/1796577305188-864496324.html`).
+- Helper scripts in `scratchpad\E\` (owen.mjs, setpw.mjs, q-*.js, files/).
+
+#### Tester F (CRM and reporting) notes
+#### Evidence for existing items
+- **SSOT-03 / JMAP-10:** after the enquiry-level warning, the duplicate enquiry ENQ-2026-0004 saved. "Create service user" opened `/service-users/add?enquiryId=…`, which shows no duplicate warning even with the same name, DOB and NHS number 943 476 5919. `POST /service-users` created `9bfc8b9b` with the same name, DOB and NHS number as `e8ba2dcb` (201). Another tester's record "Iris AgentE-Test" (`7572adc8`) also holds NHS 9434765919. Three service users share one NHS number.
+- **SSOT-03 / SSOT-29:** `PATCH /service-users/9bfc8b9b… {"nhsNumber":"1234567890"}` was accepted (fails Modulus 11). `"943 476 5919"` is stored with spaces, unnormalised.
+- **JRY-02:** the enquiry and referral form has no NHS number field, so NHS-number matching is impossible at intake.
+- **JRY-54:** home "Visits needing carers" counts today's 17:00 visit `8faf26bb` for Margaret Okafor-Test, who is DECEASED.
+- **JRY-129:** 20 visits on 5 Dec stay ALLOCATED, with `potentialMissed: 20, confirmedMissed: 0` a day later, and the scheduled-jobs-status report lists them as Allocated.
+- **JRY-21 / JRY-48:** the quote client preview shows "Prepared for AgentF-Test Quoteperson" (not the daughter who enquired) and ISO dates ("Issue date 2026-12-06") while the rest of the UI uses dd/mm/yyyy.
+- **JRY-16 / JMAP-11:** quote V1 was approved with only a typed hourly rate and no "Who pays" step completed. The banner said "Everything is filled in. Ready to approve." The maker approved their own quote (JRY-20).
+- **JRY-24:** a service user created from the quote has no title or gender, which `POST /service-users` requires.
+- Low, not raised as a finding: the new-enquiry form silently defaults "How received" to Phone and "Source" to Self/Local Authority when staff leave them blank (`EnquiryForm.tsx:112`). Reports then show intake channels nobody chose.
+
+#### Works as intended
+- An issued quote cannot be edited. Revise creates V2 as a draft copy, and a second revision is refused while V2 is open.
+- Sending V2 supersedes V1 with an event "EQ-2026-0002 V1 replaced by V2". Accepting superseded V1 is refused on the server (409), and the UI hides the response form for it.
+- Version compare shows every price, hours and visit change from V1 to V2 correctly (+£164.50/wk, rate £28→£30, 3.5 h→8.75 h).
+- Lost requires a reason, and "Other" requires detail (server-side).
+- The duplicate warning at enquiry entry finds an exact name+DOB match among enquiries and service users.
+- The scheduled-jobs-status report (no branch filter) equals the DB for 30 Nov–6 Dec: 41 ALLOCATED, 4 COMPLETED, 1 NEEDS_ATTENTION, cancelled excluded by default.
+- The employee-capacity allocated hours (no filter) match the DB allocations for 7–13 Dec within rounding (about 152 h).
+
+#### Not tested / limits
+- Quote-to-billing carry-over after conversion and "change the package price → quote / funding / charge card": the API on this environment lacks the endpoints the UI calls (environment note above). SSOT-13/14 behaviour is unchanged from the log: the converted service user `e8ba2dcb` has no funding line and no charge card.
+- I did not toggle the header "All locations" selector in the UI, because it is persisted in shared localStorage. Branch effects were tested by API with the same `locationId` the UI sends.
+- Employee reports (`/employee/reports`), the ECM reports page and the billing summaries beyond the funding and reconciliation summaries were not recomputed.
+- The quote "Add visit" dialog could not be completed in the hidden pane (animation did not run). V2's visit changes were saved by API `PATCH` and approved and sent in the UI.
+
+#### Test data created (all AgentF-Test)
+- Enquiry ENQ-2026-0002 `28e2a88a-965c-4401-a989-5f2905943453` (referral; Lost, then WON via JRY-164), quotation EQ-2026-0004 (`44118508…`, V1 `9a5cc1c3…`, accepted), service user `cb6ee557-7fdc-4a4d-af5d-1e0988284be3` (AgentF-Test Lostref, ACTIVE).
+- Enquiry ENQ-2026-0003 `a7d22bb8-88d6-4e82-8bcb-7b9727e5a253`; quotation EQ-2026-0002 (`fdd2409f…`: V1 `f48d4ce4…` SUPERSEDED, V2 `12c41a70…` ACCEPTED); quotation EQ-2026-0003 (`833d03f0…`, V1 `8bf0bd6e…` ACCEPTED); service user `e8ba2dcb-ed35-4f2c-b2be-2805aedf2922` (AgentF-Test Quoteperson, ACTIVE, NHS 9434765919); draft visit plan `17328220-8b12-4d08-b597-7f229091855d`.
+- Enquiry ENQ-2026-0004 `807f5c0b-73cc-4acf-bd4a-766f43a29ff6` (duplicate test, NEW).
+- Service user `9bfc8b9b-e82c-4773-b8ff-c8af91bbd2a1` (duplicate AgentF-Test Quoteperson, PENDING, NHS "943 476 5919").
 
 ---
 
