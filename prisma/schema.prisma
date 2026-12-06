@@ -3450,6 +3450,8 @@ model Funder {
   paymentTerms             String?
   defaultChargeCardId      String?   @db.Uuid
   defaultInvoiceTemplateId String?   @db.Uuid
+  /// The person / family payer account made for a private client when their accepted quote was carried into billing (RP-19). One per service user.
+  privateClientServiceUserId String?   @unique @db.Uuid
   isActive                 Boolean   @default(true)
   createdAt                DateTime  @default(now())
   updatedAt                DateTime  @updatedAt
@@ -3458,6 +3460,7 @@ model Funder {
   updatedById              String?   @db.Uuid
   deletedById              String?   @db.Uuid
 
+  privateClientServiceUser ServiceUser?       @relation("PrivateClientFunder", fields: [privateClientServiceUserId], references: [id], onDelete: SetNull)
   fundingType            FundingType?         @relation(fields: [fundingTypeId], references: [id])
   serviceUserFundings    ServiceUserFunding[]
   defaultChargeCard      ChargeCard?          @relation("FunderDefaultChargeCard", fields: [defaultChargeCardId], references: [id], onDelete: SetNull)
@@ -3511,6 +3514,10 @@ model ServiceUserFunding {
   notes                    String?
   defaultChargeCardId      String?       @db.Uuid
   defaultInvoiceTemplateId String?       @db.Uuid
+  /// Accepted quotation version this line was carried over from (RP-19).
+  sourceQuotationVersionId String?       @db.Uuid
+  /// The payer on that version: "funding:<EnquiryQuotationFunding id>" or "client-remainder" (the client pays the rest).
+  sourceQuotationPayerKey  String?
   createdAt                DateTime      @default(now())
   updatedAt                DateTime      @updatedAt
   deletedAt                DateTime?
@@ -3519,6 +3526,8 @@ model ServiceUserFunding {
   deletedById              String?       @db.Uuid
 
   serviceUser             ServiceUser             @relation("FundingLines", fields: [serviceUserId], references: [id])
+  sourceQuotationVersion  EnquiryQuotationVersion? @relation("QuoteFundingLines", fields: [sourceQuotationVersionId], references: [id], onDelete: SetNull)
+  agreedCharges           ServiceUserAgreedCharge[]
   fundingType             FundingType             @relation(fields: [fundingTypeId], references: [id])
   funder                  Funder?                 @relation(fields: [funderId], references: [id])
   fundingRoute            ServiceUserFundingType? @relation(fields: [fundingRouteId], references: [id])
@@ -3529,6 +3538,7 @@ model ServiceUserFunding {
   invoiceTemplateProfiles InvoiceTemplate[]       @relation("FundingInvoiceTemplateScope")
   pricedReconciliations   VisitReconciliation[]   @relation("ReconciliationPricedFunding")
 
+  @@unique([sourceQuotationVersionId, sourceQuotationPayerKey])
   @@index([serviceUserId])
   @@index([defaultChargeCardId])
   @@index([defaultInvoiceTemplateId])
@@ -3691,6 +3701,9 @@ model ServiceUser {
   timebankEntries                ServiceUserTimebankEntry[]
   overCareAdjustments            ServiceUserOverCareAdjustment[]
   timebankCharges                ServiceUserTimebankCharge[]
+  privateClientFunder            Funder?                          @relation("PrivateClientFunder")
+  agreedCharges                  ServiceUserAgreedCharge[]
+  quoteBillingCarryOvers         QuoteBillingCarryOver[]
 
   @@index([deletedAt])
   @@index([statusId])
@@ -10374,12 +10387,15 @@ model ChargeCard {
   effectiveFrom       DateTime                  @db.Date
   effectiveTo         DateTime?                 @db.Date
   notes               String?
+  /// Accepted quotation version whose frozen rates this service-user card was built from (RP-19). One card per version; a re-quote makes a new card.
+  sourceQuotationVersionId String?              @unique @db.Uuid
   createdAt           DateTime                  @default(now())
   updatedAt           DateTime                  @updatedAt
   deletedAt           DateTime?
   createdById         String?                   @db.Uuid
   updatedById         String?                   @db.Uuid
 
+  sourceQuotationVersion EnquiryQuotationVersion? @relation("QuoteChargeCard", fields: [sourceQuotationVersionId], references: [id], onDelete: SetNull)
   rules               ChargeCardRule[]
   defaultFunders      Funder[]             @relation("FunderDefaultChargeCard")
   defaultServiceUsers ServiceUser[]        @relation("ServiceUserDefaultChargeCard")
@@ -10413,6 +10429,98 @@ model ChargeCardRule {
   chargeCard ChargeCard @relation(fields: [chargeCardId], references: [id], onDelete: Cascade)
 
   @@index([chargeCardId])
+  @@schema("billing")
+}
+
+enum AgreedChargeKind {
+  SETUP_FEE
+  MILEAGE
+  DISCOUNT
+  OTHER
+
+  @@schema("billing")
+}
+
+enum AgreedChargeFrequency {
+  ONE_OFF
+  WEEKLY
+  MONTHLY
+
+  @@schema("billing")
+}
+
+enum AgreedChargeStatus {
+  /// To be billed: a one-off not yet invoiced, or a recurring charge in force.
+  ACTIVE
+  /// A one-off charge that has been put on an invoice.
+  INVOICED
+  CANCELLED
+
+  @@schema("billing")
+}
+
+/// A charge agreed with the client on top of the visits — set-up fee, mileage, discount or other (RP-19).
+/// Carried over from the accepted quotation's extras so it is not re-keyed. Invoice runs bill ACTIVE rows
+/// (one-off once, recurring per period); that pick-up belongs to the invoice-run work.
+model ServiceUserAgreedCharge {
+  id                       String                @id @default(uuid()) @db.Uuid
+  serviceUserId            String                @db.Uuid
+  /// Payer line it is billed to; null = the person's primary line.
+  serviceUserFundingId     String?               @db.Uuid
+  kind                     AgreedChargeKind
+  description              String
+  frequency                AgreedChargeFrequency
+  /// £ per occurrence (negative for a £ discount); null for a percentage discount.
+  amount                   Decimal?              @db.Decimal(12, 2)
+  /// Percentage discount (0–100) of the visits and extras billed in the same period.
+  percent                  Decimal?              @db.Decimal(7, 4)
+  /// MILEAGE: miles per occurrence and £ per mile (amount = quantity × unitAmount, rounded to the penny).
+  quantity                 Decimal?              @db.Decimal(10, 2)
+  unitAmount               Decimal?              @db.Decimal(12, 4)
+  effectiveFrom            DateTime              @db.Date
+  effectiveTo              DateTime?             @db.Date
+  status                   AgreedChargeStatus    @default(ACTIVE)
+  invoicedAt               DateTime?
+  /// Invoice run that billed a one-off charge (no foreign key: set by the invoice-run work).
+  invoiceRunId             String?               @db.Uuid
+  sourceQuotationVersionId String?               @db.Uuid
+  sourceQuotationExtraId   String?               @unique @db.Uuid
+  notes                    String?
+  createdById              String?               @db.Uuid
+  createdAt                DateTime              @default(now())
+  updatedAt                DateTime              @updatedAt
+  deletedAt                DateTime?
+
+  serviceUser            ServiceUser              @relation(fields: [serviceUserId], references: [id], onDelete: Restrict)
+  serviceUserFunding     ServiceUserFunding?      @relation(fields: [serviceUserFundingId], references: [id], onDelete: SetNull)
+  sourceQuotationVersion EnquiryQuotationVersion? @relation(fields: [sourceQuotationVersionId], references: [id], onDelete: SetNull)
+  sourceQuotationExtra   EnquiryQuotationExtra?   @relation(fields: [sourceQuotationExtraId], references: [id], onDelete: SetNull)
+
+  @@index([serviceUserId, status])
+  @@index([serviceUserFundingId])
+  @@index([sourceQuotationVersionId])
+  @@schema("billing")
+}
+
+/// One accepted quotation version carried into a service user's billing (RP-19): what was created and
+/// what still needs a person to look at it. Re-running the carry-over updates this row, never duplicates.
+model QuoteBillingCarryOver {
+  id                      String           @id @default(uuid()) @db.Uuid
+  serviceUserId           String           @db.Uuid
+  quotationVersionId      String           @unique @db.Uuid
+  enquiryId               String           @db.Uuid
+  chargeCardId            String?          @db.Uuid
+  invoiceBillingFrequency BillingFrequency
+  /// QuoteBillingCarryOverSummary JSON (funding lines, card, extras, notes).
+  summary                 Json
+  createdById             String?          @db.Uuid
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
+
+  serviceUser      ServiceUser             @relation(fields: [serviceUserId], references: [id], onDelete: Restrict)
+  quotationVersion EnquiryQuotationVersion @relation(fields: [quotationVersionId], references: [id], onDelete: Restrict)
+
+  @@index([serviceUserId])
   @@schema("billing")
 }
 
@@ -17539,6 +17647,21 @@ model EnquiryQuotationVersion {
   agreementReceivedAt   DateTime?
   agreementRecordedById String?   @db.Uuid
   agreementNote         String?   @db.Text
+  /// Who pays the client share (the paying person or family), for invoices. Never taken from a referrer.
+  clientPayerName         String?
+  /// Their relationship to the person (Self, Daughter, Son, Deputy…).
+  clientPayerRelationship String?
+  clientPayerEmail        String?
+  clientPayerPhone        String?
+  /// Invoice address of the paying person / family.
+  clientPayerAddressLine1 String?
+  clientPayerAddressLine2 String?
+  clientPayerTown         String?
+  clientPayerPostcode     String?
+  /// Why the client pays when the enquiry says a council / NHS / direct payment funds the care (recorded by someone who can approve funding).
+  clientPaysReason        String?   @db.Text
+  clientPaysReasonById    String?   @db.Uuid
+  clientPaysReasonAt      DateTime?
   /// Draft care package created from this version (service_users.ServiceUserVisitPlan).
   convertedVisitPlanId  String?   @db.Uuid
   convertedAt           DateTime?
@@ -17554,6 +17677,12 @@ model EnquiryQuotationVersion {
   patterns  EnquiryQuotationVisitPattern[]
   fundings  EnquiryQuotationFunding[]
   extras    EnquiryQuotationExtra[]
+
+  /// Billing carried over from this version when it was converted (RP-19).
+  carriedFundingLines ServiceUserFunding[]      @relation("QuoteFundingLines")
+  carriedChargeCard   ChargeCard?               @relation("QuoteChargeCard")
+  carriedCharges      ServiceUserAgreedCharge[]
+  billingCarryOvers   QuoteBillingCarryOver[]
 
   @@unique([quotationId, versionNumber])
   @@index([status])
@@ -17643,7 +17772,8 @@ model EnquiryQuotationExtra {
   total        Decimal                  @default(0) @db.Decimal(12, 2)
   sortOrder    Int                      @default(0)
 
-  version EnquiryQuotationVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  version      EnquiryQuotationVersion  @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  agreedCharge ServiceUserAgreedCharge?
 
   @@index([versionId])
   @@schema("service_users")

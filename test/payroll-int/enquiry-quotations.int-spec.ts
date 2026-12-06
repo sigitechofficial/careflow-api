@@ -9,13 +9,24 @@ import { createAuditSpy, createTestPrisma } from './harness';
 import { CrmService } from '../../src/crm/crm.service';
 import { OrgScopeService } from '../../src/common/org-scope/org-scope.service';
 import { QuotationsService } from '../../src/crm/quotations/quotations.service';
+import { QuoteBillingCarryOverService } from '../../src/billing/quote-billing-carry-over.service';
+import { ChargeCardsService } from '../../src/billing/billing-cards.service';
 import type { QuoteDraftDto } from '../../src/crm/quotations/dto/quotation.dto';
 
 const prisma = createTestPrisma();
 const audit = createAuditSpy();
 const orgScope = new OrgScopeService(prisma);
+// RP-19: conversion carries the accepted quote into billing (real service; visit re-pricing stubbed).
+const quoteBilling = new QuoteBillingCarryOverService(
+  prisma,
+  audit.service as never,
+  orgScope,
+  { getOperationalTimezone: async () => 'Europe/London' } as never,
+  new ChargeCardsService(prisma),
+  { reEvaluateForServiceUser: async () => ({ reEvaluated: 0 }) } as never,
+);
 // Not used here: only startInitialAssessment needs the initial assessments service.
-const crm = new CrmService(prisma, audit.service as never, orgScope, {} as never);
+const crm = new CrmService(prisma, audit.service as never, orgScope, {} as never, quoteBilling);
 const mailState = { mode: 'log', fail: false };
 const mail = {
   isConfigured: () => true,
@@ -86,6 +97,8 @@ async function newEnquiry(stage: 'NEW' | 'CONTACTED' | 'OFFER' = 'CONTACTED', lo
 }
 
 const key = () => randomUUID();
+// RP-19: the client share's payer is recorded on the quote before conversion (never taken from the enquiry contact).
+const PAYER = { name: 'Family Payer', relationship: 'Daughter', email: 'payer@example.test', addressLine1: '2 Payer Road', postcode: 'CR0 2BB' };
 
 beforeAll(async () => {
   branchA = (await prisma.location.create({ data: { name: `Quote branch A ${tag}` } })).id;
@@ -94,6 +107,13 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  // Billing carried over from the test quotes (RP-19) references the people and the quote versions.
+  await prisma.quoteBillingCarryOver.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+  await prisma.serviceUserAgreedCharge.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+  await prisma.serviceUser.updateMany({ where: { id: { in: serviceUsers } }, data: { currentFundingId: null, defaultChargeCardId: null } });
+  await prisma.serviceUserFunding.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+  await prisma.chargeCard.deleteMany({ where: { assignmentLevel: 'SERVICE_USER', assignmentTargetId: { in: serviceUsers } } });
+  await prisma.funder.deleteMany({ where: { privateClientServiceUserId: { in: serviceUsers } } });
   await prisma.enquiry.deleteMany({ where: { id: { in: enquiries } } });
   await prisma.serviceUserVisitPlan.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
   await prisma.initialAssessmentSubmission.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
@@ -376,6 +396,9 @@ describe('enquiry quotations (database)', () => {
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     await service.recordResponse(admin, e.id, v.quotationId, v.id, { responseType: 'ACCEPTED' });
 
+    await service.setClientPayer(admin, e.id, v.quotationId, v.id, PAYER);
+
+
     const res = await service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: true });
     serviceUsers.push(res.data.serviceUserId);
     expect(res.data).toMatchObject({ created: true, carePackage: { created: true, error: null } });
@@ -393,10 +416,19 @@ describe('enquiry quotations (database)', () => {
     const contacts = await prisma.serviceUserContact.findMany({ where: { serviceUserId: su.id } });
     expect(contacts).toEqual([expect.objectContaining({ firstName: 'Daughter', email: 'family@example.test', isPrimary: true })]);
 
-    // Repeating it makes no second service user, package or contact.
+    // RP-19: the quote's payer, rates and the person's invoice frequency are in billing.
+    expect(res.data.billing).toMatchObject({ status: 'APPLIED', quotationVersionId: v.id });
+    const lines = await prisma.serviceUserFunding.findMany({ where: { serviceUserId: su.id } });
+    expect(lines).toEqual([expect.objectContaining({ sourceQuotationVersionId: v.id, sourceQuotationPayerKey: 'client-remainder', splitPercent: null })]);
+    const card = await prisma.chargeCard.findUniqueOrThrow({ where: { sourceQuotationVersionId: v.id }, include: { rules: true } });
+    expect(card.rules.map((r) => [r.dayType, Number(r.amount)])).toEqual([['ANY', 30]]);
+    expect(lines[0]!.defaultChargeCardId).toBe(card.id);
+
+    // Repeating it makes no second service user, package, contact or billing.
     const again = await service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: true });
-    expect(again.data).toMatchObject({ serviceUserId: su.id, created: false, carePackage: { created: false } });
+    expect(again.data).toMatchObject({ serviceUserId: su.id, created: false, carePackage: { created: false }, billing: { status: 'ALREADY_APPLIED' } });
     expect(await prisma.serviceUserContact.count({ where: { serviceUserId: su.id } })).toBe(1);
+    expect(await prisma.serviceUserFunding.count({ where: { serviceUserId: su.id } })).toBe(1);
   });
 
   it('P8: a Pre-admission record made to add details has no assessment, and becomes the active service user', async () => {
@@ -417,6 +449,8 @@ describe('enquiry quotations (database)', () => {
     await service.approve(admin, e.id, v.quotationId, v.id, undefined);
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     await service.recordResponse(admin, e.id, v.quotationId, v.id, { responseType: 'ACCEPTED' });
+    await service.setClientPayer(admin, e.id, v.quotationId, v.id, PAYER);
+
     const res = await service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: false });
     expect(res.data).toMatchObject({ serviceUserId: su.id, created: false });
   });
@@ -430,6 +464,8 @@ describe('enquiry quotations (database)', () => {
       await service.approve(admin, enquiryId, v.quotationId, v.id, undefined);
       await service.send(admin, enquiryId, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
       await service.recordResponse(admin, enquiryId, v.quotationId, v.id, { responseType: 'ACCEPTED' });
+      await service.setClientPayer(admin, enquiryId, v.quotationId, v.id, PAYER);
+
       const res = await service.createServiceUserFromQuote(admin, enquiryId, v.quotationId, v.id, { createCarePackage: false });
       serviceUsers.push(res.data.serviceUserId);
       return prisma.serviceUserContact.findFirstOrThrow({
@@ -477,6 +513,8 @@ describe('enquiry quotations (database)', () => {
     await service.approve(admin, e.id, v.quotationId, v.id, undefined);
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     await service.recordResponse(admin, e.id, v.quotationId, v.id, { responseType: 'ACCEPTED' });
+    await service.setClientPayer(admin, e.id, v.quotationId, v.id, PAYER);
+
     const res = await service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: true });
     serviceUsers.push(res.data.serviceUserId);
     expect(res.data.carePackage).toEqual({ created: true, error: null });

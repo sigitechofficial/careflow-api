@@ -143,6 +143,7 @@ import { OnCallModule } from './on-call/on-call.module';
 import { EmployeeHoursApprovalsModule } from './employee-hours-approvals/employee-hours-approvals.module';
 import { DevToolsModule } from './dev-tools/dev-tools.module';
 import { BillingModule } from './billing/billing.module';
+import { ServiceUserBillingSetupModule } from './billing/service-user-billing-setup.module';
 import { EmployeeAppModule } from './employee-app/employee-app.module';
 import { EcmModule } from './ecm/ecm.module';
 import { PayrollModule } from './payroll/payroll.module';
@@ -318,6 +319,7 @@ import { JobsModule } from './jobs/jobs.module';
     EmployeeHoursApprovalsModule,
     DevToolsModule,
     BillingModule,
+    ServiceUserBillingSetupModule,
     EmployeeAppModule,
     EcmModule,
     PayrollModule,

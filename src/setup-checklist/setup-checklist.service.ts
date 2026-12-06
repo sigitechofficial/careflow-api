@@ -1,3 +1,4 @@
+import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -243,11 +244,12 @@ export class SetupChecklistService {
           bankAccountNumber: true,
         },
       }),
-      this.prisma.funder.count({ where: { deletedAt: null, isActive: true } }),
+      this.prisma.funder.count({ where: { deletedAt: null, isActive: true, ...ORGANISATION_FUNDERS } }),
       this.prisma.funder.count({
         where: {
           deletedAt: null,
           isActive: true,
+          ...ORGANISATION_FUNDERS,
           email: { not: null },
           addressLine1: { not: null },
           postcode: { not: null },
