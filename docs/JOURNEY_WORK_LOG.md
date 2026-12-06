@@ -28,12 +28,12 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 15 | 34 | 23 | 5 | 77 |
+| **JRY** | 16 | 37 | 23 | 5 | 81 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 26 | 70 | 49 | 7 | 152 |
+| **All** | 27 | 73 | 49 | 7 | 156 |
 
-Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77).
+Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81).
 
 ### Critical items
 
@@ -52,6 +52,7 @@ Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquir
 - **JRY-70** — Turn a carer's safeguarding concern into an alert and a case, and stop telling the carer the office knows when it does not
 - **JRY-72** — Review portal changes to identity, address and home-access details before they reach carers
 - **JRY-75** — Never withhold planned care to fit a weekly-hours figure; treat over-hours as a funding exception
+- **JRY-78** — Record every medication administration as its own entry; never overwrite a dose
 - **SSOT-04** — Stop stale enquiry coordinates being attached to the service user's address, and keep an address history
 - **SSOT-07** — Stop draft initial-assessment answers writing straight into live, carer-facing records
 - **SSOT-10** — Model commissioned hours once, effective-dated and typed, instead of as seven loosely synced copies
@@ -1198,6 +1199,74 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 - **Seed data, not product defects:** Doris's two active medications have no dose schedules, so the missing Friday–Sunday visits could not be traced to missed doses; her plan notes shown to the family read "[PERSONA:SU-P01] Test persona for scheduling QA".
 - **Funding context:** Doris's funding row is "APPROVED" with no funder, rate or authorised weekly hours; the 10.5 h used to withhold visits comes from the DOM Care profile, a separate copy of commissioned hours (SSOT-10).
 - **Local test data:** Doris's evening slot now ends at 18:30; 23 pending hours approvals for her (22 from the rota run, 1 from the amendment).
+
+### JRY-78 — Record every medication administration as its own entry; never overwrite a dose
+- **Severity:** Critical
+- **Journey stage:** visit delivery (eMAR)
+- **Where:** carer `POST /employee-app/visits/:jobId/medication/:medicationKey/administrations` → `employee-app-visits.service.ts` `recordMedicationAdministration` (from line 3762); `MedicationAdministrationEvent`; audit `medication_administered`
+- **Current behaviour:** On Doris Clarke's 17:00 visit (carer Chloe Mensah):
+  - Five PRN Paracetamol doses recorded one after another all returned the **same `administrationId`**; the MAR holds **one** dose, timed at the first.
+  - Three doses of PRN Codeine 30 mg (a controlled drug with "max 2 doses in 24 hours, min 4 h gap") also produced **one** record, so the over-limit check (`prnOverLimit`) never saw a second or third dose; every call returned success.
+  - Metformin recorded "G" (given) was replaced 20 seconds later by outcome "ZZ" (not given) with no correction reason; the MAR now says not given and the "given" entry is gone.
+  - The first recording of each dose has no audit entry; only the overwrites are audited.
+- **Root cause:** Administrations are upserted per medicine, dose key and visit; PRN uses a single `prn` key per visit; corrections are treated as ordinary saves.
+- **Why it matters:** The MAR is a legal record of what a person was given. Lost doses lead the next carer to give more (overdose risk, especially with controlled drugs and paracetamol); a "given" silently turning into "not given" cannot be defended to CQC, a coroner or the NMC/Social Work England (NICE SC1, Regulation 12 and 17).
+- **Enterprise fix:** Append-only administration events: every PRN dose is a new event checked against limits across all visits; a scheduled dose can have one outcome, and changing it is a correction that keeps the original, requires a reason and records who and when; every event is audited on creation.
+- **Acceptance criteria:**
+  - [ ] Two PRN doses in one visit create two MAR entries and the second is checked against the limits.
+  - [ ] Changing a recorded outcome requires a correction reason and keeps the original visible.
+  - [ ] Every administration has an audit entry at creation.
+- **Related:** JRY-79, JRY-80, JRY-81
+- **Verified:** observed via the carer API, DB and audit log; code read
+
+### JRY-79 — Only accept administrations within the dose window, during the visit
+- **Severity:** High
+- **Journey stage:** visit delivery (eMAR)
+- **Where:** same endpoint; Metformin scheduled 17:30, marked time-critical with 30-minute tolerance; visit 17:00–18:30 not yet started
+- **Current behaviour:** The carer's medication tab already showed the 17:30 dose as "due" at 13:57, and recording it as given at 13:57 succeeded, 3½ hours early and before check-in. No timing exception was raised. The stored `scheduledDateTime` is 17:00 (the visit start), not the dose's 17:30.
+- **Root cause:** No check of the administration time against the dose's due time and tolerance or the visit's check-in; the event stores the visit time instead of the dose time.
+- **Why it matters:** Time-critical medicines (insulin, Parkinson's medication) given at the wrong time cause harm; a record made away from the person cannot be trusted; MAR reports by due time are wrong.
+- **Enterprise fix:** Administrations require an open check-in and fall within the dose's tolerance window (with a recorded exception path for early or late doses that alerts the office for time-critical medicines); store the dose's due time.
+- **Acceptance criteria:**
+  - [ ] Recording a dose before check-in is refused.
+  - [ ] A time-critical dose outside its tolerance needs a reason and alerts the office.
+  - [ ] The stored scheduled time equals the dose's due time.
+- **Related:** JRY-40, JRY-78
+- **Verified:** observed via the carer API and DB
+
+### JRY-80 — Validate outcomes, require reasons, and make the "medication not given" alert real
+- **Severity:** High
+- **Journey stage:** visit delivery (eMAR)
+- **Where:** `mapMarOutcomeCode` (`employee-app-contract.util.ts:48-71`: any unknown code becomes `NOT_GIVEN`); `assertMarCarerAdministrationFields` (reason only required for "PG"); `OrganisationGeneralSettings.alertRequiredMedicationNotGiven` = true, read only by `parseOrganisationAlertsSettings` for the settings screen
+- **Current behaviour:** Outcome "ZZ" was accepted and stored as not given. Refused and not-given outcomes need no reason. The time-critical Metformin recorded as not given raised **no alert** (the only notification was "Controlled medication given"), although the organisation's "alert when required medication is not given" setting is on. No code outside the settings service reads that setting.
+- **Root cause:** Free-text outcome codes; reason rules only for one code; the alert setting was added to the settings model without a consumer.
+- **Why it matters:** Missed or refused medicines go unnoticed by the office; MAR reports contain meaningless codes; managers trust a switch that does nothing.
+- **Enterprise fix:** Outcome codes from a governed catalogue (the standard MAR key); refused, withheld and not-given outcomes require a catalogue reason; a not-given or refused dose of a required or time-critical medicine raises an alert with acknowledgement and escalation when the setting is on; a test that every setting has a consumer.
+- **Acceptance criteria:**
+  - [ ] Unknown outcome codes are rejected.
+  - [ ] Refused and not-given outcomes require a reason.
+  - [ ] With the setting on, a not-given required medicine creates an alert.
+- **Related:** JRY-53, JRY-78
+- **Verified:** observed via the carer API and DB; code read
+
+### JRY-81 — Require PRN limits and keep a controlled-drug register
+- **Severity:** High
+- **Journey stage:** medication set-up
+- **Where:** Doris's seeded PRN Paracetamol (`prnMinGapHours`, `prnMaxDosesIn24Hours`, `prnMaxDosePerTime` all null; carer tab "No dose in the last 24 hours", status "ok"); `POST /service-users/:id/medications` (Codeine created with `isControlledMedication: true` and no stock); `MedicationStockRecord` (0 rows)
+- **Current behaviour:** A PRN medicine can be set up with no minimum gap and no daily maximum, so the limit check can never warn. A controlled drug was created and given with no stock balance, no receipt and no register entry; the system has no controlled-drug register for the person's home. One "Controlled medication given" notification was sent for three recordings.
+- **Root cause:** PRN limits are optional fields; controlled-drug handling is limited to a flag, a witness question and a notification.
+- **Why it matters:** Paracetamol and opioid overdoses are a recognised harm; controlled drugs in a person's home need a running balance and an audit trail that a provider can show on request.
+- **Enterprise fix:** PRN set-up requires indication, minimum gap, maximum per dose and per 24 hours (from the prescription); controlled drugs carry a receipt, running balance and returns or destruction record, and each administration decrements the balance with discrepancies alerted.
+- **Acceptance criteria:**
+  - [ ] A PRN medicine cannot be saved without its limits.
+  - [ ] Every controlled-drug administration updates a running balance that the office can reconcile.
+- **Related:** JRY-60, JRY-78
+- **Verified:** observed via the carer API, admin API and DB
+
+### Walkthrough notes (6 Dec 2026, round 7)
+
+- **Works as intended:** controlled drugs require a witness answer with a coded reason when no witness is present (single-carer visits are allowed with a reason); the carer's tab shows PRN limits, the CD tag and the time-critical tag; a "Controlled medication given" notification is raised.
+- **Local test data:** Doris has two test medicines ("Walkthrough Test Metformin 500mg tablets" due 17:30 and "Walkthrough Test Codeine 30mg tablets" PRN) and three administration records on visit 22637ab6.
 
 ---
 
