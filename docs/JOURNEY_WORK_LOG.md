@@ -28,10 +28,10 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 8 | 20 | 15 | 5 | 48 |
+| **JRY** | 9 | 23 | 16 | 5 | 53 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 19 | 56 | 41 | 7 | 123 |
+| **All** | 20 | 59 | 42 | 7 | 128 |
 
 Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Payroll could not be driven past reconciliation because approval silently did nothing (JRY-46).
 
@@ -45,6 +45,7 @@ Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquir
 - **JRY-36** — Stop draft assessment answers overwriting the live address that visits copy
 - **JRY-40** — Make call-monitoring location checks fail closed and judge timing on the server
 - **JRY-44** — Price commissioned visits from the funder contract, not a private premium card
+- **JRY-49** — Refuse to pick between competing charge cards instead of choosing the last-edited one
 - **SSOT-04** — Stop stale enquiry coordinates being attached to the service user's address, and keep an address history
 - **SSOT-07** — Stop draft initial-assessment answers writing straight into live, carer-facing records
 - **SSOT-10** — Model commissioned hours once, effective-dated and typed, instead of as seven loosely synced copies
@@ -205,6 +206,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Choosing a postcode offers the property list; the stored address has lines, postcode, UPRN and coordinates.
 - **Related:** SSOT (address)
 - **Verified:** observed in the running app
+- **Lead check (env):** The town-only result is because `IDEAL_POSTCODES_API_KEY` is unset locally (`/address-lookup/status` → `addressList: false`). With the key, a property list with lines and coordinates is returned. The remaining defect is the degraded mode (single free-text line, no UPRN) and the lack of structured storage.
 
 ### JRY-11 — Stop tracking runtime upload folders in git
 - **Severity:** Low
@@ -579,6 +581,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] A visit plan cannot be activated for an address without coordinates unless an exception is recorded.
 - **Related:** JRY-10, SSOT-04
 - **Verified:** DB query
+- **Lead check (env):** Not an environment issue. `GET /address-lookup/addresses?postcode=SE10 9NF` returned area coordinates (51.480285, -0.00602) with no paid key configured; they were discarded on save.
 
 ### JRY-38 — Stop the visit page claiming a safeguarding review that never happened
 - **Severity:** High
@@ -733,6 +736,91 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] No API payload carries a non-ISO date string.
 - **Related:** JRY-21
 - **Verified:** observed (network response)
+
+### JRY-49 — Refuse to pick between competing charge cards instead of choosing the last-edited one
+- **Severity:** Critical
+- **Journey stage:** billing
+- **Where:** `careflow-api/src/billing/charge-card-assignment.util.ts:221-240` (sort by level priority, then `updatedAt` desc); seeded cards `CHG-STD-UK-2026` "Private Client — Fixed Visit Rates" and `CHG-PVT-PREM-2026` "Private Client — Premium", both `ORGANISATION_DEFAULT`, `ACTIVE`, effective from 2026-01-01, updated 79 ms apart (22:39:44.746 vs 22:39:44.825)
+- **Current behaviour:** Two organisation-default charge cards are active at once. Resolution silently takes the most recently updated, so Premium became everyone's fallback rate purely because it was saved a fraction of a second later. Editing either card (even its notes) swaps which one the whole organisation is billed on. Pay cards handle the same situation correctly by refusing to choose ("No card is chosen until one of them is ended…", `pay-card-assignment.util.ts:416`).
+- **Root cause:** No uniqueness rule per assignment level and target for overlapping effective periods; a timestamp is used as a business tie-break.
+- **Why it matters:** Billing rates for every unmatched service user depend on edit order; a harmless edit can reprice the organisation.
+- **Enterprise fix:** Enforce one active card per level and target per effective period (database exclusion constraint plus service validation); treat any remaining ambiguity as a blocking pricing exception, matching pay-card behaviour; show conflicts on the card screens.
+- **Acceptance criteria:**
+  - [ ] Two overlapping cards at the same level and target cannot both be active.
+  - [ ] If ambiguity exists, the visit is not priced and an exception names the conflicting cards.
+- **Related:** JRY-44, SSOT-13
+- **Verified:** code read and DB query
+
+### JRY-50 — Make branch-level charge cards work: require a target and support the region hierarchy
+- **Severity:** High
+- **Journey stage:** billing
+- **Where:** card `CHG-LON-BRN-2026` "London Branch — LA Uplift", level `BRANCH_REGION`, `assignmentTargetId` **null**; matcher `charge-card-assignment.util.ts:148-149` (exact `locationId` equality)
+- **Current behaviour:** The London branch card has no target, so it can never match (the matcher requires a target id). Even with a target, matching is exact location equality, so a "London" card cannot apply to the Greenwich branch under it. The card list shows it as active with the label "Branch: London".
+- **Root cause:** Validation on create/update does not apply to seeded or legacy rows; no organisation hierarchy (QM-GOV org → region → branch), so "region" cards have nothing to roll up through.
+- **Why it matters:** Configured uplifts silently never apply; finance believes London rates are in force.
+- **Enterprise fix:** Database constraint that non-default levels have a target; region-aware matching on the location hierarchy; a configuration health check listing cards that can never match.
+- **Acceptance criteria:**
+  - [ ] A branch/region card without a target cannot exist.
+  - [ ] A region card applies to every branch in that region unless a more specific card exists.
+- **Related:** JRY-07, QM-GOV (organisation hierarchy)
+- **Verified:** DB query and code read
+
+### JRY-51 — Select charge rules by actual visit length correctly, including minimum charges
+- **Severity:** High
+- **Journey stage:** billing
+- **Where:** card `CHG-PVT-PREM-2026` rules (15/30/45/60-minute FIXED charges and an "hourly (over 1 hour)" HOURLY rule per day type); reconciliation for VIS-L09-20261206-0001 applied "Sunday charge — hourly (over 1 hour)" at £38.00/hr to a 1-minute visit (£0.63)
+- **Current behaviour:** A 1-minute Sunday visit was priced with the "over 1 hour" hourly rule, pro rata, instead of the 15-minute fixed minimum (£9.50) or an exception. The planned visit was 60 minutes.
+- **Root cause:** Rule matching falls through to the hourly rule when no fixed band matches below the smallest band, and there is no explicit minimum-charge or billing-basis (planned vs actual vs commissioned) policy.
+- **Why it matters:** Short or cut-short visits are mis-billed in either direction; commissioner contracts usually specify billing on planned time with tolerances or minimum units.
+- **Enterprise fix:** Explicit billing basis per contract (planned, actual, rounded units, minimum charge, tolerances); rule bands with defined boundaries and a test matrix; visits outside every band raise an exception.
+- **Acceptance criteria:**
+  - [ ] A visit shorter than the smallest band is priced by the contract's minimum-charge rule or raises an exception.
+  - [ ] The "over 1 hour" rule never applies to visits of an hour or less.
+- **Related:** JRY-44
+- **Verified:** observed via the reconciliation API; DB query of card rules
+- **Lead check (settings and code):** Fixed bands match only when the visit length is exactly a band (`visit-reconciliation.util.ts:820`, `rule.minimumMinutes === visitMinutes`); anything else (1, 31, 50 minutes…) falls through to the hourly "over 1 hour" rule pro rata (`:843-844`), so this affects most real visits, not only very short ones. `ChargeCardRule.roundingRule` is stored and returned by `billing-cards.service.ts:157,179` but read by no pricing code (all 115 seeded rules have it null) — a setting with no effect. The organisation day-type priority applies to pay only; charges ignore it by design (`:812`). There is no organisation-level billing basis (planned vs actual vs commissioned) setting at all.
+
+### Environment and settings check (6 Dec 2026)
+
+The local API reads 81 environment variables; 57 are unset in the local `.env` (most have safe defaults). Each walkthrough finding was checked against the environment and the linked settings:
+
+| Finding | Env-related? | What the environment explains | What remains a product defect |
+|---|---|---|---|
+| JRY-01 referral inbox | Partly: `AI_API_KEY` unset, no mailbox | Why emails cannot be read locally | No manual or upload intake path; empty state says "handled automatically" with nothing connected |
+| JRY-10 address lookup | Partly: `IDEAL_POSTCODES_API_KEY` unset | Why the street-level address list is missing (`/address-lookup/status` → `addressList: false`); with the key, lines and coordinates come back | Without the paid list the form degrades to one free-text line and no UPRN; still Medium |
+| JRY-37 no coordinates | **No** | — | `/address-lookup/addresses?postcode=SE10 9NF` returned `area.latitude 51.480285, longitude -0.00602` with no key, but the enquiry, service user and all visits were saved with null coordinates. The app discards coordinates it already has |
+| JRY-40 geofence fails open | **No** | — | Settings say `domRestrictJobOutsideGeofence: true`, radius 100 m, tolerance 150 m, ECM early tolerance 10 min; none applied at check-in |
+| Quote "Email from CareFlow — Not set up" | Yes: `MAIL_*` / `SMTP_*` / `ZEPTOMAIL_*` unset | Expected locally; not logged as a defect | — |
+| Carer push skipped ("FCM skipped") | Yes: Firebase service account absent | Expected locally | — |
+| All other JRY items | No | — | Unchanged |
+
+### JRY-52 — Keep each call-monitoring rule in one setting
+- **Severity:** High
+- **Journey stage:** call monitoring
+- **Where:** `OrganisationGeneralSettings` (`domGeofenceDistanceMeters` 100, `domGeofenceToleranceMeters` 150, `domGlobalToleranceMinutes` 30, `domRestrictJobOutsideGeofence` true) and `EcmThresholdLookup` (`geofenceRadiusMeters` 100, `earlyArrivalToleranceMinutes` 10, `lateArrivalToleranceMinutes` 15, `veryLateThresholdMinutes` 30) — Settings → Dom Care and Settings → ECM thresholds
+- **Current behaviour:** The geofence radius and the arrival tolerances are each configured in two places with different values (timing: 30 min global vs 10/15 min ECM; geofence: 100 m + 150 m tolerance vs 100 m). The walkthrough's check-in honoured neither (467 min early, accepted on time; no coordinates, "within area").
+- **Root cause:** Dom Care settings and ECM thresholds evolved separately; no single policy object for visit verification.
+- **Why it matters:** Managers cannot know which number governs alerts, exceptions, pay and billing; commissioners' ECM tolerances cannot be evidenced.
+- **Enterprise fix:** One visit-verification policy (per organisation, overridable per contract/commissioner) with radius, tolerances and enforcement mode; every consumer (check-in, ECM tiles, reconciliation, pay, billing) reads it; migrate and remove the duplicates.
+- **Acceptance criteria:**
+  - [ ] Each tolerance and radius exists in exactly one setting.
+  - [ ] Check-in, ECM and reconciliation classify the same visit identically.
+- **Related:** JRY-40, SSOT
+- **Verified:** DB query of both settings stores
+
+### JRY-53 — Ship the clock-out reason catalogue and never accept free text as a "structured" reason
+- **Severity:** Medium
+- **Journey stage:** visit delivery
+- **Where:** `VisitClockOutEndReasonCatalog` has **0 rows** after seeding (arrival reasons: 4 EARLY, 5 LATE); `employee-app-visits.service.ts:1084-1095` falls back to free-text notes when a catalogue is empty; `visit-timing-exception-reason.util.ts:103-104` accepts any 1–160 character string
+- **Current behaviour:** Early clock-out asked only "Write why you clocked out early" because there are no clock-out reasons; completion then accepted `'anything'` as the structured timing reason.
+- **Root cause:** Reference catalogues are optional and silently replaced by free text; the reason validator accepts free text by design.
+- **Why it matters:** Exception reporting by reason (commissioner returns, workforce issues) is impossible; data quality depends on whether an admin remembered to fill a catalogue.
+- **Enterprise fix:** Required catalogues seeded with a governed default set and protected from being emptied; validators accept only catalogue codes, plus optional notes.
+- **Acceptance criteria:**
+  - [ ] A fresh organisation has clock-in and clock-out reason catalogues.
+  - [ ] A reason not in the catalogue is rejected.
+- **Related:** JRY-40
+- **Verified:** DB query and code read
 
 ---
 
