@@ -358,6 +358,14 @@ export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
     act: ['crm.manage'],
   },
   {
+    key: 'referral-mailboxes',
+    label: 'Manage referral mailboxes',
+    description:
+      'Connect, change and remove the referral and recruitment mailboxes, and change the referral automation settings that apply to every branch. Branch managers can still edit the rates and coverage of their own branches.',
+    view: ['crm.read'],
+    act: ['crm.mailboxes.manage'],
+  },
+  {
     key: 'supervision',
     label: 'Supervision & appraisals',
     description:

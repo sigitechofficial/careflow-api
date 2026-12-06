@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { MessageDeliveryService } from '../message-delivery/message-delivery.service';
 import { MessageHeldError } from '../message-delivery/message-held.error';
 import { EnquiryLostReason, EnquiryStage, Prisma, ReferralEmailStatus } from '@prisma/client';
@@ -12,6 +12,12 @@ import { normaliseQuoteRates } from '../crm/quotations/quote-pricing.util';
 import { exampleVisitPrices, formatGbp, isCommissioned, standardRatesInWords, standardRatesList } from './referral-pricing.util';
 import { PrismaService } from '../prisma/prisma.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import {
+  CRM_MAILBOXES_MANAGE,
+  referralSettingsChangesOutsideScope,
+  type ReferralSettingsUpdate,
+} from './referral-settings-scope.util';
 import { CrmService } from '../crm/crm.service';
 import { ServiceUserVisitPlansService } from '../service-user-visit-plans/service-user-visit-plans.service';
 import { ReferralConnectorsService } from './connectors/referral-connectors.service';
@@ -57,6 +63,7 @@ export class ReferralAutomationService {
     private readonly ai: ReferralExtractionService,
     private readonly quotations: QuotationsService,
     private readonly connectors: ReferralConnectorsService,
+    private readonly orgScope: OrgScopeService,
     @Optional() private readonly delivery?: MessageDeliveryService,
   ) {}
 
@@ -180,34 +187,43 @@ export class ReferralAutomationService {
     };
   }
 
-  async updateSettings(
-    userId: string,
-    dto: {
-      autoCreateEnquiry?: boolean;
-      autoReply?: boolean;
-      autoReplyDecisions?: string[];
-      minNoticeDays?: number;
-      answerPriceQuestions?: boolean;
-      availabilityMode?: 'SAME_CARER' | 'ANY_CARER_EACH_DAY';
-      travelBufferMinutes?: number;
-      copyRepliesTo?: string[];
-      autoQuote?: boolean;
-      quoteValidDays?: number;
-      unplacedLocationId?: string | null;
-      rules?: ReferralRules;
-      screening?: unknown;
-      standardRates?: Array<{ locationId: string | null; hourlyRate: number | null; rates?: unknown; notes?: string | null }>;
-      coverage?: Array<{
-        locationId: string;
-        localAuthorities: string[];
-        replyManagerName?: string | null;
-        replyManagerTitle?: string | null;
-        replyPhone?: string | null;
-        isActive?: boolean;
-      }>;
-    },
-  ) {
+  /** Organisation-wide referral configuration: company-wide users, or holders of crm.mailboxes.manage. */
+  private actorSettingsScope(actor: RequestUser) {
+    const scope = this.orgScope.fromRequestUser(actor);
+    return {
+      locationIds: scope.locationIds,
+      organisationWide: scope.locationIds === null || (actor.permissions ?? []).includes(CRM_MAILBOXES_MANAGE),
+    };
+  }
+
+  /**
+   * The settings screen for a member of staff (RP-02): a branch-limited user sees the coverage and
+   * standard rates of their own branches, plus the all-branches default rate.
+   */
+  async settingsFor(actor: RequestUser) {
+    const full = await this.settings();
+    const { locationIds } = this.actorSettingsScope(actor);
+    if (locationIds === null) return full;
+    const held = new Set(locationIds);
+    return {
+      data: {
+        ...full.data,
+        coverage: full.data.coverage.filter((c) => held.has(c.locationId)),
+        standardRates: full.data.standardRates.filter((r) => r.locationId === null || held.has(r.locationId)),
+      },
+    };
+  }
+
+  async updateSettings(actor: RequestUser, dto: ReferralSettingsUpdate) {
+    const userId = actor.id;
     const current = await this.settings();
+    // RP-02: a branch user changes only their own branches' rates and coverage (403 for anything else).
+    const refused = referralSettingsChangesOutsideScope(current.data, dto, this.actorSettingsScope(actor));
+    if (refused.length) {
+      throw new ForbiddenException(
+        `Your access is limited to your own branches, so you cannot change: ${refused.join('; ')}.`,
+      );
+    }
     // A decline ("NO") is never sent automatically.
     const valid = new Set(['YES', 'POSSIBLY', 'NEED_INFO']);
     await this.prisma.$transaction(async (tx) => {
@@ -266,7 +282,7 @@ export class ReferralAutomationService {
         });
       }
     });
-    return this.settings();
+    return this.settingsFor(actor);
   }
 
   /** The branch for emails whose area can't be worked out: the chosen one, else the first active covered branch. */
@@ -746,6 +762,18 @@ export class ReferralAutomationService {
   }
 
   /** Send the reply in the referral's email thread (testing: only to the mailbox itself). */
+  /** "Send" pressed by a member of staff: their branch scope first (RP-02), then {@link sendReply}. */
+  async sendReplyForUser(actor: RequestUser, emailId: string, edited?: { subject?: string; text?: string; html?: string }) {
+    await this.orgScope.assertReferralEmailInScope(this.orgScope.fromRequestUser(actor), emailId);
+    return this.sendReply(emailId, actor.id, edited);
+  }
+
+  /** "Check again" pressed by a member of staff: branch scope first (RP-02), then {@link process}. */
+  async processForUser(actor: RequestUser, emailId: string) {
+    await this.orgScope.assertReferralEmailInScope(this.orgScope.fromRequestUser(actor), emailId);
+    return this.process(emailId);
+  }
+
   async sendReply(emailId: string, sentById: string | null, edited?: { subject?: string; text?: string; html?: string }) {
     const row = await this.emailWithMailbox(emailId);
     if (!row) throw new NotFoundException('Referral email not found');

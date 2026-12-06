@@ -696,6 +696,8 @@ async function main() {
     // CRM / Enquiries
     'crm.read',
     'crm.manage',
+    // Organisation-level: connect/remove referral mailboxes, automation settings for every branch (RP-02)
+    'crm.mailboxes.manage',
     // Supervision & appraisals (CQC Reg 18)
     'supervision.read',
     'supervision.manage',
@@ -839,7 +841,7 @@ async function main() {
   // CRM / Enquiries — coordinators read, managers & admins run the pipeline
   await assignPermKeys('Care Coordinator', ['crm.read']);
   await assignPermKeys('Manager', ['crm.read', 'crm.manage']);
-  await assignPermKeys('Admin', ['crm.read', 'crm.manage']);
+  await assignPermKeys('Admin', ['crm.read', 'crm.manage', 'crm.mailboxes.manage']);
 
   // Supervision: senior carers and coordinators run sessions; managers also see confidential notes;
   // admins configure agendas and settings; HR can read the records.

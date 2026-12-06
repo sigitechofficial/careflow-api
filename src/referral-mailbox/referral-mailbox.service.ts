@@ -18,6 +18,7 @@ import { promises as fs } from 'fs';
 import * as path from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { OrgScopeService, andWhereFragment } from '../common/org-scope/org-scope.service';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { decryptFieldValue, encryptFieldValue } from '../common/utils/field-encryption.util';
 import { CrmService } from '../crm/crm.service';
@@ -113,6 +114,7 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     private readonly automation: ReferralAutomationService,
     private readonly connectors: ReferralConnectorsService,
     private readonly recruitmentInbox: RecruitmentInboxService,
+    private readonly orgScope: OrgScopeService,
     @Optional() private readonly jobRunner?: JobRunner,
     @Optional() private readonly mail?: MailService,
     @Optional() private readonly delivery?: MessageDeliveryService,
@@ -1027,7 +1029,13 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     return inputs;
   }
 
-  /** Claude reads the email and its attachments (also used for "Read again"). */
+  /** "Read again" by a member of staff: their branch scope first (RP-02), then {@link readEmail}. */
+  async readEmailForUser(actor: RequestUser, id: string) {
+    await this.assertEmailInScope(actor, id);
+    return this.readEmail(id);
+  }
+
+  /** Claude reads the email and its attachments (also used for "Read again"). Background jobs call this directly. */
   async readEmail(id: string) {
     const row = await this.prisma.referralEmail.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Referral email not found');
@@ -1245,8 +1253,17 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     };
   }
 
-  async list(status?: string, enquiryId?: string) {
-    const where: Prisma.ReferralEmailWhereInput = enquiryId ? { enquiryId } :
+  /**
+   * Branch scope (RP-02), checked again behind the route's RecordScopeGuard: an email belongs to the
+   * branch it was placed in or, until placed, its mailbox's default branch; unplaced emails are for
+   * company-wide users only. Out of scope = 404, so other branches' referrals stay hidden.
+   */
+  private async assertEmailInScope(actor: RequestUser, id: string) {
+    await this.orgScope.assertReferralEmailInScope(this.orgScope.fromRequestUser(actor), id);
+  }
+
+  async list(actor: RequestUser, status?: string, enquiryId?: string) {
+    const statusWhere: Prisma.ReferralEmailWhereInput = enquiryId ? { enquiryId } :
       status === 'open'
         ? {
             // Waiting for a person: not yet handled, or a reply still waiting to be sent (e.g. a decline held for a manager).
@@ -1258,6 +1275,8 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
         : status && status in ReferralEmailStatus
           ? { status: status as ReferralEmailStatus }
           : {};
+    const where: Prisma.ReferralEmailWhereInput = { ...statusWhere };
+    andWhereFragment(where, this.orgScope.referralEmailScopeWhere(this.orgScope.fromRequestUser(actor)));
     const rows = await this.prisma.referralEmail.findMany({ where, orderBy: { receivedAt: 'desc' }, take: 200 });
     const enquiryIds = rows.map((r) => r.enquiryId).filter((x): x is string => Boolean(x));
     const enquiries = enquiryIds.length
@@ -1269,14 +1288,16 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     };
   }
 
-  async get(id: string) {
+  async get(actor: RequestUser, id: string) {
+    await this.assertEmailInScope(actor, id);
     const row = await this.prisma.referralEmail.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Referral email not found');
     return { data: this.present(row) };
   }
 
   /** A stored attachment, for signed-in staff only. */
-  async attachmentFile(id: string, index: number) {
+  async attachmentFile(actor: RequestUser, id: string, index: number) {
+    await this.assertEmailInScope(actor, id);
     const row = await this.prisma.referralEmail.findUnique({ where: { id }, select: { id: true, attachments: true } });
     const f = ((row?.attachments as unknown as StoredAttachment[]) ?? [])[index];
     if (!row || !f?.storedName) throw new NotFoundException('Attachment not found');
@@ -1284,8 +1305,8 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
   }
 
   /** The text of a Word attachment, so staff can read it on screen (browsers can't show .docx). */
-  async attachmentText(id: string, index: number) {
-    const f = await this.attachmentFile(id, index);
+  async attachmentText(actor: RequestUser, id: string, index: number) {
+    const f = await this.attachmentFile(actor, id, index);
     if (f.mimeType !== DOCX_MIME && !/\.docx$/i.test(f.fileName)) {
       throw new BadRequestException('Only Word (.docx) attachments can be shown as text.');
     }
@@ -1294,6 +1315,7 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
   }
 
   async createEnquiry(actor: RequestUser, id: string, locationId: string, meta?: RequestAuditMeta) {
+    await this.assertEmailInScope(actor, id);
     const row = await this.prisma.referralEmail.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Referral email not found');
     if (row.enquiryId) throw new BadRequestException('An enquiry has already been created from this email.');
@@ -1310,6 +1332,7 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
   }
 
   async dismiss(actor: RequestUser, id: string) {
+    await this.assertEmailInScope(actor, id);
     const row = await this.prisma.referralEmail.findUnique({ where: { id }, select: { id: true, enquiryId: true, status: true } });
     if (!row) throw new NotFoundException('Referral email not found');
     if (row.enquiryId && row.status !== ReferralEmailStatus.FOLLOW_UP) throw new BadRequestException('An enquiry was created from this email; manage it in the CRM.');
