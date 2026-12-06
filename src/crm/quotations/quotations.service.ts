@@ -2390,34 +2390,50 @@ export class QuotationsService {
 
       switch (dto.responseType) {
         case 'ACCEPTED': {
+          // RP-06: one accepted quote per enquiry. Lock the enquiry so two acceptances queue, refuse
+          // a lost enquiry, supersede the agreement in force (audited), then accept this version
+          // and point the enquiry at it — all in this transaction (a partial unique index backs it).
+          const [locked] = await tx.$queryRaw<Array<{ stage: string; acceptedQuotationVersionId: string | null }>>`
+            SELECT "stage"::text AS "stage", "acceptedQuotationVersionId" FROM "service_users"."Enquiry"
+            WHERE "id" = ${enquiryId}::uuid FOR UPDATE`;
+          if (locked?.stage === EnquiryStage.LOST) {
+            throw new ConflictException('This enquiry is lost. Reopen it before recording that the client accepted a quote.');
+          }
+          const replaced = await tx.enquiryQuotationVersion.findMany({
+            where: {
+              id: { not: v.id },
+              quotation: { enquiryId },
+              OR: [
+                { status: 'ACCEPTED' },
+                // Other open versions on any quotation of this enquiry are replaced by the accepted one.
+                { status: { in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', ...AWAITING_CLIENT, 'EXPIRED'] } },
+              ],
+            },
+            include: { quotation: { select: { quotationNumber: true } } },
+          });
+          for (const o of replaced) {
+            const to = o.status === 'DRAFT' || o.status === 'PENDING_APPROVAL' ? 'CANCELLED' : 'SUPERSEDED';
+            await this.move(tx, o, to);
+            if (o.status === 'ACCEPTED') {
+              const old = `${o.quotation.quotationNumber} V${o.versionNumber}`;
+              await this.event(tx, enquiryId, 'Accepted quote superseded', `${old} replaced by ${label}`, userId, o.id);
+              await this.logAudit(
+                tx,
+                userId,
+                AuditAction.ENQUIRY_QUOTE_STATUS_CHANGED,
+                AuditEventType.UPDATE,
+                o.id,
+                `Accepted quote ${old} superseded by ${label}`,
+                meta,
+                { oldValues: { status: 'ACCEPTED' }, newValues: { status: 'SUPERSEDED', supersededBy: v.id } },
+              );
+            }
+          }
           await this.move(tx, v, 'ACCEPTED', {
             acceptedAt: respondedAt,
             respondedAt,
           });
-          // Other open versions of this quotation are replaced by the accepted one.
-          const others = await tx.enquiryQuotationVersion.findMany({
-            where: {
-              quotationId,
-              id: { not: v.id },
-              status: {
-                in: [
-                  'DRAFT',
-                  'PENDING_APPROVAL',
-                  'APPROVED',
-                  ...AWAITING_CLIENT,
-                  'EXPIRED',
-                ],
-              },
-            },
-          });
-          for (const o of others)
-            await this.move(
-              tx,
-              o,
-              o.status === 'DRAFT' || o.status === 'PENDING_APPROVAL'
-                ? 'CANCELLED'
-                : 'SUPERSEDED',
-            );
+          await tx.enquiry.update({ where: { id: enquiryId }, data: { acceptedQuotationVersionId: v.id } });
           // RP-05: accepting is a milestone (at least Quote sent); Won comes only from conversion.
           await this.crm.stages.milestone(tx, enquiryId, 'QUOTE_ACCEPTED', { id: userId, permissions: [] }, {
             note: `Quote V${v.versionNumber} accepted`,

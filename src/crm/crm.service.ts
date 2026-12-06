@@ -161,6 +161,8 @@ function mapEnquiry(row: AnyEnquiryRow, maps: NameMaps = {}) {
     recordedById: row.recordedById,
     recordedByName: user(row.recordedById),
     stageChangedAt: row.stageChangedAt.toISOString(),
+    /** RP-06: the enquiry's one accepted quote version (the agreement conversion and billing use). */
+    acceptedQuotationVersionId: row.acceptedQuotationVersionId ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     events: [...events].sort((a, b) => a.at.getTime() - b.at.getTime()).map(mapEvent),
@@ -1100,8 +1102,7 @@ export class CrmService {
     const version = await tx.enquiryQuotationVersion.findFirst({
       where: quotationVersionId
         ? { id: quotationVersionId, quotation: { enquiryId: enquiry.id } }
-        : { status: 'ACCEPTED', quotation: { enquiryId: enquiry.id } },
-      orderBy: { statusChangedAt: 'desc' },
+        : { id: enquiry.acceptedQuotationVersionId ?? undefined, status: 'ACCEPTED', quotation: { enquiryId: enquiry.id } },
       select: {
         clientPayerName: true,
         clientPayerRelationship: true,
@@ -1351,20 +1352,32 @@ export class CrmService {
     });
   }
 
-  /** The accepted version to convert from: the one asked for (must be accepted, on this enquiry), else the latest accepted. */
+  /**
+   * RP-06: the agreement to convert from is the enquiry's one accepted quote
+   * (`Enquiry.acceptedQuotationVersionId`). A version asked for must be that one.
+   */
   private async acceptedVersion(tx: Prisma.TransactionClient, enquiryId: string, versionId: string | null) {
-    const v = await tx.enquiryQuotationVersion.findFirst({
-      where: versionId
-        ? { id: versionId, quotation: { enquiryId, deletedAt: null } }
-        : { status: 'ACCEPTED', quotation: { enquiryId, deletedAt: null } },
-      orderBy: { statusChangedAt: 'desc' },
+    const enquiry = await tx.enquiry.findUnique({ where: { id: enquiryId }, select: { acceptedQuotationVersionId: true } });
+    const acceptedId = enquiry?.acceptedQuotationVersionId ?? null;
+    if (versionId) {
+      const asked = await tx.enquiryQuotationVersion.findFirst({
+        where: { id: versionId, quotation: { enquiryId, deletedAt: null } },
+        select: { id: true, status: true },
+      });
+      if (!asked) throw new NotFoundException('Quotation version not found on this enquiry');
+      if (asked.status !== 'ACCEPTED' || asked.id !== acceptedId) {
+        throw new ConflictException(
+          asked.status === 'SUPERSEDED'
+            ? 'This quote was replaced by a later accepted quote. Convert from the accepted one.'
+            : "Record the client's acceptance of this quote before converting",
+        );
+      }
+    }
+    if (!acceptedId) return null;
+    return tx.enquiryQuotationVersion.findFirst({
+      where: { id: acceptedId, status: 'ACCEPTED' },
       select: { id: true, status: true, versionNumber: true, proposedStartDate: true, quotation: { select: { quotationNumber: true } } },
     });
-    if (versionId && !v) throw new NotFoundException('Quotation version not found on this enquiry');
-    if (v && v.status !== 'ACCEPTED') {
-      throw new ConflictException("Record the client's acceptance of this quote before converting");
-    }
-    return v;
   }
 
   /** The linked Pre-admission person gets the enquiry's details they do not have yet (same field set as a new person). */

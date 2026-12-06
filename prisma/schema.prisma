@@ -17478,6 +17478,9 @@ model Enquiry {
   lostReasonCode         EnquiryLostReason?
   lostReason             String?
   convertedServiceUserId String?             @db.Uuid
+  /// RP-06: the one accepted quote version (the agreement conversion and billing use). Set atomically on acceptance, superseding the previous one.
+  acceptedQuotationVersionId String?         @unique @db.Uuid
+  acceptedQuotationVersion   EnquiryQuotationVersion? @relation("EnquiryAcceptedQuote", fields: [acceptedQuotationVersionId], references: [id], onDelete: SetNull)
   stageChangedAt         DateTime            @default(now())
   /// RP-10: a council / NHS commissioned package converted without a private quote: the commissioning
   /// confirmation (their reference, who commissioned it, the date) and who recorded it.
@@ -17723,6 +17726,9 @@ model EnquiryQuotationNumberSequence {
 model EnquiryQuotationVersion {
   id                   String                   @id @default(uuid()) @db.Uuid
   quotationId          String                   @db.Uuid
+  /// RP-06: the enquiry (filled by a database trigger from the quotation). A partial unique index allows one ACCEPTED version per enquiry.
+  enquiryId            String?                  @db.Uuid
+  acceptedForEnquiry   Enquiry?                 @relation("EnquiryAcceptedQuote")
   versionNumber        Int
   status               EnquiryQuoteStatus       @default(DRAFT)
   quoteType            EnquiryQuoteType         @default(PROVISIONAL_ESTIMATE)

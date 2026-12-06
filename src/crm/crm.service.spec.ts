@@ -63,7 +63,7 @@ describe('CrmService', () => {
   };
 
   const prisma: any = {
-    enquiry: { findFirst: jest.fn(), update: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn() },
+    enquiry: { findFirst: jest.fn(), update: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn(), findUnique: jest.fn() },
     roleTask: { count: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
     role: { findMany: jest.fn() },
     user: { findMany: jest.fn() },
@@ -97,6 +97,7 @@ describe('CrmService', () => {
     prisma.initialAssessmentSubmission.findMany.mockResolvedValue([]);
     prisma.$transaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(prisma));
     prisma.enquiry.updateMany.mockResolvedValue({ count: 1 });
+    prisma.enquiry.findUnique.mockResolvedValue({ acceptedQuotationVersionId: 'v2' });
     prisma.enquiry.findUniqueOrThrow.mockImplementation(async () => row());
     prisma.roleTask.count.mockResolvedValue(0);
     prisma.roleTask.updateMany.mockResolvedValue({ count: 0 });

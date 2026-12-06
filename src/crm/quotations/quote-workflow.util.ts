@@ -27,7 +27,8 @@ export const QUOTE_TRANSITIONS: Record<
   ],
   CHANGES_REQUESTED: ['ACCEPTED', 'DECLINED', 'SUPERSEDED', 'CANCELLED'],
   EXPIRED: ['SUPERSEDED', 'CANCELLED'],
-  ACCEPTED: [],
+  // RP-06: a later accepted quote (an amendment or another quotation) replaces it.
+  ACCEPTED: ['SUPERSEDED'],
   DECLINED: [],
   SUPERSEDED: [],
   CANCELLED: [],

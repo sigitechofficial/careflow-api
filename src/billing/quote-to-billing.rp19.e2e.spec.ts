@@ -162,6 +162,7 @@ function seedAcceptedQuote(db: InMemoryPrisma, spec: QuoteSpec, n = 1) {
   db.table('enquiry').set(enquiryId, {
     id: enquiryId,
     referenceNumber: `ENQ-2027-000${n}`,
+    acceptedQuotationVersionId: versionId,
     kind: spec.enquiryKind ?? 'ENQUIRY',
     stage: 'QUOTE_SENT',
     firstName: 'Margaret',

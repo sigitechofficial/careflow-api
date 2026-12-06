@@ -126,13 +126,13 @@ export class QuoteBillingCarryOverService {
       }
       return v;
     }
-    const rows = await tx.enquiryQuotationVersion.findMany({
-      where: { status: 'ACCEPTED', quotation: { enquiryId, deletedAt: null } },
+    // RP-06: the enquiry's one accepted quote (a database rule), never a guess between versions.
+    const enquiry = await tx.enquiry.findUnique({ where: { id: enquiryId }, select: { acceptedQuotationVersionId: true } });
+    if (!enquiry?.acceptedQuotationVersionId) return null;
+    return tx.enquiryQuotationVersion.findFirst({
+      where: { id: enquiry.acceptedQuotationVersionId, status: 'ACCEPTED' },
       include: versionInclude,
-      orderBy: [{ acceptedAt: 'desc' }, { updatedAt: 'desc' }],
     });
-    // The enquiry's current quotation first (RP-06 will make "one accepted version" a database rule).
-    return rows.find((r) => r.quotation.isCurrent) ?? rows[0] ?? null;
   }
 
   /* ─── carry-over ────────────────────────────────────────────────────── */
@@ -720,7 +720,7 @@ export class QuoteBillingCarryOverService {
       where: {
         convertedServiceUserId: serviceUserId,
         deletedAt: null,
-        quotations: { some: { deletedAt: null, versions: { some: { status: 'ACCEPTED' } } } },
+        acceptedQuotationVersionId: { not: null },
       },
       orderBy: { updatedAt: 'desc' },
       select: { id: true },

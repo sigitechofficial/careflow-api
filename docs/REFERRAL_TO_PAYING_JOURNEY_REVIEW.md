@@ -284,6 +284,32 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - Conversion uses `acceptedQuotationVersionId` only.
 
 - **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56.
+- **Status (2026-12-06, batch 4, continued): Fixed.** Migration `20270305060000_one_accepted_quote`.
+  - **The database holds the rule:**
+    - `EnquiryQuotationVersion.enquiryId` is backfilled, and a `BEFORE INSERT/UPDATE` trigger fills it from the quotation, so code cannot forget or forge it.
+    - Partial unique index `EnquiryQuotationVersion_one_accepted_per_enquiry` on (`enquiryId`) WHERE status = ACCEPTED.
+    - `Enquiry.acceptedQuotationVersionId` is unique, with a foreign key (ON DELETE SET NULL) and backfilled. ENQ-2026-0001 now points at its accepted V2; the others have none.
+    - Partial unique index `EnquiryQuotation_one_current_per_enquiry` (isCurrent, live).
+    - The migration refuses to run, with a message, if existing data has two accepted versions or two current quotations on one enquiry. The integration database had none.
+  - **Acceptance** (`QuotationsService.recordResponse`, ACCEPTED):
+    - Takes `SELECT … FOR UPDATE` on the enquiry, so two acceptances queue.
+    - Refuses a lost enquiry (409, "Reopen it before…").
+    - Supersedes, in this order and in one transaction, the accepted version in force and every open version on any quotation of the enquiry (not just the same quotation). For the replaced agreement it writes the timeline event "Accepted quote superseded" ("EQ-x V1 replaced by EQ-y V2") and an audit row (`enquiry_quote_status_changed`, ACCEPTED → SUPERSEDED, `supersededBy`).
+    - Then accepts this version and points the enquiry at it.
+    - The quote workflow allows ACCEPTED → SUPERSEDED only for this.
+  - **Readers use the pointer:**
+    - Conversion (`CrmService.acceptedVersion`) converts from `acceptedQuotationVersionId`. A version asked for must be that one: 409, and a superseded one says "replaced by a later accepted quote".
+    - Billing carry-over's default version is the pointer (no more ordering guesses or current-quotation preference). The Funding tab finds the enquiry by it.
+    - The quote payer used for contacts comes from it.
+    - The enquiry presenter returns `acceptedQuotationVersionId`, and the admin convert dialog defaults to it.
+  - **Tests:** new real-database spec `src/crm/quotations/one-accepted-quote.db.spec.ts` (4, `CAREFLOW_DB_RACE=1`):
+    - the trigger fills the enquiry, and the database refuses a second ACCEPTED version;
+    - accepting replaces the other open quote, and a later amendment supersedes the accepted one, moves the pointer, writes one "Accepted quote superseded" event and the audit row;
+    - two acceptances at the same moment leave exactly one accepted quote and the pointer on it;
+    - a lost enquiry cannot accept.
+
+    `crm.service.spec.ts` and `quote-to-billing.rp19.e2e.spec.ts` fixtures carry the pointer. The RP-11 race spec still passes (5/5).
+  - **Effect on staff:** recording a second acceptance on an enquiry now replaces the first one visibly. A lost enquiry must be reopened before a quote can be accepted.
 
 #### RP-07 — High — Quote approval is self-service; private rates change with no approval or history
 - **Sources:** BE-18, SEC-10 (quote part).
