@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -11,8 +11,10 @@ import { RecordScopeGuard } from '../common/scope/record-scope.guard';
 import {
   OrganisationReference,
   OrganisationScope,
+  RecordScope,
   ServiceUserScope,
 } from '../common/scope/record-scope.decorator';
+import { OnboardingService } from './onboarding.service';
 import { CareStartReadinessService } from './care-start-readiness.service';
 import type { CareStartReadinessPolicy } from './care-start-readiness.policy';
 import {
@@ -26,7 +28,18 @@ import {
 @UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
 @Controller('service-users')
 export class CareStartReadinessController {
-  constructor(private readonly service: CareStartReadinessService) {}
+  constructor(
+    private readonly service: CareStartReadinessService,
+    private readonly onboarding: OnboardingService,
+  ) {}
+
+  @Get(':id/onboarding')
+  @ServiceUserScope('id')
+  @Permissions('service_users.read')
+  @ApiOperation({ summary: 'Onboarding stage for the person (RP-16): steps from enquiry to active, blocker, days in step, owner' })
+  getOnboarding(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.onboarding.getForServiceUser(user, id);
+  }
 
   @Get(':id/care-start-readiness')
   @ServiceUserScope('id')
@@ -86,5 +99,27 @@ export class CareStartReadinessSettingsController {
   @ApiOperation({ summary: 'Change the care-start readiness policy (audited)' })
   update(@CurrentUser() user: RequestUser, @Body() dto: UpdateCareStartReadinessPolicyDto, @Req() req: Request) {
     return this.service.updatePolicy(user, dto as Partial<CareStartReadinessPolicy>, getRequestAuditMeta(req));
+  }
+}
+
+/** RP-16: the Onboarding queue — who is between conversion and an established care start, and why. */
+@ApiTags('Service users / Onboarding')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@Controller('onboarding')
+export class OnboardingController {
+  constructor(private readonly onboarding: OnboardingService) {}
+
+  @Get('queue')
+  @Permissions('service_users.read')
+  @RecordScope({ kind: 'filteredInService', reason: "OnboardingService.queue limits people to the user's branches (and the branch asked for)" })
+  @ApiOperation({ summary: 'People still onboarding, with stage, blocker, days in step and owner; filter by branch, stage, owner' })
+  queue(
+    @CurrentUser() user: RequestUser,
+    @Query('locationId') locationId?: string,
+    @Query('stage') stage?: string,
+    @Query('ownerId') ownerId?: string,
+  ) {
+    return this.onboarding.queue(user, { locationId, stage, ownerId });
   }
 }

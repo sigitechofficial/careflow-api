@@ -620,6 +620,22 @@ three lens reports (UX-n / BE-n / SEC-n, AUD-n, TEST-n, MAINT-n).
   - The header stepper and WON card show the stage.
 
 - **Status (2026-12-06, batch 4): Not fixed** — batch 4 stopped after RP-12, RP-11, RP-10 and RP-56. The per-person "Ready to start care" card (RP-12) is the first block of the tracker: the stage derivation, header stepper, Onboarding queue page and WON-card stage are still to do, on top of `CareStartReadinessService.evaluateMany`.
+- **Status (2026-12-07, batch 4, continued): Fixed** (API and admin; no migration).
+  - **Stage derived from real records:** `deriveOnboarding` (`src/care-start-readiness/onboarding.util.ts`) builds the steps enquiry → converted → assessment → funding → charge card → care plan → active. Each step comes from the person's source enquiry, the conversion, the care-start readiness gates (RP-12, including overrides and the policy's required / recommended / off modes) and their status.
+    - The stage is the first required step not done, and its blocker is that step's own detail and fix link. Conversion steps not made (RP-13 outbox, pending or failed) are added as blockers.
+    - A recommended check that is not met shows as a warning and does not hold the person.
+    - Days in step count from the last step known to be done (assessment reviewed or submitted, otherwise converted or created). The owner is the enquiry owner.
+    - An Active person with every required check met, or whose care started before the readiness policy, has finished onboarding. Their gaps stay on their record and as rota warnings.
+  - **API:**
+    - `OnboardingService` (care-start readiness module, built on `CareStartReadinessService.evaluateMany`, so the tracker and the gates cannot disagree).
+    - `GET /service-users/:id/onboarding` (`service_users.read`, `ServiceUserScope`, rechecked in the service).
+    - `GET /onboarding/queue?locationId=&stage=&ownerId=` (`service_users.read`, `filteredInService`: limited to the user's branches, intersected with the branch asked for). It lists people not finished onboarding (not Deceased, Discharged or Inactive), longest waiting first, with counts by stage.
+    - The enquiry presenter returns `onboarding {stage, stageLabel, complete, blocker, daysInStage}` for Won enquiries. Route meta-test: passes, and the pending list is still empty.
+  - **Admin:**
+    - **Onboarding stepper** in the person's record header, above the RP-12 "Ready to start care" card, which keeps the gate details and actions. It shows each step (done / current with blocker and fix link / overridden / warning / not checked), "At Funding for 3 days · owner …", and conversion steps not made with **Retry**.
+    - **Onboarding queue page** at `/service-users/onboarding` (Service Users › People › Onboarding). It shows person and status, branch, stage, blocker, days (red from 7) and owner, filtered by the header branch picker, stage (with counts) and owner. It is in the search catalogue.
+    - **Won cards** on the board show "Onboarding: Funding · 3d" (blocker on hover) or "Care started".
+  - **Tests:** `onboarding.util.spec.ts` (5: stage, blocker, days and owner; override and the Active step; complete, and a failed conversion step as a blocker; added directly; established before the policy). Admin `onboarding.test.tsx` (2: stepper steps, blocker, fix link and retry; queue rows and filters for the header branch). `EnquiryBoardPage.test.tsx` (Won card stage).
 
 #### RP-17 — Low — The same things have different names across nav and pages
 - **Sources:** UX-21.

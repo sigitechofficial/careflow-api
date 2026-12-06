@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AuditEventType,
@@ -29,6 +30,7 @@ import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
 import { InitialAssessmentsService } from '../initial-assessments/initial-assessments.service';
 import { QuoteBillingCarryOverService } from '../billing/quote-billing-carry-over.service';
 import { EnquiryStageService } from './enquiry-stage.service';
+import { OnboardingService } from '../care-start-readiness/onboarding.service';
 import { enqueueConversionSideEffect } from './conversion-side-effects.util';
 import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { syncServiceUserActiveFlag } from '../service-users/service-user-active-flag.util';
@@ -211,6 +213,7 @@ export class CrmService {
     private readonly initialAssessments: InitialAssessmentsService,
     private readonly quoteBilling: QuoteBillingCarryOverService,
     private readonly careStart: CareStartReadinessService,
+    @Optional() private readonly onboarding?: OnboardingService,
   ) {
     this.stages = new EnquiryStageService(audit);
   }
@@ -384,10 +387,17 @@ export class CrmService {
       this.attachmentCounts(rows.map(r => r.id)),
       this.personStatuses(rows.map(r => r.convertedServiceUserId)),
     ]);
-    return rows.map(r => ({
-      ...mapEnquiry(r, { users, funding, locations, carePlans, assessments, people }),
-      attachmentCount: attachments.get(r.id) ?? 0,
-    }));
+    // RP-16: the onboarding stage of each converted person (shown on Won cards), from the readiness model.
+    const won = rows.filter(r => r.stage === EnquiryStage.WON && r.convertedServiceUserId).map(r => r.convertedServiceUserId as string);
+    const onboarding = this.onboarding && won.length ? await this.onboarding.forPeople(this.prisma, won) : new Map();
+    return rows.map(r => {
+      const o = r.convertedServiceUserId ? onboarding.get(r.convertedServiceUserId) : undefined;
+      return {
+        ...mapEnquiry(r, { users, funding, locations, carePlans, assessments, people }),
+        attachmentCount: attachments.get(r.id) ?? 0,
+        onboarding: o ? { stage: o.stage, stageLabel: o.stageLabel, complete: o.complete, blocker: o.blockers[0] ?? null, daysInStage: o.daysInStage } : null,
+      };
+    });
   }
 
   private async personStatuses(ids: Array<string | null | undefined>) {

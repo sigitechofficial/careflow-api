@@ -5,7 +5,9 @@ import { CareStartReadinessService } from './care-start-readiness.service';
 import {
   CareStartReadinessController,
   CareStartReadinessSettingsController,
+  OnboardingController,
 } from './care-start-readiness.controller';
+import { OnboardingService } from './onboarding.service';
 
 /**
  * RP-12: one care-start readiness model, used by CRM conversion, service user status changes,
@@ -14,8 +16,8 @@ import {
  */
 @Module({
   imports: [PrismaModule, AuditLogsModule],
-  controllers: [CareStartReadinessController, CareStartReadinessSettingsController],
-  providers: [CareStartReadinessService],
-  exports: [CareStartReadinessService],
+  controllers: [CareStartReadinessController, CareStartReadinessSettingsController, OnboardingController],
+  providers: [CareStartReadinessService, OnboardingService],
+  exports: [CareStartReadinessService, OnboardingService],
 })
 export class CareStartReadinessModule {}
