@@ -1029,13 +1029,13 @@ export class ServiceUsersService implements OnModuleInit {
         where: { id, deletedAt: null },
         include: { references: { where: { deletedAt: null } } },
       });
+      // RP-60: a status change is its own action (own permission, care-start checks, override, audit),
+      // so an edit of the person's details never changes it, and never fails because of it.
       if (dto.statusId !== undefined && (dto.statusId || null) !== (before?.statusId ?? null)) {
-        const locked = await this.careStart.lockServiceUser(tx, id);
-        await this.careStart.guardStatusChange(tx, actor, id, {
-          fromCode: locked.statusCode,
-          toStatusId: dto.statusId || null,
-          override: { reason: dto.overrideReason },
-          meta,
+        throw new BadRequestException({
+          code: 'STATUS_CHANGE_SEPARATE',
+          message:
+            "The status is not changed by saving the person's details. Use Change status (or Make active / Re-admit) on their record.",
         });
       }
 
@@ -1065,7 +1065,6 @@ export class ServiceUsersService implements OnModuleInit {
       if (dto.genderId !== undefined) data.gender = dto.genderId ? { connect: { id: dto.genderId } } : { disconnect: true };
       if (dto.maritalStatusId !== undefined)
         data.maritalStatus = dto.maritalStatusId ? { connect: { id: dto.maritalStatusId } } : { disconnect: true };
-      if (dto.statusId !== undefined) data.status = dto.statusId ? { connect: { id: dto.statusId } } : { disconnect: true };
       if (dto.careTypeId !== undefined) data.careType = dto.careTypeId ? { connect: { id: dto.careTypeId } } : { disconnect: true };
       if (dto.careLevel !== undefined) data.careLevel = dto.careLevel || null;
       // Once the main funding line has a funding route, the route is set there (Funding tab), not here.

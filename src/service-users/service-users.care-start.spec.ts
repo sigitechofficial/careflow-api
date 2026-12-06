@@ -58,13 +58,16 @@ describe('RP-12 service user status changes and duplicates', () => {
     expect(audit.logAudit).not.toHaveBeenCalled();
   });
 
-  it('the general PATCH applies the same rule when it changes the status (and not when it does not)', async () => {
-    const { service, careStart } = setup();
-    await service.update(admin, 'su1', { firstName: 'Jo' } as never).catch(() => undefined);
+  it('RP-60: the general PATCH never changes the status: a different status is refused with nothing written, the same one is ignored', async () => {
+    const { service, careStart, prisma } = setup();
+    await service.update(admin, 'su1', { firstName: 'Jo', statusId: 'st-pre' } as never).catch(() => undefined);
     expect(careStart.guardStatusChange).not.toHaveBeenCalled();
-    careStart.guardStatusChange.mockRejectedValueOnce(new ConflictException('no'));
-    await expect(service.update(admin, 'su1', { statusId: 'st-active' } as never)).rejects.toBeInstanceOf(ConflictException);
-    expect(careStart.guardStatusChange).toHaveBeenCalledWith(expect.anything(), admin, 'su1', expect.objectContaining({ toStatusId: 'st-active' }));
+    const writesBefore = prisma.serviceUser.update.mock.calls.length;
+    const err = await service.update(admin, 'su1', { firstName: 'Jo', statusId: 'st-active' } as never).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.getResponse()).toEqual(expect.objectContaining({ code: 'STATUS_CHANGE_SEPARATE' }));
+    expect(careStart.guardStatusChange).not.toHaveBeenCalled();
+    expect(prisma.serviceUser.update.mock.calls.length).toBe(writesBefore);
   });
 
   it('RP-63: activate changes the status to Active through the same locked, checked, audited path', async () => {
