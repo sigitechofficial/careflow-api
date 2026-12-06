@@ -28,12 +28,12 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 16 | 37 | 23 | 5 | 81 |
+| **JRY** | 17 | 38 | 24 | 5 | 84 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 27 | 73 | 49 | 7 | 156 |
+| **All** | 28 | 74 | 50 | 7 | 159 |
 
-Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81).
+Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81). Round 8 added carer observations and complaints (JRY-82..84).
 
 ### Critical items
 
@@ -53,6 +53,7 @@ Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquir
 - **JRY-72** — Review portal changes to identity, address and home-access details before they reach carers
 - **JRY-75** — Never withhold planned care to fit a weekly-hours figure; treat over-hours as a funding exception
 - **JRY-78** — Record every medication administration as its own entry; never overwrite a dose
+- **JRY-82** — Judge observations on the server against the person's ranges and escalate deterioration
 - **SSOT-04** — Stop stale enquiry coordinates being attached to the service user's address, and keep an address history
 - **SSOT-07** — Stop draft initial-assessment answers writing straight into live, carer-facing records
 - **SSOT-10** — Model commissioned hours once, effective-dated and typed, instead of as seven loosely synced copies
@@ -1267,6 +1268,60 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 
 - **Works as intended:** controlled drugs require a witness answer with a coded reason when no witness is present (single-carer visits are allowed with a reason); the carer's tab shows PRN limits, the CD tag and the time-critical tag; a "Controlled medication given" notification is raised.
 - **Local test data:** Doris has two test medicines ("Walkthrough Test Metformin 500mg tablets" due 17:30 and "Walkthrough Test Codeine 30mg tablets" PRN) and three administration records on visit 22637ab6.
+
+### JRY-82 — Judge observations on the server against the person's ranges and escalate deterioration
+- **Severity:** Critical
+- **Journey stage:** visit delivery (observations)
+- **Where:** carer `POST /employee-app/visits/:jobId/observations` (`employee-app-visits.service.ts` from line 4055: `abnormal` and `critical` copied from the request, default false); `VitalAcceptedRangeCatalog` (7 rows, only sent to the app by `visit-observations-catalog.service.ts:454`); `ServiceUserUsualParameter` (read only by the medical safety summary); `OrganisationGeneralSettings.alertFluidAlertsEnabled` (read only by the settings service)
+- **Current behaviour:** On Doris Clarke's visit, as Chloe Mensah:
+  - Oxygen saturation **82 %**, sent as abnormal and critical with "Called office": saved, **no notification**.
+  - Temperature **39.8 °C**, sent without flags: stored as **not abnormal**.
+  - Oxygen saturation **250 %** and temperature **−5 °C**: both accepted and stored.
+  The server never compares a reading with accepted ranges, the person's usual parameters or NEWS2 thresholds, and nothing escalates a deteriorating reading. The fluid-alerts setting has no consumer.
+- **Root cause:** Clinical validation and abnormality flags live in the mobile app; the server stores what it is sent; alert settings were added without logic behind them.
+- **Why it matters:** Deterioration (sepsis, hypoxia) is missed unless the carer phones in; an older or modified app, or an offline sync, bypasses every check; impossible values corrupt trends and reports. Regulation 12 expects providers to recognise and respond to deterioration (NICE NG51, RESTORE2 practice in community care).
+- **Enterprise fix:** The server validates every reading against accepted ranges, classifies it against the person's usual parameters and NEWS2 where applicable, and raises an alert with acknowledgement and escalation (on-call, clinical lead) for amber and red results; settings like fluid alerts drive real rules; the app shows the server's classification.
+- **Acceptance criteria:**
+  - [ ] Physiologically impossible values are rejected by the API.
+  - [ ] A reading outside the person's range or a NEWS2 trigger creates an alert whatever the app sends.
+  - [ ] Every alert setting in Settings has server logic and a test.
+- **Related:** JRY-80 (dead "not given" alert setting), JRY-70
+- **Verified:** observed via the carer API and DB; code read
+
+### JRY-83 — Route complaints that allege harm into safeguarding, and alert someone when a complaint arrives
+- **Severity:** High
+- **Journey stage:** complaints
+- **Where:** `POST /feedback` (`feedback.service.ts`: no notification or safeguarding references); `/complaints` UI ("Safeguarding" exists only as a category label in `feedback-labels.ts`); portal controller (no complaint route despite `FeedbackChannel.PORTAL`)
+- **Current behaviour:** A HIGH-severity complaint from Doris's daughter that the carer "pulled her arm hard… she has a bruise" (CMP-2026-0001, about Chloe Mensah) was saved with **no handler, no notification and no safeguarding case**; Chloe stays allocated to Doris. The family cannot raise a complaint from the portal, and the carer app has no route either.
+- **Root cause:** Complaints are a standalone register; there is no triage step that checks for harm, and no event routing.
+- **Why it matters:** An allegation of physical harm must be considered under safeguarding at once (Care Act 2014, Regulation 13); here it waits in a list. Families who cannot complain through the portal must phone or write, and Regulation 16 requires an accessible complaints system.
+- **Enterprise fix:** A triage step on every complaint (does it allege harm, neglect or abuse; does it involve a named carer) that opens a linked safeguarding case and alerts the safeguarding lead; automatic handler assignment by branch and an alert to them; complaint submission from the portal and carer app with acknowledgement to the complainant.
+- **Acceptance criteria:**
+  - [ ] A complaint alleging harm creates or links a safeguarding case and alerts the safeguarding lead.
+  - [ ] Every new complaint has a handler and the handler is notified.
+  - [ ] The family can submit a complaint in the portal.
+- **Related:** JRY-70, JRY-71
+- **Verified:** observed via the admin API and DB; code read
+
+### JRY-84 — Count complaint deadlines in real working days and record ombudsman signposting
+- **Severity:** Medium
+- **Journey stage:** complaints
+- **Where:** `feedback-workflow.util.ts:3-30` (`COMPLAINT_ACKNOWLEDGE_WORKING_DAYS = 3`, `COMPLAINT_RESPONSE_WORKING_DAYS = 20`, `addWorkingDays` counts Monday–Friday in UTC); bank holidays held separately in `billing/bank-holidays.service.ts`; `FeedbackRecord` fields
+- **Current behaviour:** A complaint received on Wednesday 23 Dec 2026 got an acknowledgement deadline of **28 Dec**, the substitute Boxing Day bank holiday, and a response deadline of 20 Jan that counts 25 Dec, 28 Dec and 1 Jan as working days. The record has no field for telling the complainant about the Local Government and Social Care Ombudsman.
+- **Root cause:** A local working-day calculation that ignores the organisation's bank-holiday calendar and time zone; the response stage has no signposting step.
+- **Why it matters:** Deadlines and overdue reports are wrong around holidays; final responses that do not signpost the ombudsman fall short of the expected complaint standard and are a common inspection finding.
+- **Enterprise fix:** One working-day service using the organisation's bank-holiday calendar and time zone, shared by complaints, safeguarding and HR; the final response step records the signposting given.
+- **Acceptance criteria:**
+  - [ ] Complaint deadlines skip the organisation's bank holidays.
+  - [ ] A complaint cannot be closed without recording ombudsman signposting.
+- **Related:** JRY-83
+- **Verified:** observed via the admin API and DB; code read
+
+### Walkthrough notes (6 Dec 2026, round 8)
+
+- **Environment:** at 19:02 local time the API restarted mid-test because files changed on disk; the roughly 140 modified icon files under `uploads/care-pathway/standard` returned to their committed state at the same moment, so something regenerates those files. One request was cut off; it was repeated after the restart and the result is the one recorded. Not a product defect, but a watcher that restarts on generated files makes local testing flaky.
+- **Works as intended:** complaint references are generated (CMP-2026-0001) with acknowledgement and response deadlines; observations accept an "unable to record" outcome from a reason catalogue.
+- **Local test data:** four test observations on Doris's 17:00 visit (SpO2 82 % and 250 %, temperature 39.8 °C and −5 °C); complaint CMP-2026-0001 about Chloe Mensah.
 
 ---
 
