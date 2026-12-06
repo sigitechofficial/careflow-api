@@ -12,6 +12,7 @@ import {
   MaxLength,
   Min,
   ValidateNested,
+  MinLength,
 } from 'class-validator';
 import { PaymentRecordStatus, PaymentType } from '@prisma/client';
 
@@ -96,4 +97,12 @@ export class AddPaymentAllocationDto {
   @IsString()
   @MaxLength(500)
   notes?: string;
+}
+
+/** RP-35: why an allocation is reversed (kept on the allocation and in the audit trail). */
+export class ReversePaymentAllocationDto {
+  @IsString()
+  @MinLength(5)
+  @MaxLength(2000)
+  reason!: string;
 }

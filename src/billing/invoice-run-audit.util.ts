@@ -49,6 +49,8 @@ export function invoiceAuditActionLabel(action: InvoiceRunAuditAction): string {
       return 'Calculation did not finish';
     case InvoiceRunAuditAction.EXCEPTIONS_EXCLUDED:
       return 'Exceptions left for the next run';
+    case InvoiceRunAuditAction.PAYMENT_ALLOCATION_REVERSED:
+      return 'Payment allocation reversed';
     default:
       return action;
   }

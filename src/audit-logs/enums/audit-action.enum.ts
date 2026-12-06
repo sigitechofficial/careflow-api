@@ -776,5 +776,8 @@ export enum AuditAction {
   FINANCIAL_APPROVAL_POLICY_UPDATED = 'financial_approval_policy_updated',
   // RP-07: charge card and standard quote rate changes
   CHARGE_CARD_UPDATED = 'charge_card_updated',
+  // RP-35: payment allocations (central audit log)
+  PAYMENT_ALLOCATED = 'payment_allocated',
+  PAYMENT_ALLOCATION_REVERSED = 'payment_allocation_reversed',
   QUOTE_STANDARD_RATE_VERSION = 'quote_standard_rate_version',
 }

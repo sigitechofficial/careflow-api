@@ -140,8 +140,9 @@ function mapEnquiry(row: AnyEnquiryRow, maps: NameMaps = {}) {
     assessorId: row.assessorId,
     assessorName: user(row.assessorId),
     assessmentLocation: row.assessmentLocation,
-    quoteWeeklyAmount: row.quoteWeeklyAmount,
-    quoteHourlyRate: row.quoteHourlyRate,
+    // RP-35: exact pounds and pence (a string such as "540.00"), not a float.
+    quoteWeeklyAmount: row.quoteWeeklyAmount == null ? null : row.quoteWeeklyAmount.toFixed(2),
+    quoteHourlyRate: row.quoteHourlyRate == null ? null : row.quoteHourlyRate.toFixed(2),
     quoteSentAt: row.quoteSentAt?.toISOString() ?? null,
     quoteNotes: row.quoteNotes,
     lostReasonCode: row.lostReasonCode,

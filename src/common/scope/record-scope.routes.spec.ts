@@ -221,7 +221,7 @@ describe('RP-45 route authorisation meta-test', () => {
       'POST /billing/invoice-runs/:id/email-service-user',
       'GET /billing/payments/:id',
       'POST /billing/payments/:id/allocations',
-      'DELETE /billing/payments/:id/allocations/:allocationId',
+      'POST /billing/payments/:id/allocations/:allocationId/reverse',
     ]) {
       expect([k, rule(k)]).toEqual([k, [expect.objectContaining({ kind: 'organisation', permission: 'billing.scope.organisation' })]]);
     }

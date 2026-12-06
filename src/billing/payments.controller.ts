@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
@@ -12,7 +12,7 @@ import { Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { PaymentsService } from './payments.service';
-import { AddPaymentAllocationDto, CreatePaymentDto, PaymentsQueryDto } from './dto/payments.dto';
+import { AddPaymentAllocationDto, CreatePaymentDto, PaymentsQueryDto, ReversePaymentAllocationDto } from './dto/payments.dto';
 
 @ApiTags('Billing — Payments')
 @ApiBearerAuth()
@@ -78,10 +78,16 @@ export class PaymentsController {
     return this.service.addAllocation(user.id, id, dto);
   }
 
-  @Delete(':id/allocations/:allocationId')
+  @Post(':id/allocations/:allocationId/reverse')
   @Permissions('billing.payments.manage')
-  @ApiOperation({ summary: 'Remove a payment allocation' })
-  removeAllocation(@Param('id') id: string, @Param('allocationId') allocationId: string) {
-    return this.service.removeAllocation(id, allocationId);
+  @ApiOperation({ summary: 'RP-35: reverse an allocation (never deleted; reason required; audited)' })
+  reverseAllocation(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Param('allocationId') allocationId: string,
+    @Body() dto: ReversePaymentAllocationDto,
+  ) {
+    return this.service.reverseAllocation(user.id, id, allocationId, dto.reason);
   }
+
 }

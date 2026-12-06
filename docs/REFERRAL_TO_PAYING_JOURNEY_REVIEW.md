@@ -40,7 +40,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-04 | Medium | Referral automation duplicates and unaudited sends | Not started | Not scheduled | — | All of it |
 | RP-05 | High | Enquiry stage free-form | Fixed | Batch 4 (`journey-readiness`) | API `93aba9c8`; admin `7a60e4d8` | — |
 | RP-06 | High | More than one accepted quote | Fixed | Batch 4 | API `9ad32766`; admin `597e0255` | Billing a re-quote for a person already billed from an earlier version (amendment flow; see RP-19) |
-| RP-07 | High | Quote approval self-service; rates unversioned | Fixed | Batch 5 (`journey-financial-controls`) | API `(RP-07 commit)`; admin `71c67d25` | — |
+| RP-07 | High | Quote approval self-service; rates unversioned | Fixed | Batch 5 (`journey-financial-controls`) | API `872d2a88`; admin `71c67d25` | — |
 | RP-08 | Medium | Quote expiry, legacy quote writes, client-confirmed funding | Not started | Not scheduled | — | All of it |
 | RP-09 | Medium | Booked assessment counted as assessed | Fixed | Batch 4 | API `9c8beee6`; admin `53d64667` | — |
 | RP-10 | High | Five ways to convert | Fixed | Batch 4 | API `a029d92`, `4315fa53`; admin `d5fe1780`, `89836235` | — |
@@ -68,7 +68,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-32 | Medium | Invoice reads write; dates fixed at draft | Not started | Not scheduled | — | All of it |
 | RP-33 | Low | Invoice run tidy-ups | Not started | Batch 8 | — | All of it |
 | RP-34 | High | Payments allocated to a whole run | Not started | Batch 5 | — | All of it |
-| RP-35 | High | Payment allocation race; hard delete | Not started | Batch 5 | — | All of it |
+| RP-35 | High | Payment allocation race; hard delete | Fixed | Batch 5 (`journey-financial-controls`) | API `(RP-35 commit)`; admin `d75914fe` | — |
 | RP-36 | Medium | Payments pages not in navigation | Not started | Batch 8 | — | All of it |
 | RP-37 | High | No maker/checker on money | Fixed | Batch 5 (`journey-financial-controls`) | API `4eccec05`; admin `eb64dbaf` | — |
 | RP-38 | Critical | IA not branch-scoped | Fixed | `journey-access` | API `ad4e356` | Other per-person modules rely on the route guard only; two-branch e2e (RP-45) |
@@ -415,7 +415,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - Self-approval returns 403.
   - DRAFT→APPROVED needs the approver permission and the policy check.
   - A rate change is a new version that takes effect only after approval, and is audited.
-- **Status (2026-12-07, batch 5): Fixed.** API `(RP-07 commit)`; admin `71c67d25`. Migration `20270306010000_quote_and_rate_approvals`.
+- **Status (2026-12-07, batch 5): Fixed.** API `872d2a88`; admin `71c67d25`. Migration `20270306010000_quote_and_rate_approvals`.
   - **Quote approval through RP-37** (kind QUOTE, permission `crm.quotes.approve`, given by the migration to every role holding `crm.manage` that is a manager role — Super Admin, Admin, Registered Manager, Manager, or any role that also holds the care-start override; coordinators keep drafting and submitting):
     - DRAFT → APPROVED is gone from the transition table; a draft is submitted (priced and frozen) and approved by someone else.
     - Preparers who can never approve: the submitter, whoever issued (priced and froze) it, every user who created or edited the version (from the audit log) and the quotation's creator. Pressing Approve as one of them leaves it Pending approval; someone else with the permission approves it at once. "Return to draft" is a rejection with a reason by an approver, or a withdrawal by the person who asked (the version goes back to draft, snapshot cleared).
@@ -1255,6 +1255,15 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - A concurrent test never ends with SUM(allocations) above the payment or the invoice.
   - `matchedAmount` equals SUM(allocations).
   - `netTotal` equals SUM(lines) exactly.
+- **Status (2026-12-07, batch 5): Fixed.** API `(RP-35 commit)`; admin `d75914fe`. Migration `20270306020000_payment_allocation_integrity`.
+  - **Concurrency-safe allocation** (`PaymentsService.allocateInTx`, used by recording a payment with allocations and by adding one): in one transaction the payment and the invoice rows are locked in id order (`SELECT … FOR UPDATE`), the live allocations are re-read and both balances are checked in exact decimals; `matchedAmount` is no longer written by the service.
+  - **Database guarantees** (trigger `guard_payment_allocation`): before every new allocation it locks the payment and the invoice and refuses (`OVER_ALLOCATION`, mapped to a readable 409) anything that would take the payment past its amount or the invoice past its total, or allocate a payment that is not Received; amounts must be positive (check constraint). Trigger `sync_payment_matched_amount` keeps `Payment.matchedAmount` and `matchStatus` equal to the sum of live allocations after every insert, reversal or (test-reset) delete. The migration recomputed both for existing payments.
+  - **Reversal, never delete:** `DELETE /billing/payments/:id/allocations/:allocationId` is replaced by `POST …/allocations/:allocationId/reverse` with a reason (≥ 5 characters). The allocation keeps its row with `reversedAt` / `reversedById` / `reversalReason`; an allocation cannot be changed, a reversed one cannot be changed again, and deleting is refused by the database (`ALLOCATION_HISTORY`) except under the test-reset switch. Only one live allocation per payment and invoice (partial unique index), so the same pair can be allocated again after a reversal. Both directions are audited: `PAYMENT_ALLOCATED` / new `PAYMENT_ALLOCATION_REVERSED` on the run's audit trail, and `payment_allocated` / `payment_allocation_reversed` in the central audit log, in the same transaction.
+  - **Exact money:** every amount in the payment and receivables code (allocation, run status sync, outstanding, aged debt, summaries) is `Prisma.Decimal`; a run is Paid only when nothing at all is outstanding (no 0.001 tolerance). A guard spec fails if `Number(`, `parseFloat(` or `.toNumber()` appears in `payments.service.ts`. The legacy enquiry quote amounts (`Enquiry.quoteWeeklyAmount`, `quoteHourlyRate`) are now `DECIMAL(12,2)` / `DECIMAL(10,2)` and are returned as exact strings ("540.00"); the migration stops with a list if any stored value has more than 2 decimal places.
+  - **Migration refusals:** it stops with a clear list (nothing changed) for a payment already allocated beyond its amount, an invoice run already allocated beyond its net total, an allocation of zero or less, or an enquiry amount with more than 2 decimal places.
+  - **Admin:** the payment link dialog shows "Reverse" instead of the bin, asks for the reason, and keeps reversed links on the payment (struck through, with the reason); the enquiry quote fields are typed as exact strings.
+  - Tests: `src/billing/payment-allocation.race.spec.ts` (4, `CAREFLOW_DB_RACE=1`, real Postgres, cleans up with the test-reset switch): £1,000 allocated at the same moment to £700 and £600 invoices — exactly one succeeds, six rounds, `matchedAmount` = SUM every time; two £500 payments to one £700 invoice at the same moment — never over-paid, run Part paid; the database refuses an over-allocation written around the service; a reversal keeps the row, frees both balances (Paid → Sent, payment Unmatched), the row cannot be deleted, and the pair can be allocated again. `src/billing/payments.money.rp35.spec.ts` (float guard). Route meta-test pins the new reverse route as organisation-wide.
+  - Left: aged debt and statements per payer are RP-34 (allocations move to one payer's invoice there).
 
 #### RP-36 — Medium — Payments and service user invoices pages cannot be found from the navigation
 - **Sources:** UX-18.

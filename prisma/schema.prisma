@@ -10986,6 +10986,8 @@ enum InvoiceRunAuditAction {
   /// RP-23: approved with its exception lines taken off the run (reason and lines in metadata); the
   /// visits behind them are left for the next run.
   EXCEPTIONS_EXCLUDED
+  /// RP-35: a payment allocation was reversed (who, when, why in metadata); never deleted.
+  PAYMENT_ALLOCATION_REVERSED
 
   @@schema("billing")
 }
@@ -11772,11 +11774,15 @@ model PaymentAllocation {
   notes        String?
   createdAt    DateTime @default(now())
   createdById  String?  @db.Uuid
+  /// RP-35: an allocation is never deleted; removing it is a reversal (who, when, why), audited. One live
+  /// allocation per payment and invoice (partial unique index); a trigger refuses over-allocation.
+  reversedAt     DateTime?
+  reversedById   String?   @db.Uuid
+  reversalReason String?
 
   payment    Payment    @relation(fields: [paymentId], references: [id], onDelete: Cascade)
   invoiceRun InvoiceRun @relation(fields: [invoiceRunId], references: [id], onDelete: Restrict)
 
-  @@unique([paymentId, invoiceRunId])
   @@index([paymentId])
   @@index([invoiceRunId])
   @@schema("billing")
@@ -17599,8 +17605,8 @@ model Enquiry {
   nextAction             String?
   /// Branch the enquiry belongs to (scalar link to Location; drives branch scoping).
   locationId             String?             @db.Uuid
-  quoteWeeklyAmount      Float?
-  quoteHourlyRate        Float?
+  quoteWeeklyAmount      Decimal?  @db.Decimal(12, 2)
+  quoteHourlyRate        Decimal?  @db.Decimal(10, 2)
   quoteSentAt            DateTime?
   quoteNotes             String?
   assessmentAt           DateTime?
