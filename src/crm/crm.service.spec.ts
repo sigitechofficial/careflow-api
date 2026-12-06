@@ -43,6 +43,9 @@ function row(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** An accepted quote version on the enquiry (the agreement conversion needs). */
+const ACCEPTED = { id: 'v2', status: 'ACCEPTED', versionNumber: 2, proposedStartDate: null, quotation: { quotationNumber: 'EQ-2026-0001' } };
+
 /** Super Admin style: no branch restriction. */
 const admin: any = { id: 'u1', roles: ['Super Admin'], permissions: [], assignedLocationIds: null };
 /** Branch-restricted user. */
@@ -56,6 +59,7 @@ describe('CrmService', () => {
   const careStart = {
     lockServiceUser: jest.fn(),
     assertCanStartCare: jest.fn(),
+    evaluate: jest.fn(),
   };
 
   const prisma: any = {
@@ -66,9 +70,9 @@ describe('CrmService', () => {
     carePathwayForm: { findMany: jest.fn() },
     referralEmail: { findMany: jest.fn().mockResolvedValue([]) },
     serviceUser: { findFirst: jest.fn(), findMany: jest.fn(), create: jest.fn(), update: jest.fn(), findUniqueOrThrow: jest.fn() },
-    serviceUserAddress: { create: jest.fn(), upsert: jest.fn() },
+    serviceUserAddress: { create: jest.fn(), upsert: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
     serviceUserStatus: { findFirst: jest.fn() },
-    serviceUserAssignment: { create: jest.fn(), updateMany: jest.fn() },
+    serviceUserAssignment: { create: jest.fn(), updateMany: jest.fn(), findFirst: jest.fn() },
     initialAssessmentSubmission: { findMany: jest.fn() },
     enquiryNumberSequence: { upsert: jest.fn() },
     enquiryEvent: { create: jest.fn() },
@@ -93,7 +97,8 @@ describe('CrmService', () => {
     careStart.lockServiceUser.mockResolvedValue({ id: 'su-old', statusCode: 'PRE_ADMISSION' });
     prisma.serviceUserContact.findMany.mockResolvedValue([]);
     prisma.relationshipType.findFirst.mockResolvedValue(null);
-    prisma.enquiryQuotationVersion.findFirst.mockResolvedValue(null);
+    prisma.enquiryQuotationVersion.findFirst.mockResolvedValue(ACCEPTED);
+    careStart.evaluate.mockResolvedValue({ ready: false, blocking: ['ASSESSMENT'] });
     careStart.assertCanStartCare.mockResolvedValue({ ready: true, blocking: [] });
     prisma.serviceUser.findUniqueOrThrow.mockResolvedValue({ statusId: 'status-pre' });
     const moduleRef = await Test.createTestingModule({
@@ -304,27 +309,6 @@ describe('CrmService', () => {
 
   /* ─── link + duplicates ─── */
 
-  it('links the created service user and marks the enquiry Won', async () => {
-    prisma.enquiry.findFirst.mockResolvedValueOnce(row({ stage: 'OFFER' })).mockResolvedValueOnce(null);
-    prisma.serviceUser.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs', sourceEnquiryId: null });
-    prisma.enquiry.update.mockResolvedValue(row({ stage: 'WON', convertedServiceUserId: 'su-1' }));
-    const res = await service.linkServiceUser(admin, 'e1', { serviceUserId: 'su-1' });
-    // RP-11: the enquiry row is locked first, and the person records the enquiry they came from.
-    expect(prisma.$queryRaw).toHaveBeenCalled();
-    expect(prisma.serviceUser.update).toHaveBeenCalledWith({ where: { id: 'su-1' }, data: { sourceEnquiryId: 'e1' } });
-    expect(prisma.enquiry.update.mock.calls[0][0].data).toEqual(
-      expect.objectContaining({ convertedServiceUserId: 'su-1', stage: 'WON' }),
-    );
-    // RP-19: the accepted quote is carried into billing inside the same transaction.
-    expect(quoteBilling.applyInTx).toHaveBeenCalledWith(prisma, {
-      actorId: 'u1',
-      serviceUserId: 'su-1',
-      enquiryId: 'e1',
-      meta: undefined,
-    });
-    expect(res.billing).toEqual({ status: 'NO_ACCEPTED_QUOTE' });
-  });
-
   it('carries the given accepted quote version into billing when the person is made active', async () => {
     prisma.enquiry.findFirst.mockResolvedValue(row({ locationId: 'loc-a' }));
     prisma.serviceUserStatus.findFirst.mockResolvedValue({ id: 'status-active' });
@@ -352,7 +336,7 @@ describe('CrmService', () => {
     careStart.assertCanStartCare.mockImplementationOnce(async () => { order.push('readiness'); return { ready: true, blocking: [] }; });
     const res = await service.activateServiceUser(admin, 'e1', { serviceStartDate: null, override: { reason: 'x' } });
     expect(order).toEqual(['billing', 'readiness']);
-    expect(careStart.assertCanStartCare).toHaveBeenCalledWith(prisma, admin, 'su-new', expect.objectContaining({ context: 'ACTIVATION', override: { reason: 'x' } }));
+    expect(careStart.assertCanStartCare).toHaveBeenCalledWith(prisma, admin, 'su-new', expect.objectContaining({ context: 'CONVERSION', override: { reason: 'x' } }));
     // Created Pre-admission, then made Active.
     expect(prisma.serviceUserStatus.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { code: 'PRE_ADMISSION', isActive: true } }));
     expect(prisma.serviceUser.update).toHaveBeenCalledWith({ where: { id: 'su-new' }, data: { statusId: 'status-active', updatedById: 'u1' } });
@@ -391,6 +375,87 @@ describe('CrmService', () => {
     prisma.serviceUserAddress.findUnique = jest.fn().mockResolvedValue({ id: 'a1', latitude: 1 });
     await service.activateServiceUser(admin, 'e1', { serviceStartDate: null });
     expect(careStart.assertCanStartCare).not.toHaveBeenCalled();
+  });
+
+  /* ─── RP-10: the one conversion ─── */
+
+  describe('RP-10 convert', () => {
+    beforeEach(() => {
+      prisma.serviceUserStatus.findFirst.mockResolvedValue({ id: 'st' });
+      prisma.serviceUser.create.mockResolvedValue({ id: 'su-new', firstName: 'Jo', lastName: 'Bloggs', statusId: 'st-pre', locationId: 'loc-a' });
+    });
+
+    it('needs an accepted quote or a commissioning confirmation (409, nothing created)', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(row({ locationId: 'loc-a' }));
+      prisma.enquiryQuotationVersion.findFirst.mockResolvedValue(null);
+      const err = await service.convert(admin, 'e1', {}).catch((e) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect(err.getResponse().code).toBe('CONVERSION_NEEDS_AGREEMENT');
+      expect(prisma.serviceUser.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a quote version that is not accepted', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(row({ locationId: 'loc-a' }));
+      prisma.enquiryQuotationVersion.findFirst.mockResolvedValue({ ...ACCEPTED, status: 'SENT' });
+      await expect(service.convert(admin, 'e1', { quotationVersionId: 'v2' })).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('converts a council-commissioned package on its confirmation: recorded on the enquiry, Won, Pre-admission, no quote billing', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(row({ locationId: 'loc-a', kind: 'REFERRAL', referringOrganisation: 'RBG' }));
+      prisma.enquiryQuotationVersion.findFirst.mockResolvedValue(null);
+      const res = await service.convert(admin, 'e1', { commissioning: { reference: 'CP-1234' } });
+      const commissioning = prisma.enquiry.update.mock.calls[0][0].data;
+      expect(commissioning).toEqual(expect.objectContaining({ commissioningReference: 'CP-1234', commissionedBy: 'RBG', commissioningRecordedById: 'u1' }));
+      const won = prisma.enquiry.update.mock.calls[1][0].data;
+      expect(won).toEqual(expect.objectContaining({ convertedServiceUserId: 'su-new', stage: 'WON' }));
+      expect(quoteBilling.applyInTx).not.toHaveBeenCalled();
+      expect(careStart.assertCanStartCare).not.toHaveBeenCalled();
+      expect(res).toEqual(expect.objectContaining({ serviceUserId: 'su-new', created: true, activated: false, status: 'PRE_ADMISSION' }));
+      expect(res.readiness).toEqual(expect.objectContaining({ blocking: ['ASSESSMENT'] }));
+    });
+
+    it('a self-funded enquiry cannot be converted on a commissioning confirmation', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(row({ locationId: 'loc-a', fundingTypeId: 'route-self' }));
+      prisma.enquiryQuotationVersion.findFirst.mockResolvedValue(null);
+      prisma.serviceUserFundingType.findUnique = jest.fn().mockResolvedValue({ billingFundingType: { code: 'SELF_FUNDED' } });
+      await expect(service.convert(admin, 'e1', { commissioning: { reference: 'CP-1' } })).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('with an accepted quote: carries billing from that version and, with activate, applies care-start readiness', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(row({ locationId: 'loc-a' }));
+      await service.convert(admin, 'e1', { activate: true, override: { reason: 'r' } });
+      expect(quoteBilling.applyInTx).toHaveBeenCalledWith(prisma, expect.objectContaining({ quotationVersionId: 'v2', serviceUserId: 'su-new' }));
+      expect(careStart.assertCanStartCare).toHaveBeenCalledWith(prisma, admin, 'su-new', expect.objectContaining({ context: 'CONVERSION' }));
+    });
+
+    it('the same field set from the enquiry on a new person and on the linked Pre-admission person', async () => {
+      const enquiry = row({ locationId: 'loc-a', dateOfBirth: new Date('1940-01-01'), fundingTypeId: 'f1', addressLine: '1 High St', postcode: 'SE10 9AA', latitude: 51.4, longitude: 0.01, requestedStartDate: new Date('2026-12-20') });
+      prisma.enquiry.findFirst.mockResolvedValue(enquiry);
+      await service.convert(admin, 'e1', {});
+      expect(prisma.serviceUser.create.mock.calls[0][0].data).toEqual(expect.objectContaining({
+        firstName: 'Jo', lastName: 'Bloggs', dateOfBirth: enquiry.dateOfBirth, locationId: 'loc-a', fundingTypeId: 'f1',
+        serviceStartDate: enquiry.requestedStartDate, sourceEnquiryId: 'e1',
+      }));
+      expect(prisma.serviceUserAddress.create.mock.calls[0][0].data).toEqual(expect.objectContaining({ addressLine1: '1 High St', postcode: 'SE10 9AA', latitude: 51.4 }));
+
+      jest.clearAllMocks();
+      prisma.$transaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(prisma));
+      prisma.enquiry.findFirst.mockResolvedValue({ ...enquiry, convertedServiceUserId: 'su-old' });
+      prisma.enquiryQuotationVersion.findFirst.mockResolvedValue(ACCEPTED);
+      prisma.serviceUserStatus.findFirst.mockResolvedValue({ id: 'st' });
+      careStart.lockServiceUser.mockResolvedValue({ id: 'su-old', statusCode: 'PRE_ADMISSION' });
+      careStart.evaluate.mockResolvedValue(null);
+      prisma.serviceUser.findFirst.mockResolvedValue({ dateOfBirth: null, locationId: null, fundingTypeId: null, serviceStartDate: null, sourceEnquiryId: null });
+      prisma.serviceUserAssignment.findFirst.mockResolvedValue(null);
+      prisma.serviceUserAddress.findUnique.mockResolvedValue(null);
+      prisma.serviceUserContact.findMany.mockResolvedValue([]);
+      await service.convert(admin, 'e1', {});
+      expect(prisma.serviceUser.update.mock.calls[0][0].data).toEqual(expect.objectContaining({
+        dateOfBirth: enquiry.dateOfBirth, locationId: 'loc-a', fundingTypeId: 'f1', serviceStartDate: enquiry.requestedStartDate, sourceEnquiryId: 'e1',
+      }));
+      expect(prisma.serviceUserAssignment.create).toHaveBeenCalledWith({ data: { serviceUserId: 'su-old', locationId: 'loc-a', createdById: 'u1' } });
+      expect(prisma.serviceUserAddress.create.mock.calls[0][0].data).toEqual(expect.objectContaining({ addressLine1: '1 High St', latitude: 51.4 }));
+    });
   });
 
   /* ─── RP-56: the referrer is a professional contact, never family ─── */
@@ -464,24 +529,6 @@ describe('CrmService', () => {
     expect(payerTypeForFundingType('SELF_FUNDED')).toBe('PRIVATE_CLIENT');
     expect(payerTypeForFundingType('DIRECT_PAYMENT')).toBe('OTHER');
     expect(payerTypeForFundingType(null)).toBe('OTHER');
-  });
-
-  it('refuses to relink an enquiry to a different service user', async () => {
-    prisma.enquiry.findFirst.mockResolvedValue(row({ convertedServiceUserId: 'su-old' }));
-    prisma.serviceUser.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs' });
-    await expect(
-      service.linkServiceUser(admin, 'e1', { serviceUserId: 'su-new' }),
-    ).rejects.toBeInstanceOf(ConflictException);
-  });
-
-  it('RP-11: refuses to link a person converted from another enquiry, or linked to one', async () => {
-    prisma.enquiry.findFirst.mockResolvedValueOnce(row());
-    prisma.serviceUser.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs', sourceEnquiryId: 'e-other' });
-    await expect(service.linkServiceUser(admin, 'e1', { serviceUserId: 'su-1' })).rejects.toBeInstanceOf(ConflictException);
-    prisma.enquiry.findFirst.mockResolvedValueOnce(row()).mockResolvedValueOnce({ referenceNumber: 'ENQ-2026-0099' });
-    prisma.serviceUser.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs', sourceEnquiryId: null });
-    await expect(service.linkServiceUser(admin, 'e1', { serviceUserId: 'su-1' })).rejects.toThrow('ENQ-2026-0099');
-    expect(prisma.enquiry.update).not.toHaveBeenCalled();
   });
 
   it('RP-11: an Idempotency-Key replays the first response and is refused for another request', async () => {

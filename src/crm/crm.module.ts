@@ -8,13 +8,14 @@ import { ServiceUserVisitPlansModule } from '../service-user-visit-plans/service
 import { InitialAssessmentsModule } from '../initial-assessments/initial-assessments.module';
 import { QuotationsController } from './quotations/quotations.controller';
 import { QuotationsService } from './quotations/quotations.service';
+import { EnquiryConversionService } from './enquiry-conversion.service';
 import { ServiceUserBillingSetupModule } from '../billing/service-user-billing-setup.module';
 import { CareStartReadinessModule } from '../care-start-readiness/care-start-readiness.module';
 
 @Module({
   imports: [PrismaModule, AuditLogsModule, OrganisationGeneralSettingsModule, ServiceUserVisitPlansModule, InitialAssessmentsModule, ServiceUserBillingSetupModule, CareStartReadinessModule],
   controllers: [CrmController, QuotationsController],
-  providers: [CrmService, QuotationsService],
-  exports: [CrmService, QuotationsService],
+  providers: [CrmService, QuotationsService, EnquiryConversionService],
+  exports: [CrmService, QuotationsService, EnquiryConversionService],
 })
 export class CrmModule {}

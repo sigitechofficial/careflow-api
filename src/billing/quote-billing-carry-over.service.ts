@@ -138,7 +138,7 @@ export class QuoteBillingCarryOverService {
   /* ─── carry-over ────────────────────────────────────────────────────── */
 
   /**
-   * Run inside the conversion transaction (CrmService.activateServiceUser / linkServiceUser) or the
+   * Run inside the conversion transaction (CrmService.convert) or the
    * explicit "Apply accepted quote" action. Takes the person's funding lock first (RP-21).
    */
   async applyInTx(

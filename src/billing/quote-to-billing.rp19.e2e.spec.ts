@@ -53,6 +53,7 @@ function setup() {
       return { id, statusCode: su?.status?.code ?? null };
     },
     assertCanStartCare: async () => ({ ready: true }),
+    evaluate: async () => null,
   };
   const crm = new CrmService(db as never, audit as never, orgScope, {} as never, carryOver, careStart as never);
 

@@ -86,7 +86,7 @@ d('RP-11 conversion under concurrency (real database)', () => {
   it(`${N} concurrent "Mark as won" activations make one Active person and all return its id`, async () => {
     const e = await newEnquiry('won');
     const results = await Promise.allSettled(
-      Array.from({ length: N }, () => crm.activateServiceUser(actor, e.id, { serviceStartDate: null })),
+      Array.from({ length: N }, () => crm.activateServiceUser(actor, e.id, { serviceStartDate: null, commissioning: { reference: 'RACE-CP' } })),
     );
     const ok = results.filter((r): r is PromiseFulfilledResult<{ serviceUserId: string; created: boolean }> => r.status === 'fulfilled');
     expect(results.filter((r) => r.status === 'rejected')).toEqual([]);
@@ -104,7 +104,7 @@ d('RP-11 conversion under concurrency (real database)', () => {
         ? crm.createPreAdmissionServiceUser(actor, e.id).then((r) => r.data.serviceUserId)
         : i % 3 === 1
           ? crm.startInitialAssessment(actor, e.id).then((r) => r.data.serviceUserId)
-          : crm.activateServiceUser(actor, e.id, { serviceStartDate: null }).then((r) => r.serviceUserId),
+          : crm.activateServiceUser(actor, e.id, { serviceStartDate: null, commissioning: { reference: 'RACE-CP' } }).then((r) => r.serviceUserId),
     );
     const ids = await Promise.all(calls);
     expect(new Set(ids).size).toBe(1);
@@ -115,7 +115,7 @@ d('RP-11 conversion under concurrency (real database)', () => {
     const e = await newEnquiry('key');
     const key = `race-${e.id}`;
     const res = await Promise.all(
-      Array.from({ length: N }, () => crm.activateServiceUser(actor, e.id, { serviceStartDate: null, idempotencyKey: key })),
+      Array.from({ length: N }, () => crm.activateServiceUser(actor, e.id, { serviceStartDate: null, idempotencyKey: key, commissioning: { reference: 'RACE-CP' } })),
     );
     expect(new Set(res.map((r) => r.serviceUserId)).size).toBe(1);
     expect(await prisma.enquiryConversionRequest.count({ where: { idempotencyKey: key } })).toBe(1);

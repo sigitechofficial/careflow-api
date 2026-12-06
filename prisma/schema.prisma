@@ -17479,6 +17479,14 @@ model Enquiry {
   lostReason             String?
   convertedServiceUserId String?             @db.Uuid
   stageChangedAt         DateTime            @default(now())
+  /// RP-10: a council / NHS commissioned package converted without a private quote: the commissioning
+  /// confirmation (their reference, who commissioned it, the date) and who recorded it.
+  commissioningReference    String?
+  commissionedBy            String?
+  commissioningConfirmedOn  DateTime?
+  commissioningNote         String?   @db.Text
+  commissioningRecordedAt   DateTime?
+  commissioningRecordedById String?   @db.Uuid
 
   isActive     Boolean   @default(true)
   createdAt    DateTime  @default(now())

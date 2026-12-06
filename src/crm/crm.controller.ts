@@ -29,17 +29,21 @@ import { MoveEnquiryDto } from './dto/move-enquiry.dto';
 import { EnquiryNoteDto } from './dto/note-enquiry.dto';
 import { ListEnquiriesQueryDto } from './dto/list-enquiries-query.dto';
 import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
-import { LinkServiceUserDto } from './dto/link-service-user.dto';
+import { ConvertEnquiryDto } from './dto/convert-enquiry.dto';
+import { EnquiryConversionService } from './enquiry-conversion.service';
 import { CareStartOverrideDto } from '../care-start-readiness/dto/care-start-readiness.dto';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
-import { EnquiryScope, RecordScope } from '../common/scope/record-scope.decorator';
+import { EnquiryScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('CRM / Enquiries')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
 @Controller('crm/enquiries')
 export class CrmController {
-  constructor(private readonly service: CrmService) {}
+  constructor(
+    private readonly service: CrmService,
+    private readonly conversion: EnquiryConversionService,
+  ) {}
 
   @Get()
   @AnyPermission('crm.read', 'crm.manage')
@@ -136,17 +140,21 @@ export class CrmController {
     return this.service.move(user, id, dto, getRequestAuditMeta(req));
   }
 
-  @Post(':id/link-service-user')
-  @RecordScope({ kind: 'enquiry', key: 'id' }, { kind: 'serviceUser', source: 'body', key: 'serviceUserId' })
-  @Permissions('crm.manage')
-  @ApiOperation({ summary: 'Link the service user created from this enquiry and mark it Won' })
-  linkServiceUser(
+  @Post(':id/convert')
+  @EnquiryScope('id')
+  @Permissions('crm.manage', 'service_users.create')
+  @ApiOperation({
+    summary:
+      'Convert the enquiry to a service user (RP-10): accepted quote or commissioning confirmation, person (Pre-admission, or Active with care-start readiness), Won, billing from the quote, draft care package',
+  })
+  convert(
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
-    @Body() dto: LinkServiceUserDto,
+    @Body() dto: ConvertEnquiryDto,
     @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.service.linkServiceUser(user, id, dto, getRequestAuditMeta(req));
+    return this.conversion.convert(user, id, dto, getRequestAuditMeta(req), idempotencyKey);
   }
 
   @Post(':id/initial-assessment')

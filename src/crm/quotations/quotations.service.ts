@@ -3127,6 +3127,21 @@ export class QuotationsService {
     };
   }
 
+  /**
+   * RP-10: the draft care package step of the one conversion flow: from the accepted version, once
+   * (an existing package is returned).
+   */
+  async carePackageForConversion(actor: RequestUser, enquiryId: string, versionId: string, meta?: RequestAuditMeta) {
+    const v = await this.prisma.enquiryQuotationVersion.findFirst({
+      where: { id: versionId, quotation: { enquiryId } },
+      select: { quotationId: true, convertedVisitPlanId: true },
+    });
+    if (!v) return { visitPlanId: null, created: false, error: 'Quotation version not found' };
+    if (v.convertedVisitPlanId) return { visitPlanId: v.convertedVisitPlanId, created: false, error: null };
+    const r = await this.convertToCarePackage(actor, enquiryId, v.quotationId, versionId, meta);
+    return { visitPlanId: r.data.visitPlanId, created: r.data.created, error: null };
+  }
+
   /* ─── accepted quote → draft care package ───────────────────────────── */
 
   /**

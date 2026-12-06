@@ -747,7 +747,68 @@ export class ServiceUsersService implements OnModuleInit {
       });
     }
 
-    return { data: mapServiceUserDetail(user, scheduleAreaByLocation) };
+    return { data: { ...mapServiceUserDetail(user, scheduleAreaByLocation), originEnquiry: await this.originEnquiry(id) } };
+  }
+
+  /**
+   * RP-10: the enquiry the person was converted from, with the accepted quote (or the commissioning
+   * confirmation) that agreed their care, for the record's "Origin" card.
+   */
+  private async originEnquiry(serviceUserId: string) {
+    const e = await this.prisma.enquiry.findFirst({
+      where: { deletedAt: null, OR: [{ convertedPerson: { id: serviceUserId } }, { convertedServiceUserId: serviceUserId }] },
+      select: {
+        id: true,
+        referenceNumber: true,
+        kind: true,
+        stage: true,
+        referringOrganisation: true,
+        commissioningReference: true,
+        commissionedBy: true,
+        commissioningConfirmedOn: true,
+        quotations: {
+          where: { deletedAt: null },
+          select: {
+            id: true,
+            quotationNumber: true,
+            versions: {
+              where: { status: 'ACCEPTED' },
+              orderBy: { statusChangedAt: 'desc' },
+              take: 1,
+              select: { id: true, versionNumber: true, statusChangedAt: true, weeklyTotal: true },
+            },
+          },
+        },
+      },
+    });
+    if (!e) return null;
+    const accepted = e.quotations
+      .flatMap((q) => q.versions.map((v) => ({ q, v })))
+      .sort((a, b) => b.v.statusChangedAt.getTime() - a.v.statusChangedAt.getTime())[0];
+    return {
+      id: e.id,
+      reference: e.referenceNumber,
+      kind: e.kind,
+      stage: e.stage,
+      referringOrganisation: e.referringOrganisation,
+      acceptedQuote: accepted
+        ? {
+            quotationId: accepted.q.id,
+            versionId: accepted.v.id,
+            quotationNumber: accepted.q.quotationNumber,
+            versionNumber: accepted.v.versionNumber,
+            acceptedAt: accepted.v.statusChangedAt.toISOString(),
+            weeklyTotal: accepted.v.weeklyTotal == null ? null : Number(accepted.v.weeklyTotal),
+          }
+        : null,
+      commissioning: e.commissioningReference
+        ? {
+            reference: e.commissioningReference,
+            commissionedBy: e.commissionedBy,
+            confirmedOn: e.commissioningConfirmedOn?.toISOString() ?? null,
+          }
+        : null,
+    };
   }
 
   async create(actor: RequestUser, dto: CreateServiceUserDto, meta?: RequestAuditMeta) {
