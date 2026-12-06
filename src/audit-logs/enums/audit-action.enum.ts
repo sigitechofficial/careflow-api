@@ -212,6 +212,10 @@ export enum AuditAction {
   SERVICE_USER_FUNDING_APPROVED = 'service_user_funding_approved',
   SERVICE_USER_FUNDING_ENDED = 'service_user_funding_ended',
   SERVICE_USER_FUNDING_SET_PRIMARY = 'service_user_funding_set_primary',
+  /** Several lines' split percentages changed together (RP-21). */
+  SERVICE_USER_FUNDING_SPLITS_UPDATED = 'service_user_funding_splits_updated',
+  /** An accepted quote's payers, rates and extras were carried into billing (RP-19). */
+  QUOTE_BILLING_CARRIED_OVER = 'quote_billing_carried_over',
 
   SERVICE_USER_OBSERVATION_CREATED = 'service_user_observation_created',
   SERVICE_USER_OBSERVATION_UPDATED = 'service_user_observation_updated',

@@ -19,7 +19,11 @@ import { UpdateServiceUserFundingStatusDto } from './dto/update-service-user-fun
 import { ApproveServiceUserFundingDto } from './dto/approve-service-user-funding.dto';
 import { EndServiceUserFundingDto } from './dto/end-service-user-funding.dto';
 import { assertDefaultChargeCard } from '../billing/charge-card-assignment.util';
-import { assertFundingSplitPercentages } from '../billing/funding-contract.util';
+import {
+  assertFundingSplitCoverage,
+  assertSplitPercentValue,
+  lockServiceUserFunding,
+} from '../billing/funding-contract.util';
 import { VisitReconciliationsService } from '../billing/visit-reconciliations.service';
 
 const fundingInclude = {
@@ -331,7 +335,9 @@ export class ServiceUserFundingService {
       if (dto.defaultChargeCardId !== undefined) {
         await assertDefaultChargeCard(tx, dto.defaultChargeCardId);
       }
-      await assertFundingSplitPercentages(tx, serviceUserId, dto.splitPercent);
+      // RP-21: one change to this person's funding at a time; splits are checked on the final state below.
+      await lockServiceUserFunding(tx, serviceUserId);
+      assertSplitPercentValue(dto.splitPercent);
       if (isPrimary) {
         await tx.serviceUserFunding.updateMany({
           where: { serviceUserId, deletedAt: null, isPrimary: true },
@@ -375,6 +381,7 @@ export class ServiceUserFundingService {
         include: fundingInclude,
       });
       await this.assertRouteFitsLine(tx, created.id);
+      await assertFundingSplitCoverage(tx, serviceUserId, [created]);
       if (isPrimary) await this.setCurrentFundingPointer(tx, serviceUserId, created.id);
       await this.ensurePrimaryFunding(tx, serviceUserId, userId);
       await this.audit.logAudit({
@@ -418,9 +425,8 @@ export class ServiceUserFundingService {
       if (dto.defaultChargeCardId !== undefined) {
         await assertDefaultChargeCard(tx, dto.defaultChargeCardId);
       }
-      if (dto.splitPercent !== undefined) {
-        await assertFundingSplitPercentages(tx, serviceUserId, dto.splitPercent, fundingId);
-      }
+      await lockServiceUserFunding(tx, serviceUserId);
+      assertSplitPercentValue(dto.splitPercent);
       if (wantPrimary) {
         await this.unsetOtherPrimaries(tx, serviceUserId, fundingId, userId);
       }
@@ -431,6 +437,7 @@ export class ServiceUserFundingService {
         include: fundingInclude,
       });
       await this.assertRouteFitsLine(tx, fundingId);
+      await assertFundingSplitCoverage(tx, serviceUserId, [existing, updated]);
       if (wantPrimary) await this.setCurrentFundingPointer(tx, serviceUserId, fundingId);
       if (demotePrimary) {
         const su = await tx.serviceUser.findFirst({ where: { id: serviceUserId }, select: { currentFundingId: true } });
@@ -463,6 +470,7 @@ export class ServiceUserFundingService {
     const existing = await this.loadFundingOrThrow(serviceUserId, fundingId);
     const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
+      await lockServiceUserFunding(tx, serviceUserId);
       await tx.serviceUserFunding.update({
         where: { id: fundingId },
         data: {
@@ -476,6 +484,7 @@ export class ServiceUserFundingService {
       const su = await tx.serviceUser.findFirst({ where: { id: serviceUserId }, select: { currentFundingId: true } });
       if (su?.currentFundingId === fundingId) await this.setCurrentFundingPointer(tx, serviceUserId, null);
       await this.ensurePrimaryFunding(tx, serviceUserId, userId);
+      await assertFundingSplitCoverage(tx, serviceUserId, [existing]);
       await this.audit.logAudit({
         tx,
         userId,
@@ -509,6 +518,7 @@ export class ServiceUserFundingService {
             ? `${existing.notes}\n${dto.notes.trim()}`
             : dto.notes.trim()
           : undefined;
+      await lockServiceUserFunding(tx, serviceUserId);
       const updated = await tx.serviceUserFunding.update({
         where: { id: fundingId },
         data: {
@@ -518,6 +528,7 @@ export class ServiceUserFundingService {
         },
         include: fundingInclude,
       });
+      await assertFundingSplitCoverage(tx, serviceUserId, [existing]);
       await this.audit.logAudit({
         tx,
         userId,
@@ -587,6 +598,7 @@ export class ServiceUserFundingService {
             ? `${existing.notes}\n${dto.notes.trim()}`
             : dto.notes.trim()
           : undefined;
+      await lockServiceUserFunding(tx, serviceUserId);
       const updated = await tx.serviceUserFunding.update({
         where: { id: fundingId },
         data: {
@@ -599,6 +611,7 @@ export class ServiceUserFundingService {
         },
         include: fundingInclude,
       });
+      await assertFundingSplitCoverage(tx, serviceUserId, [existing]);
       await this.audit.logAudit({
         tx,
         userId,
@@ -637,6 +650,7 @@ export class ServiceUserFundingService {
         const line = `End reason: ${dto.reason.trim()}`;
         notePatch = existing.notes ? `${existing.notes}\n${line}` : line;
       }
+      await lockServiceUserFunding(tx, serviceUserId);
       const updated = await tx.serviceUserFunding.update({
         where: { id: fundingId },
         data: {
@@ -651,6 +665,7 @@ export class ServiceUserFundingService {
       const su = await tx.serviceUser.findFirst({ where: { id: serviceUserId }, select: { currentFundingId: true } });
       if (su?.currentFundingId === fundingId) await this.setCurrentFundingPointer(tx, serviceUserId, null);
       await this.ensurePrimaryFunding(tx, serviceUserId, userId);
+      await assertFundingSplitCoverage(tx, serviceUserId, [existing]);
       await this.audit.logAudit({
         tx,
         userId,
