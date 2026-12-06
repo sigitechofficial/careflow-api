@@ -25,6 +25,7 @@ import { PolicyAcknowledgementRemindersJob } from '../policies/policy-acknowledg
 import { ReferralMailboxService } from '../referral-mailbox/referral-mailbox.service';
 import { OverCareReviewJob } from '../service-user-visit-plans/over-care-review.job';
 import { ApplicationSummaryJob } from '../hr/recruitment/application-summary.job';
+import { InvoiceRunCalculationRecoveryJob } from '../billing/invoice-run-calculation-recovery.job';
 import { jobSuccess } from './job-run.types';
 
 @Injectable()
@@ -60,7 +61,7 @@ describe('JobHandlerRegistry', () => {
 });
 
 describe('job classes', () => {
-  it('each of the 18 jobs has exactly one @JobHandler method', () => {
+  it('each of the 19 jobs has exactly one @JobHandler method', () => {
     const classes = [
       SurveyDistributionJob,
       VisitStartReminderJob,
@@ -80,6 +81,7 @@ describe('job classes', () => {
       ReferralMailboxService,
       OverCareReviewJob,
       ApplicationSummaryJob,
+      InvoiceRunCalculationRecoveryJob,
     ];
     const found: string[] = [];
     for (const cls of classes) {

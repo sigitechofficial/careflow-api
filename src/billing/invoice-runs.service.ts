@@ -1,8 +1,11 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import {
   BillingFrequency,
   BillingRunExportStatus,
@@ -59,12 +62,33 @@ import {
   computeInvoiceDueDate,
   utcDateOnly,
 } from './payment-terms.util';
+import {
+  CALCULABLE_INVOICE_RUN_STATUSES,
+  INVOICE_RUN_CALCULATION_LEASE_MS,
+  INVOICE_RUN_CALCULATION_RENEW_AFTER_MS,
+  transitionInvoiceRun,
+} from './invoice-run-state.util';
 
-const MUTABLE_STATUSES: InvoiceRunStatus[] = [
-  InvoiceRunStatus.DRAFT,
-  InvoiceRunStatus.EXCEPTION_FOUND,
-  InvoiceRunStatus.READY_FOR_REVIEW,
-];
+/** The calculation that currently holds a run (RP-25). */
+type CalculationLease = {
+  token: string;
+  previousStatus: InvoiceRunStatus;
+  /** Extends the lease while the calculation works; throws 409 if the lease was lost. */
+  renew: () => Promise<void>;
+};
+
+/** Lease fields cleared when a calculation ends, whichever way. */
+const CLEARED_CALCULATION_LEASE = {
+  calculationToken: null,
+  calculationStartedAt: null,
+  calculationLeaseExpiresAt: null,
+  calculationPreviousStatus: null,
+} as const;
+
+/** Interactive transaction that writes a calculated run (lines can number in the thousands). */
+const CALCULATION_WRITE_TRANSACTION = { timeout: 120_000, maxWait: 15_000 };
+
+const MUTABLE_STATUSES: InvoiceRunStatus[] = [...CALCULABLE_INVOICE_RUN_STATUSES];
 
 const INVOICE_ELIGIBLE_RECON: VisitReconciliationStatus[] = [
   VisitReconciliationStatus.APPROVED_FOR_INVOICE,
@@ -131,10 +155,17 @@ export type InvoiceRunRow = {
   sentByName?: string | null;
   /** QBO-style invoice document numbers on the run (one per service user). */
   invoiceNumbers?: string[];
+  /** RP-25: why the last calculation did not finish (null after a successful calculation). */
+  lastCalculationError?: string | null;
+  lastCalculationErrorAt?: string | null;
+  /** RP-25: while CALCULATING, when the calculation's lease runs out. */
+  calculationLeaseExpiresAt?: string | null;
 };
 
 @Injectable()
 export class InvoiceRunsService {
+  private readonly logger = new Logger(InvoiceRunsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly mail: MailService,
@@ -2203,19 +2234,197 @@ export class InvoiceRunsService {
     };
   }
 
+  /**
+   * RP-25: calculates the run under a lease. The run moves to CALCULATING only if it is still in
+   * the status read (409 otherwise); the result is written, in one transaction with the lines, only
+   * while this calculation still holds the lease. If anything fails, the run goes back to the status
+   * it had, with the error recorded on the run and in its audit trail, and its previous lines stay.
+   */
   async calculate(userId: string, id: string) {
-    const run = await this.prisma.invoiceRun.findUnique({ where: { id } });
+    const lease = await this.startCalculation(id);
+    try {
+      await this.calculateUnderLease(userId, id, lease);
+    } catch (err) {
+      await this.failCalculation(userId, id, lease, err);
+      throw err;
+    }
+    return this.getById(id);
+  }
+
+  private async startCalculation(id: string): Promise<CalculationLease> {
+    let run = await this.prisma.invoiceRun.findUnique({ where: { id } });
     if (!run) throw new NotFoundException('Invoice run not found');
+    if (run.status === InvoiceRunStatus.CALCULATING) {
+      const now = new Date();
+      if (run.calculationLeaseExpiresAt && run.calculationLeaseExpiresAt > now) {
+        throw new ConflictException(
+          'This invoice run is already being calculated. Wait for it to finish, then reload.',
+        );
+      }
+      // A calculation that stopped without finishing: release the run first (recorded), then start.
+      await this.releaseStaleCalculation(run, now);
+      run = await this.prisma.invoiceRun.findUnique({ where: { id } });
+      if (!run) throw new NotFoundException('Invoice run not found');
+    }
     if (!MUTABLE_STATUSES.includes(run.status)) {
       throw new BadRequestException(
         `Cannot recalculate invoice run in status ${run.status}`,
       );
     }
 
-    await this.prisma.invoiceRun.update({
-      where: { id },
-      data: { status: InvoiceRunStatus.CALCULATING },
+    const token = randomUUID();
+    const startedAt = new Date();
+    const previousStatus = run.status;
+    await transitionInvoiceRun(this.prisma, {
+      id,
+      from: previousStatus,
+      to: InvoiceRunStatus.CALCULATING,
+      data: {
+        calculationToken: token,
+        calculationStartedAt: startedAt,
+        calculationLeaseExpiresAt: new Date(startedAt.getTime() + INVOICE_RUN_CALCULATION_LEASE_MS),
+        calculationPreviousStatus: previousStatus,
+      },
+      conflictMessage:
+        'This invoice run was changed by someone else before the calculation started. Reload it and try again.',
     });
+
+    let renewedAt = startedAt.getTime();
+    const renew = async () => {
+      const now = Date.now();
+      if (now - renewedAt < INVOICE_RUN_CALCULATION_RENEW_AFTER_MS) return;
+      const res = await this.prisma.invoiceRun.updateMany({
+        where: { id, status: InvoiceRunStatus.CALCULATING, calculationToken: token },
+        data: { calculationLeaseExpiresAt: new Date(now + INVOICE_RUN_CALCULATION_LEASE_MS) },
+      });
+      if (res.count === 0) {
+        throw new ConflictException(
+          'This calculation took too long and was stopped. Calculate the run again.',
+        );
+      }
+      renewedAt = now;
+    };
+    return { token, previousStatus, renew };
+  }
+
+  /**
+   * Puts a run whose calculation failed back to the status it had, with the reason, unless the
+   * calculation no longer holds it (then whoever took it over owns the outcome).
+   */
+  private async failCalculation(
+    userId: string,
+    id: string,
+    lease: CalculationLease,
+    err: unknown,
+  ): Promise<void> {
+    const message =
+      (err instanceof Error ? err.message : String(err)).slice(0, 1000) || 'Calculation failed';
+    const failedAt = new Date();
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await transitionInvoiceRun(tx, {
+          id,
+          from: InvoiceRunStatus.CALCULATING,
+          to: lease.previousStatus,
+          where: { calculationToken: lease.token },
+          data: {
+            ...CLEARED_CALCULATION_LEASE,
+            lastCalculationError: message,
+            lastCalculationErrorAt: failedAt,
+          },
+        });
+        await recordInvoiceRunAuditEvent(tx, {
+          invoiceRunId: id,
+          action: InvoiceRunAuditAction.CALCULATION_FAILED,
+          actorUserId: userId,
+          occurredAt: failedAt,
+          detail: message,
+          metadata: { restoredStatus: lease.previousStatus },
+        });
+      });
+    } catch (restoreErr) {
+      if (restoreErr instanceof ConflictException) return; // no longer ours
+      this.logger.error(
+        `Invoice run ${id}: calculation failed (${message}) and the run could not be restored: ${
+          restoreErr instanceof Error ? restoreErr.message : String(restoreErr)
+        }`,
+      );
+    }
+  }
+
+  /** Releases one CALCULATING run whose lease has passed, back to the status it had (recorded). */
+  private async releaseStaleCalculation(
+    run: {
+      id: string;
+      calculationToken: string | null;
+      calculationPreviousStatus: InvoiceRunStatus | null;
+      calculationStartedAt: Date | null;
+    },
+    now: Date,
+  ): Promise<boolean> {
+    const restoreTo = run.calculationPreviousStatus ?? InvoiceRunStatus.DRAFT;
+    const message = run.calculationStartedAt
+      ? `The calculation started at ${run.calculationStartedAt.toISOString()} stopped without finishing (its lease ran out). Calculate the run again.`
+      : 'A calculation stopped without finishing. Calculate the run again.';
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await transitionInvoiceRun(tx, {
+          id: run.id,
+          from: InvoiceRunStatus.CALCULATING,
+          to: restoreTo,
+          where: {
+            calculationToken: run.calculationToken,
+            OR: [{ calculationLeaseExpiresAt: null }, { calculationLeaseExpiresAt: { lte: now } }],
+          },
+          data: {
+            ...CLEARED_CALCULATION_LEASE,
+            lastCalculationError: message,
+            lastCalculationErrorAt: now,
+          },
+        });
+        await recordInvoiceRunAuditEvent(tx, {
+          invoiceRunId: run.id,
+          action: InvoiceRunAuditAction.CALCULATION_FAILED,
+          actorUserId: null,
+          occurredAt: now,
+          detail: message,
+          metadata: { restoredStatus: restoreTo, leaseExpired: true },
+        });
+      });
+      return true;
+    } catch (err) {
+      if (err instanceof ConflictException) return false; // renewed or released by someone else
+      throw err;
+    }
+  }
+
+  /**
+   * RP-25: releases every run left in CALCULATING past its lease (a process that stopped mid
+   * calculation: restart, deploy, crash). Run by the invoice-run-calculation-recovery job.
+   */
+  async recoverStaleCalculations(now = new Date()): Promise<{ released: string[] }> {
+    const stale = await this.prisma.invoiceRun.findMany({
+      where: {
+        status: InvoiceRunStatus.CALCULATING,
+        OR: [{ calculationLeaseExpiresAt: null }, { calculationLeaseExpiresAt: { lte: now } }],
+      },
+      select: {
+        id: true,
+        calculationToken: true,
+        calculationPreviousStatus: true,
+        calculationStartedAt: true,
+      },
+    });
+    const released: string[] = [];
+    for (const run of stale) {
+      if (await this.releaseStaleCalculation(run, now)) released.push(run.id);
+    }
+    return { released };
+  }
+
+  private async calculateUnderLease(userId: string, id: string, lease: CalculationLease) {
+    const run = await this.prisma.invoiceRun.findUnique({ where: { id } });
+    if (!run) throw new NotFoundException('Invoice run not found');
 
     const timeZone = await this.orgSettings.getOperationalTimezone();
     const periodStartIso = run.periodStart.toISOString().slice(0, 10);
@@ -2296,6 +2505,7 @@ export class InvoiceRunsService {
     const funderIds = new Set<string>();
 
     for (const recon of eligibleRecons) {
+      await lease.renew();
       const billMins = recon.billableMinutes ?? 0;
       const billAmt =
         recon.billableAmount != null ? Number(recon.billableAmount) : 0;
@@ -2505,48 +2715,55 @@ export class InvoiceRunsService {
       exportStatus = BillingRunExportStatus.READY_TO_RENDER;
     }
 
+    await lease.renew();
     await this.prisma.$transaction(async (tx) => {
-      await tx.invoiceRunLine.deleteMany({ where: { invoiceRunId: id } });
-      if (lineData.length) {
-        await tx.invoiceRunLine.createMany({ data: lineData });
-      }
-      await tx.invoiceRun.update({
-        where: { id },
+      // The result is written only while this calculation still holds the run (RP-25): a
+      // calculation whose lease was released, or a run moved on by someone else, writes nothing.
+      await transitionInvoiceRun(tx, {
+        id,
+        from: InvoiceRunStatus.CALCULATING,
+        to:
+          exceptionCount > 0
+            ? InvoiceRunStatus.EXCEPTION_FOUND
+            : lineData.length
+              ? InvoiceRunStatus.READY_FOR_REVIEW
+              : InvoiceRunStatus.DRAFT,
+        where: { calculationToken: lease.token },
         data: {
-          status:
-            exceptionCount > 0
-              ? InvoiceRunStatus.EXCEPTION_FOUND
-              : lineData.length
-                ? InvoiceRunStatus.READY_FOR_REVIEW
-                : InvoiceRunStatus.DRAFT,
+          ...CLEARED_CALCULATION_LEASE,
+          lastCalculationError: null,
+          lastCalculationErrorAt: null,
           serviceUserCount: serviceUserIds.size,
           funderCount: funderIds.size,
           netTotal,
           exceptionCount,
           exportStatus,
         },
+        conflictMessage:
+          'This calculation no longer holds the invoice run (it took too long or the run was changed). Calculate the run again.',
       });
+      await tx.invoiceRunLine.deleteMany({ where: { invoiceRunId: id } });
+      if (lineData.length) {
+        await tx.invoiceRunLine.createMany({ data: lineData });
+      }
       await this.syncInvoiceDocuments(
         tx,
         id,
         [...serviceUserIds],
       );
-    });
-
-    await recordInvoiceRunAuditEvent(this.prisma, {
-      invoiceRunId: id,
-      action: InvoiceRunAuditAction.CALCULATED,
-      actorUserId: userId,
-      detail: `${serviceUserIds.size} service user${serviceUserIds.size === 1 ? '' : 's'} · ${formatMoney(Number(netTotal))}`,
-      metadata: {
-        serviceUserCount: serviceUserIds.size,
-        funderCount: funderIds.size,
-        netTotal: Number(netTotal),
-        exceptionCount,
-      },
-    });
-
-    return this.getById(id);
+      await recordInvoiceRunAuditEvent(tx, {
+        invoiceRunId: id,
+        action: InvoiceRunAuditAction.CALCULATED,
+        actorUserId: userId,
+        detail: `${serviceUserIds.size} service user${serviceUserIds.size === 1 ? '' : 's'} · ${formatMoney(Number(netTotal))}`,
+        metadata: {
+          serviceUserCount: serviceUserIds.size,
+          funderCount: funderIds.size,
+          netTotal: Number(netTotal),
+          exceptionCount,
+        },
+      });
+    }, CALCULATION_WRITE_TRANSACTION);
   }
 
   async approve(userId: string, id: string) {
@@ -2562,19 +2779,19 @@ export class InvoiceRunsService {
     }
 
     const approvedAt = new Date();
-    await this.prisma.invoiceRun.update({
-      where: { id },
-      data: {
-        status: InvoiceRunStatus.APPROVED,
-        approvedAt,
-        approvedById: userId,
-      },
-    });
-    await recordInvoiceRunAuditEvent(this.prisma, {
-      invoiceRunId: id,
-      action: InvoiceRunAuditAction.APPROVED,
-      actorUserId: userId,
-      occurredAt: approvedAt,
+    await this.prisma.$transaction(async (tx) => {
+      await transitionInvoiceRun(tx, {
+        id,
+        from: [InvoiceRunStatus.READY_FOR_REVIEW, InvoiceRunStatus.EXCEPTION_FOUND],
+        to: InvoiceRunStatus.APPROVED,
+        data: { approvedAt, approvedById: userId },
+      });
+      await recordInvoiceRunAuditEvent(tx, {
+        invoiceRunId: id,
+        action: InvoiceRunAuditAction.APPROVED,
+        actorUserId: userId,
+        occurredAt: approvedAt,
+      });
     });
     return this.getById(id);
   }
@@ -2802,10 +3019,12 @@ export class InvoiceRunsService {
 
     await this.prisma.$transaction(async (tx) => {
       const lockedAt = new Date();
-      await tx.invoiceRun.update({
-        where: { id },
+      // Guarded first: only the request that moves APPROVED -> LOCKED runs the lock's side effects.
+      await transitionInvoiceRun(tx, {
+        id,
+        from: InvoiceRunStatus.APPROVED,
+        to: InvoiceRunStatus.LOCKED,
         data: {
-          status: InvoiceRunStatus.LOCKED,
           lockedAt,
           lockedById: userId,
           approvedById: run.approvedById ?? userId,
@@ -2842,30 +3061,35 @@ export class InvoiceRunsService {
   async markSent(userId: string, id: string) {
     const run = await this.prisma.invoiceRun.findUnique({ where: { id } });
     if (!run) throw new NotFoundException('Invoice run not found');
-    if (
-      run.status !== InvoiceRunStatus.LOCKED &&
-      run.status !== InvoiceRunStatus.APPROVED
-    ) {
+    // RP-26: SENT only from LOCKED. Locking claims the visits and cancellations and records the
+    // timebank weeks; a run issued without it would bill them again on the next run.
+    if (run.status !== InvoiceRunStatus.LOCKED) {
       throw new BadRequestException(
-        'Lock the invoice run before marking as sent',
+        run.status === InvoiceRunStatus.APPROVED
+          ? 'Lock the invoice run before marking it as sent'
+          : `An invoice run in status ${run.status} cannot be marked as sent`,
       );
     }
 
     const sentAt = new Date();
-    await this.prisma.invoiceRun.update({
-      where: { id },
-      data: {
-        status: InvoiceRunStatus.SENT,
-        sentAt,
-        sentById: userId,
-        exportStatus: BillingRunExportStatus.SENT,
-      },
-    });
-    await recordInvoiceRunAuditEvent(this.prisma, {
-      invoiceRunId: id,
-      action: InvoiceRunAuditAction.SENT,
-      actorUserId: userId,
-      occurredAt: sentAt,
+    await this.prisma.$transaction(async (tx) => {
+      await transitionInvoiceRun(tx, {
+        id,
+        from: InvoiceRunStatus.LOCKED,
+        to: InvoiceRunStatus.SENT,
+        where: { lockedAt: { not: null } },
+        data: {
+          sentAt,
+          sentById: userId,
+          exportStatus: BillingRunExportStatus.SENT,
+        },
+      });
+      await recordInvoiceRunAuditEvent(tx, {
+        invoiceRunId: id,
+        action: InvoiceRunAuditAction.SENT,
+        actorUserId: userId,
+        occurredAt: sentAt,
+      });
     });
     return this.getById(id);
   }
@@ -3044,9 +3268,8 @@ export class InvoiceRunsService {
         funders: funderShares,
         defaultFunderId: preferredShare?.funderId ?? null,
         requiresFunderSelection: funderShares.length > 1,
-        canMarkSent:
-          run.status === InvoiceRunStatus.LOCKED ||
-          run.status === InvoiceRunStatus.APPROVED,
+        // RP-26: a run is recorded as sent only once locked.
+        canMarkSent: run.status === InvoiceRunStatus.LOCKED,
         hasDirectLines: hasDirect,
       },
     };
@@ -3884,6 +4107,9 @@ export class InvoiceRunsService {
       approvedById?: string | null;
       lockedById?: string | null;
       sentById?: string | null;
+      lastCalculationError?: string | null;
+      lastCalculationErrorAt?: Date | null;
+      calculationLeaseExpiresAt?: Date | null;
     },
     paymentStats?: {
       invoicesPaid: number;
@@ -3921,6 +4147,9 @@ export class InvoiceRunsService {
       sentById: row.sentById ?? null,
       sentByName: actorMap?.get(row.sentById ?? '') ?? null,
       invoiceNumbers: invoiceNumbers ?? [],
+      lastCalculationError: row.lastCalculationError ?? null,
+      lastCalculationErrorAt: row.lastCalculationErrorAt?.toISOString() ?? null,
+      calculationLeaseExpiresAt: row.calculationLeaseExpiresAt?.toISOString() ?? null,
     };
   }
 }

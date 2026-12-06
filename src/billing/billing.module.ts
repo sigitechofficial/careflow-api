@@ -23,6 +23,7 @@ import { InvoiceRunsService } from './invoice-runs.service';
 import { PaymentsService } from './payments.service';
 import { EmployeePayoutsService } from './employee-payouts.service';
 import { EmployeePayoutAutoJob } from './employee-payout-auto.job';
+import { InvoiceRunCalculationRecoveryJob } from './invoice-run-calculation-recovery.job';
 
 import { BankHolidaysController, WageTypesController } from './wage-types.controller';
 import { WageTypesService } from './wage-types.service';
@@ -80,6 +81,7 @@ import { MileageRatesService } from './mileage-rates.service';
     PaymentsService,
     EmployeePayoutsService,
     EmployeePayoutAutoJob,
+    InvoiceRunCalculationRecoveryJob,
     WageTypesService,
     BankHolidaysService,
     MileageRatesService,

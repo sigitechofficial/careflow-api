@@ -20,6 +20,7 @@ import {
 import { formatMoney, parseBillingDateOnly } from './billing-run.util';
 import { serviceUserIdsForLocation } from './billing-location-scope.util';
 import { recordInvoiceRunAuditEvent } from './invoice-run-audit.util';
+import { transitionInvoiceRun } from './invoice-run-state.util';
 
 const RECEIVABLE_STATUSES: InvoiceRunStatus[] = [
   InvoiceRunStatus.APPROVED,
@@ -449,9 +450,12 @@ export class PaymentsService {
           : InvoiceRunStatus.PART_PAID;
 
     if (nextStatus === invoiceRun.status) return;
-    await tx.invoiceRun.update({
-      where: { id: invoiceRunId },
-      data: { status: nextStatus },
+    // RP-25: guarded on the status read, so a concurrent change to the run gives a 409 rather than
+    // being overwritten.
+    await transitionInvoiceRun(tx, {
+      id: invoiceRunId,
+      from: invoiceRun.status,
+      to: nextStatus,
     });
   }
 

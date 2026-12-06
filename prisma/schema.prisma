@@ -10769,6 +10769,8 @@ enum InvoiceRunAuditAction {
   EMAIL_SENT
   EXPORTED
   PAYMENT_ALLOCATED
+  /// RP-25: a calculation failed or its lease ran out; the run went back to its previous status.
+  CALCULATION_FAILED
 
   @@schema("billing")
 }
@@ -11272,6 +11274,18 @@ model InvoiceRun {
   sentAt           DateTime?
   sentById         String?                @db.Uuid
   notes            String?
+  /// RP-25: the calculation holding this run in CALCULATING (lease owner). Only the holder may write
+  /// the result or restore the run; cleared when the calculation ends.
+  calculationToken          String?           @db.Uuid
+  calculationStartedAt      DateTime?
+  /// RP-25: a CALCULATING run whose lease has passed is restored to calculationPreviousStatus by the
+  /// recovery job (or taken over by the next Calculate), so no run stays in CALCULATING.
+  calculationLeaseExpiresAt DateTime?
+  /// RP-25: the status the run had before CALCULATING (restored when a calculation fails or stops).
+  calculationPreviousStatus InvoiceRunStatus?
+  /// RP-25: why the last calculation did not finish (cleared by the next successful calculation).
+  lastCalculationError      String?
+  lastCalculationErrorAt    DateTime?
   /// Run-level QBO-style number assigned on create (kept even when the run has no lines yet).
   invoiceNumber    String?                @unique
   sequenceValue    Int?
@@ -11289,6 +11303,7 @@ model InvoiceRun {
 
   @@index([status])
   @@index([periodStart, periodEnd])
+  @@index([status, calculationLeaseExpiresAt])
   @@schema("billing")
 }
 
