@@ -19,7 +19,10 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { ApproveInvoiceRunDto, CreateBillingRunDto } from './dto/billing-runs.dto';
-import { EmailInvoiceToServiceUserDto } from './dto/email-invoice-service-user.dto';
+import {
+  EmailInvoiceRunDto,
+  EmailInvoiceToServiceUserDto,
+} from './dto/email-invoice-service-user.dto';
 import {
   buildFundingSplits,
   formatMoney,
@@ -112,6 +115,14 @@ const CALCULATION_WRITE_TRANSACTION = { timeout: 120_000, maxWait: 15_000 };
 const CALCULATION_CLAIM_ATTEMPTS = 3;
 
 const MUTABLE_STATUSES: InvoiceRunStatus[] = [...CALCULABLE_INVOICE_RUN_STATUSES];
+
+/** RP-26: statuses in which a run's invoices may be emailed (issued once locked). */
+const EMAILABLE_RUN_STATUSES: InvoiceRunStatus[] = [
+  InvoiceRunStatus.LOCKED,
+  InvoiceRunStatus.SENT,
+  InvoiceRunStatus.PART_PAID,
+  InvoiceRunStatus.PAID,
+];
 
 const INVOICE_ELIGIBLE_RECON: VisitReconciliationStatus[] = [
   VisitReconciliationStatus.APPROVED_FOR_INVOICE,
@@ -3509,17 +3520,10 @@ export class InvoiceRunsService {
   ) {
     const run = await this.prisma.invoiceRun.findUnique({ where: { id: runId } });
     if (!run) throw new NotFoundException('Invoice run not found');
-    const sendable: InvoiceRunStatus[] = [
-      InvoiceRunStatus.APPROVED,
-      InvoiceRunStatus.LOCKED,
-      InvoiceRunStatus.SENT,
-      InvoiceRunStatus.PART_PAID,
-      InvoiceRunStatus.PAID,
-    ];
-    if (!sendable.includes(run.status)) {
-      throw new BadRequestException(
-        'Approve the invoice run before sending invoices',
-      );
+    // RP-26: invoices are issued only once the run is locked (its visits and timebank weeks are
+    // then claimed and recorded, so nothing on the invoice can be billed again).
+    if (!EMAILABLE_RUN_STATUSES.includes(run.status)) {
+      throw new BadRequestException('Lock the invoice run before sending invoices');
     }
 
     const preview = await this.getServiceUserEmailPreview(runId, dto.serviceUserId);
@@ -3661,6 +3665,175 @@ export class InvoiceRunsService {
         funderId: share?.funderId ?? null,
         funderName: funderLabel ?? null,
       },
+    };
+  }
+
+  /**
+   * RP-26: everyone the run's invoices go to — one row per service user and payer (funder share,
+   * or direct / family) — with the default email, the amount, and when that recipient was last
+   * emailed (from the EMAIL_SENT audit entries).
+   */
+  async getEmailRecipients(runId: string) {
+    const run = await this.prisma.invoiceRun.findUnique({
+      where: { id: runId },
+      select: { id: true, status: true },
+    });
+    if (!run) throw new NotFoundException('Invoice run not found');
+    const suIds = [
+      ...new Set(
+        (
+          await this.prisma.invoiceRunLine.findMany({
+            where: { invoiceRunId: runId, exceptionMessage: null },
+            select: { serviceUserId: true },
+            distinct: ['serviceUserId'],
+          })
+        ).map((l) => l.serviceUserId),
+      ),
+    ];
+    const sentEvents = await this.prisma.invoiceRunAuditEvent.findMany({
+      where: { invoiceRunId: runId, action: InvoiceRunAuditAction.EMAIL_SENT },
+      select: { occurredAt: true, metadata: true },
+      orderBy: { occurredAt: 'desc' },
+    });
+    const lastSent = new Map<string, { at: Date; to: string | null }>();
+    for (const e of sentEvents) {
+      const m = (e.metadata ?? {}) as Record<string, unknown>;
+      const key = `${String(m.serviceUserId ?? '')}|${m.funderId == null ? 'direct' : String(m.funderId)}`;
+      if (!lastSent.has(key)) lastSent.set(key, { at: e.occurredAt, to: typeof m.to === 'string' ? m.to : null });
+    }
+
+    const recipients: Array<{
+      serviceUserId: string;
+      serviceUserName: string;
+      serviceUserNumber: string | null;
+      funderId: string | null;
+      funderName: string;
+      subtotal: string;
+      subtotalValue: number;
+      toEmail: string | null;
+      lastSentAt: string | null;
+      lastSentTo: string | null;
+    }> = [];
+    for (const serviceUserId of suIds) {
+      const preview = (await this.getServiceUserEmailPreview(runId, serviceUserId)).data;
+      for (const share of preview.funders) {
+        const sent = lastSent.get(`${serviceUserId}|${share.funderId ?? 'direct'}`);
+        recipients.push({
+          serviceUserId,
+          serviceUserName: preview.serviceUserName,
+          serviceUserNumber: preview.serviceUserNumber ?? null,
+          funderId: share.funderId,
+          funderName: share.funderName,
+          subtotal: share.subtotal,
+          subtotalValue: share.subtotalValue,
+          toEmail: share.defaultToEmail,
+          lastSentAt: sent?.at.toISOString() ?? null,
+          lastSentTo: sent?.to ?? null,
+        });
+      }
+    }
+    recipients.sort(
+      (a, b) => a.serviceUserName.localeCompare(b.serviceUserName) || a.funderName.localeCompare(b.funderName),
+    );
+    return {
+      data: {
+        runId,
+        status: run.status,
+        canEmail: EMAILABLE_RUN_STATUSES.includes(run.status),
+        canMarkSent: run.status === InvoiceRunStatus.LOCKED,
+        recipients,
+      },
+    };
+  }
+
+  /**
+   * RP-26: email (or resend) the run's invoices to every bill-to recipient with an email address, or
+   * to the recipients given. Each email goes through the single-invoice path (attachment, document
+   * lastSentAt, EMAIL_SENT audit entry); one recipient failing does not stop the others. When the
+   * run is Locked and at least one email went out, it is recorded as sent unless markSent is false.
+   */
+  async emailInvoices(userId: string, runId: string, dto: EmailInvoiceRunDto) {
+    const recipientsResult = await this.getEmailRecipients(runId);
+    const { recipients: all, canEmail } = recipientsResult.data;
+    if (!canEmail) {
+      throw new BadRequestException('Lock the invoice run before sending invoices');
+    }
+    const keyOf = (serviceUserId: string, funderId: string | null | undefined) =>
+      `${serviceUserId}|${funderId == null || funderId === '' || funderId === 'direct' ? 'direct' : funderId}`;
+    const known = new Map(all.map((r) => [keyOf(r.serviceUserId, r.funderId), r]));
+    let targets: typeof all;
+    if (dto.recipients?.length) {
+      targets = [];
+      for (const wanted of dto.recipients) {
+        let match = known.get(keyOf(wanted.serviceUserId, wanted.funderId));
+        // A recipient named without a funder on an invoice with one payer means that payer.
+        if (!match && !wanted.funderId) {
+          const shares = all.filter((r) => r.serviceUserId === wanted.serviceUserId);
+          if (shares.length === 1) match = shares[0];
+        }
+        if (!match) {
+          throw new BadRequestException(
+            `Service user ${wanted.serviceUserId} has no invoice${wanted.funderId ? ' for that payer' : ''} on this run`,
+          );
+        }
+        if (!targets.includes(match)) targets.push(match);
+      }
+    } else {
+      targets = all;
+    }
+
+    const results: Array<{
+      serviceUserId: string;
+      serviceUserName: string;
+      funderId: string | null;
+      funderName: string;
+      status: 'SENT' | 'SKIPPED' | 'FAILED';
+      to: string | null;
+      message: string | null;
+    }> = [];
+    for (const r of targets) {
+      const base = {
+        serviceUserId: r.serviceUserId,
+        serviceUserName: r.serviceUserName,
+        funderId: r.funderId,
+        funderName: r.funderName,
+      };
+      if (!r.toEmail) {
+        results.push({ ...base, status: 'SKIPPED', to: null, message: 'No billing contact email for this payer' });
+        continue;
+      }
+      try {
+        const sent = await this.emailToServiceUser(userId, runId, {
+          serviceUserId: r.serviceUserId,
+          funderId: r.funderId ?? 'direct',
+          markSent: false,
+        });
+        results.push({ ...base, status: 'SENT', to: sent.data.to, message: null });
+      } catch (err) {
+        results.push({
+          ...base,
+          status: 'FAILED',
+          to: r.toEmail,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    const sentCount = results.filter((r) => r.status === 'SENT').length;
+    let markedSent = false;
+    if (sentCount > 0 && dto.markSent !== false && recipientsResult.data.canMarkSent) {
+      await this.markSent(userId, runId);
+      markedSent = true;
+    }
+    const skipped = results.filter((r) => r.status === 'SKIPPED').length;
+    const failed = results.filter((r) => r.status === 'FAILED').length;
+    return {
+      message:
+        `${sentCount} invoice email${sentCount === 1 ? '' : 's'} sent` +
+        (skipped ? `, ${skipped} skipped (no email)` : '') +
+        (failed ? `, ${failed} failed` : '') +
+        (markedSent ? '; run recorded as sent' : ''),
+      data: { sent: sentCount, skipped, failed, markedSent, results },
     };
   }
 

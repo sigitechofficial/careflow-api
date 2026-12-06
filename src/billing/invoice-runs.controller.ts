@@ -31,7 +31,10 @@ import {
   CreateBillingRunDto,
   BillingRunsQueryDto,
 } from './dto/billing-runs.dto';
-import { EmailInvoiceToServiceUserDto } from './dto/email-invoice-service-user.dto';
+import {
+  EmailInvoiceRunDto,
+  EmailInvoiceToServiceUserDto,
+} from './dto/email-invoice-service-user.dto';
 
 @ApiTags('Billing — Invoice runs')
 @ApiBearerAuth()
@@ -173,7 +176,10 @@ export class InvoiceRunsController {
 
   @Post(':id/send')
   @Permissions('billing.invoice_runs.manage')
-  @ApiOperation({ summary: 'Mark invoice run as sent to funders' })
+  @ApiOperation({
+    summary:
+      'Record a Locked invoice run as sent (status only; emails nothing — use email-invoices to send)',
+  })
   send(@CurrentUser() user: RequestUser, @Param('id') id: string) {
     return this.service.markSent(user.id, id);
   }
@@ -191,6 +197,30 @@ export class InvoiceRunsController {
       throw new BadRequestException('serviceUserId is required');
     }
     return this.service.getServiceUserEmailPreview(id, serviceUserId.trim());
+  }
+
+  @Get(':id/email-recipients')
+  @Permissions('billing.invoice_runs.manage')
+  @ApiOperation({
+    summary:
+      "Who the run's invoices go to: one row per service user and payer, with the email and when it was last sent",
+  })
+  emailRecipients(@Param('id') id: string) {
+    return this.service.getEmailRecipients(id);
+  }
+
+  @Post(':id/email-invoices')
+  @Permissions('billing.invoice_runs.manage')
+  @ApiOperation({
+    summary:
+      'Email (or resend) the invoices of a Locked or Sent run to all, or the selected, bill-to recipients; each email is audited',
+  })
+  emailInvoices(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: EmailInvoiceRunDto,
+  ) {
+    return this.service.emailInvoices(user.id, id, dto);
   }
 
   @Post(':id/email-service-user')
