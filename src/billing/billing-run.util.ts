@@ -1,5 +1,6 @@
-import { FundingStatus } from '@prisma/client';
+import { FundingStatus, Prisma } from '@prisma/client';
 import { isBillableFundingStatus } from './funding-contract.util';
+import { allocateFundingSplits } from './funding-split-allocation.util';
 
 export function parseBillingDateOnly(value: string): Date {
   const d = new Date(`${value}T00:00:00.000Z`);
@@ -73,27 +74,28 @@ export function buildFundingSplits(
     .sort((a, b) => a.splitPriority - b.splitPriority);
 }
 
+/**
+ * Display only (the funder split preview of a visit): each funder's share of `total`. When the split is
+ * complete it is the exact largest-remainder allocation invoicing uses (RP-21); when it is not, each line's
+ * own percentage of the total, so the preview shows the gap instead of hiding it. Invoicing never uses
+ * this: it bills stored charge shares (RP-28) or `allocateFundingSplits`, which refuses an incomplete split.
+ */
 export function splitAmount(total: number, splits: FundingSplitLine[]): Array<FundingSplitLine & { amount: number }> {
   if (!splits.length) return [];
-
-  const withPercent = splits.filter((s) => s.splitPercent != null && s.splitPercent > 0);
-  if (!withPercent.length) {
-    const primary = splits.find((s) => s.isPrimary) ?? splits[0];
-    return [{ ...primary, amount: Math.round(total * 100) / 100 }];
+  const allocation = allocateFundingSplits(total, splits);
+  if (!allocation.issue) {
+    return allocation.shares.map((s) => ({ ...s.line, amount: s.amount.toNumber() }));
   }
-
-  const result: Array<FundingSplitLine & { amount: number }> = [];
-  let allocated = 0;
-  for (let i = 0; i < withPercent.length; i++) {
-    const split = withPercent[i]!;
-    const isLast = i === withPercent.length - 1;
-    const raw = isLast
-      ? total - allocated
-      : Math.round(total * (split.splitPercent! / 100) * 100) / 100;
-    allocated += raw;
-    result.push({ ...split, amount: raw });
-  }
-  return result;
+  return splits
+    .filter((s) => s.splitPercent != null && s.splitPercent > 0)
+    .map((s) => ({
+      ...s,
+      amount: new Prisma.Decimal(total)
+        .times(s.splitPercent!)
+        .div(100)
+        .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+        .toNumber(),
+    }));
 }
 
 export type FunderSplitPreviewLine = {

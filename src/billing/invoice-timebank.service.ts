@@ -10,7 +10,8 @@ import {
 } from '../common/utils/operational-day.util';
 import { formatOrganisationIsoDate } from '../common/utils/organisation-display-format.util';
 import { ChargeCardsService } from './billing-cards.service';
-import { buildFundingSplits, splitAmount } from './billing-run.util';
+import { buildFundingSplits } from './billing-run.util';
+import { allocateFundingSplits } from './funding-split-allocation.util';
 import { invoiceFundingIssue, invoiceFundingOn } from './funding-at-date.util';
 import { lateCancellationAmount } from './invoice-late-cancellation.util';
 import { standardWeekdayTime } from '../service-user-hours/timebank-day-rule.util';
@@ -392,9 +393,27 @@ export class InvoiceTimebankService {
       }
       return issue ? 0 : 1;
     }
-    for (const item of items) {
-      for (const split of splitAmount(item.amount, splits)) {
-        if (split.amount === 0) continue;
+    // RP-21: exact shares (largest remainder), and only when the split is complete for the week's Monday.
+    const allocations = items.map((item) => allocateFundingSplits(item.amount, splits, weekStart));
+    const splitIssue = allocations.find((a) => a.issue)?.issue ?? null;
+    if (splitIssue) {
+      for (const item of items) {
+        ctx.lineData.push({
+          ...base,
+          serviceUserFundingId: null,
+          funderId: null,
+          description: item.description,
+          minutes: item.minutes,
+          amount: 0,
+          exceptionMessage: splitIssue,
+        });
+      }
+      return 1;
+    }
+    items.forEach((item, i) => {
+      for (const share of allocations[i]!.shares) {
+        if (share.amount.isZero()) continue;
+        const split = share.line;
         if (split.funderId) ctx.funderIds.add(split.funderId);
         ctx.lineData.push({
           ...base,
@@ -404,12 +423,12 @@ export class InvoiceTimebankService {
             ? `${item.description} (${split.funderName})`
             : item.description,
           minutes: item.minutes,
-          splitPercent: split.splitPercent,
-          amount: split.amount,
+          splitPercent: share.splitPercent,
+          amount: share.amount,
           exceptionMessage: null,
         });
       }
-    }
+    });
     return 0;
   }
 

@@ -124,7 +124,12 @@ export function calculatePerFunderChargeAmounts(
       return { ...base, reason: 'No split % on this funding — receives £0.' };
     }
 
-    const amount = Math.round(row.cardGrossAmount * (row.splitPercent / 100) * 100) / 100;
+    // RP-28: exact — the card price × split %, rounded once to the penny (half up).
+    const amount = new Prisma.Decimal(row.cardGrossAmount)
+      .times(row.splitPercent)
+      .div(100)
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+      .toNumber();
     return {
       ...base,
       amount,
@@ -133,7 +138,10 @@ export function calculatePerFunderChargeAmounts(
     };
   });
 
-  const totalAmount = Math.round(lines.reduce((sum, line) => sum + line.amount, 0) * 100) / 100;
+  // Summed exactly (each line is already whole pennies).
+  const totalAmount = lines
+    .reduce((sum, line) => sum.plus(new Prisma.Decimal(line.amount)), new Prisma.Decimal(0))
+    .toNumber();
   const primaryLine =
     lines.find((line) => line.isPrimary && line.chargeCardId) ??
     lines.find((line) => line.included && line.chargeCardId) ??

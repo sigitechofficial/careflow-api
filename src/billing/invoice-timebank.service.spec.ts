@@ -151,7 +151,7 @@ describe('InvoiceTimebankService', () => {
     const c = ctx();
     await service.addLines(c);
     expect(c.lineData).toHaveLength(1);
-    expect(c.lineData[0]).toMatchObject({ minutes: -60, amount: -20 });
+    expect(c.lineData[0]).toMatchObject({ minutes: -60, amount: new Prisma.Decimal('-20') });
     expect(orgSettings.setChargeTimebankFrom).not.toHaveBeenCalled();
   });
 
@@ -204,7 +204,7 @@ describe('InvoiceTimebankService', () => {
     expect(c.lineData[0]).toMatchObject({
       lineType: InvoiceRunLineType.TIMEBANK_HOURS,
       minutes: -60,
-      amount: -20,
+      amount: new Prisma.Decimal('-20'),
     });
     expect(String(c.lineData[0].description)).toContain('Credit');
   });
@@ -220,7 +220,7 @@ describe('InvoiceTimebankService', () => {
     const c = ctx();
     await service.addLines(c);
     expect(c.lineData).toHaveLength(1);
-    expect(c.lineData[0]).toMatchObject({ minutes: -60, amount: -20 });
+    expect(c.lineData[0]).toMatchObject({ minutes: -60, amount: new Prisma.Decimal('-20') });
   });
 
   it('never charges a week from before the start day that was not charged', async () => {
