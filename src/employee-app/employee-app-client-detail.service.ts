@@ -598,6 +598,7 @@ export class EmployeeAppClientDetailService {
         where: {
           serviceUserId: clientId,
           deletedAt: null,
+          supersededAt: null,
           OR: [
             { scheduledDateTime: { gte: since } },
             { actualDateTime: { gte: since } },

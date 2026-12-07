@@ -717,6 +717,7 @@ export class ServiceUserPortalService {
         where: {
           serviceUserId,
           deletedAt: null,
+          supersededAt: null,
           isActive: true,
           status: { not: 'PENDING' },
           OR: [

@@ -261,6 +261,15 @@ export class EmployeeAppMedicationAdminDto {
   witnessEmployeeId?: string;
 
   @ApiPropertyOptional({
+    description:
+      'Required when changing a scheduled dose already recorded on this visit (min 10 characters). The original record is kept and marked superseded.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  correctionReason?: string;
+
+  @ApiPropertyOptional({
     description: 'Required when a controlled drug is given with no witness',
     enum: ['SINGLE_CARER_VISIT', 'NO_ONE_ELSE_PRESENT', 'OTHER'],
   })

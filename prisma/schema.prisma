@@ -7387,6 +7387,11 @@ model MedicationAdministrationEvent {
   witnessAbsentReasonCode String?                        @db.VarChar(32)
   correctionReason        String?
   correctionNotes         String?
+  /// MAR records are append-only. A correction creates a new event and stamps the one it
+  /// replaces with supersededAt / supersededByEventId; the replaced record stays on file.
+  /// Current-state reads (carer MAR, charts, dashboards, reports, PRN limits) ignore superseded rows.
+  supersededAt            DateTime?
+  supersededByEventId     String?                        @unique @db.Uuid
   medicationNameSnapshot  String?
   doseSnapshot            String?
   strengthSnapshot        String?
@@ -7424,8 +7429,11 @@ model MedicationAdministrationEvent {
   notGivenReason         MedicationNotGivenReason?      @relation(fields: [notGivenReasonId], references: [id])
   statusCodeRef          MedicationStatusCode?          @relation(fields: [statusCodeId], references: [id])
   bodyMapMedicationSites BodyMapMedicationSite[]
+  supersededBy           MedicationAdministrationEvent? @relation("MarEventCorrection", fields: [supersededByEventId], references: [id], onDelete: Restrict)
+  supersedes             MedicationAdministrationEvent? @relation("MarEventCorrection")
 
   @@index([serviceUserId])
+  @@index([supersededAt])
   @@index([managerReviewedAt])
   @@index([serviceUserMedicationId])
   @@index([scheduledDateTime])

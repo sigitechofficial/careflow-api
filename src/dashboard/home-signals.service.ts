@@ -119,6 +119,7 @@ export class HomeSignalsService {
 
     const where: Prisma.MedicationAdministrationEventWhereInput = {
       deletedAt: null,
+      supersededAt: null,
       isActive: true,
       status: { in: [...EXCEPTION_STATUSES] },
       serviceUser: this.serviceUserWhere(ids),

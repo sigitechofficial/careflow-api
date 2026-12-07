@@ -106,6 +106,7 @@ export class MedicationSupplyService {
           where: {
             serviceUserMedicationId: { in: relatedIds },
             deletedAt: null,
+            supersededAt: null,
             statusCode: { in: [...CONSUMING_MAR_STATUS_CODES] },
             OR: [
               { scheduledDateTime: { gte: latest.deliveredAt } },

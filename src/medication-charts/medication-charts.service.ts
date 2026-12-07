@@ -312,6 +312,7 @@ export class MedicationChartsService {
             where: {
               serviceUserId,
               deletedAt: null,
+              supersededAt: null,
               serviceUserMedicationId: { in: allMedicationIds },
               OR: [
                 { scheduledDateTime: { gte: monthStart, lte: monthEnd } },
@@ -706,6 +707,7 @@ export class MedicationChartsService {
       where: {
         serviceUserId,
         deletedAt: null,
+        supersededAt: null,
         isActive: true,
         AND: [
           {

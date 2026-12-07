@@ -57,11 +57,23 @@ export class MedicationNotificationHook {
     actorUserId?: string | null;
     actorEmployeeId?: string | null;
     metadata?: Record<string, unknown>;
+    /** PRN doses are taken when needed, so not giving one is not a missed required dose. */
+    isPrn?: boolean;
+    timeCritical?: boolean;
   }): Promise<void> {
     const missed = params.status === MedicationAdministrationStatus.MISSED;
     const refused = params.status === MedicationAdministrationStatus.REFUSED;
     const overLimit = params.prnOverLimitDetail?.trim() || null;
-    if (!missed && !refused && !params.controlled && !overLimit) return;
+    // A required (scheduled) dose recorded as not given, held or cancelled alerts the office when
+    // Settings › Alerts › "Required medication not given" is on (JRY-80). Missed and refused doses
+    // always alert, as before.
+    const notGiven =
+      !params.isPrn &&
+      (params.status === MedicationAdministrationStatus.NOT_GIVEN ||
+        params.status === MedicationAdministrationStatus.HELD ||
+        params.status === MedicationAdministrationStatus.CANCELLED) &&
+      (await this.requiredNotGivenAlertOn());
+    if (!missed && !refused && !notGiven && !params.controlled && !overLimit) return;
     if (!this.notifications) return;
 
     try {
@@ -100,13 +112,16 @@ export class MedicationNotificationHook {
       const suName = su.preferredName?.trim() || fullName;
       const statusLabel = STATUS_LABEL[params.status] ?? params.status.toLowerCase();
 
+      const critical = params.timeCritical ? 'Time-critical medication' : 'Medication';
       const title = missed
-        ? `Medication missed — ${suName}`
+        ? `${critical} missed — ${suName}`
         : refused
-          ? `Medication refused — ${suName}`
-          : overLimit
-            ? `PRN given over limit — ${suName}`
-            : `Controlled medication ${statusLabel} — ${suName}`;
+          ? `${critical} refused — ${suName}`
+          : notGiven
+            ? `${critical} not given — ${suName}`
+            : overLimit
+              ? `PRN given over limit — ${suName}`
+              : `Controlled medication ${statusLabel} — ${suName}`;
 
       let when = '';
       if (params.occurredAt) {
@@ -124,7 +139,10 @@ export class MedicationNotificationHook {
         title,
         message,
         module: NotificationModule.SERVICE_CARE,
-        severity: NotificationSeverity.WARNING,
+        severity:
+          params.timeCritical && (missed || refused || notGiven)
+            ? NotificationSeverity.CRITICAL
+            : NotificationSeverity.WARNING,
         recordType: 'MedicationAdministrationEvent',
         recordId: params.eventId,
         metadata: {
@@ -140,6 +158,14 @@ export class MedicationNotificationHook {
     } catch (err) {
       this.logger.warn(`Medication notification failed: ${(err as Error).message}`);
     }
+  }
+
+  /** Settings › Alerts › "Required medication not given" (default on). */
+  private async requiredNotGivenAlertOn(): Promise<boolean> {
+    const row = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { alertRequiredMedicationNotGiven: true },
+    });
+    return row?.alertRequiredMedicationNotGiven ?? true;
   }
 
   private async userIdForEmployee(employeeId: string): Promise<string | null> {

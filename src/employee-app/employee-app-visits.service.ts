@@ -190,6 +190,12 @@ import {
   visitDoseRecordWhere,
 } from './medication/employee-app-mar-visit-dose-record.util';
 import {
+  CURRENT_MAR_EVENT,
+  requireMarCorrectionReason,
+  sameRecordedDose,
+  supersedeMarEvent,
+} from '../medications/mar-record.util';
+import {
   buildMarAdminEchoFields,
   emptyMarAdminEchoFields,
 } from './medication/employee-app-mar-echo.util';
@@ -3807,23 +3813,40 @@ export class EmployeeAppVisitsService {
     }
 
     const mapped = mapMarOutcomeCode(dto.outcomeCode);
-    let catalogReasonRequiresNotes = false;
-    const reasonLabel = dto.reasonCode?.trim();
-    if (reasonLabel) {
-      const catalogReason = await this.prisma.visitOutcomeReasonCatalog.findFirst({
-        where: {
-          isActive: true,
-          label: { equals: reasonLabel, mode: 'insensitive' },
-          outcome: {
-            isActive: true,
-            area: VisitOutcomeArea.MEDICATION,
-            code: mapped.statusCode,
-          },
-        },
-        select: { requiresNotes: true },
+    // Outcomes and their reasons come from the governed MAR catalogue (Settings › Visit outcomes,
+    // medication): an unknown code is refused, and an outcome that has catalogue reasons must give
+    // one of them (JRY-80).
+    const outcomeRow = await this.prisma.visitOutcomeCatalog.findFirst({
+      where: {
+        isActive: true,
+        area: VisitOutcomeArea.MEDICATION,
+        code: { equals: mapped.statusCode, mode: 'insensitive' },
+      },
+      select: {
+        code: true,
+        reasons: { where: { isActive: true }, select: { label: true, requiresNotes: true } },
+      },
+    });
+    if (!outcomeRow) {
+      const allowed = await this.prisma.visitOutcomeCatalog.findMany({
+        where: { isActive: true, area: VisitOutcomeArea.MEDICATION },
+        select: { code: true },
+        orderBy: { sortOrder: 'asc' },
       });
-      catalogReasonRequiresNotes = catalogReason?.requiresNotes === true;
+      validationError(
+        `Unknown MAR outcome "${dto.outcomeCode}". Use one of: ${allowed.map((o) => o.code).join(', ')}`,
+      );
     }
+    const reasonLabel = dto.reasonCode?.trim();
+    const catalogReason = reasonLabel
+      ? outcomeRow.reasons.find((r) => r.label.toLowerCase() === reasonLabel.toLowerCase())
+      : undefined;
+    if (outcomeRow.reasons.length > 0 && !catalogReason) {
+      validationError(
+        `A reason from the list is required for this outcome: ${outcomeRow.reasons.map((r) => r.label).join(' | ')}`,
+      );
+    }
+    const catalogReasonRequiresNotes = catalogReason?.requiresNotes === true;
     assertMarCarerAdministrationFields({
       outcomeCode: mapped.statusCode,
       supportLevel: dto.supportLevel,
@@ -3876,38 +3899,46 @@ export class EmployeeAppVisitsService {
       prnOutcome: dto.prnEffectiveness ?? null,
     };
 
-    // A carer re-saving a dose (app "Update") replaces this visit's record for that
-    // dose instead of adding another one. Serialise per visit + medicine so two saves
-    // arriving together still end up as a single record.
-    const { saved: created, previous } = await this.prisma.$transaction(async (tx) => {
+    // The MAR is append-only (JRY-78). Every PRN dose given is its own record. A scheduled dose
+    // has one current record per visit: saving the same outcome again changes nothing, and a
+    // different outcome is a correction that needs a reason, creates a new record and marks the
+    // old one superseded (it stays on file). Serialise per visit + medicine so two saves arriving
+    // together cannot both become the current record.
+    const { saved: created, previous, unchanged } = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`mar-dose:${ctx.primaryVisit.id}:${med.id}`}))`;
-      const previous = await tx.medicationAdministrationEvent.findFirst({
-        where: visitDoseRecordWhere({
-          serviceUserId: ctx.job.serviceUserId,
-          visitId: ctx.primaryVisit.id,
-          medicationId: med.id,
-          isPrn,
-          schedule,
-        }),
-        orderBy: { createdAt: 'desc' },
-      });
+      const previous = isPrn
+        ? null
+        : await tx.medicationAdministrationEvent.findFirst({
+            where: visitDoseRecordWhere({
+              serviceUserId: ctx.job.serviceUserId,
+              visitId: ctx.primaryVisit.id,
+              medicationId: med.id,
+              isPrn,
+              schedule,
+            }),
+            orderBy: { createdAt: 'desc' },
+          });
+      if (previous && sameRecordedDose(previous, doseFields)) {
+        return { saved: previous, previous: null, unchanged: true };
+      }
+      const correctionReason = previous ? requireMarCorrectionReason(dto.correctionReason) : null;
       // A PRN dose given inside the minimum gap or over the 24-hour maximum is still
       // saved; it is marked so the office is told and can review it.
       let prnOverLimit: string | null = null;
       if (isPrn && mapped.status === MedicationAdministrationStatus.GIVEN) {
         const limits = prnLimitsFromMedication(med);
+        // Every current PRN dose of this medicine in the 24 hours before this one, on any visit.
         const others = await tx.medicationAdministrationEvent.findMany({
           where: {
+            ...CURRENT_MAR_EVENT,
             serviceUserId: ctx.job.serviceUserId,
             serviceUserMedicationId: med.id,
-            deletedAt: null,
             isPrn: true,
             status: MedicationAdministrationStatus.GIVEN,
             actualDateTime: {
               gte: new Date(recordedAt.getTime() - 24 * 3_600_000),
               lte: recordedAt,
             },
-            ...(previous ? { id: { not: previous.id } } : {}),
           },
           select: { actualDateTime: true },
         });
@@ -3926,52 +3957,50 @@ export class EmployeeAppVisitsService {
         prnOverLimitDetail: prnOverLimit,
       };
 
-      const saved = previous
-        ? await tx.medicationAdministrationEvent.update({
-            where: { id: previous.id },
-            data: { ...doseFields, ...overLimitFields, statusCodeId: null },
-          })
-        : await tx.medicationAdministrationEvent.create({
-            data: {
-              ...doseFields,
-              ...overLimitFields,
-              serviceUserId: ctx.job.serviceUserId,
-              serviceUserMedicationId: med.id,
-              scheduledDateTime: ctx.primaryVisit.scheduledStartDateTime,
-              visitId: ctx.primaryVisit.id,
-              isPrn,
-              medicationNameSnapshot: med.medicationName,
-              doseSnapshot: med.dose,
-              strengthSnapshot: med.strength,
-              routeNameSnapshot: med.route?.name ?? null,
-            },
-          });
-      return { saved, previous };
-    });
-
-    if (previous) {
+      const saved = await tx.medicationAdministrationEvent.create({
+        data: {
+          ...doseFields,
+          ...overLimitFields,
+          serviceUserId: ctx.job.serviceUserId,
+          serviceUserMedicationId: med.id,
+          scheduledDateTime: ctx.primaryVisit.scheduledStartDateTime,
+          visitId: ctx.primaryVisit.id,
+          isPrn,
+          correctionReason,
+          medicationNameSnapshot: med.medicationName,
+          doseSnapshot: med.dose,
+          strengthSnapshot: med.strength,
+          routeNameSnapshot: med.route?.name ?? null,
+        },
+      });
+      if (previous) await supersedeMarEvent(tx, previous.id, saved.id, new Date(), null);
+      // Every MAR record is audited when it is written, with the record it replaces if any.
       await this.auditLogs.logAudit({
+        tx,
         userId: undefined,
         module: AuditModule.MEDICATION,
         action: AuditAction.MEDICATION_ADMINISTERED,
         recordType: 'MedicationAdministrationEvent',
-        recordId: created.id,
-        oldValues: auditSnapshot(previous),
-        newValues: auditSnapshot(created),
+        recordId: saved.id,
+        oldValues: previous ? auditSnapshot(previous) : {},
+        newValues: auditSnapshot(saved),
         metadata: {
           serviceUserId: ctx.job.serviceUserId,
           scheduledJobId: jobId,
           employeeId,
           channel: 'employee_app',
-          correction: true,
+          correction: Boolean(previous),
+          supersedesEventId: previous?.id ?? null,
+          correctionReason,
         },
       });
-    }
+      return { saved, previous, unchanged: false };
+    });
 
-    // Tell the office about a new record, or an existing one whose outcome changed
-    // or that has just gone over its PRN limit.
+    // Tell the office about a new record, a correction that changed the outcome,
+    // or a PRN dose over its limit.
     const newlyOverLimit = created.prnOverLimit && !previous?.prnOverLimit;
-    if (!previous || previous.status !== created.status || newlyOverLimit) {
+    if (!unchanged && (!previous || previous.status !== created.status || newlyOverLimit)) {
       await this.medNotifications.notifyAdministrationEvent({
         eventId: created.id,
         serviceUserId: ctx.job.serviceUserId,
@@ -3981,6 +4010,8 @@ export class EmployeeAppVisitsService {
         prnOverLimitDetail: created.prnOverLimitDetail,
         occurredAt: recordedAt,
         actorEmployeeId: employeeId,
+        isPrn,
+        timeCritical: Boolean(med.timeCritical),
         metadata: { medicationId: med.id, scheduledJobId: jobId },
       });
     }
@@ -6509,6 +6540,7 @@ export class EmployeeAppVisitsService {
         where: {
           serviceUserId: input.serviceUserId,
           deletedAt: null,
+          supersededAt: null,
           status: MedicationAdministrationStatus.GIVEN,
           OR: [
             { scheduledDateTime: { gte: start, lte: end } },
@@ -6686,6 +6718,7 @@ export class EmployeeAppVisitsService {
         where: {
           serviceUserId: ctx.job.serviceUserId,
           deletedAt: null,
+          supersededAt: null,
           status: MedicationAdministrationStatus.GIVEN,
           OR: [
             { scheduledDateTime: { gte: start, lte: end } },
@@ -7086,6 +7119,7 @@ export class EmployeeAppVisitsService {
               where: {
                 serviceUserId: ctx.job.serviceUserId,
                 deletedAt: null,
+                supersededAt: null,
                 serviceUserMedicationId: { in: medIds },
                 OR: [
                   { scheduledDateTime: { gte: start, lte: end } },
@@ -7205,6 +7239,7 @@ export class EmployeeAppVisitsService {
             where: {
               serviceUserId: ctx.job.serviceUserId,
               deletedAt: null,
+              supersededAt: null,
               isPrn: true,
               status: MedicationAdministrationStatus.GIVEN,
               serviceUserMedicationId: { in: prnMeds.map((m) => m.id) },

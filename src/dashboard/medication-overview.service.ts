@@ -129,6 +129,7 @@ export class MedicationOverviewService {
 
     const doseWindow = (start: Date, end: Date): Prisma.MedicationAdministrationEventWhereInput => ({
       deletedAt: null,
+      supersededAt: null,
       isActive: true,
       serviceUser: su,
       OR: [
