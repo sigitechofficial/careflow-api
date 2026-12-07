@@ -92,6 +92,7 @@ import {
   visitPlanCarerSyncFromDateTime,
 } from './visit-plan-slot-carer-sync.util';
 import { resolveGlobalAssignedEmployeeIds } from './visit-plan-readiness.util';
+import { findInactiveCarerIds } from './visit-plan-inactive-carers.util';
 import {
   CarerWeeklyHoursService,
   CARER_NO_CONTRACTED_HOURS_MESSAGE,
@@ -891,6 +892,12 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
     const employeeIds = [...new Set(dto.employeeIds)];
     if (employeeIds.length > dto.requiredCarers) {
       throw new BadRequestException(`Choose at most ${dto.requiredCarers} carer${dto.requiredCarers === 1 ? '' : 's'}`);
+    }
+    // Same rule as manual allocate: a suspended / switched-off carer can't be put on a visit.
+    if ((await findInactiveCarerIds(this.prisma, employeeIds)).size) {
+      throw new BadRequestException(
+        'A chosen carer is not active (suspended or switched off) and can’t be put on a visit. Choose another carer.',
+      );
     }
     const timeZone = await this.orgSettings.getOperationalTimezone();
     const resolved = await this.resolveExtraSlot(plan, dto.startTime, dto.roundCode);
