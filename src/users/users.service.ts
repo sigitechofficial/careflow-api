@@ -443,7 +443,9 @@ export class UsersService {
     try {
       assertCanManageUser(actor, {
         roleKeys: systemKeysOf(target.userRoles.map((ur) => ur.role)),
-        permissionKeys: target.userRoles.flatMap((ur) => ur.role.rolePermissions.map((rp) => rp.permission.key)),
+        customRolePermissionKeys: target.userRoles
+          .filter((ur) => !isSystemRoleKey(ur.role.systemKey))
+          .flatMap((ur) => ur.role.rolePermissions.map((rp) => rp.permission.key)),
         locationIds: target.userLocations.map((ul) => ul.locationId),
       });
     } catch (e) {

@@ -56,7 +56,8 @@ describe('role-privilege.util (QA-V4-001)', () => {
     const MANAGER = { id: 'm', roleKeys: ['MANAGER'], permissions: ['roles.manage'], assignedLocationIds: [G] };
     refused(() => assertCanAssignRoles(MANAGER, [{ name: 'Branch Admin', systemKey: 'BRANCH_ADMIN', permissionKeys: [] }]), 'ROLE_RANK_ABOVE_ACTOR');
     refused(() => assertCanAssignRoles(BRANCH, [{ name: 'Ops', systemKey: null, permissionKeys: ['crm.manage'] }]), 'ROLE_PERMISSIONS_ABOVE_ACTOR');
-    expect(() => assertCanAssignRoles(BRANCH, [{ name: 'Carer/Domestic', systemKey: 'CARER_DOMESTIC', permissionKeys: [] }])).not.toThrow();
+    // built-in roles below the actor are judged by rank, whatever permissions the organisation gave them
+    expect(() => assertCanAssignRoles(BRANCH, [{ name: 'Carer/Domestic', systemKey: 'CARER_DOMESTIC', permissionKeys: ['service_users.medications.administer'] }])).not.toThrow();
     expect(() => assertCanAssignRoles(SUPER, [{ name: 'Admin', systemKey: 'ADMIN', permissionKeys: ['anything'] }])).not.toThrow();
   });
 
@@ -68,12 +69,15 @@ describe('role-privilege.util (QA-V4-001)', () => {
   });
 
   it('managing a user: never a Super Admin, never above the actor, only inside the actor branches', () => {
-    refused(() => assertCanManageUser(ADMIN, { roleKeys: ['SUPER_ADMIN'], permissionKeys: [], locationIds: [] }), 'TARGET_SUPER_ADMIN');
-    refused(() => assertCanManageUser(BRANCH, { roleKeys: ['ADMIN'], permissionKeys: [], locationIds: [] }), 'TARGET_RANK_ABOVE_ACTOR');
-    refused(() => assertCanManageUser(BRANCH, { roleKeys: [], permissionKeys: ['crm.manage'], locationIds: [G] }), 'TARGET_PERMISSIONS_ABOVE_ACTOR');
-    refused(() => assertCanManageUser(BRANCH, { roleKeys: [], permissionKeys: [], locationIds: [G, M] }), 'TARGET_OUTSIDE_BRANCH_SCOPE');
-    refused(() => assertCanManageUser(NO_BRANCH, { roleKeys: [], permissionKeys: [], locationIds: [G] }), 'TARGET_OUTSIDE_BRANCH_SCOPE');
-    expect(() => assertCanManageUser(BRANCH, { roleKeys: ['CARER_DOMESTIC'], permissionKeys: [], locationIds: [G] })).not.toThrow();
-    expect(() => assertCanManageUser(BRANCH, { roleKeys: [], permissionKeys: [], locationIds: [] })).not.toThrow();
+    refused(() => assertCanManageUser(ADMIN, { roleKeys: ['SUPER_ADMIN'], customRolePermissionKeys: [], locationIds: [] }), 'TARGET_SUPER_ADMIN');
+    refused(() => assertCanManageUser(BRANCH, { roleKeys: ['ADMIN'], customRolePermissionKeys: [], locationIds: [] }), 'TARGET_RANK_ABOVE_ACTOR');
+    refused(() => assertCanManageUser(BRANCH, { roleKeys: [], customRolePermissionKeys: ['crm.manage'], locationIds: [G] }), 'TARGET_PERMISSIONS_ABOVE_ACTOR');
+    // self-service permissions (own notifications, *.me) give no power over others
+    expect(() => assertCanManageUser(BRANCH, { roleKeys: [], customRolePermissionKeys: ['notifications.dismiss', 'policies.acknowledgements.me'], locationIds: [G] })).not.toThrow();
+    refused(() => assertCanManageUser(BRANCH, { roleKeys: [], customRolePermissionKeys: [], locationIds: [G, M] }), 'TARGET_OUTSIDE_BRANCH_SCOPE');
+    refused(() => assertCanManageUser(NO_BRANCH, { roleKeys: [], customRolePermissionKeys: [], locationIds: [G] }), 'TARGET_OUTSIDE_BRANCH_SCOPE');
+    // a carer whose built-in role carries permissions the Branch Admin lacks is still below it by rank
+    expect(() => assertCanManageUser(BRANCH, { roleKeys: ['CARER_DOMESTIC'], customRolePermissionKeys: [], locationIds: [G] })).not.toThrow();
+    expect(() => assertCanManageUser(BRANCH, { roleKeys: [], customRolePermissionKeys: [], locationIds: [] })).not.toThrow();
   });
 });

@@ -14,13 +14,19 @@ import {
  * override, at any role level, that lets someone give more access than they hold themselves.
  *
  * 1. Nobody grants a permission they do not hold (Super Admin holds every permission).
- * 2. Nobody assigns a role, or edits a role, whose permissions go beyond their own.
+ * 2. Nobody edits a role whose permissions go beyond their own.
  * 3. Only a Super Admin assigns, edits or changes the permissions of a company-wide built-in role
  *    (Super Admin, Admin, Master Staff Allocation).
- * 4. A built-in role's rank never goes above the actor's own (Branch Admin cannot make an Admin).
+ * 4. Assigning or managing: a built-in role is judged by its fixed rank (never above the actor's own:
+ *    Branch Admin cannot make an Admin); a custom role has no rank, so it is judged by its permissions
+ *    (never one the actor does not hold).
  * 5. Role definitions (create, rename, switch off, permissions) are organisation-wide: a
  *    branch-limited office user cannot change them, whatever permissions they hold.
  * 6. A branch-limited office user manages only users whose branches are all inside their own.
+ *
+ * Self-service permissions (a user's own notifications, `*.me`) give no power over anyone else and are
+ * left out of every comparison: otherwise a Branch Admin could not manage a carer whose role lets them
+ * dismiss their own notifications.
  */
 export type PrivilegeActor = {
   id: string;
@@ -53,11 +59,16 @@ export function isBranchLimited(actor: PrivilegeActor): boolean {
   return Array.isArray(actor.assignedLocationIds);
 }
 
-/** Permission keys the actor does not hold (always none for a Super Admin). */
+/** A permission over the holder's own items only (their notifications, `*.me`): no power over others. */
+export function isSelfServicePermission(key: string): boolean {
+  return key.startsWith('notifications.') || key.endsWith('.me');
+}
+
+/** Permission keys the actor does not hold (always none for a Super Admin), self-service ones aside. */
 export function permissionsBeyondActor(actor: PrivilegeActor, keys: Iterable<string>): string[] {
   if (isSuperAdmin(actor)) return [];
   const held = new Set(actor.permissions ?? []);
-  return [...new Set(keys)].filter((k) => !held.has(k)).sort();
+  return [...new Set(keys)].filter((k) => !held.has(k) && !isSelfServicePermission(k)).sort();
 }
 
 function listKeys(keys: string[], max = 6): string {
@@ -125,9 +136,10 @@ export function assertCanAssignRoles(actor: PrivilegeActor, roles: RoleForPrivil
       roles: roles.map((r) => r.name),
     });
   }
+  // Custom roles have no rank: they are judged by their permissions.
   const beyond = permissionsBeyondActor(
     actor,
-    roles.flatMap((r) => r.permissionKeys),
+    roles.filter((r) => !isSystemRoleKey(r.systemKey)).flatMap((r) => r.permissionKeys),
   );
   if (beyond.length) {
     throw new PrivilegeEscalationError(
@@ -138,10 +150,14 @@ export function assertCanAssignRoles(actor: PrivilegeActor, roles: RoleForPrivil
   }
 }
 
-/** Rules 2, 4 and 6 for changing an existing user (roles, branches, profile). */
+/**
+ * Rules 4 and 6 for changing an existing user (roles, branches, profile, password): never a Super Admin,
+ * never a built-in rank above the actor's, never someone whose custom roles give permissions the actor
+ * does not hold (that would be an account takeover route to more access), only inside the actor's branches.
+ */
 export function assertCanManageUser(
   actor: PrivilegeActor,
-  target: { roleKeys: string[]; permissionKeys: string[]; locationIds: string[] },
+  target: { roleKeys: string[]; customRolePermissionKeys: string[]; locationIds: string[] },
 ): void {
   if (isSuperAdmin(actor)) return;
   if (target.roleKeys.includes('SUPER_ADMIN')) {
@@ -153,10 +169,10 @@ export function assertCanManageUser(
   if (maxSystemRoleRank(target.roleKeys) > maxSystemRoleRank(actor.roleKeys)) {
     throw new PrivilegeEscalationError('Cannot modify a user with higher privilege', 'TARGET_RANK_ABOVE_ACTOR');
   }
-  const beyond = permissionsBeyondActor(actor, target.permissionKeys);
+  const beyond = permissionsBeyondActor(actor, target.customRolePermissionKeys);
   if (beyond.length) {
     throw new PrivilegeEscalationError(
-      `Cannot modify a user with higher privilege: they hold permissions you don't (${listKeys(beyond)}).`,
+      `Cannot modify a user with higher privilege: their roles give permissions you don't hold (${listKeys(beyond)}).`,
       'TARGET_PERMISSIONS_ABOVE_ACTOR',
       { permissionsBeyondActor: beyond },
     );
