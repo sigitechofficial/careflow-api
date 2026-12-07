@@ -62,7 +62,16 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
     } as Record<string, any>,
     lines: [...lines],
     claims: [] as Array<{ claimKey: string; invoiceRunId: string; visitReconciliationId: string | null }>,
-    documents: [...new Set(lines.map((l) => l.serviceUserId))].map((su) => ({ serviceUserId: su })),
+    // RP-34: one invoice per person and payer.
+    documents: [...new Set(lines.map((l) => `${l.serviceUserId}|${(l as any).funderId ?? 'direct'}`))].map((k, i) => ({
+      id: `doc-${i}`,
+      serviceUserId: k.split('|')[0],
+      payerKey: k.split('|')[1],
+      total: new Prisma.Decimal(0),
+      dueDate: new Date('2026-01-31'),
+      paymentTerms: 'Net 30',
+      _count: { allocations: 0 },
+    })) as Array<Record<string, any>>,
     audits: [] as Array<Record<string, any>>,
     recons: new Map<string, { id: string; includedInInvoiceRunId: string | null; chargeLockedByInvoiceRunId: string | null }>(
       lines
@@ -113,10 +122,13 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
       }),
     },
     invoiceDocument: {
-      deleteMany: jest.fn(async ({ where }: any) => {
-        state.documents = state.documents.filter((d) => where.serviceUserId.notIn.includes(d.serviceUserId));
-        return { count: 0 };
+      findMany: jest.fn(async () => state.documents),
+      delete: jest.fn(async ({ where }: any) => {
+        state.documents = state.documents.filter((d) => d.id !== where.id);
+        return {};
       }),
+      update: jest.fn(async ({ where, data }: any) => Object.assign(state.documents.find((d) => d.id === where.id)!, data)),
+      create: jest.fn(async ({ data }: any) => state.documents.push({ id: `doc-new-${state.documents.length}`, ...data })),
     },
     serviceUserTimebankCharge: { groupBy: jest.fn(async () => []) },
     visitReconciliation: {
@@ -200,6 +212,7 @@ function service(db: any) {
     invoiceTimebank: { recordOnLock: jest.fn(async () => undefined) },
   });
   jest.spyOn(s as any, 'getById').mockResolvedValue({ data: {} });
+  jest.spyOn(s as any, 'resolvePaymentTermsByServiceUser').mockResolvedValue(new Map());
   return s;
 }
 
@@ -239,7 +252,7 @@ describe('RP-23 approving a run with exceptions', () => {
     expect(state.run).toMatchObject({ exceptionCount: 0, serviceUserCount: 1, funderCount: 1 });
     expect(state.run.exportStatus).toBe(BillingRunExportStatus.READY_TO_RENDER);
     // su-2 only had the exception: no invoice for them on this run.
-    expect(state.documents).toEqual([{ serviceUserId: 'su-1' }]);
+    expect(state.documents.map((d) => d.serviceUserId)).toEqual(['su-1']);
     const excluded = state.audits.find((a) => a.action === InvoiceRunAuditAction.EXCEPTIONS_EXCLUDED);
     expect(excluded).toMatchObject({
       actorUserId: 'u1',

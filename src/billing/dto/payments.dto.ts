@@ -27,8 +27,9 @@ export class PaymentsQueryDto {
 }
 
 export class PaymentAllocationInputDto {
+  /** RP-34: the one payer's invoice (InvoiceDocument) this money pays. */
   @IsUUID()
-  invoiceRunId!: string;
+  invoiceDocumentId!: string;
 
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
@@ -86,8 +87,9 @@ export class CreatePaymentDto {
 }
 
 export class AddPaymentAllocationDto {
+  /** RP-34: the one payer's invoice (InvoiceDocument) this money pays. */
   @IsUUID()
-  invoiceRunId!: string;
+  invoiceDocumentId!: string;
 
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)

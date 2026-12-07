@@ -220,6 +220,35 @@ const INVOICE_ELIGIBLE_RECON: VisitReconciliationStatus[] = [
 ];
 
 /** QBO-style display number from the global sequence (INV-1001, INV-1002, …). */
+/** RP-34: the payer key of lines with no funder (direct / family payers). */
+export const DIRECT_PAYER_KEY = 'direct';
+
+/** RP-34: runs whose invoices have been issued (locked or later): their documents are fixed. */
+const ISSUED_RUN_STATUSES: InvoiceRunStatus[] = [
+  InvoiceRunStatus.LOCKED,
+  InvoiceRunStatus.SENT,
+  InvoiceRunStatus.PART_PAID,
+  InvoiceRunStatus.PAID,
+  InvoiceRunStatus.DISPUTED,
+];
+
+/**
+ * RP-34: a person can have one invoice per payer on a run. Views keyed by person show every number
+ * (council's and client's), in a fixed order.
+ */
+function joinInvoiceNumbers<T extends { invoiceNumber: string; payerKey?: string | null }>(docs: T[]): string {
+  return [...docs]
+    .sort((a, b) => Number((a.payerKey ?? '') === DIRECT_PAYER_KEY) - Number((b.payerKey ?? '') === DIRECT_PAYER_KEY) || a.invoiceNumber.localeCompare(b.invoiceNumber))
+    .map((d) => d.invoiceNumber)
+    .join(', ');
+}
+
+function groupDocs<T>(docs: T[], key: (d: T) => string): Map<string, T[]> {
+  const m = new Map<string, T[]>();
+  for (const d of docs) m.set(key(d), [...(m.get(key(d)) ?? []), d]);
+  return m;
+}
+
 function formatInvoiceNumber(sequenceValue: number): string {
   return `INV-${sequenceValue}`;
 }
@@ -656,15 +685,17 @@ export class InvoiceRunsService implements OnModuleInit {
           select: {
             invoiceRunId: true,
             invoiceNumber: true,
+            payerKey: true,
             dueDate: true,
             invoiceDate: true,
             paymentTerms: true,
             lastSentAt: true,
           },
+          orderBy: { dueDate: 'desc' },
         })
       : [];
     const invoiceNumberByRun = new Map(
-      suInvoiceDocs.map((d) => [d.invoiceRunId, d.invoiceNumber]),
+      [...groupDocs(suInvoiceDocs, (d) => d.invoiceRunId)].map(([runId, docs]) => [runId, joinInvoiceNumbers(docs)]),
     );
     const dueMetaByRun = new Map(
       suInvoiceDocs.map((d) => [
@@ -1072,16 +1103,15 @@ export class InvoiceRunsService implements OnModuleInit {
         invoiceRunId: true,
         serviceUserId: true,
         invoiceNumber: true,
+        payerKey: true,
         dueDate: true,
         invoiceDate: true,
         paymentTerms: true,
       },
+      orderBy: { dueDate: 'desc' },
     });
     const invoiceNumberByRunSu = new Map(
-      invoiceDocs.map((d) => [
-        `${d.invoiceRunId}::${d.serviceUserId}`,
-        d.invoiceNumber,
-      ]),
+      [...groupDocs(invoiceDocs, (d) => `${d.invoiceRunId}::${d.serviceUserId}`)].map(([k, docs]) => [k, joinInvoiceNumbers(docs)]),
     );
     const dueMetaByRunSu = new Map(
       invoiceDocs.map((d) => [
@@ -1427,16 +1457,43 @@ export class InvoiceRunsService implements OnModuleInit {
     const documents = await this.prisma.invoiceDocument.findMany({
       where: { invoiceRunId: id },
       select: {
+        id: true,
         serviceUserId: true,
         invoiceNumber: true,
+        issuedAsNumber: true,
+        payerKey: true,
+        funderId: true,
+        total: true,
+        paidAmount: true,
+        creditedAmount: true,
+        status: true,
         lastSentAt: true,
         dueDate: true,
         invoiceDate: true,
         paymentTerms: true,
       },
+      orderBy: { dueDate: 'desc' },
     });
     const invoiceNumberBySu = new Map(
-      documents.map((d) => [d.serviceUserId, d.invoiceNumber]),
+      [...groupDocs(documents, (d) => d.serviceUserId)].map(([su, docs]) => [su, joinInvoiceNumbers(docs)]),
+    );
+    // RP-34: each payer's invoice for the person, with its own total, payments, credits and balance.
+    const payerInvoicesBySu = groupDocs(
+      documents.map((d) => ({
+        invoiceDocumentId: d.id,
+        serviceUserId: d.serviceUserId,
+        invoiceNumber: d.invoiceNumber,
+        issuedAsNumber: d.issuedAsNumber,
+        payerKey: d.payerKey,
+        funderId: d.funderId,
+        total: new Prisma.Decimal(d.total).toFixed(2),
+        paid: new Prisma.Decimal(d.paidAmount).toFixed(2),
+        credited: new Prisma.Decimal(d.creditedAmount).toFixed(2),
+        outstanding: Prisma.Decimal.max(0, new Prisma.Decimal(d.total).minus(d.creditedAmount).minus(d.paidAmount)).toFixed(2),
+        status: d.status,
+        dueDate: d.dueDate?.toISOString().slice(0, 10) ?? null,
+      })),
+      (d) => d.serviceUserId,
     );
     const lastSentAtBySu = new Map(
       documents
@@ -1848,6 +1905,8 @@ export class InvoiceRunsService implements OnModuleInit {
           ...summary,
           invoiceNumber:
             invoiceNumberBySu.get(su.serviceUserId) ?? null,
+          // RP-34: one invoice per payer (own number, total, payments, credits, balance, status).
+          payerInvoices: payerInvoicesBySu.get(su.serviceUserId) ?? [],
           funders: fundersWithPaid,
           paid: formatMoney(paid),
           paidValue: paid,
@@ -3488,10 +3547,9 @@ export class InvoiceRunsService implements OnModuleInit {
           : BillingRunExportStatus.NOT_STARTED,
       },
     });
-    // A person whose every line was an exception has no invoice on this run.
-    await tx.invoiceDocument.deleteMany({
-      where: { invoiceRunId: id, serviceUserId: { notIn: [...serviceUserIds] } },
-    });
+    // RP-34: invoices follow the remaining lines per person and payer (a payer whose every line was an
+    // exception has no invoice on this run).
+    await this.syncInvoiceDocuments(tx, id, [...serviceUserIds]);
 
     await recordInvoiceRunAuditEvent(tx, {
       invoiceRunId: id,
@@ -4755,54 +4813,93 @@ export class InvoiceRunsService implements OnModuleInit {
    * If the run already has a run-level number (assigned on create) and no
    * documents yet, the first service-user document reuses that number.
    */
+  /**
+   * RP-34: one invoice document per (run, service user, payer) — the unit receivables are tracked
+   * against. Groups come from the run's billable (non-exception) lines; each document's total is the
+   * exact sum of its lines. A run that is not yet issued keeps its documents in step with its lines
+   * (new groups numbered from the sequence, documents for groups that disappeared removed when nothing
+   * was paid against them); an issued run's documents are never renumbered or re-totalled here.
+   */
   private async syncInvoiceDocuments(
     tx: Prisma.TransactionClient,
     invoiceRunId: string,
     serviceUserIds: string[],
   ): Promise<void> {
-    const uniqueIds = [...new Set(serviceUserIds.filter(Boolean))];
-    if (!uniqueIds.length) return;
-
     const run = await tx.invoiceRun.findUnique({
       where: { id: invoiceRunId },
-      select: { invoiceNumber: true, sequenceValue: true },
+      select: { invoiceNumber: true, sequenceValue: true, status: true },
     });
+    if (!run) return;
+    const issued = ISSUED_RUN_STATUSES.includes(run.status);
+
+    const lines = await tx.invoiceRunLine.findMany({
+      where: { invoiceRunId, exceptionMessage: null },
+      select: { serviceUserId: true, funderId: true, amount: true },
+    });
+    type Group = { serviceUserId: string; funderId: string | null; payerKey: string; total: Prisma.Decimal };
+    const groups = new Map<string, Group>();
+    for (const l of lines) {
+      const payerKey = l.funderId ?? DIRECT_PAYER_KEY;
+      const key = `${l.serviceUserId}|${payerKey}`;
+      const g = groups.get(key) ?? { serviceUserId: l.serviceUserId, funderId: l.funderId, payerKey, total: new Prisma.Decimal(0) };
+      g.total = g.total.plus(l.amount);
+      groups.set(key, g);
+    }
 
     const existing = await tx.invoiceDocument.findMany({
-      where: { invoiceRunId, serviceUserId: { in: uniqueIds } },
+      where: { invoiceRunId },
       select: {
         id: true,
         serviceUserId: true,
+        payerKey: true,
+        total: true,
         invoiceDate: true,
         dueDate: true,
         paymentTerms: true,
         createdAt: true,
+        _count: { select: { allocations: true } },
       },
     });
-    const have = new Set(existing.map((d) => d.serviceUserId));
-    const missing = uniqueIds.filter((id) => !have.has(id));
+    const byKey = new Map(existing.map((d) => [`${d.serviceUserId}|${d.payerKey}`, d]));
 
-    const anyDocsOnRun = await tx.invoiceDocument.count({
-      where: { invoiceRunId },
-    });
+    if (!issued) {
+      // Groups that no longer exist on a run not yet issued: their documents go (nothing can be paid
+      // against a run before approval; anything allocated is kept and refused below).
+      for (const d of existing) {
+        if (groups.has(`${d.serviceUserId}|${d.payerKey}`)) continue;
+        if (d._count.allocations > 0) {
+          throw new ConflictException(`Invoice for ${d.serviceUserId} has payments allocated and cannot be removed from the run.`);
+        }
+        await tx.invoiceDocument.delete({ where: { id: d.id } });
+      }
+    }
 
     const termsBySu = await this.resolvePaymentTermsByServiceUser(
       tx,
-      uniqueIds,
+      [...new Set([...serviceUserIds, ...[...groups.values()].map((g) => g.serviceUserId)].filter(Boolean))],
       invoiceRunId,
     );
     const invoiceDate = utcDateOnly(new Date());
+    let reusedRunNumber = existing.length > 0;
 
-    let reusedRunNumber = false;
-    for (const serviceUserId of missing) {
+    const ordered = [...groups.values()].sort(
+      (a, b) =>
+        a.serviceUserId.localeCompare(b.serviceUserId) ||
+        Number(a.funderId === null) - Number(b.funderId === null) ||
+        a.payerKey.localeCompare(b.payerKey),
+    );
+    for (const g of ordered) {
+      const doc = byKey.get(`${g.serviceUserId}|${g.payerKey}`);
+      if (doc) {
+        if (!issued && !new Prisma.Decimal(doc.total).equals(g.total)) {
+          await tx.invoiceDocument.update({ where: { id: doc.id }, data: { total: g.total, funderId: g.funderId } });
+        }
+        continue;
+      }
+      if (issued) continue; // an issued run's invoices are fixed
       let sequenceValue: number;
       let invoiceNumber: string;
-      if (
-        !reusedRunNumber &&
-        anyDocsOnRun === 0 &&
-        run?.sequenceValue != null &&
-        run.invoiceNumber
-      ) {
+      if (!reusedRunNumber && run.sequenceValue != null && run.invoiceNumber) {
         sequenceValue = run.sequenceValue;
         invoiceNumber = run.invoiceNumber;
         reusedRunNumber = true;
@@ -4810,15 +4907,15 @@ export class InvoiceRunsService implements OnModuleInit {
         sequenceValue = await this.allocateInvoiceSequence(tx);
         invoiceNumber = formatInvoiceNumber(sequenceValue);
       }
-      const termsRaw = termsBySu.get(serviceUserId) ?? null;
-      const { dueDate, paymentTermsLabel } = computeInvoiceDueDate(
-        invoiceDate,
-        termsRaw,
-      );
+      const termsRaw = termsBySu.get(g.serviceUserId) ?? null;
+      const { dueDate, paymentTermsLabel } = computeInvoiceDueDate(invoiceDate, termsRaw);
       await tx.invoiceDocument.create({
         data: {
           invoiceRunId,
-          serviceUserId,
+          serviceUserId: g.serviceUserId,
+          funderId: g.funderId,
+          payerKey: g.payerKey,
+          total: g.total,
           sequenceValue,
           invoiceNumber,
           invoiceDate,

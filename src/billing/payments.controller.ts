@@ -3,12 +3,12 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
-import { OrganisationScope } from '../common/scope/record-scope.decorator';
+import { OrganisationScope, ServiceUserScope } from '../common/scope/record-scope.decorator';
 import {
   BILLING_ORGANISATION_RECORD_MESSAGE,
   BILLING_ORGANISATION_SCOPE_PERMISSION,
 } from '../common/scope/organisation-scope-permissions';
-import { Permissions } from '../common/decorators/permissions.decorator';
+import { AnyPermission, Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { PaymentsService } from './payments.service';
@@ -37,6 +37,22 @@ export class PaymentsController {
   @ApiOperation({ summary: 'Aged receivables buckets' })
   agedDebt() {
     return this.service.getAgedDebt();
+  }
+
+  @Get('aged-debt/by-payer')
+  @Permissions('billing.payments.read')
+  @ApiOperation({ summary: 'RP-34: aged debt per payer (funder or client), from each invoice balance' })
+  agedDebtByPayer() {
+    return this.service.getAgedDebtByPayer();
+  }
+
+  @Get('statement/:serviceUserId')
+  @AnyPermission('billing.payments.read', 'billing.invoice_runs.read')
+  // A person's statement follows the person (branch users reach their own people; 404 otherwise).
+  @ServiceUserScope('serviceUserId')
+  @ApiOperation({ summary: "RP-34: statement of account for a person: each payer's invoices, payments, credits and balance" })
+  statement(@Param('serviceUserId') serviceUserId: string) {
+    return this.service.statementForServiceUser(serviceUserId);
   }
 
   @Get('outstanding-invoices')

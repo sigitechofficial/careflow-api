@@ -11575,10 +11575,26 @@ model InvoiceDocument {
   lastSentAt    DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
+  /// RP-34: one invoice per (run, service user, payer). The payer's funder (null for direct lines).
+  funderId       String?               @db.Uuid
+  /// funderId, or 'direct' for lines with no funder.
+  payerKey       String
+  /// The sum of this payer's billable lines for the person on the run (to the penny).
+  total          Decimal               @default(0) @db.Decimal(12, 2)
+  /// Derived by trigger from live payment allocations.
+  paidAmount     Decimal               @default(0) @db.Decimal(12, 2)
+  /// RP-27: credit notes against this invoice.
+  creditedAmount Decimal               @default(0) @db.Decimal(12, 2)
+  /// Derived: OPEN, PART_PAID, PAID (outstanding = total - credited - paid), or VOID.
+  status         InvoiceDocumentStatus @default(OPEN)
+  /// RP-34 migration: the number this payer actually received when one number covered several payers.
+  issuedAsNumber String?
 
-  invoiceRun InvoiceRun @relation(fields: [invoiceRunId], references: [id], onDelete: Cascade)
+  invoiceRun  InvoiceRun          @relation(fields: [invoiceRunId], references: [id], onDelete: Cascade)
+  allocations PaymentAllocation[]
 
-  @@unique([invoiceRunId, serviceUserId])
+  @@unique([invoiceRunId, serviceUserId, payerKey])
+  @@index([funderId])
   @@index([invoiceRunId])
   @@index([serviceUserId])
   @@index([dueDate])
@@ -11711,6 +11727,16 @@ model InvoiceRunClaim {
   @@schema("billing")
 }
 
+/// RP-34: an invoice's balance state, derived from allocations and credits (VOID set by RP-27).
+enum InvoiceDocumentStatus {
+  OPEN
+  PART_PAID
+  PAID
+  VOID
+
+  @@schema("billing")
+}
+
 enum PaymentType {
   COUNCIL_REMITTANCE
   BANK_TRANSFER
@@ -11780,8 +11806,14 @@ model PaymentAllocation {
   reversedById   String?   @db.Uuid
   reversalReason String?
 
-  payment    Payment    @relation(fields: [paymentId], references: [id], onDelete: Cascade)
-  invoiceRun InvoiceRun @relation(fields: [invoiceRunId], references: [id], onDelete: Restrict)
+  /// RP-34: the one payer's invoice this money pays (required for a live allocation).
+  invoiceDocumentId String?  @db.Uuid
+
+  payment         Payment          @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  invoiceRun      InvoiceRun       @relation(fields: [invoiceRunId], references: [id], onDelete: Restrict)
+  invoiceDocument InvoiceDocument? @relation(fields: [invoiceDocumentId], references: [id], onDelete: Restrict)
+
+  @@index([invoiceDocumentId])
 
   @@index([paymentId])
   @@index([invoiceRunId])
