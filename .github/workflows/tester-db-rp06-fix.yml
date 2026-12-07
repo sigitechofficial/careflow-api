@@ -108,11 +108,14 @@ jobs:
           VPS_PORT="${VPS_PORT:-22}"
           SUPERSEDE_CLEAN="$(echo "$SUPERSEDE_IDS" | tr -d '[:space:]')"
           # Inputs were validated above; they are passed as positional args, not pasted into the script.
+          # ssh joins its args into one remote command line, so quote each one (keeps spaces and empties).
+          REMOTE_ARGS="$(printf '%q ' "$ACTION" "${BACKEND_DEPLOY_PATH:-}" "${KEEP_ID:-}" "$SUPERSEDE_CLEAN" "${APPROVED_BY:-}")"
           # shellcheck disable=SC2086
           ssh -i ~/.ssh/deploy_key -p "$VPS_PORT" $SSH_OPTS "$VPS_USER@$VPS_HOST" \
-            bash -s -- "$ACTION" "${BACKEND_DEPLOY_PATH:-}" "${KEEP_ID:-}" "$SUPERSEDE_CLEAN" "${APPROVED_BY:-}" << 'REMOTE_SCRIPT'
+            "bash -s -- $REMOTE_ARGS" << 'REMOTE_SCRIPT'
           set -euo pipefail
-          ACTION="$1"; LIVE_PATH="$2"; KEEP_ID="$3"; SUPERSEDE_IDS="$4"; APPROVED_BY="$5"
+          # ssh joins the args into one string, so empty ones arrive missing.
+          ACTION="${1:-}"; LIVE_PATH="${2:-}"; KEEP_ID="${3:-}"; SUPERSEDE_IDS="${4:-}"; APPROVED_BY="${5:-}"
           [ -n "$LIVE_PATH" ] || LIVE_PATH="/home/sigisolutions/careflowbackend.sigisolutions.net"
           MIGRATION="20270305060000_one_accepted_quote"
           BACKUP_DIR="/home/sigisolutions/deployments/careflow-api/db-backups"
