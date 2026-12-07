@@ -124,14 +124,24 @@ jobs:
           [ -f .env ] || { echo "Missing .env in $LIVE_PATH"; exit 1; }
           set -a; . ./.env; set +a
           [ -n "${DATABASE_URL:-}" ] || { echo "DATABASE_URL is not set"; exit 1; }
-          # psql does not accept Prisma's ?schema=... parameter.
-          DB_URL="${DATABASE_URL%%\?*}"
+          # The password may hold characters (e.g. "@") that psql can't read in a URL, and psql errors
+          # echo the URL. Split it into PG* variables instead: the last "@" ends the password.
+          url_decode() { local s="${1//+/ }"; printf '%b' "${s//%/\\x}"; }
+          REST="${DATABASE_URL#*://}"; REST="${REST%%\?*}"
+          USERINFO="${REST%@*}"; HOSTPART="${REST##*@}"
+          export PGUSER="$(url_decode "${USERINFO%%:*}")"
+          export PGPASSWORD="$(url_decode "${USERINFO#*:}")"
+          HOSTPORT="${HOSTPART%%/*}"
+          export PGDATABASE="${HOSTPART#*/}"
+          export PGHOST="${HOSTPORT%%:*}"
+          if [ "$HOSTPORT" != "$PGHOST" ]; then export PGPORT="${HOSTPORT#*:}"; fi
+          echo "Database: $PGDATABASE on $PGHOST:${PGPORT:-5432} as $PGUSER"
 
           echo "Site: $LIVE_PATH"
           [ -f release.json ] && { echo "Code on the site (release.json):"; cat release.json; echo; }
 
           inspect() {
-            PGOPTIONS='-c default_transaction_read_only=on' psql "$DB_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
+            PGOPTIONS='-c default_transaction_read_only=on' psql -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
           \echo '== Migration row'
           SELECT migration_name, started_at, finished_at, rolled_back_at, applied_steps_count
             FROM public."_prisma_migrations" WHERE migration_name = '20270305060000_one_accepted_quote';
@@ -175,12 +185,12 @@ jobs:
           BACKUP="$BACKUP_DIR/db-before-rp06-fix-$TS.dump"
           mkdir -p "$BACKUP_DIR"
           echo "Backing up the database to $BACKUP ..."
-          pg_dump -Fc "$DB_URL" -f "$BACKUP" </dev/null
+          pg_dump -Fc -f "$BACKUP" </dev/null
           ls -lh "$BACKUP"
 
           SUPERSEDE_ARRAY="{$SUPERSEDE_IDS}"
           echo "Superseding $SUPERSEDE_IDS, keeping $KEEP_ID ..."
-          psql "$DB_URL" -v ON_ERROR_STOP=1 -P pager=off \
+          psql -v ON_ERROR_STOP=1 -P pager=off \
             -v keep_id="$KEEP_ID" -v supersede="$SUPERSEDE_ARRAY" -v approved_by="$APPROVED_BY" <<'SQL'
           BEGIN;
           SELECT set_config('rp06.keep', :'keep_id', true),
@@ -257,13 +267,13 @@ jobs:
           SQL
 
           echo "Data fixed. Checking what the migration checks..."
-          DUPS="$(psql "$DB_URL" -tA -v ON_ERROR_STOP=1 -c "
+          DUPS="$(psql -tA -v ON_ERROR_STOP=1 -c "
             SELECT (SELECT count(*) FROM (SELECT q.\"enquiryId\" FROM service_users.\"EnquiryQuotationVersion\" v
                       JOIN service_users.\"EnquiryQuotation\" q ON q.\"id\" = v.\"quotationId\"
                      WHERE v.\"status\" = 'ACCEPTED' GROUP BY q.\"enquiryId\" HAVING count(*) > 1) a)
                  + (SELECT count(*) FROM (SELECT \"enquiryId\" FROM service_users.\"EnquiryQuotation\"
                      WHERE \"isCurrent\" AND \"deletedAt\" IS NULL GROUP BY \"enquiryId\" HAVING count(*) > 1) b);")"
-          COL="$(psql "$DB_URL" -tA -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM information_schema.columns
+          COL="$(psql -tA -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM information_schema.columns
             WHERE table_schema = 'service_users' AND table_name = 'EnquiryQuotationVersion' AND column_name = 'enquiryId';")"
           inspect
           if [ "$DUPS" != "0" ]; then
@@ -281,7 +291,7 @@ jobs:
           for C in /opt/cpanel/ea-nodejs22/bin /opt/cpanel/ea-nodejs20/bin; do [ -x "$C/node" ] && export PATH="$C:$PATH" && break; done
           echo "node: $(node -v 2>/dev/null || echo MISSING)"
           npx prisma migrate resolve --rolled-back "$MIGRATION" </dev/null
-          psql "$DB_URL" -P pager=off -c "SELECT migration_name, finished_at, rolled_back_at FROM public.\"_prisma_migrations\" WHERE migration_name = '$MIGRATION';"
+          psql -P pager=off -c "SELECT migration_name, finished_at, rolled_back_at FROM public.\"_prisma_migrations\" WHERE migration_name = '$MIGRATION';"
           echo "Done. Backup: $BACKUP"
           echo "Next: re-run the 'Deploy Careflow API' workflow."
           REMOTE_SCRIPT
