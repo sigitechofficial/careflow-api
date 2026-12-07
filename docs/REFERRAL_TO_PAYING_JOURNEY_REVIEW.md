@@ -60,7 +60,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-24 | High | Invoiced visits can be re-priced | Fixed | `journey-fixes` | API `0815bce`, `58a7021`, `9ffbcd5` | — |
 | RP-25 | High | Run status changes not atomic | Fixed | `journey-fixes` | API `24b7810`; admin `4414f117` | — |
 | RP-26 | High | Runs sent unlocked; resend broken | Fixed | `journey-fixes` | API `24b7810`, `4387763`, `fc756eb`; admin `c2f7abd9` | — |
-| RP-27 | High | Invoices cannot be corrected | Fixed | Batch 5 (`journey-financial-controls`) | API `(RP-27 commit)`; admin `0f6d7491` | Refunds of money already paid |
+| RP-27 | High | Invoices cannot be corrected | Fixed | Batch 5 (`journey-financial-controls`) | API `c2157a53`; admin `0f6d7491` | Refunds of money already paid |
 | RP-28 | High | Multi-funder split by name | Fixed | Integration | API `2aefe66` | — |
 | RP-29 | Medium | Run silently leaves out other cadences | Partly fixed | `journey-pricing` + integration | API `6796a37`, `9a0eed8`, `0022ae8`; admin `4d0fbb74`, `fe344c23` | See "Current status" under RP-29 |
 | RP-30 | Medium | Private client invoices as CSV | Not started | Batch 8 | — | All of it |
@@ -1008,7 +1008,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
     - a claim clash while calculating says to calculate again;
     - a clash at lock says nothing changed and to contact CareAdmin support quoting the run and visits.
   - These refusals are 409s. Spec: `invoice-lock-messages.spec.ts` (3).
-- **Status update (2026-12-07, batch 5):** JRY-100 re-check: visits billed on runs approved by older code after the first backfill had `includedInInvoiceRunId` but no charge lock, so their bill window could still be edited (200 on PAID INV-1002). Migration `20270306050000_charge_lock_backfill_issued_runs` locks every such visit to the run that already claims or included it (0 rows on careadmin_integration; 2 rows on the main database, fixed when it migrates). API `@@BACKFILL@@`.
+- **Status update (2026-12-07, batch 5):** JRY-100 re-check: visits billed on runs approved by older code after the first backfill had `includedInInvoiceRunId` but no charge lock, so their bill window could still be edited (200 on PAID INV-1002). Migration `20270306050000_charge_lock_backfill_issued_runs` locks every such visit to the run that already claims or included it (0 rows on careadmin_integration; 2 rows on the main database, fixed when it migrates). API (backfill commit).
 
 #### RP-25 — High — Invoice run status changes are not atomic, and CALCULATING has no way out
 - **Sources:** BE-5, SEC-9 (part).
@@ -1079,7 +1079,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Acceptance criteria:**
   - A locked line can be corrected with a credit plus a re-bill, linked in the audit trail.
   - Totals per person and per funder net correctly.
-- **Status (2026-12-07, batch 5): Fixed.** API `(RP-27 commit)`; admin `0f6d7491`. Migration `20270306040000_invoice_corrections`. Covers JRY-101 and the screen half of JRY-47.
+- **Status (2026-12-07, batch 5): Fixed.** API `c2157a53`; admin `0f6d7491`. Migration `20270306040000_invoice_corrections`. Covers JRY-101 and the screen half of JRY-47.
   - **A sent invoice is never edited in place.** Every correction names one payer's invoice (RP-34) through `InvoiceCorrectionsService` (`/billing/invoices`, organisation finance scope like invoice runs):
     - **Void** (`POST /billing/invoices/:id/void`, reason ≥ 5, `billing.invoices.correct`): only on a locked run, before the invoice is emailed or the run recorded as sent, and with nothing paid or credited; otherwise 409 with the reason ("This invoice has been sent, so it cannot be voided. Issue a credit note instead."). The invoice becomes VOID with who / when / why; its visits and charged cancellations go to the next run when no other standing invoice on the run bills them (claim removed, RP-24 charge lock released through the guarded release path).
     - **Credit note** (`POST /billing/invoices/:id/credit-notes`, FULL or PARTIAL, reason): created waiting for approval and asked through RP-37 (kind CREDIT_NOTE, permission `billing.invoices.credit_approve`, threshold on the amount). The checker's approval numbers it in its own sequence (`CN-1001`, …), issues it and records approver and maker. Issued credits reduce the invoice balance through the same balance as payments (`creditedAmount`, trigger), so outstanding = total − credited − paid; credits plus payments can never exceed the total (service check and trigger `OVER_CREDIT`). A full credit with "re-bill the visits" releases their charge lock and claim so the next run bills them again at the corrected price (credit + re-bill). A credit note is never deleted or changed once decided (trigger `CREDIT_HISTORY`).
