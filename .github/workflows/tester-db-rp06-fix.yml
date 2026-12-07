@@ -171,6 +171,71 @@ jobs:
             FROM service_users."EnquiryQuotation" q JOIN service_users."Enquiry" e ON e."id" = q."enquiryId"
            WHERE q."isCurrent" AND q."deletedAt" IS NULL
            GROUP BY e."referenceNumber" HAVING count(*) > 1;
+          \echo '== Compare the ACCEPTED versions: only the fields that differ'
+          WITH rp06_dup AS (
+            SELECT e."referenceNumber" AS enquiry, q."quotationNumber" || ' V' || v."versionNumber" AS quote, v."id" AS vid
+              FROM service_users."EnquiryQuotationVersion" v
+              JOIN service_users."EnquiryQuotation" q ON q."id" = v."quotationId"
+              JOIN service_users."Enquiry" e ON e."id" = q."enquiryId"
+             WHERE v."status" = 'ACCEPTED'
+               AND q."enquiryId" IN (
+                 SELECT q2."enquiryId" FROM service_users."EnquiryQuotationVersion" v2
+                   JOIN service_users."EnquiryQuotation" q2 ON q2."id" = v2."quotationId"
+                  WHERE v2."status" = 'ACCEPTED' GROUP BY q2."enquiryId" HAVING count(*) > 1)),
+          doc AS (
+            SELECT d.enquiry, d.quote,
+                   to_jsonb(v) - ARRAY['id', 'versionNumber', 'createdAt', 'updatedAt'] AS j
+              FROM rp06_dup d JOIN service_users."EnquiryQuotationVersion" v ON v."id" = d.vid)
+          SELECT enquiry, k AS field,
+                 string_agg(quote || ' = ' || coalesce(left(j ->> k, 300), '(empty)'), E'\n' ORDER BY quote) AS "values"
+            FROM doc, LATERAL jsonb_object_keys(j) k
+           GROUP BY enquiry, k
+          HAVING count(DISTINCT coalesce(j -> k, 'null'::jsonb)) > 1
+           ORDER BY enquiry, k;
+          \echo '== Compare the ACCEPTED versions: visit patterns, funding and extras (same fingerprint = same rows)'
+          WITH rp06_dup AS (
+            SELECT e."referenceNumber" AS enquiry, q."quotationNumber" || ' V' || v."versionNumber" AS quote, v."id" AS vid
+              FROM service_users."EnquiryQuotationVersion" v
+              JOIN service_users."EnquiryQuotation" q ON q."id" = v."quotationId"
+              JOIN service_users."Enquiry" e ON e."id" = q."enquiryId"
+             WHERE v."status" = 'ACCEPTED'
+               AND q."enquiryId" IN (
+                 SELECT q2."enquiryId" FROM service_users."EnquiryQuotationVersion" v2
+                   JOIN service_users."EnquiryQuotation" q2 ON q2."id" = v2."quotationId"
+                  WHERE v2."status" = 'ACCEPTED' GROUP BY q2."enquiryId" HAVING count(*) > 1))
+          SELECT d.enquiry, d.quote, t.part, t.rows, left(md5(t.body), 8) AS fingerprint
+            FROM rp06_dup d,
+            LATERAL (
+              SELECT 'visit patterns' AS part, count(*) AS rows,
+                     coalesce(string_agg((to_jsonb(p) - ARRAY['id', 'versionId', 'createdAt', 'updatedAt'])::text, '|'
+                                         ORDER BY (to_jsonb(p) - ARRAY['id', 'versionId', 'createdAt', 'updatedAt'])::text), '') AS body
+                FROM service_users."EnquiryQuotationVisitPattern" p WHERE p."versionId" = d.vid
+              UNION ALL
+              SELECT 'funding', count(*),
+                     coalesce(string_agg((to_jsonb(f) - ARRAY['id', 'versionId', 'createdAt', 'updatedAt'])::text, '|'
+                                         ORDER BY (to_jsonb(f) - ARRAY['id', 'versionId', 'createdAt', 'updatedAt'])::text), '')
+                FROM service_users."EnquiryQuotationFunding" f WHERE f."versionId" = d.vid
+              UNION ALL
+              SELECT 'extras', count(*),
+                     coalesce(string_agg((to_jsonb(x) - ARRAY['id', 'versionId', 'createdAt', 'updatedAt'])::text, '|'
+                                         ORDER BY (to_jsonb(x) - ARRAY['id', 'versionId', 'createdAt', 'updatedAt'])::text), '')
+                FROM service_users."EnquiryQuotationExtra" x WHERE x."versionId" = d.vid
+            ) t
+           ORDER BY d.enquiry, t.part, d.quote;
+          \echo '== Visit patterns of each ACCEPTED version'
+          WITH rp06_dup AS (
+            SELECT e."referenceNumber" AS enquiry, q."quotationNumber" || ' V' || v."versionNumber" AS quote, v."id" AS vid
+              FROM service_users."EnquiryQuotationVersion" v
+              JOIN service_users."EnquiryQuotation" q ON q."id" = v."quotationId"
+              JOIN service_users."Enquiry" e ON e."id" = q."enquiryId"
+             WHERE v."status" = 'ACCEPTED'
+               AND q."enquiryId" IN (
+                 SELECT q2."enquiryId" FROM service_users."EnquiryQuotationVersion" v2
+                   JOIN service_users."EnquiryQuotation" q2 ON q2."id" = v2."quotationId"
+                  WHERE v2."status" = 'ACCEPTED' GROUP BY q2."enquiryId" HAVING count(*) > 1))
+          SELECT d.quote, to_jsonb(p) - ARRAY['id', 'versionId', 'createdAt', 'updatedAt'] AS pattern
+            FROM rp06_dup d JOIN service_users."EnquiryQuotationVisitPattern" p ON p."versionId" = d.vid
+           ORDER BY d.quote, 2::text;
           SQL
           }
 
