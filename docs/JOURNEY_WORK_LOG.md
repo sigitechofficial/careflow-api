@@ -28,12 +28,12 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 26 | 82 | 57 | 13 | 178 |
+| **JRY** | 32 | 107 | 71 | 18 | 228 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 37 | 118 | 83 | 15 | 253 |
+| **All** | 43 | 143 | 97 | 20 | 303 |
 
-Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81). Round 8 added carer observations and complaints (JRY-82..84). Round 9 added access control for carers and branch-scoped office staff, and clock-out gates (JRY-85). Round 10 added leavers (JRY-86) and three parallel testers: workforce (JRY-87..99), finance (JRY-100..120) and scheduling operations (JRY-121..133). Round 11 added clinical records (JRY-134..148), information governance (JRY-149..161) and CRM and reporting (JRY-162..173); re-verification on the updated code (merge 83000607) added JRY-174..178. Re-verified items: 1 fixed, 7 partly fixed, 87 still open.
+Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81). Round 8 added carer observations and complaints (JRY-82..84). Round 9 added access control for carers and branch-scoped office staff, and clock-out gates (JRY-85). Round 10 added leavers (JRY-86) and three parallel testers: workforce (JRY-87..99), finance (JRY-100..120) and scheduling operations (JRY-121..133). Round 11 added clinical records (JRY-134..148), information governance (JRY-149..161) and CRM and reporting (JRY-162..173); re-verification on the updated code (merge 83000607) added JRY-174..178. Re-verified items: 1 fixed, 7 partly fixed, 87 still open. Round 12 added carer app robustness and lone-worker safety (JRY-179..194), incidents and hospital stays (JRY-195..209), and night, live-in and household care with the hours-approvals queue (JRY-210..223).
 
 ### Critical items
 
@@ -63,6 +63,12 @@ Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquir
 - **JRY-135** — Let the office confirm a DNACPR / ReSPECT decision, and show the confirmed decision to carers on the visit screen
 - **JRY-149** — Never let a user, or a mislabelled notification type, silence missed-visit safeguarding and late-visit alerts
 - **JRY-150** — Provide subject access, rectification, restriction, erasure and retention for people and staff
+- **JRY-179** — Let a carer raise an SOS whenever they are on shift, including after clock-out and between visits
+- **JRY-180** — Route SOS to the on-call responder by a real channel, escalate it when nobody acknowledges, and treat "unsafe situation" as a staff-safety alert
+- **JRY-183** — Never hard-delete SOS alerts, attendance, MAR or observations when an office user "resets" a visit
+- **JRY-195** — Restore the visits a hospital stay called off when the person comes home early, and make the return prompt say what it will actually do
+- **JRY-201** — Do not let closing an incident lock out its open Duty of Candour steps and corrective actions
+- **JRY-215** — Make live-in care a scheduled, monitored and paid service, not a profile form
 - **SSOT-04** — Stop stale enquiry coordinates being attached to the service user's address, and keep an address history
 - **SSOT-07** — Stop draft initial-assessment answers writing straight into live, carer-facing records
 - **SSOT-10** — Model commissioned hours once, effective-dated and typed, instead of as seven loosely synced copies
@@ -97,6 +103,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] The empty state never says referrals are handled automatically when no channel is connected.
 - **Related:** JRY-05, JMAP (referral ingestion)
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — No intake channel without AI/mailbox; the empty state still says referrals are handled automatically. No batch 4 change. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-02 — Capture the facts a provider needs at referral: contact, NHS number, GP, next of kin, consent, risks
 - **Severity:** High
@@ -112,6 +119,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] An urgent risk flag at referral is visible to whoever books the assessment and the first visit.
 - **Related:** SSOT (identity, contacts), JRY-03
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — The referral form still has no person phone, NHS number, GP, next of kin/LPA, consent/lawful basis, discharge date/location or risk flags. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-03 — Stop using care-plan form templates as the "care needs" list at referral
 - **Severity:** Medium
@@ -126,6 +134,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Each need maps to the care-plan sections it pre-populates.
 - **Related:** JRY-02, SSOT (care needs)
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — "Care needs" is still "Select care plans…" with hint "Care plans from Settings → Care pathway". Repro: same form, Care needs picker. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-04 — Split "funding type" into funder, contract basis and service type
 - **Severity:** Medium
@@ -140,6 +149,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Invoices and rates resolve from the contract reference.
 - **Related:** SSOT (funding and rates), JRY-07
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — "Funding type" still mixes payer, contract basis and service type ("Local authority — spot purchase" chosen for ENQ-2026-0007). Repro: same form, Funding type picker, hint "Managed in Settings → Funding types". Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-05 — Start the referral clock at receipt, assign an owner and acknowledge the referrer
 - **Severity:** High
@@ -155,6 +165,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] The referrer receives an acknowledgement with the reference number.
 - **Related:** JRY-01
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — Received-at not defaulted, owner Unassigned, no acknowledgement. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-06 — Make one governed route from referral to service user
 - **Severity:** High
@@ -169,6 +180,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] A service user cannot become active without a completed assessment and an agreed package (configurable per service type).
 - **Related:** JMAP, SSOT
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Partly fixed** (RP-10 `a029d927`, `4315fa53`; RP-05 `93aba9c8`) — All person-making routes now go through one conversion service; Mark as won needs an agreement; the board cannot drop onto Won. Still failing: "Start full initial assessment" creates a Pre-admission person from an enquiry at any stage, **including a Lost one**, outside the conversion rules (see JRY-164 and JRY-224). Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-07 — Separate branches from the councils and contracts they serve
 - **Severity:** Medium
@@ -183,6 +195,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] A package records its branch and its contract independently.
 - **Related:** JRY-04, QM-GOV (organisation hierarchy)
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — Branch picker still lists "London · Greenwich council - Greenwich" (and other council/contract names) as branches. Repro: `/crm/new` → Receiving branch. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-08 — Label every input on the enquiry and referral form
 - **Severity:** Medium
@@ -196,6 +209,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Every control on the form has an accessible name matching its visible label (axe passes).
 - **Related:** QM-UX-08
 - **Verified:** observed in the running app (accessibility tree)
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Partly fixed** (not a batch 4 change) — Most inputs on `/crm/new` are now wrapped in their `<label>` (`input.labels` returns "First name*", "Last name*", "Referring organisation*", "Name", "Role", "Phone", "Email", "Hours per week*" …), so they have accessible names. Still unnamed: the address finder's postcode box and "Start typing the address or postcode…" (placeholder only), and the companion text inputs next to each date field (no label, no aria). Selects take the whole label text including every option ("Source Self Family GP Hospital …"). Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-09 — Show validation errors once, on the field, in plain words
 - **Severity:** Medium
@@ -210,6 +224,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] System-error toasts carry a correlation ID; validation messages never mention support.
 - **Related:** QM-UX-08
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — Submitting without a branch shows a toast "Choose the branch that received this enquiry. Please try again or contact support if the problem continues."; the field is not marked and focus does not move. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-10 — Store structured addresses with a property identifier
 - **Severity:** Medium
@@ -223,6 +238,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Choosing a postcode offers the property list; the stored address has lines, postcode, UPRN and coordinates.
 - **Related:** SSOT (address)
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (env-limited; `IDEAL_POSTCODES_API_KEY` unset) — "Found SE10 9NF in Greenwich. Type the house number and street below." Address stored as one line: enquiry `addressLine "Greenwich22 Reverify Road, Greenwich"` (the lookup pre-fills "Greenwich" into the line, and my typing was appended to it — reviewer input, but the pre-fill into a free-text line is how it got there), service user `ServiceUserAddress.addressLine1` the same, `town null`, no UPRN, lat/long null. Repro steps: `coordination/jry-batch4-reverify.md`.
 - **Lead check (env):** The town-only result is because `IDEAL_POSTCODES_API_KEY` is unset locally (`/address-lookup/status` → `addressList: false`). With the key, a property list with lines and coordinates is returned. The remaining defect is the degraded mode (single free-text line, no UPRN) and the lack of structured storage.
 
 ### JRY-11 — Stop tracking runtime upload folders in git
@@ -237,6 +253,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] A fresh setup leaves `git status` clean.
 - **Related:** QM-GOV-19
 - **Verified:** observed (`git status` after setup)
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — `git -C careflow-api status --short uploads | wc -l` → 137 modified files under `uploads/care-pathway/standard/`. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-12 — Pin the database session time zone to UTC
 - **Severity:** Low
@@ -250,6 +267,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] `SHOW TimeZone` returns UTC in every environment.
 - **Related:** —
 - **Verified:** observed (SQL query)
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — `select current_setting('TimeZone')` → `Asia/Karachi`. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-13 — Keep form reference data usable when the API blips
 - **Severity:** Low
@@ -263,6 +281,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] After a transient 500, reference lists reload automatically or with one click; submit is blocked while required lists are unavailable.
 - **Related:** QM-UX (loading and error states)
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (code read + new evidence) — `EnquiryForm.tsx:536, 586` still render "Could not load funding types" / "Could not load staff list" as the hint with no retry. Evidence: during the API recompile at 22:13 UTC, `GET /api/crm/enquiries/9b3cfbb3-…` returned 500 and the enquiry page showed "Enquiry not found — This enquiry may have been removed." (the record existed). A server error is shown as "removed". Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-14 — Stop mapping the referring professional as the person's next of kin
 - **Severity:** Critical
@@ -278,6 +297,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] An enquiry from a family member maps to a contact only with an explicit relationship.
 - **Related:** JRY-02, SSOT (contacts)
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Fixed** (RP-56 `0e6f9227`) — Converting ENQ-2026-0007 made Rita Socialwork a professional contact (`isProfessional true`, `isPrimary false`, organisation "Reverify4-Test Royal Borough ASC", role "Social worker", reference R4-REF-001, relationship "Social Worker"). The create-service-user checklist showed "Family or next of kin — MISSING". The convert dialog lists her as "Referrer (professional contact)".
 
 ### JRY-15 — Do not create an Active service user before assessment, funding approval and agreement
 - **Severity:** High
@@ -292,6 +312,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Moving to Active with an open gate requires an override with reason, recorded in the audit trail.
 - **Related:** JRY-06, JMAP
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Fixed** (RP-12 `f135ef6f`, `8def1b06`, RP-63 `b3a9ef79`) — Conversion created a **Pre-admission** person. Ticking "Make them active now" returned the not-ready dialog and nothing was written (DB: enquiry still OFFER, no person). Make active from the record → "Not ready … 2 required checks are not met"; the override (reason ≥ 20 chars) wrote `CareStartReadinessOverride` (gates ASSESSMENT, FUNDING; expires 03/01/2027) and audit rows `care_start_readiness_overridden` + `service_user_status_changed`.
 
 ### JRY-16 — Price quotes from the funder's contract and rate card, not a typed hourly rate
 - **Severity:** High
@@ -307,6 +328,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] An invoice line for an accepted package uses the same rate as the accepted quote.
 - **Related:** JRY-04, SSOT (rates)
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (RP-07 not started) — The quote still asks for "Hourly rate (£ per carer per hour)*" typed by hand (placeholder "e.g. 25.00"); choosing Royal Borough of Greenwich did not fill any rate. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-17 — Make funding on the referral and the quote one record
 - **Severity:** Critical
@@ -322,6 +344,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Funding shown on enquiry, quote, service user and invoice is the same record.
 - **Related:** JRY-04, JRY-07, SSOT (funding)
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Partly fixed** (RP-19 work before batch 4; RP-62 `76796856`) — The quote now warns "The enquiry's funding type is 'Local authority — spot purchase', but the quote has no council, NHS or other funder…", and the funding line is carried to the service user. Still failing: the new quote starts with **no funder** ("No funders — the client pays the full amount", "Funding type: Private (set from the funders)") and, at the same time, the header says **"Everything is filled in. Ready to approve."**; referral funding type and quote funders are still separate catalogues; the referring organisation cannot be picked as a funder from the referral. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-18 — Require billing details for a funder before it can be used
 - **Severity:** Medium
@@ -335,6 +358,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] A Local Authority funder without billing contact and address cannot be used on an approved quote.
 - **Related:** JRY-17
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — Funder "Royal Borough of Greenwich" `419a3e35-0758-416d-aba7-42a1d487ad75` has only name and funding type (no billing contact, email, address, terms). It was used on approved quote EQ-2026-0009 and carried to funding line `1fe98247-…` with every `billing*` field null. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-19 — Book assessments as real appointments with qualified assessors
 - **Severity:** High
@@ -349,6 +373,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Booking creates a calendar entry and notifies the assessor; the enquiry moves to Assessment.
 - **Related:** JRY-06, JMAP
 - **Verified:** observed in the running app and DB query
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Partly fixed** (RP-05 `93aba9c8`, RP-09 `9c8beee6`) — Booking now moves the enquiry to Assessment and writes "Assessment booked" + "Moved to ASSESSMENT" events, and the outcome can be recorded after the time. Still failing: booking is still the whole edit form; the Assessor list still offers carers (Amina Yusuf, Chloe Mensah, Liam Walsh) and role accounts (Branch Admin, Care Coordinator, Company Admin, Master Allocator, Site Manager, Staff Allocator, Super Admin); no notification, task or calendar entry for the assessor. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-20 — Separate quote preparation from approval
 - **Severity:** Medium
@@ -362,6 +387,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] When policy requires, the drafter cannot approve their own quote.
 - **Related:** JRY-16
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (RP-07 not started) — Super Admin drafted and approved EQ-2026-0008 and EQ-2026-0009 alone ("Approve" offered next to "Submit for approval"; `POST …/approve` 201). Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-21 — Address the quote to the right party and allow electronic acceptance
 - **Severity:** Medium
@@ -377,6 +403,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] A recipient can accept the exact version online and the acceptance is recorded.
 - **Related:** JRY-14
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — Preview/PDF for the council-funded EQ-2026-0008: "Prepared for Reverify4-Test Journeyperson", "Issue date 2026-12-06", "Valid until 2027-01-05", "Proposed start 2026-12-14" (ISO), "To accept, please contact us; acceptance is recorded by our office." Record send "Emailed outside CareFlow": "Sent at" empty by default. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-22 — Carry the accepted funding onto the service user at conversion
 - **Severity:** Critical
@@ -391,6 +418,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Conversion cannot complete with the funding left behind.
 - **Related:** JRY-17, SSOT-13, SSOT-14
 - **Verified:** observed in the running app and DB query
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Partly fixed** (RP-19, before batch 4) — After conversion the person has funding line `1fe98247-…`: Royal Borough of Greenwich, £182/wk, £26/h, 7 h, start 14/12/2026, status PENDING, `sourceQuotationVersionId b3a77e5f-…`, charge card "Reverify4-Test Journeyperson — quoted rates (EQ-2026-0009 V1)". Still failing the acceptance criterion "as the same record": it is a copy; the quote's funding row (`PENDING_APPROVAL`) and the person's line (`PENDING`) are separate and can diverge. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-23 — Store contacts with structured names and a real relationship
 - **Severity:** High
@@ -404,6 +432,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Converted contacts have separate first and last names and the relationship captured at intake; none is primary unless chosen.
 - **Related:** JRY-14, SSOT (contacts)
 - **Verified:** DB query
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Partly fixed** (RP-56) — Converted contact is not primary, is professional, relationship "Social Worker". Still failing: `firstName "Rita Socialwork"`, `lastName null`. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-24 — Use one readiness model for a new service user
 - **Severity:** Medium
@@ -417,6 +446,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] The conversion screen, overview and header show the same items and the same count.
 - **Related:** JRY-15
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Partly fixed** (RP-16 `f459707c`) — The new Onboarding stepper and the "Ready to start care" card come from one service and agree. Still failing: the same person shows four other measures that disagree: conversion page "Ready 6 of 19", overview "Get ready for care 6 / 21", header "Profile complete 19%", and the "Get ready" list shows **Initial assessment: View / "On file"** while the stepper says "No initial assessment" (DB: no `InitialAssessmentSubmission` at that time). DOB in the header is "14-02-1940". Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-25 — Remove empty sections from the regulated initial assessment, or give them content
 - **Severity:** High
@@ -431,6 +461,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] A required section is complete only when its rules are satisfied; empty never means complete.
 - **Related:** JRY-26, QM-INS (assessment defensibility)
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — New draft for Journeyperson: "Pain assessment tool", "Aide-memoire…", "Alternative to MUST", "Advance care planning", "End of life assessment", "Clinical outcome summary (baseline)" all "No fields"; numbering skips 10. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-26 — Make section completion reflect the answers, and remove "Complete anyway"
 - **Severity:** High
@@ -446,6 +477,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Section order does not change while answering.
 - **Related:** JRY-25
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (code read; not reproduced live in this run) — "Complete anyway" still exists in `InitialAssessmentSpecialistRelevanceBanner.tsx`; no change in batch 4. In this run Personal details went from "6 of 249" to "7 of 249 answered" just by opening another section (no answer entered). Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-27 — Carry referral information into the assessment and show the booked appointment
 - **Severity:** High
@@ -460,6 +492,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] The booked assessment appointment is visible on the service user and links to the assessment.
 - **Related:** JRY-02, JRY-19, SSOT-07
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — Assessment header shows DOB, address, "PHONE —", "NHS NUMBER —", "Contacts (1)"; no referral needs text ("discharged after fall…"), no referrer, no booked appointment (8 Dec, Sophie Langley). The person overview now has an "Origin" card (referral ENQ-2026-0007 and accepted quote, RP-10), but the booking is not on the person or the assessment. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-28 — Remove developer wording from user-facing screens
 - **Severity:** Low
@@ -473,6 +506,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] No user-facing text mentions APIs, legacy catalogues or internal names.
 - **Related:** QM-INS-10
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — "Enterprise initial assessment — 14-section regulated assessment for … Questions and answers are loaded from the backend template API — not the legacy checkbox catalog." (`ServiceUserInitialAssessmentEnterpriseTab.tsx:64`). Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-29 — Give assessment answer controls accessible names
 - **Severity:** Medium
@@ -486,6 +520,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] Every radio group announces its question.
 - **Related:** JRY-08, QM-UX-08
 - **Verified:** observed (DOM inspection)
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — Section 1 has 9 `role="radiogroup"` elements; only 1 has `aria-label` (the "understand the information" question); the first (`ia-yesno-097020d5-…`) has neither `aria-label` nor `aria-labelledby`. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-30 — Enforce the care-start gate on the server when a visit plan is activated
 - **Severity:** Critical
@@ -501,6 +536,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] An authorised override records who, when and why, and appears in governance reports.
 - **Related:** JMAP-01, JRY-15
 - **Verified:** observed in the running app
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Fixed** (RP-12 `f135ef6f`, `8def1b06`, RP-60/63) — Activating the package of a Pre-admission person → "Not ready to activate this care package — Make the person active before activating their care package (Pre-admission people are not put on the rota)". After the person was made Active with a manager override (ASSESSMENT, FUNDING, reason, audit), activation succeeded. Above the quote: `POST …/visit-plans/a147229b-…/activate` → 409 `QUOTED_HOURS_EXCEEDED` "This care package is 14h a week; the accepted quote EQ-2026-0009 V1 agreed 7h…", `canOverride: true`. Note: the first confirmation ("Activate visit plan — This saves your draft…") still lists no gates; they appear only after the refusal.
 
 ### JRY-31 — Never generate visits before the package start date
 - **Severity:** Critical
@@ -515,6 +551,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] The From date defaults to the later of today and the plan start.
 - **Related:** JRY-30, SSOT-10/11
 - **Verified:** observed in the running app and DB query
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (and the cause is wider than logged) — Regenerate rota still uses the From date in the form (default today), not the package start; and **activating a DRAFT package resets `effectiveFrom` to the moment of activation** (`service-user-visit-plans.service.ts:2695`, pre-batch code), so conversion's 14/12/2026 start is lost before generation. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-32 — Show every visit in the visit plan, whatever its slot code
 - **Severity:** High
@@ -584,6 +621,7 @@ ENQ-2026-0001, Greenwich branch._
   - [ ] The QA demo filler cannot run outside a sandbox tenant.
 - **Related:** SSOT-07, SSOT-04, JRY-10
 - **Verified:** observed in the running app and DB query (demo data was the walkthrough's input)
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (code read; not re-tested live) — `InitialAssessmentsService.saveAnswers` (`:727`) still calls `syncDomCareFromAnswers` (`:909`), which upserts `ServiceUserAddress` (`:1004`) on a draft save; batch 4 did not touch it. Repro (from the original): open a draft IA for a test person, change the section 2 address answers (marked SYNCED), Save section, then read `ServiceUserAddress` → changed before any review. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-37 — Geocode addresses so visits can be verified on arrival
 - **Severity:** High
@@ -853,7 +891,8 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] No visit, pay line or invoice line can be created after the date of death without an authorised override.
 - **Related:** SSOT-18, JRY-41
 - **Verified:** observed in the running app, carer API and DB
-
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open**, behaviour changed — New rota generation for a deceased person is now refused (`POST …/generate-schedule` → 409 "Visits cannot be put on the rota for this person yet: Deceased people are not put on the rota."), but recording a death still leaves everything already planned in place. Repro steps: `coordination/jry-batch4-reverify.md`.
+- **Also observed in round 12 (tester H, merged here):** Make every route that records a death (incident category "Death", absence reason "Deceased") start the one death workflow. 1. I raised INC-2026-000005 (Death, Critical): "hospital ward phoned to say Hazel died", confirmed by "Ward 7 nurse". 2. Afterwards Hazel's status stayed Active (`dateOfDeath:null`) and the plan stayed `ACTIVE`. **42 future visits are still scheduled, 1 of them allocated** to Chloe. 3. The incident page offers no "record death / end care" step. 4. The CQC candidates list shows the incident **twice**: as DEATH ("Death recorded") and as SERIOUS_INJURY ("Critical severity"). 5. Separately, the absence form offers "Deceased" as an absence reason, a third way to record a death. Code-read: it only calls off visits; nothing else happens.
 ### JRY-55 — Guide status changes and reject records dated after a death
 - **Severity:** Medium
 - **Journey stage:** service-user record
@@ -1137,6 +1176,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Portal access cannot be enabled for a person after their date of death or discharge without an authorised exception.
 - **Related:** JRY-54, JRY-66, SSOT-18
 - **Verified:** observed via the admin API; code read
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — `PUT /service-users/38a219f4-…/portal-account {"isEnabled":true,"email":"r4-portal@example.test"}` on the deceased person → 200 `isEnabled: true`. (I disabled it again straight after.) Expected: refused without an authorised exception. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-74 — Show the family visits that were missed or are running late
 - **Severity:** Medium
@@ -1172,7 +1212,7 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 - **Related:** SSOT-10, SSOT-11, JRY-30
 - **Verified:** observed via DB queries of visits and approvals, and in the running app
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open (DB; rolling rota not yet run on new code)** — Doris Clarke (read only), 7 Dec–3 Jan: - Mon–Thu have 2 visits a day. - **Sat 12, Sun 13, and every Fri/Sat/Sun from 18 Dec to 3 Jan have 0 visits.** Fri 11 has 2. - 23 `SERVICE_USER_VISIT_OVER_HOURS` approvals are PENDING, the latest from 13:43 UTC.
-
+- **Also observed in round 12 (tester I, merged here):** Never drop planned care on rejection or expiry of an over-hours request without a care-gap decision. 
 ### JRY-76 — Make live package amendments effective-dated, apply them as previewed, and separate request from approval
 - **Severity:** High
 - **Journey stage:** care package change
@@ -2942,6 +2982,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** SSOT-19
 - **Verified:** UI (board text after the move), network (`/move` 201), DB (`lostReasonCode=NO_CAPACITY`), code read.
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — The board still computes its figures in the browser (`pipelineSummary`; `useEnquirySummary` unused) with no period filter. The board now reads "Win rate 100% · 5 won · 0 lost" after my referral was moved LOST → WON. `/crm/enquiries/summary` still accepts only `locationId`.
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — Board still "WIN RATE 100% · 5 won · 0 lost" from `pipelineSummary(rows)` in the browser (`EnquiryBoardPage.tsx:47, 251`); `useEnquirySummary` still unused; `GET /crm/enquiries/summary?from=2026-12-01&to=2026-12-07` → 400 "property from should not exist". No provider-decline vs person-choice split. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-163 — Answer the referrer when a professional referral is declined or closed
 - **Severity:** High
@@ -2961,6 +3002,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** JRY-05, JMAP-15
 - **Verified:** UI, network, DB (enquiry and events), code read.
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — I marked my REFERRAL ENQ-2026-0006 (referrer "ReverifyB-Test Borough ASC") Lost with NO_CAPACITY. The only effect was the event "Moved to LOST — We had no capacity": no message to the referrer, no task, no notification (DB count 0). No commit touched `move`.
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — Marking ENQ-2026-0008 (REFERRAL, referrer r4-dc@example.test) Lost "We had no capacity" in the UI: the panel asks only for a reason and details; the only effects are event "Moved to LOST — We had no capacity" and audit `enquiry_stage_changed`. No message, task or notification. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-164 — Stop quoting, admitting and "winning" an enquiry that was closed as lost, and clear the lost reason on reopen
 - **Severity:** High
@@ -2984,6 +3026,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** SSOT-19 (stage movable at will; this adds the quote and admission paths and the stale reason)
 - **Verified:** UI (actions offered on the Lost referral), API (quote create, approve, send, accept, service-user all 201), DB, code read.
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — On LOST ENQ-2026-0006, `POST …/quotations` returned 201 (EQ-2026-0007 created). `move` to WON returned 201. The DB now holds `stage WON, lostReasonCode NO_CAPACITY`, with events Lost → Quote created → Won and no reopen reason.
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Partly fixed** (RP-05 `93aba9c8`, RP-06 `9ad32766`, RP-10) — Now refused on a Lost enquiry: `/move` to NEW → 409 `ENQUIRY_LOST_REOPEN`; `/move` to WON → 400; convert → 409; quote acceptance → 409 "This enquiry is lost. Reopen it before recording…". Reopen needs `crm.enquiries.reopen` (coordinator → 403), reason ≥ 10 (om.greenwich "short" → 400); a proper reopen cleared `lostReasonCode` and wrote audit `enquiry_reopened` with old values and the reason. Still failing: Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-165 — Keep personal data of enquiries that do not convert only as long as needed, then erase or anonymise it
 - **Severity:** Medium
@@ -3003,6 +3046,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** none found in the logs
 - **Verified:** DB (lost enquiry intact), code read.
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** (code read and DB) — There is still no retention or anonymisation job for enquiries or referral emails, and delete is still a soft delete.
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (code read and DB) — No retention or anonymisation job in `jobs/job-catalogue.ts` for enquiries or referral emails; `CrmService.remove` still soft-deletes (`deletedAt`, `isActive false`). Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-166 — Allow only one accepted quotation per enquiry
 - **Severity:** High
@@ -3024,6 +3068,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** SSOT-13, SSOT-14, JMAP-11
 - **Verified:** UI (V1 superseded view, V2 accept, conversion page), API, DB (version statuses), code read.
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open, and worse** — On ENQ-2026-0005, EQ-2026-0005 V1 (£91/wk) and EQ-2026-0006 V1 (£50/wk) were both accepted. - After conversion, I revised EQ-2026-0005 to V2 (£105/wk) and recorded it as sent and accepted. V1 stayed ACCEPTED (not superseded), so the enquiry now has **three** ACCEPTED versions. - Conversion from EQ-2026-0005 V1 silently carried that version into billing, with no mention of the other accepted quote.
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Fixed** (RP-06 `9ad32766`, data fix `3e6e0523`) — On ENQ-2026-0007 I accepted EQ-2026-0008 V1 (UI), then created, approved, sent and accepted EQ-2026-0009 V1 (API create/approve/send, UI accept). Result: EQ-2026-0008 V1 **SUPERSEDED**, EQ-2026-0009 V1 ACCEPTED, `Enquiry.acceptedQuotationVersionId = b3a77e5f-…`, EQ-2026-0009 the current quotation, timeline "Accepted quote superseded — EQ-2026-0008 V1 replaced by EQ-2026-0009 V1". Converting from the superseded version → 409. Remaining UX gap (not a criterion failure): the Responses tab of EQ-2026-0009 gave no warning that recording Accepted would replace an accepted quote; it was replaced without a confirmation.
 
 ### JRY-167 — Match phone numbers whatever their formatting in duplicate detection
 - **Severity:** Medium
@@ -3043,6 +3088,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** SSOT-03, JMAP-10 (the name/DOB rules and advisory-only behaviour are logged there; the formatting defect is new)
 - **Verified:** UI (warning shown), API (duplicates queries), DB (stored phones), code read.
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — ENQ-2026-0005 stores `contactPhone "07700 900456"`. `/crm/enquiries/duplicates?phone=` with "07700900456", "+447700900456", "07700-900456" and even "07700 900456" itself all returned no enquiry. The tail "0900456" is never a substring of the stored text with the space.
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — ENQ-2026-0008 `contactPhone "07700 900888"` (open, CONTACTED): `/crm/enquiries/duplicates?phone=` with `07700900888`, `07700-900888` and `07700 900888` all return `enquiries: []`. Name + DOB does match. Repro: create a referral with a spaced phone, query duplicates as above. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-168 — Count a visit once, from one definition, on every home-dashboard tile, and judge "on time" against the tolerance
 - **Severity:** High
@@ -3069,6 +3115,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** JRY-121 (the delivered-then-cancelled job is the cause of the 5th "done"), JRY-40 (client-side timing)
 - **Verified:** UI (home text), network (live-dashboard, operations-overview, day-timeline responses), DB, code read.
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `completionPunctuality` still treats any early arrival as on time (`ecm-visits.service.ts:1639`). Live dashboard now reports `completed 12, completedOnTime 10, 90.9%`, including my visits started 9 min to 5 h early.
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (code read) — `ecm/ecm-visits.service.ts:1639-1646` still "Early counts as on time" (`EARLY_ARRIVAL` → on time). No batch 4 change. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-169 — Show past undelivered visits as missed, not "Pending", in the weekly overview, and apply the branch filter
 - **Severity:** Medium
@@ -3088,6 +3135,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** JRY-129
 - **Verified:** UI, network, DB, code read.
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** (code read only; I did not load the home page) — `HomePage.tsx:94` still calls `getJobsDayTimeline(date, { limit: 200 })` per day, with no `useGlobalLocationScope`. No commit touched it.
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (code read) — `HomePage.tsx:94` still `getJobsDayTimeline(date, { limit: 200 })` with no branch scope. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-170 — Make the branch filter work on scheduling reports and keep branch users inside their branch
 - **Severity:** High
@@ -3110,6 +3158,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** JRY-85, JRY-87 (same pattern on sub-records), SSOT-21
 - **Verified:** API (as admin and as om.greenwich), DB (jobs by service-user branch and area), code read. UI: the report page passes the header branch (code read). I did not switch the shared header branch selector, because it is persisted in shared localStorage and would change other testers' tabs.
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `scheduled-jobs-status` 7–13 Dec with `locationId` Greenwich gave `total 0`. - As `om.greenwich` with no filter it gave 169 jobs, including Michael Patel (28), Robert Chen (21), Enid Morrison (10) and Fatima Al-Rashid (15). - `employee-capacity` for om.greenwich still lists all staff.
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — For 14–20 Dec, Greenwich service users have 53 jobs (DB, by service-user branch). `GET /schedule-reports/scheduled-jobs-status?dateFrom=2026-12-14&dateTo=2026-12-20&locationId=1df48044-…` → `total 0`. As om.greenwich with no filter → 148 jobs (`UNALLOCATED 1, ALLOCATED 9, NEEDS_ATTENTION 138`), i.e. every branch (DB: Greenwich 53, others 12 + 61 + 36). Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-171 — Plan capacity from demand and availability, not only allocated hours
 - **Severity:** Medium
@@ -3131,6 +3180,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** JRY-128
 - **Verified:** API, DB (jobs and allocations next week), code read.
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** (API and code) — No commit touched schedule-reports. `employee-capacity` still returns only allocated vs contracted hours per weekday, with no demand, unallocated hours or absence.
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (API) — `employee-capacity` for 14–20 Dec still returns per-carer allocated vs contracted hours only; no demand, unallocated hours or absence. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-172 — Audit and record real report exports, and stop logging fake ones
 - **Severity:** Medium
@@ -3149,6 +3199,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** JMAP-31
 - **Verified:** API, log, code read.
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `employee-capacity?export=true` returned JSON with no file. The log shows `[ScheduleReportExportHook] [TODO] Schedule report export (EMPLOYEE_CAPACITY, CSV, 10 rows) — file generation not implemented`, and the placeholder export audit is still written (`schedule-reports.service.ts`).
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — `employee-capacity?…&export=true` → 200 JSON, no file (`supported: true` but no file). No batch 4 change to the export hook. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ### JRY-173 — Use one meaning of "active service users" across dashboards and billing
 - **Severity:** Low
@@ -3165,6 +3216,7 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** SSOT-18
 - **Verified:** API (with and without branch), DB, UI (home text).
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `/billing/funding-contracts/summary` gives `activeServiceUsers 31`, while the DB has 29 Active + 1 Pending + 1 Pre-admission (1 Deceased excluded). Pending and Pre-admission are still counted as "active".
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** — `/billing/funding-contracts/summary` → `activeServiceUsers 39`; DB non-deleted: ACTIVE 36, PRE_ADMISSION 2, PENDING 1, DECEASED 1. Pre-admission and Pending are counted as active. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 ---
 
@@ -3392,6 +3444,1113 @@ Round 11 was run by three parallel testers: clinical records (JRY-134..148), inf
 - Enquiry ENQ-2026-0003 `a7d22bb8-88d6-4e82-8bcb-7b9727e5a253`; quotation EQ-2026-0002 (`fdd2409f…`: V1 `f48d4ce4…` SUPERSEDED, V2 `12c41a70…` ACCEPTED); quotation EQ-2026-0003 (`833d03f0…`, V1 `8bf0bd6e…` ACCEPTED); service user `e8ba2dcb-ed35-4f2c-b2be-2805aedf2922` (AgentF-Test Quoteperson, ACTIVE, NHS 9434765919); draft visit plan `17328220-8b12-4d08-b597-7f229091855d`.
 - Enquiry ENQ-2026-0004 `807f5c0b-73cc-4acf-bd4a-766f43a29ff6` (duplicate test, NEW).
 - Service user `9bfc8b9b-e82c-4773-b8ff-c8af91bbd2a1` (duplicate AgentF-Test Quoteperson, PENDING, NHS "943 476 5919").
+
+
+### JRY-179 — Let a carer raise an SOS whenever they are on shift, including after clock-out and between visits
+- **Severity:** Critical
+- **Journey stage:** lone-worker safety (carer app)
+- **Where:** `POST /employee-app/visits/:jobId/sos`, the only SOS route (`employee-app-visits.controller.ts:114`); `employee-app-visits.service.ts:598-604` (`isVisitClosedForCarerSos` → `VISIT_COMPLETED`); `guards/employee-app-future-visit-read-only.guard.ts` (SOS exempted only from the future-day guard)
+- **Current behaviour:** After clocking out of extra visit `3679a1a1` (22:15 slot, completed 19:14), Amina sent `POST …/3679a1a1…/sos` with `{"message":"AgentG-Test SOS after clock-out: followed to car"}`. The API refused it: `409 {"message":"Visit is already closed","code":"VISIT_COMPLETED"}`. No ECM exception, notification or log line was created. There is no SOS route that is not tied to a visit (`grep "@Post(.*sos"` finds only `:jobId/sos`). A carer walking to the car, driving between calls, or at a home whose visit was cancelled or completed has no SOS at all. The app is told SOS is "Rejected when the visit is completed, cancelled, called off, or missed" (controller description).
+- **Root cause:** SOS is modelled as a property of a visit (an ECM exception that needs `scheduledJobId`), not as a staff-safety event of a worker on shift.
+- **Why it matters:** Lone-worker risk peaks when arriving and leaving: at the door, on the street at night, in the car. The Health and Safety at Work etc. Act 1974 s.2 and the Management of Health and Safety at Work Regulations 1999 reg.3 require employers to assess and control lone-working risk. A panic button that goes quiet the moment the carer clocks out fails that duty, and the carer is not told it will fail.
+- **Enterprise fix:** A worker-level SOS (`POST /employee-app/sos`) that works whenever the carer is on shift or travelling: before the first call, between calls, after the last call until a configurable "home safe" time. It carries the last known location and the current or last visit as optional context. Staff-safety alerts get their own model (not an ECM visit exception), with their own routing, SLA and escalation (see JRY-180). The visit route stays as a convenience that creates the same staff-safety alert.
+- **Acceptance criteria:**
+  - [ ] SOS after clock-out on a completed visit creates an alert and notifies the on-call responder.
+  - [ ] SOS with no visit (travel) creates an alert with the carer's location and the last and next visit.
+  - [ ] The app never gets a "visit closed" refusal for an SOS.
+- **Related:** JRY-180, JRY-127
+- **Verified:** carer API (409 response), DB (no `EcmException`/`Notification` row), API log (no alert line), code read
+
+### JRY-180 — Route SOS to the on-call responder by a real channel, escalate it when nobody acknowledges, and treat "unsafe situation" as a staff-safety alert
+- **Severity:** Critical
+- **Journey stage:** lone-worker safety (office response)
+- **Where:** `employee-app-sos.service.ts:124` (`slaTargetsForCriticality('PRIORITY')`), `ecm/ecm-alert.service.ts:206-321` (`routeChannels`), `:23-31` and `:362` (`managerUserIds` = every user with an office role, organisation-wide), `:307-312` (email/SMS = `logger.warn`), `:177-204` (`refreshOverdueFlags` only sets a flag); `ecm/office-test-alerts.service.ts:28` (test SOS uses `TIME_CRITICAL`); `employee-app-visits.service.ts:842-858` (`loadOfficeContact` = company profile); `on-call/*` (not referenced by any alert code); UI ECM live → Exception queue
+- **Current behaviour:**
+  - SOS `f6da09df` (19:15:27, "man at door is aggressive, I am locked in the bathroom") went in-app only to 11 users: admin, rm/om/sa/ops.greenwich, company.admin, master.alloc, branch.admin, staff.alloc, manager, coordinator. That is every office user in the organisation, all branches, none of them chosen as on call. The on-call rota has **0** `OnCallShift` rows, and the alert code never reads it.
+  - The "email" was only a log line: `WARN [EcmAlertService] [ECM alert EMAIL channel] Amina Yusuf raised an SOS during Night — Gwen …`, then `ECM alert routed … channels={"notification":true,"email":true,"text":false} recipients=11`. SMS is off because SOS reuses the **late-visit** alert settings (`domLateVisitAlertText=false`). No push or SMS reaches a manager's phone.
+  - SLA: `responseTargetMinutes 5`, `escalationDeadlineAt` +10 min (PRIORITY). The office "Test office alerts" catalogue says SOS is `TIME_CRITICAL` (0 minutes).
+  - Escalation, observed live:
+    - The deadline for `f6da09df` passed at 19:25:27. At 19:28:40 the row still had `overdue:false` and the same 3 `SECURITY_ALERT` notifications existed; nothing else had been sent and nobody else was told.
+    - `overdue` became `true` only at 19:28:51, after I opened the ECM queue in the UI: `listOpen` runs `refreshOverdueFlags`.
+    - The card then showed an "Overdue" tag, and nothing else changed.
+    - The SOS was first acknowledged at 19:29:08, 13 min 41 s after it was raised, when I pressed **Acknowledge**. One click acknowledged both open SOS alerts (`PATCH …/9b7f5d15…/acknowledge` and `…/f6da09df…/acknowledge`, both 200).
+    - The carer push "Office acknowledged your SOS" was skipped: `WARN [FcmPushService] FCM not ready — skip send`. Firebase is not configured locally, so this one part is environmental.
+  - In the app, "office contact" is the organisation's company-profile record: `{"name":"all_for_care","phoneNumber":"079030 68899"}`. That is a slug, not a person, with one number for all branches and no out-of-hours number.
+  - A voice note uploaded for the SOS (`23c8b118`, `entryType: sos`) created no notification. The office learns of it only if the card is open and polling.
+  - "Unable to start — **Unsafe situation**" (`dbf48997`, "relative is drunk and threatening, I have left the property and am in my car") got the STANDARD SLA (10/20 min). Its notification type was `SCHEDULE_UNALLOCATED_VISIT`, and the visit was closed as `COMPLETED`. Nothing follows up on the carer's own safety.
+- **Root cause:** Staff-safety alerts reuse the visit-exception pipeline. Recipients come from role membership, not from an on-call rota or branch. Channels come from late-visit settings. External channels are stubs. Overdue is a passive flag with no escalation tier.
+- **Why it matters:** An SOS is a possible assault in progress. Eleven people across the country each see an in-app bell, and nobody's phone rings. Nobody is accountable and nothing escalates. HSWA 1974 s.2, MHSW Regs 1999 reg.3, and BS 8484 (lone-worker device service) expectations of a defined responder and escalation path are not met.
+- **Enterprise fix:**
+  - A staff-safety alert service. Recipients are the branch on-call responder from the on-call rota, then the deputy, then the registered manager.
+  - Delivery by push and SMS (or voice call), with delivery receipts.
+  - A time-critical SLA: acknowledge within 1–2 minutes, otherwise escalate automatically to the next tier, then repeat.
+  - A configurable "call 999" prompt.
+  - The carer's app shows who acknowledged.
+  - The app's office contact is the on-call number for the carer's branch, at the current time.
+  - Voice notes and later SOS messages re-notify the responder.
+  - "Unsafe situation" and "left the property under threat" raise the same staff-safety alert, as well as recording care not delivered.
+- **Acceptance criteria:**
+  - [ ] With an on-call shift for Greenwich, an SOS reaches only that responder (and their escalation chain) by push and SMS, with a delivery record.
+  - [ ] An SOS not acknowledged within the configured time escalates to the next person and is visibly escalated in the UI.
+  - [ ] The app's office contact shows the on-call name and number for the branch, at the time of the request.
+  - [ ] Unable-to-start "Unsafe situation" creates a staff-safety alert with the same routing.
+- **Related:** JRY-127 (late-alert channels are stubs; same pattern), JRY-149 (mislabelled notification types), JRY-70
+- **Verified:** carer API, DB (`Notification` + recipients, `EcmException`, `OnCallShift` count 0, `organisationGeneralSettings`), API log lines quoted, UI (ECM live → "Carer SOS — staff safety", "3 alerts"), code read
+
+### JRY-181 — Never close an SOS that nobody acknowledged and nobody acted on
+- **Severity:** High
+- **Journey stage:** lone-worker safety (office response)
+- **Where:** `PATCH /ecm/exceptions/:id/resolve` and `/close` (`ecm/ecm-visits.controller.ts:432-452`); `ecm/ecm-exceptions.service.ts:969-1001` (`resolve` accepts an SOS outcome with no acknowledgement); compare `closeSos` `:1003-1020` ("Acknowledge the SOS before closing", action required); UI visit page `/scheduling/visits/135183b3…` SOS panel
+- **Current behaviour:** As `om.greenwich` (Operations Manager) I called `PATCH /ecm/exceptions/6dbe5702…/resolve {"reasonCode":"SOS_UNABLE_TO_CONTACT"}`, then `/close {}`. Both returned 200. The SOS went `ALERT_GENERATED → RESOLVED → CLOSED` with `acknowledgedAt: null`, no action code and no note. The ECM audit shows only `Exception resolved: CARER_SOS (SOS_UNABLE_TO_CONTACT)` and `Exception closed`. The visit page now lists that SOS as "Amina Yusuf · 19:16 · **Unable to contact**", closed, while the carer's message said she was locked in a bathroom. The carer got no "Office acknowledged your SOS" message, because only `acknowledge` sends it.
+- **Root cause:** The SOS-specific guard lives only in `closeSos`. The generic resolve/close endpoints serve every exception kind and do not apply SOS rules. "Unable to contact" is offered as a closing outcome, where it should be an escalation trigger.
+- **Why it matters:** A carer in danger can be "closed" without anyone speaking to them, with an outcome that should have triggered escalation (police welfare check). It also leaves a misleading record for any later inquiry (RIDDOR, HSE, coroner).
+- **Enterprise fix:** One state machine for staff-safety alerts. Generic `resolve`/`close` refuse `CARER_SOS`. Closing needs an acknowledgement, a recorded action and an outcome. "Unable to contact" is not a closing outcome: it escalates (next tier, welfare check, 999 guidance). The carer confirms "I'm safe" in the app, or a manager closes with a reason.
+- **Acceptance criteria:**
+  - [ ] `PATCH /ecm/exceptions/:id/resolve` on a CARER_SOS returns 409.
+  - [ ] An SOS cannot reach CLOSED without `acknowledgedAt`, an action and an outcome.
+  - [ ] "Unable to contact" keeps the alert open and escalates.
+- **Related:** JRY-180, JRY-85/JRY-87 pattern (these exception endpoints by id do not call `assertJobAccessible`, unlike the grant endpoints at `:340`)
+- **Verified:** API as om.greenwich, DB (`EcmException` 6dbe5702 lifecycle CLOSED, acknowledgedAt null), `EcmAuditEvent` rows, UI visit page text, code read
+
+### JRY-182 — Make SOS replays idempotent for as long as the phone can be offline
+- **Severity:** Medium
+- **Journey stage:** lone-worker safety / offline sync
+- **Where:** `employee-app-sos.service.ts:21` (`IDEMPOTENCY_WINDOW_MS = 30_000`), `:162-176`; DTO text "Same key within 30s returns the existing alert (double-tap guard)"
+- **Current behaviour:** I sent SOS `G-sos-1` at 19:15:27. Re-sent at 19:15:53 (26 s), it returned the same alert `f6da09df` (correct). Re-sent with the **same key** at 19:16:18 (51 s), it created a second alert `6dbe5702` with the same message, plus 11 more `SECURITY_ALERT` notifications. The office queue showed "Carer SOS — staff safety · 3 alerts". The same key from device B (another sign-in of the same carer) within the window was correctly de-duplicated.
+- **Root cause:** Idempotency is a 30-second double-tap guard over recent rows, not a stored key per carer. A phone that queues an SOS offline and retries on reconnect, after more than 30 s, creates a new alert each time.
+- **Why it matters:** Duplicates split the response: one alert is acknowledged, a duplicate looks unanswered, or (JRY-181) a duplicate is closed "Unable to contact" while the real one is open. It adds alert fatigue in the very channel that must never be ignored.
+- **Enterprise fix:** A unique `(employeeId, idempotencyKey)` constraint on staff-safety alerts, kept for at least the offline-retention period (24 h, as for clock events). Repeats return the original alert and add a "re-sent at" entry, not a new alert. A different key within a short time from the same carer is shown as an update to the open alert.
+- **Acceptance criteria:**
+  - [ ] Re-sending the same SOS key after 5 minutes returns the original alert id and creates no new notification.
+  - [ ] A second, different SOS while one is open is grouped under the open alert and re-notifies the responder.
+- **Related:** JRY-180, JRY-187
+- **Verified:** carer API (ids above), DB (`EcmException` ×3, `Notification` count), UI ECM queue ("3 alerts"), code read
+
+### JRY-183 — Never hard-delete SOS alerts, attendance, MAR or observations when an office user "resets" a visit
+- **Severity:** Critical
+- **Journey stage:** visit delivery record / office correction
+- **Where:** UI visit page button **Reset to planned**; `POST /scheduled-jobs-housekeeping/jobs/:id/reset-delivery` (`scheduled-jobs-housekeeping.controller.ts:260-274`, permission `scheduled_jobs_housekeeping.complete`); `scheduled-jobs-housekeeping.service.ts:~2230-2300` (`deleteMany` on `visitTimelineEvent`, `ecmException`, `visitAttendanceEvent` "incl. SOS", `ecmNotificationEvidence`, `lateVisitAlertLog`, `medicationAdministrationEvent`, `serviceUserObservation`, `bodyMapRecord`, `visitCareConsent`, `visitReconciliation`)
+- **Current behaviour:**
+  - I ran this on my own visit `135183b3` in the UI (visit page → **Reset to planned**). The dialog says: "This wipes clock-in/out, SOS, and this visit's tasks, MAR, observations, body map, log, consent, and pay/charge — even if the visit was completed". I gave the reason "AgentG-Test: carer clocked into the wrong visit" and confirmed with **Reset visit**.
+    - Before the reset, the visit held 5 ECM exceptions: 3 `CARER_SOS` (two acknowledged, one closed), `MOCK_LOCATION` and `EARLY_ARRIVAL`. It also held 1 attendance event and 4 timeline events, including the high-priority "Gwen fell, check hip" handover and a concern.
+    - After the reset there were **0** ECM exceptions, 0 attendance events and 0 timeline events.
+  - The ECM queue no longer shows "Carer SOS — staff safety" at all.
+  - What remains is fragments:
+    - 15 orphaned `EcmAuditEvent` rows that point at exception ids that no longer exist.
+    - 3 `SECURITY_ALERT` notifications whose record is gone.
+    - The SOS voice note `23c8b118`, linked to a deleted SOS.
+    - One `AuditLog` row `scheduled_job_delivery_reset`, whose `oldValues` hold only `{"status":"IN_PROGRESS","visitStatuses":["STARTED"]}` and nothing of what was erased.
+  - By design (the API description): "hard-deletes attendance events (incl. SOS), tasks, MAR, observations, body maps and the visit reconciliation". Eight roles hold the permission: Super Admin, Admin, Manager, Care Coordinator, **Staff Allocation**, Branch Admin, Master Staff Allocation, Registered Manager. A free-text `reason` is the only control. (the API description): "hard-deletes attendance events (incl. SOS), tasks, MAR, observations, body maps and the visit reconciliation". Eight roles hold the permission: Super Admin, Admin, Manager, Care Coordinator, **Staff Allocation**, Branch Admin, Master Staff Allocation, Registered Manager. A free-text `reason` is the only control.
+- **Root cause:** A developer "reset" tool for test data is exposed as an office action on live visits, and it deletes the regulated record instead of correcting it.
+- **Why it matters:** SOS alerts, MAR entries, observations and body maps are the legal care and safety record (CQC Reg 17 good governance; medicines records under Reg 12; UK GDPR Art. 5(1)(d) accuracy and integrity; potential evidence for HSE/police/coroner). A scheduler can erase a carer's SOS and every dose given on that visit.
+- **Enterprise fix:** Remove hard delete from office paths. Corrections are append-only: void or supersede with a reason, keeping the original record visible and audited. Staff-safety alerts and MAR are never voidable from a visit reset. Keep a sandbox-only data reset behind an environment gate (JMAP-33).
+- **Acceptance criteria:**
+  - [ ] Resetting a visit with an SOS, MAR or observation leaves those rows in place, marked as voided by the reset with user, time and reason.
+  - [ ] Staff Allocation and Care Coordinator roles cannot void clinical or safety records.
+  - [ ] The ECM queue and visit page still show the SOS after a reset.
+- **Related:** JMAP-33 (destructive dev tools), QM-GOV-21 (hard deletes in quality records), JMAP-31
+- **Verified:** UI (reset dialog text, ECM queue before and after), DB counts before and after, `AuditLog` row, role-permission query, code read
+
+### JRY-184 — Refuse a clock-in while the carer is still clocked in elsewhere, on the server
+- **Severity:** High
+- **Journey stage:** visit delivery / call monitoring / lone-worker location
+- **Where:** `POST /employee-app/visits/:jobId/check-in` (`employee-app-visits.service.ts:1338-1560`, no active-visit check); compare `requestCheckInMethod` `:606-660` which calls `assertNoOtherSameDayActiveVisit` (comment: "Mirrors the app active-visit gate"); UI ECM live, visit pages
+- **Current behaviour:** Amina was clocked in at Winnifred AgentD-Test's visit `11117f26` (since 17:27, never clocked out). The server then accepted her clock-in at Gwen's Night visit `135183b3` (19:12:22) and at extra visit `4970cb05` (19:16:45). DB: three `JobAllocation` rows for the same carer with `actualStartDateTime` set and `actualEndDateTime` null. At the same time, `POST …/85c92210…/check-in-method-request` refused with `409 "Another visit is already active. Resume that visit before clocking in (Evening)." code OTHER_VISIT_ACTIVE`. So the rule exists, but only on the manual-request path and in the app. No ECM exception, notification or UI warning says the carer is "in" two or three homes. Each ECM card and visit page shows its own visit as normal.
+- **Root cause:** The one-active-visit rule is enforced in the client and on a side route, not in the server's clock-in command.
+- **Why it matters:** Two simultaneous visits are double-paid and double-billed time (commissioner ECM evidence), and the location of a lone worker becomes ambiguous: which home is she in if she raises an SOS or stops responding? A modified, old or offline-replaying app bypasses the rule.
+- **Enterprise fix:** The server's clock-in refuses `OTHER_VISIT_ACTIVE` (with the open visit's id) unless the other visit is auto-closed by an explicit, audited "I forgot to clock out" step: the carer gives the real end time, and an exception goes to the office. Offline clock-ins that arrive overlapping an open visit are accepted as evidence but raise an "overlapping attendance" exception, are held from pay and billing, and are shown on both visits.
+- **Acceptance criteria:**
+  - [ ] A clock-in while another visit of the same carer is open returns 409 `OTHER_VISIT_ACTIVE`.
+  - [ ] Overlapping attendance synced from offline raises an ECM exception shown on both visit cards.
+  - [ ] Pay and invoice never count overlapping minutes twice.
+- **Related:** JMAP-32, JRY-40, JRY-193 (no clock-out)
+- **Verified:** carer API (201 check-ins, 409 on the request route), DB (open allocations), UI (ECM cards for both visits, no warning), code read
+
+### JRY-185 — Detect conflicting completions from two phones instead of letting the last one silently win
+- **Severity:** High
+- **Journey stage:** offline sync / visit completion
+- **Where:** `POST /employee-app/visits/:jobId/complete` (`employee-app-visits.service.ts:2612-2700`: "already completed" short-circuit only when the new status is also COMPLETED; otherwise `housekeeping.completeJob` re-runs); UI visit page Overview and Log
+- **Current behaviour:** Visit `3679a1a1`. At 19:13:59 device A completed it `fully_delivered` (key `G-co-V2-A`, all leaving-safe checks ticked). At 19:14:13 device B (a second sign-in of the same carer) sent `partially_met`, "person declined wash" (key `G-co-V2-B2`). Both returned 201. Final state: visit `PARTIALLY_COMPLETED`, end 19:14:13. DB has **two** `CHECK_OUT` attendance events. The office visit page shows one "Clocked out 19:14", status "Partially completed", and no sign that the visit had been recorded as fully delivered, or of the conflict. The reverse order (partial then full) also re-runs completion, because only COMPLETED→COMPLETED is treated as a repeat. Device B's earlier `not_met` attempt was refused only because of JRY-192.
+- **Root cause:** Completion is a last-writer-wins update. Idempotency is per key, so two devices with two keys are two independent commands, with no version or precondition check on the visit state.
+- **Why it matters:** The delivered-care record, pay and invoice can change after the fact because a second phone synced late. Neither the carer nor the office is told. This is record integrity under CQC Reg 17 and the basis of commissioner billing.
+- **Enterprise fix:** Completion carries the visit version (or the check-in event id) it was based on. A second completion on a closed visit is stored as a conflicting submission and raises a "conflicting completion" exception for office review. It never overwrites. The office sees both submissions side by side and chooses, with an audit trail.
+- **Acceptance criteria:**
+  - [ ] A second completion with a different outcome on a completed visit returns 409 `VISIT_ALREADY_COMPLETED_DIFFERENTLY` (or is queued as a conflict) and does not change the status.
+  - [ ] The office visit page lists both submissions and the exception.
+- **Related:** JRY-121 (later actions reopening a delivered visit), JMAP-21 (single state machine)
+- **Verified:** carer API (two sign-ins), DB (`ScheduledVisit`, `VisitAttendanceEvent` ×2 CHECK_OUT), UI visit page Overview + Log text, code read
+
+### JRY-186 — Judge every device timestamp the same way, keep what the phone said, and show the date when it is not today
+- **Severity:** High
+- **Journey stage:** offline sync / clinical record
+- **Where:** `employee-app-device-time.util.ts` (`resolveDeviceEventTime`: >2 min ahead or >24 h old → server time, silently); `visit-timeline.util.ts:205-218` (`parseOccurredAt`: any parseable time accepted, used by notes, handover, concerns, co-carer presence, timeline); `employee-app-visits.service.ts:2615-2623` (clock-out device time replaced before it is stored); `GET /dashboard/handover-report`; UI visit page "Notes from this visit"
+- **Current behaviour:**
+  - Clock-in on `3679a1a1` with `deviceRecordedAt 2026-12-03T22:15Z` (3 days old) was stored at server time 19:13:38. The response said "checkedInLabel 19:13" and nothing told the carer or the office. The old device time is kept only in `VisitAttendanceEvent.deviceCapturedAt`.
+  - Clock-out with `actualEndDateTime/deviceRecordedAt 2026-12-09T22:45Z` (3 days ahead) became 19:13:59. The `CHECK_OUT` event has `deviceCapturedAt: null`, so the phone's claim is lost entirely. Visit duration was "0 min" with no "device clock wrong" or "synced late" flag.
+  - On visit `135183b3`, a **high-priority handover** ("Gwen fell, check hip — Outstanding action: Call GP") with `deviceRecordedAt 2027-03-01T09:00Z` and a concern with `2026-10-01T09:00Z` were accepted as is. The carer Log lists them at "10:00" and "09:00", and the office visit page shows "Amina Yusuf · 09:00" and "· 10:00" with no date, before the clock-in at 19:12.
+  - The office **handover report** (`/dashboard/handover-report`, last 12 h) lists four of my entries but **not** the high-priority handover or the concern, because their times fall outside the window.
+- **Root cause:** Two different time policies (clamp for clock events, trust anything for log entries), no `deviceTime`/`serverReceivedAt` pair on every record, and no "clock skew" exception.
+- **Why it matters:** A fall with an outstanding "call GP" action never reaches the office handover report. Clinical entries get impossible times (before the visit existed, or months ahead), which undermines the record (CQC Reg 17, NMC/record-keeping standards) and any later investigation. Silent replacement of clock times hides wrong-clock or tampered phones from ECM.
+- **Enterprise fix:** One device-time policy for every carer write. Always store `deviceRecordedAt` and `serverReceivedAt`. Accept the device time only within the visit window plus tolerance and not ahead of the server. Otherwise store the server time, flag `DEVICE_CLOCK_SKEW` or `SYNCED_LATE`, and raise an ECM exception for clock events. Reports and handover feeds order by server receipt for anything flagged. The UI shows the date whenever it differs from the visit day.
+- **Acceptance criteria:**
+  - [ ] A handover with a device time 3 months ahead appears in the handover report, flagged "device clock wrong".
+  - [ ] A clock-out with a future device time keeps the device value in the event and raises an exception.
+  - [ ] Log entries outside the visit window show their date and a skew badge in the office UI.
+- **Related:** JRY-40 (client timing trusted), JMAP-24
+- **Verified:** carer API, DB (`VisitAttendanceEvent.deviceCapturedAt`), `/dashboard/handover-report` response, UI visit page text, code read
+
+### JRY-187 — Return the original result when the phone replays a write, on every carer endpoint
+- **Severity:** Medium
+- **Journey stage:** offline sync
+- **Where:** `check-in` (`employee-app-visits.service.ts:1359-1370`, the "already checked in" check runs before any idempotency lookup); `unable-to-start`; `complete` (`:2639-2662`); `sos` (JRY-182); notes/handover (`findIdempotentReplay`)
+- **Current behaviour:**
+  - Check-in replayed with the **same** key `G-ci-K1` returned `409 ALREADY_CHECKED_IN`, exactly as a different key `G-ci-K2` did. A phone whose first response was lost cannot tell "my clock-in was saved" from "someone else's clock-in exists".
+  - Unable-to-start replayed with the same key `G-uts-1` returned `409 VISIT_COMPLETED`.
+  - Complete replayed returns 200 "Visit already completed" whatever the key, even when the content differs (JRY-185).
+  - Notes and handover do replay by key.
+  - Each endpoint has its own rule, so the app must special-case each error.
+- **Root cause:** Idempotency is implemented ad hoc per endpoint (metadata map, 30-s window, status checks) instead of one idempotency store applied before business validation.
+- **Why it matters:** Offline-first apps retry. Wrong replay semantics produce false "failed" banners (the carer re-does the action, or worse, assumes an SOS or clock-in failed) and duplicate or conflicting records.
+- **Enterprise fix:** One idempotency layer for all carer writes: key per carer and endpoint, request hash stored with the original response for at least the offline window. Same key and same body returns the original response with `replayed: true`. Same key and a different body returns 422. A different key that conflicts with state returns a typed conflict carrying the existing record id.
+- **Acceptance criteria:**
+  - [ ] Replaying any carer write with the same key and body returns the original status and body.
+  - [ ] Contract tests cover check-in, complete, unable-to-start, SOS, MAR, observations and notes.
+- **Related:** JMAP-32 (`clientEventId` not unique), JRY-182, JRY-185
+- **Verified:** carer API responses quoted, code read
+
+### JRY-188 — Keep every visit note in the visit log; never let a second note replace the first
+- **Severity:** High
+- **Journey stage:** visit notes / record of care
+- **Where:** `employee-app-visits.service.ts:4497-4570` (`createLogNote` upserts one timeline event per carer: `sourceId: perCarerLogSourceId(VISIT_NOTE_TIMELINE_SOURCE_ID …)` = `'visit_note'`); `visit-timeline.types.ts:38`; UI visit page → Log; `/dashboard/handover-report`; `previousVisitNotes`
+- **Current behaviour:** On `3679a1a1` Amina saved note 1 "AgentG-Test note before check-in" (entry `7b31103c`, timeline item `8945dc66`), then note 2 "AgentG-Test note after clock-out" (entry `8f22ff28`). Note 2 came back with the **same** timeline item id `8945dc66`. The carer Log, the office visit Log tab ("Same activity timeline the carer sees") and the handover report now show only note 2. Note 1 survives only inside `ScheduledJob.metadata.employeeApp.notes`, which no screen shows.
+- **Root cause:** The visit-note timeline row is keyed per visit and carer (a singleton), like the handover, so each new note overwrites the previous row's text and time.
+- **Why it matters:** Carers write several notes during a visit (for example "refused breakfast" at 08:05, then "took meds late" at 08:20). The office, the next carer and inspectors see only the last one. That loses care record content (CQC Reg 17(2)(c), contemporaneous records).
+- **Enterprise fix:** Each note is its own immutable record and timeline row, keyed by `logEntryId`. Edits create a new version linked to the original. The visit Log, previous-visit notes and handover report list every note.
+- **Acceptance criteria:**
+  - [ ] Two notes on one visit show as two rows in the carer Log, the office Log and the handover report.
+  - [ ] Editing a note keeps the earlier text in its history.
+- **Related:** JRY-78 (MAR overwrite, same pattern), JRY-137
+- **Verified:** carer API (same `timelineItem.id` returned), `GET /employee-app/visits/:id/log`, UI Log tab text, handover report response, code read
+
+### JRY-189 — Show the last delivered visit's handover to the next carer before clock-in, and track its acknowledgement there
+- **Severity:** High
+- **Journey stage:** handover between carers
+- **Where:** `employee-app-visits.service.ts:4764-4775` (`saveHandover` writes `lastHandover` onto the **same** visit's metadata), `:6834-6861` (overview `lastHandover` reads the current visit's own metadata), `:5488-5524` (`acknowledgeHandover` acknowledges on the current visit); `visit-timeline.service.ts:183-225` (`previousVisitNotes` = nearest earlier **scheduled** visit with any note, including office job notes, delivered or not)
+- **Current behaviour:**
+  - The handover saved on `3679a1a1` ("…device B: wash declined", requiresAck) appears as "Last handover" on **`3679a1a1` itself**: `{"message":"AgentG-Test handover written before check-in\n\nAgentG-Test device B: wash declined","requiresAck":true,…}`.
+  - The next visit for Gwen (`4970cb05`, 23:15) has `lastHandover: null`. The "requires acknowledgement" banner is therefore shown to the writer, not to the next carer.
+  - The next carer sees only `previousVisitNotes`. That is picked by scheduled start, not by delivery. Tomorrow's Midday visit (`9ef10c9e`) shows as "notes from the last visit" the office's extra-visit reason ("AgentG-Test extra visit for carer-app robustness tests", from job `4970cb05`, a visit that had not happened), and not the delivered visit's handover.
+  - A handover can also be saved before clock-in (19:13:25, before the 19:13:38 clock-in). The office Log shows it first, with no flag (evidence for JMAP-32).
+  - The office sees handovers in the visit Log and the handover report (works), subject to JRY-186 and JRY-188.
+- **Root cause:** Handover is stored as a field of the writer's visit. "Previous visit" is computed by schedule order over any visit with any text, not as "the last delivered visit for this person".
+- **Why it matters:** Handover is how a fall, a refusal or a medication problem reaches the next carer. Here the next carer gets either nothing or an office scheduling note, and the acknowledgement the system asks for is meaningless. Continuity of care: CQC Reg 12 (safe care) and Reg 17 (records).
+- **Enterprise fix:** A handover is a record about the person, created on a delivered visit, addressed to the next delivered visit (any carer). It is shown on the next visit's overview **before clock-in**, with acknowledgement by that visit's carer (stored on the handover, with who and when). High-priority or outstanding-action handovers stay open until actioned and are visible to the office. Office job notes and undelivered or cancelled visits are excluded from "last visit notes".
+- **Acceptance criteria:**
+  - [ ] A handover saved on visit N appears as "Last handover" on visit N+1 (the next delivered or due visit for the person), not on N.
+  - [ ] The next carer's acknowledgement is stored on the handover and shown to the office.
+  - [ ] Undelivered visits and office scheduling reasons never replace the last delivered visit's handover.
+  - [ ] Handover before clock-in is refused or flagged.
+- **Related:** JMAP-32, JRY-35 (internal notes shown to others), JRY-188
+- **Verified:** carer API (`GET …/details` on four visits), code read, UI visit Log
+
+### JRY-190 — Judge location by its accuracy and refuse a mocked GPS clock-in, instead of reporting "0 m from the address"
+- **Severity:** High
+- **Journey stage:** call monitoring / location integrity
+- **Where:** `employee-app-visits.service.ts:7512-7570` (`evaluateGeofence` uses the point only, ignores `accuracyMeters`), `:754` (`maxLocationAccuracyMeters: 50` hard-coded and sent to the app, never checked by the server), `:1384-1395` (mock location does not block); `ecm/ecm-evaluation.service.ts:324-331` (`LOW_GPS_ACCURACY` code only, never an exception); UI ECM queue card "CLOCK-IN LOCATION … 0 m from visit address"
+- **Current behaviour:** Clock-in on `135183b3` with `accuracyMeters: 5000` and `isMockedLocation: true` was accepted: `withinArea: true, distanceMeters: 0`. ECM: `operationalExceptionCodes ["MOCK_LOCATION","LOW_GPS_ACCURACY"]`. Only a `MOCK_LOCATION` exception was raised: STANDARD, 10/20 min, notification type `SCHEDULE_UNALLOCATED_VISIT`. Nothing for the 5 km accuracy. The office card shows "Amina Yusuf · Boating Lake Kiosk, Greenwich … **0 m from visit address**" with a Mock Location tag. The visit page says "The phone reported a fake (mock) location, so this visit's location can't be trusted", but the 5 km uncertainty is shown nowhere. The app is told the maximum accuracy is 50 m, but the server accepts 5000 m. Coordinates in Paris (48.8566, 2.3522) were correctly refused (`Check-in is outside the allowed geofence…`, also when a reason was given), because the organisation restricts outside-area clock-ins.
+- **Root cause:** Geofencing treats the reported point as exact. Accuracy and mock flags are recorded as evidence but take no part in the decision. The accuracy threshold is a constant in the response, not a setting enforced by the server.
+- **Why it matters:** A 5 km circle reported as "within 250 m" is not verification. With a mocked location it is the standard way to fake attendance. Commissioner ECM evidence and lone-worker location both depend on it.
+- **Enterprise fix:** A server-side location verdict that uses accuracy: `VERIFIED` only if distance plus accuracy is within the radius and the reading is not mocked. Otherwise `UNVERIFIED`, with the reason (low accuracy, mocked, no fix). GPS clock-in refuses mocked locations or routes them to the office-grant path. The accuracy limit is an organisation setting, used by both app and server. ECM raises `LOW_GPS_ACCURACY` as an exception and the UI shows "± 5 km" next to the distance.
+- **Acceptance criteria:**
+  - [ ] A GPS clock-in with accuracy over the configured limit is not "within area"; it is unverified, with an exception shown on the card.
+  - [ ] A mocked GPS clock-in is refused, or needs an office grant.
+  - [ ] The office card shows accuracy next to distance.
+- **Related:** JRY-40 (fail-open location). **Evidence for JRY-40:** GPS clock-in on `4970cb05` with **no coordinates at all** (the home has coordinates) → `201 withinArea true, distanceMeters null`, no ECM exception (`operationalExceptionCodes []`). So leaving out latitude and longitude bypasses the "restrict outside geofence" setting that refused Paris.
+- **Verified:** carer API, DB (`VisitAttendanceEvent`, `EcmVisitEvaluation`, `EcmException`, `Notification`), UI ECM card and visit page text, code read
+
+### JRY-191 — Record a double-up partner's arrival only from that partner's own clock-in, or audit it with a server time
+- **Severity:** Medium
+- **Journey stage:** two-carer visit delivery
+- **Where:** `POST /employee-app/visits/:jobId/co-carers/:employeeId/presence` (`employee-app-visits.service.ts:~3415-3500`; `at` taken through `parseOccurredAt` with no clamp; no check-in requirement; stored only in job metadata)
+- **Current behaviour:** I made extra visit `6e398681` a double-up (`requiredCarers 2`, Amina only). Not clocked in, visit not started, Amina sent `{"present":true,"at":"2026-11-01T08:00:00.000Z"}`. Response 201 "Co-carer marked arrived". Details now show `coCarers[0].present: true, arrivedAt: "2026-11-01T08:00:00.000Z"`, five weeks before the visit existed. Marking a carer who is not on the visit is refused (404 "Co-carer is not allocated to this visit", correct). By the code, any allocated carer may mark any other allocated carer present or left at any claimed time. No location is captured, and no attendance event or audit row is written. A second carer could not be used live, because the brief allows writes only to Amina.
+- **Root cause:** Partner presence is a convenience flag in JSON metadata, set by either carer, with a client time.
+- **Why it matters:** "Partner present" is what the two-person task UI relies on (hoist, transfers). One carer can declare a partner present who never came. Combined with JRY-122, a double-up can be delivered alone with the record saying otherwise.
+- **Enterprise fix:** Partner presence comes from the partner's own clock-in. A carer may only report "partner not arrived" or "partner left", which raises an exception. Any manual presence mark is an audited attendance event with server time and location, and never satisfies the two-carer requirement on its own.
+- **Acceptance criteria:**
+  - [ ] Presence cannot be marked on a visit the caller is not clocked in to.
+  - [ ] An `at` outside the visit window is refused.
+  - [ ] Two-person tasks unlock only when both carers have clocked in.
+- **Related:** JRY-122
+- **Verified:** carer API (201 and 404 responses, details payload), code read
+
+### JRY-192 — Let the carer app record "care not delivered" (not_met) with a structured reason
+- **Severity:** Medium
+- **Journey stage:** visit completion
+- **Where:** `employee-app-visits.service.ts:~2690-2705` (the `housekeeping.completeJob` call passes no `missedReasonCode`); `employee-app-contract.util.ts:24` (`not_met` → MISSED); `scheduled-jobs-housekeeping.service.ts:1056-1063`; `EmployeeAppVisitCompleteDto` (no missed-reason field)
+- **Current behaviour:** `POST …/3679a1a1…/complete {"visitOutcome":"not_met","notes":"…person refused…"}` returned `400 "A structured missed reason is required when marking a visit as did not attend."` The carer DTO has no field to send one, and the service does not pass one on, so `not_met` can never succeed from the app, although the contract offers it.
+- **Root cause:** The office "did not attend" validation was added to the shared completion path without extending the carer contract.
+- **Why it matters:** A carer who attended but could deliver no care cannot record it truthfully. They will pick "partially met" or unable-to-start instead. That distorts missed-care reporting to commissioners and the safeguarding missed-visit process.
+- **Enterprise fix:** Add `missedReasonCode` (from the managed catalogue) and notes to the carer completion contract. Advertise the catalogue in `completion-options`. Pass it through. Add a contract test for every outcome the app is offered.
+- **Acceptance criteria:**
+  - [ ] `not_met` with a catalogue reason completes the visit as not delivered, with the reason on the visit.
+  - [ ] Every outcome listed in `completion-options` can be submitted successfully in a contract test.
+- **Related:** JRY-129, JRY-53
+- **Verified:** carer API response, code read
+
+### JRY-193 — Treat a carer still "clocked in" after the visit as a welfare check, not only a missing clock-out
+- **Severity:** High
+- **Journey stage:** lone-worker safety / call monitoring
+- **Where:** `ecm/ecm-missing-checkout.job.ts` (every 15 min; raises `MISSING_CHECKOUT` once, at the job's evaluation criticality, then skips the visit); `ecm/ecm-exceptions.service.ts:172-182`; `ecm/ecm-urgent-alert.util.ts` (MISSING_CHECKOUT is not urgent); `ecm/office-test-alerts.service.ts:39` (`criticality: 'STANDARD'`)
+- **Current behaviour:**
+  - Amina clocked in at 17:27 to Winnifred AgentD-Test's 19:30–20:00 visit `11117f26` and never clocked out. I left it alone and only read it.
+    - At 20:00:00 the scan (`ECM missing-checkout scan: evaluated 1/1 stuck visit(s)`) raised `MISSING_CHECKOUT` `6eef3bcd`. That is exactly at the planned end, with no tolerance, and with STANDARD 10 min response.
+    - It sent one notification: `SCHEDULE_UNALLOCATED_VISIT`, severity **WARNING**, "Missing check-out — Winnie", to all 11 office users.
+    - The 20:15 scan did nothing more, which matches the code's skip rule.
+    - At 20:16:31 the exception was still `ALERT_GENERATED`, unacknowledged. Amina was still "clocked in", 2 h 49 min after her clock-in.
+    - Nothing prompted the carer and nothing escalated. The notification does not suggest that the carer, rather than the record, may need checking on.
+  - The only earlier case in the database, `7bb2bc65` (Edith AgentC-Test, planned end 16:00), was raised once at 16:37. It produced one notification: type `SCHEDULE_UNALLOCATED_VISIT`, severity WARNING, "Missing check-out — Edith AgentC-Test". There was no repeat and no escalation, and nobody acknowledged it before it was closed.
+  - The code works the same way:
+    - Once the planned end has passed, the 15-minute scan raises one `MISSING_CHECKOUT` exception at STANDARD (10/20 min).
+    - It is notified only when the organisation's late-visit notification flag is on, and then to every office user.
+    - After that, the job skips the visit ("each stuck visit is evaluated once").
+    - Nothing prompts the carer, nothing escalates, and nothing links this to her later visits.
+  - Meanwhile the same carer clocked in to two more visits (JRY-184). Nothing anywhere says she may still be at the first address, or may not be safe.
+- **Root cause:** A clock-out that never comes is modelled as a data-quality exception about the visit, not as a possible incident involving the worker.
+- **Why it matters:** For a lone worker, "never clocked out and not seen since" can mean collapse, assault or a road accident. Overnight, nobody in the office watches the in-app list, and SOS routing (JRY-180) has no on-call target either.
+- **Enterprise fix:** A lone-worker welfare timer per carer on shift. When the planned end plus tolerance passes without clock-out (or the next visit is not started), prompt the carer ("Are you OK? Clock out / extend"). Then alert the on-call responder with escalation, as for SOS. Close it only when the carer confirms they are safe or a manager records contact. Overnight and live-in shifts use scheduled check-in calls.
+- **Acceptance criteria:**
+  - [ ] 15 minutes after planned end with no clock-out, the carer gets a prompt. At 30 minutes, the on-call responder is alerted by push or SMS, and escalation follows.
+  - [ ] The alert closes only on carer confirmation or a recorded contact.
+- **Related:** JRY-180, JRY-184, JRY-127
+- **Verified:** DB (read only on `11117f26` and `7bb2bc65`; `EcmException`, `Notification`), API log (scan lines 20:00 and 20:15), code read
+
+### JRY-194 — Remove a phone's push token when its sign-in ends
+- **Severity:** Medium
+- **Journey stage:** carer app session and device security
+- **Where:** `employee-app-auth.service.ts:240-250` (`logout` deletes the token only if the app sends it in the body); `auth/sign-in-sessions/sign-in-sessions.service.ts:53-62` (`endAllSignInSessions`: password change, account switched off, suspension, office "end sessions" revoke sessions only); `notifications/fcm-push.service.ts:61-81` (`upsertToken` keyed by token, not by session), `:186-189` (send goes to every token of the employee)
+- **Current behaviour:** Device B registered `PUT /employee-app/device-token {"token":"AgentG-Test-fcm-token-deviceB-0001"}` and then logged out without a body. B's session became `revokedAt 19:18:25, SIGNED_OUT`. Its access token got `401 "You have been signed out."` and its refresh token got `SIGNED_OUT` (correct). But the `EmployeeDeviceToken` row stays on Amina's employee record, so every later push goes to the signed-out phone. The same holds by code for password change and reset, account switched off, suspension and office "end sessions": none removes device tokens. Push bodies name the person and the visit (for example "Late visit not started — Edith AgentC-Test"). Re-registering a token by another carer moves it to that carer (upsert by token). That is correct for a handed-over phone, but it is not tied to a sign-in either. Firebase is not configured locally, so actual delivery could not be observed.
+- **Root cause:** Push tokens belong to the employee, not to the sign-in session, so ending a session does not end push delivery.
+- **Why it matters:** A lost, stolen or shared phone keeps showing service users' names, visits and addresses after the office has signed it out or the password was changed (UK GDPR Art. 5(1)(f), Art. 32).
+- **Enterprise fix:** Store the push token on the `AuthSession` (or link it with a session id). Revoking a session, by any reason, deletes its token. Sends go only to tokens of active sessions. Logout always removes the current device's token server-side.
+- **Acceptance criteria:**
+  - [ ] After logout (with or without a body), password change, switch-off or suspension, the device's token row is gone, or inactive and not used for sends.
+  - [ ] A push to the carer after the office ends their sessions is delivered to no device.
+- **Related:** JRY-154 (session controls for office users)
+- **Verified:** carer API, DB (`AuthSession`, `EmployeeDeviceToken`), code read. Password change was **not** exercised live, because changing Amina's shared password would break the other testers' scripts.
+
+---
+
+### JRY-195 — Restore the visits a hospital stay called off when the person comes home early, and make the return prompt say what it will actually do
+- **Severity:** Critical
+- **Journey stage:** service-user absence → discharge
+- **Where:**
+  - Person → Record Absences → Edit Absence → "Re-apply rota impact…" → dialog "Generate rota from return date?"
+  - Code: `careflow-admin/src/features/service-users/components/ServiceUserAbsencesTab.tsx:223-236, 569`
+  - Endpoints: `PATCH /service-users/:id/absences/:absenceId`, `GET …/absences/:absenceId/return-impact-preview`, `POST …/visit-plans/:planId/generate-schedule`
+  - Server: `service-user-absences.service.ts:288-426` only cancels; it never reinstates.
+- **Current behaviour:**
+  1. **Admission (UI, 19:10).** I recorded an open-ended "Hospitalised" absence from 09/12/2026. All 24 visits from 9 to 20 Dec went to `CALLED_OFF`.
+  2. **Discharge (UI).** I edited the absence to end on **12/12/2026**. The edit dialog said: "No cancellable visits found in this date range; visit-plan skip dates will still be synced."
+  3. **Return prompt.** After saving, the UI showed "Generate rota from return date? Would create 10 visit(s) from 12/12/2026". The preview response was `visitsToCreate:10, visitsAlreadyExist:16`.
+  4. **Generate.** I clicked **Generate 28 days**. The response was `visitsCreated:38, visitsSkipped:16`.
+  5. **Result in the DB.** The skip dates were cut back to 9–12 Dec (8 rows). The **16 visits from 13 to 20 Dec stayed `CALLED_OFF`** (for example `2bbf0cc0` 13 Dec 09:00 and `4dbfb150` 20 Dec 18:00). New visits start on 21 Dec.
+  6. **Result in the UI.** The person's Visits tab lists 17 Dec Morning as "Closed". Nothing on the page says the plan expects a visit that day.
+  7. **Net effect:** a person discharged on 12 Dec has **no care from 13 to 20 Dec**. No exception or alert is raised.
+  8. **Preview mismatch.** The prompt said 10 visits would be created; 38 were created.
+- **Root cause:**
+  - The absence is applied one way only. On create or extend, jobs are cancelled. On shorten or delete, only the plan's SKIP exceptions are removed (`removeAutoSkipExceptionsForAbsence`).
+  - Jobs that were called off are never reinstated.
+  - Rota generation treats an existing called-off job in the same slot as "already exists" and skips it.
+  - The return preview counts only new jobs beyond the existing ones, so it neither counts nor mentions the called-off ones.
+- **Why it matters:**
+  - Discharge home is the highest-risk point of a hospital stay. Missed care after discharge risks falls, missed medicines, dehydration and readmission.
+  - This breaches Regulation 12 (safe care) and Regulation 9 (person-centred care).
+  - It also sets up a failed-discharge safeguarding referral against the provider.
+- **Enterprise fix:**
+  - Hold the stay as one care-pause record that owns its effects, with the called-off job ids linked by pause id (SSOT-37).
+  - When the pause ends or is shortened, reinstate (un-call-off) the linked jobs in the released period. Run allocation checks and re-offer the original carers.
+  - Show one impact preview that lists the visits to reinstate, the visits to create, and the carers affected.
+  - Make the preview and the result come from the same calculation.
+- **Acceptance criteria:**
+  - [ ] Shortening a hospital absence restores every visit it called off after the new end date, and shows the count first.
+  - [ ] Deleting an absence restores every visit it called off.
+  - [ ] The return preview counts reinstated and created visits, and matches what generation then does.
+  - [ ] No planned slot in the plan's active period is left without a scheduled or reinstated visit after a discharge.
+- **Related:** SSOT-37 (code-read, "Absence end does not reinstate jobs"; this item confirms it live and adds the misleading prompt), JRY-125
+- **Verified:** UI (edit dialog text, return prompt, Visits tab), network (`return-impact-preview` and `generate-schedule` responses), DB (job statuses, 8 remaining skip exceptions), code (`service-user-absences.service.ts`, `ServiceUserAbsencesTab.tsx`)
+
+### JRY-196 — Record a hospital admission as a no-charge cancellation with a reason, charge decision and notifications, the same way on every route
+- **Severity:** High
+- **Journey stage:** service-user absence → visits and billing
+- **Where:**
+  - Code: `schedule-lifecycle-impact.util.ts:228-237` (`resolveServiceUserAbsenceJobOutcome`), `schedule-lifecycle-impact.service.ts:510-575, 686-748` (`cancelJobInTransaction`)
+  - Compared with: `scheduled-jobs-housekeeping/visit-cancellation-reason.util.ts:25-31` (`CLIENT_HOSPITAL_ADMISSION` → `CANCELLED`, `NO_CHARGE`) and `visit-cancellation-validation.util.ts:23-35`
+- **Current behaviour:**
+  - The UI offers Absence Type "Unplanned Absence" + Reason "Hospitalised" (an emergency admission).
+  - The rule returns `CALLED_OFF` for every UNPLANNED absence before it checks the hospital reason. All 24 jobs became **`CALLED_OFF`**, and their notes were set to the absence text.
+  - **No `ScheduledJobCancellation` row was written** (count 0). So there is no reason code, no charge decision, and no welfare-checked, family-notified or commissioner-notified flags.
+  - On the per-visit route, "Client hospital admission" gives `CANCELLED` with `NO_CHARGE` and a full cancellation record.
+  - On that route, a `CALLED_OFF` outcome requires a welfare check ("Welfare check confirmation is required when recording a call-off or missed visit"). The absence route skips that check.
+  - The organisation setting `domCancellationHospitalExemption` ("emergency hospital admission is never charged") is never consulted on the absence route.
+- **Root cause:** Two code paths record the same event. The absence path writes job statuses directly and bypasses the cancellation service, its reason catalogue and its policy engine.
+- **Why it matters:**
+  - Reports and dashboards count these visits as call-offs, which look like provider failures.
+  - Charge and pay decisions are missing, so the funder and carer outcome is decided by default, not by policy.
+  - The commissioner is not told. Many council contracts require notice of a hospital admission.
+- **Enterprise fix:** One cancellation service with reason `CLIENT_HOSPITAL_ADMISSION`, used by both routes. Each affected visit gets a cancellation record carrying the charge decision from the funder contract and policy, plus the family and commissioner notification steps. The outcome must not depend on the planned/unplanned flag.
+- **Acceptance criteria:**
+  - [ ] A hospital absence cancels visits as `CANCELLED` with reason `CLIENT_HOSPITAL_ADMISSION` and a stored charge decision.
+  - [ ] Each visit cancelled by an absence has a cancellation record linked to the absence.
+  - [ ] The hospital exemption setting and the funder's rules decide the charge (see JRY-208).
+- **Related:** JRY-125, JRY-110, SSOT-37
+- **Verified:** UI (Unplanned + Hospitalised), DB (24 jobs `CALLED_OFF`; `scheduledJobCancellation` count 0), code
+
+### JRY-197 — Hold an open-ended hospital stay as a paused package with an expected return and a review date, not a year of skip dates
+- **Severity:** High
+- **Journey stage:** service-user absence
+- **Where:** `visit-plan-absence-sync.util.ts` (`syncVisitPlanSkipExceptionsForAbsence`); person header; visit plan status
+- **Current behaviour:**
+  - The absence from 09/12/2026 with **no end date** created **732 SKIP exceptions** (9 Dec 2026 to 9 Dec 2027, two slots a day).
+  - The coordinator notification said: "24 visits were cancelled or called off; 732 visit-plan skip dates added".
+  - The visit plan stayed `ACTIVE`, and the person stayed Active. The person header shows no "in hospital" state.
+  - No expected-return date or review date is asked for.
+  - After 12 months the skips run out and visits regenerate with no prompt.
+- **Root cause:** An open-ended absence is turned into dated per-slot exceptions over a fixed horizon. It is not modelled as a lifecycle pause (SSOT-37).
+- **Why it matters:**
+  - Nobody is prompted to chase the ward, so stays drift with no review.
+  - The person's status is wrong for safeguarding and capacity planning.
+  - 700+ rows are written per absence and must all be unwound.
+  - Care can restart unannounced a year later.
+- **Enterprise fix:**
+  - A hospital stay sets the package to paused (ON_HOLD) with an expected return date, a ward contact and a review-due date.
+  - A job chases overdue reviews.
+  - The package resumes only through an explicit return or discharge action (JRY-195).
+- **Acceptance criteria:**
+  - [ ] An open-ended hospital absence creates no per-day skip rows; it pauses the plan with a review date.
+  - [ ] The person header and lists show "In hospital since …".
+  - [ ] A reminder fires when the review date passes with no update.
+- **Related:** SSOT-37, SSOT-18
+- **Verified:** UI (dialog with no end date), DB (732 exceptions, plan ACTIVE), notification row text
+
+### JRY-198 — Start a reassessment and care-plan review when a person is discharged from hospital
+- **Severity:** High
+- **Journey stage:** discharge
+- **Where:**
+  - `service-user-absences.service.ts` (no reassessment hook)
+  - `surveys/survey-event-triggers.service.ts:475-480` (`HOSPITAL_DISCHARGE` trigger)
+  - `ServiceUserAbsencesTab.tsx` (no review step)
+- **Current behaviour:**
+  - Ending the absence (discharge on 12/12) offered only "Generate rota from return date?".
+  - No reassessment, care-plan review or risk-review task was created. The visit plan is unchanged.
+  - The only automatic reaction to a hospital discharge in the code is a **satisfaction survey trigger** (`HOSPITAL_DISCHARGE`).
+  - The incident for the same fall (INC-2026-000002, suspected fractured hip) had a corrective measure "reassess falls risk on discharge". That measure is not linked to the absence and cannot be triggered by it.
+- **Root cause:** The absence has no lifecycle link to assessment or care planning. Discharge is not modelled as an event.
+- **Why it matters:**
+  - Needs usually change after an admission: mobility, a new hoist, new medicines.
+  - Restarting the old plan unchanged risks unsafe moving and handling and wrong medicines. This is a Regulation 9 and Regulation 12 issue.
+  - CQC expects needs to be reassessed after a significant change.
+- **Enterprise fix:** Discharge (end of the care pause) creates a reassessment task due within a configurable time (for example 72 hours). It flags the care plan and risk assessments for review, and shows a "post-discharge" banner to carers until the review is signed off. Medication reconciliation against the discharge letter is part of the task.
+- **Acceptance criteria:**
+  - [ ] Ending a hospital absence creates a reassessment/review task with an owner and a due date.
+  - [ ] Visits after discharge show carers that a review is pending.
+  - [ ] Open incident actions for the same person can be linked to the discharge task.
+- **Related:** SSOT-31, SSOT-37
+- **Verified:** UI (discharge flow), DB (no task or review rows), code (survey trigger)
+
+### JRY-199 — Show hospital days on the MAR as "Hospitalised", not as doses due
+- **Severity:** Medium
+- **Journey stage:** service-user absence → medication
+- **Where:** `GET /service-users/:id/medication-chart/regular?month=2026-12`; MAR legend code `H` "Hospitalised"
+- **Current behaviour:**
+  - With the hospital absence 9–12 Dec in place, the MAR for "AgentH-Test Warfarin 1mg" (18:00) shows `cellState:"due"`, "Due" for 9, 10, 11 and 12 Dec.
+  - The legend has `H — Hospitalised` (`requiresReview:false`), but the absence never applies it.
+- **Root cause:** The MAR grid is built from the medication schedule only. It does not read `ServiceUserAbsence`.
+- **Why it matters:**
+  - Once the dates pass, these doses count as missed. That inflates MAR exception figures and medication audit evidence, and may trigger missed-medication escalations for a person in hospital.
+- **Enterprise fix:** The MAR grid and completion statistics read the care-pause record and mark doses inside it as `H` automatically (overridable), with the absence as the source.
+- **Acceptance criteria:**
+  - [ ] Doses on days covered by a hospital absence show "Hospitalised" and are excluded from due and missed counts.
+- **Related:** JRY-144, QM-INT-04
+- **Verified:** API (MAR grid response), DB (absence row)
+
+### JRY-200 — Open the hospital-absence flow when an incident records that the person was admitted to hospital
+- **Severity:** High
+- **Journey stage:** incident → service-user absence
+- **Where:** `/incidents/raise` "Hospital outcome → Admitted to hospital? Yes"; `incidents.service.ts` (`admittedToHospital` is used only by CQC candidates and the candour hint)
+- **Current behaviour:**
+  - I raised INC-2026-000002 in the UI: a fall, "Admitted to hospital: Yes". The success page said "Incident reported successfully. The appropriate manager has been notified."
+  - No absence was created (the absence count stayed 1, the earlier one from 9 Dec).
+  - The visits for 7 Dec 09:00 and 18:00 and 8 Dec stayed on the rota, including 8 Dec 18:00 allocated to Chloe (`1d490004`).
+  - Neither the incident page nor the success page suggests recording the admission.
+- **Root cause:** Hospital admission is a field on the incident. It is not an event that drives the person's care pause.
+- **Why it matters:**
+  - Carers are sent to an empty house the next morning. They may then raise a missed-visit or welfare escalation, or call the police.
+  - The office must remember to re-key the same fact in a second module.
+- **Enterprise fix:**
+  - "Admitted to hospital = Yes" on a service-user incident opens (or requires a decision on) the hospital-stay flow, prefilled with the date, hospital and incident link.
+  - The incident shows the linked stay.
+- **Acceptance criteria:**
+  - [ ] Saving an incident with "Admitted to hospital: Yes" prompts the hospital absence, prefilled.
+  - [ ] The absence and the incident link to each other.
+- **Related:** JRY-125 (same root cause on the per-visit cancellation route), SSOT-37
+- **Verified:** UI (raise form, success page), network (`POST /api/incidents` 201, `admittedToHospital:true`), DB (absence count, jobs)
+
+### JRY-201 — Do not let closing an incident lock out its open Duty of Candour steps and corrective actions
+- **Severity:** Critical
+- **Journey stage:** incident → closure
+- **Where:**
+  - `IncidentNextStepBar.tsx:205-224` (close dialog)
+  - `incidents.service.ts:5114-5226` (`assertClosable`, `assertCandourClosable`)
+  - `assertIncidentEditable` on every candour and action write
+- **Current behaviour:**
+  1. **Close dialog (UI).** INC-2026-000002 (High) was in Awaiting Closure, with one **mandatory overdue** action, one **non-mandatory** open action, and Duty of Candour "Yes" with no step done. **Close incident** showed:
+     - "1 mandatory corrective measure is not complete. Closing now overrides it…"
+     - "Duty of Candour isn't complete for Hazel AgentH-Test. Closing now is recorded on the timeline with your reason; **finish the steps as soon as you can**."
+     - The non-mandatory open action was not mentioned.
+  2. **Close.** With a reason, the incident closed (`POST …/status` 201, `CLOSED`).
+  3. **Candour after closure.** `POST /incidents/:id/candour/:suId/told` returned **400 "This incident is closed. Reopen it to make changes."**
+  4. **Action after closure.** `POST /incidents/actions/:id/complete` returned the same 400.
+  5. **Stranded actions.** Both actions stay `NOT_STARTED`; the mandatory one shows `displayStatus:"OVERDUE"`.
+     - They remain overdue for ever.
+     - Analytics still counts them, because `overdueActions` in `incident-analytics.service.ts:225` is not filtered by incident status.
+  6. **No notification.** Nobody was notified of the closure or the override.
+- **Root cause:**
+  - Closure is a hard read-only state that covers dependent obligations which have their own life after closure: candour letters, the results of enquiries, and long-running actions.
+  - Overrides are allowed, but the obligations are then frozen.
+  - Non-mandatory actions are ignored by the closure checks.
+- **Why it matters:**
+  - Regulation 20 requires the in-person notification, the written follow-up and sharing the results. The product tells the manager to "finish as soon as you can" and then makes that impossible without reopening. A Reg 20 failure is a CQC offence with a fixed penalty.
+  - Open actions are lost from every worklist, so the "lessons learned" loop never completes.
+- **Enterprise fix:**
+  - Keep Duty of Candour and corrective actions as obligations that stay editable after closure, under their own permissions and audit.
+  - Either block closure while a Reg 20 step is missing (with an explicit registered-manager override that schedules the remaining steps), or let closure stand while obligations continue.
+  - List every open action, mandatory or not, in the close dialog. Require each one to be completed, cancelled or carried to an action plan.
+  - Exclude or flag actions on closed incidents in analytics.
+- **Acceptance criteria:**
+  - [ ] After an override close, the candour steps can still be recorded and the actions can still be completed (API and UI).
+  - [ ] The close dialog lists all open actions, and closing requires a decision for each.
+  - [ ] Overdue counts never include actions that can no longer be completed.
+- **Related:** QM-JRN-04, QM-GOV-02, QM-INT-03
+- **Verified:** UI (close dialog text, Closed page "read-only"), network (status 201), API (400 on candour and action after close), DB (status history), code
+
+### JRY-202 — Give Duty of Candour a statutory clock, reminders and a letter, on by default
+- **Severity:** High
+- **Journey stage:** incident → Duty of Candour
+- **Where:**
+  - `OrganisationGeneralSettings.incidentCandourOverdueDays` (null in this database)
+  - `incident-candour.util.ts:198-210` (`candourOverdue`), `incident-candour.service.ts:244-260`
+  - Incident page tab "Duty of Candour"
+- **Current behaviour:**
+  - **Prompt and decision (works).** The Review step correctly said "Likely Duty of Candour: High severity, admitted to hospital. Decide with a health professional." I recorded Yes, harm "Change to the structure of the body", and a health professional.
+  - **What the tab shows.** Three steps (Told in person / Written follow-up / Results shared) with **no due date or countdown**.
+    - The written follow-up asks for an uploaded copy. The product does not produce an apology letter or template.
+  - **Overdue rule.** It covers step 1 only, and only when `incidentCandourOverdueDays` is set. That setting is `null`, so **nothing is ever overdue**.
+  - **No reminders.** No reminder or notification job exists for candour.
+- **Root cause:** Candour is modelled as a checklist with an optional single threshold. The legal timescales are not encoded, and no scheduler or document generation exists.
+- **Why it matters:**
+  - Regulation 20 requires notification "as soon as reasonably practicable" and a written follow-up. CQC expects evidence of timeliness.
+  - With the default configuration, a provider gets no warning at all. Failing to comply is a prosecutable offence.
+- **Enterprise fix:**
+  - Ship a default candour policy: step 1 due within N days of the duty starting, written follow-up within 10 working days, results when the enquiries conclude. Make it configurable per organisation, but never off by default.
+  - Add reminders and escalation to the registered manager.
+  - Generate the apology letter from a governed template, with the facts, enquiries and apology prefilled, store it as the 20(6) copy, and record how it was sent.
+- **Acceptance criteria:**
+  - [ ] A "Yes" decision shows due dates for every step, and overdue steps alert the owner and the registered manager.
+  - [ ] A new organisation has the candour timescales active with no configuration.
+  - [ ] The written follow-up can be generated from a template and is stored as the copy.
+- **Related:** QM-INT-03, QM-DPC-07, JRY-80 (pattern: settings without behaviour)
+- **Verified:** UI (Review and Duty of Candour tab text), DB (setting null), code
+
+### JRY-203 — Support RIDDOR for staff injuries: a decision, the 7-day incapacity test, a 15-day clock and a submission record
+- **Severity:** High
+- **Journey stage:** incident → regulatory outputs (staff)
+- **Where:**
+  - `IncidentReviewSection.tsx:49-51` (hidden "External notification required?"), `IncidentExternalBody.bodyType` ("HSE" free entry)
+  - `docs/PRODUCT_GAPS_FROM_POLICY_AUDIT.md:51` (#25)
+- **Current behaviour:**
+  - I raised INC-2026-000004: Accident → Manual Handling, affected = staff member Chloe Mensah, "GP signed her off for 3 weeks". It was raised through the API with the same payload shape as the office form.
+  - Its Review step (UI) shows the same four questions and "Duty of Candour: Not applicable — no service user was affected". It has **no RIDDOR question, no over-7-day incapacity test and no 15-day deadline**.
+  - The page contains neither "RIDDOR" nor "HSE".
+  - Code search finds RIDDOR only in a comment and an HSE hint label.
+  - Nothing links the incident to an employee absence (the absence model has no work-injury type and no incident link).
+- **Root cause:** Regulatory reporting is modelled only for CQC, and as a detached suggestion (QM-JRN-04). Staff-injury reporting duties were never modelled.
+- **Why it matters:** RIDDOR 2013 requires over-7-day incapacitation injuries to be reported to HSE within 15 days. Failing to report is a criminal offence for the employer. Inspectors and insurers ask for the RIDDOR log.
+- **Enterprise fix:**
+  - Add a RIDDOR obligation type in the same notification-obligation engine as CQC (QM-NOT-01).
+  - It is suggested by rules: staff injury, absence over 7 days (from the linked employee absence with a work-injury reason), specified injuries, dangerous occurrences.
+  - It carries its clock and reminders, records the HSE reference and submission date, and lists the cases in a RIDDOR log.
+- **Acceptance criteria:**
+  - [ ] A staff-injury incident linked to more than 7 days' work-injury absence creates a RIDDOR obligation due 15 days after the incident.
+  - [ ] Submission records the HSE reference, and the obligation closes.
+  - [ ] A RIDDOR register report exists.
+- **Related:** QM-JRN-04, QM-NOT-01, PRODUCT_GAPS #25
+- **Verified:** UI (Review step text for INC-2026-000004), API (raise), code (grep)
+
+### JRY-204 — Link a medication-error incident to the MAR entry, flag the entry for correction, and prompt clinical advice
+- **Severity:** High
+- **Journey stage:** incident → medication error
+- **Where:**
+  - `/incidents/raise` "Medication details" (`IncidentCategoryDetailsFields.tsx:370-451`), `incident-category-details.util.ts:136-143`
+  - `IncidentRelatedCareRecord.externalId` (not validated, `incident-care.service.ts:701-735`)
+  - `POST /service-users/:id/medication-events`
+- **Current behaviour:**
+  1. **Setup.** I added "AgentH-Test Warfarin 1mg", 3 tablets at 18:00. I then recorded a MAR entry on behalf of Chloe: `08135daf…`, status **G "Given"**, `doseGiven:"5 tablets"` against `doseSnapshot:"3 tablets"`. It was accepted with no warning.
+  2. **Raise (UI).** INC-2026-000003 (Medication Incident → Wrong Dose). The form offers the person's medicines, scheduled and actual dose, and "MAR entry affected? Yes/No". **No MAR entry can be selected.**
+  3. **What is saved.** The incident stores `medicationId` plus `marEntryAffected:true` only.
+  4. **MAR entry afterwards.** It is still "Given": `managerReviewedAt:null`, no correction or incident link, no discrepancy flag.
+  5. **No clinical prompt.** Neither the incident nor the MAR prompts contacting the GP, a pharmacist or NHS 111. This was an anticoagulant overdose.
+  6. **Not a CQC candidate.** The incident does not appear in the CQC candidates.
+- **Root cause:**
+  - Incident and eMAR are separate modules with no foreign link.
+  - The MAR accepts a dose that differs from the prescribed dose without a check.
+  - Clinical escalation rules exist for neither the incident category nor the MAR.
+- **Why it matters:**
+  - The legal MAR shows a correct "Given" for an overdose.
+  - Auditors cannot reconcile medication incidents with MAR exceptions.
+  - A warfarin overdose needs same-day clinical advice. That is a Regulation 12 (proper and safe management of medicines) and NICE SC1 issue.
+- **Enterprise fix:**
+  - The medication incident picks the specific MAR entry (or entries).
+  - Linking marks the entry "under incident" and requires a documented correction or annotation, keeping the original.
+  - The MAR flags any `doseGiven` that differs from the prescribed dose and opens an incident prompt.
+  - A rule table (drug class, error type) drives an escalation task to "seek GP/111/pharmacist advice", with the outcome recorded.
+  - Validate `externalId` against the person's records.
+- **Acceptance criteria:**
+  - [ ] A medication incident can be linked to a MAR entry, and the MAR shows the link.
+  - [ ] Recording a dose different from the prescription warns and requires a reason or an incident.
+  - [ ] A wrong-dose incident on a high-risk medicine creates a clinical-advice task with an outcome.
+- **Related:** QM-INT-04, JRY-80, JRY-78
+- **Verified:** UI (raise form fields, incident page "MAR entry affected: Yes"), API, DB (MAR event fields, incident `categoryDetails`), code
+
+
+### JRY-205 — Return the schedule impact of an absence to the screen instead of dropping it in the response envelope
+- **Severity:** Medium
+- **Journey stage:** service-user absence
+- **Where:**
+  - `common/interceptors/response.interceptor.ts:36-42` (rebuilds `{message, data, meta}` and drops other keys)
+  - `service-user-absences.service.ts:266-270` (returns `scheduleImpact` beside `data`)
+  - `ServiceUserAbsencesTab.tsx:215-251`
+- **Current behaviour:**
+  - Saving the absence that called off 24 visits showed the toast **"Absence recorded — Absences have been saved."**
+  - The UI code would say "24 visits updated on the rota; 732 visit-plan skip dates added", but the network response (`POST …/absences` 201) has **no `scheduleImpact`** field. The interceptor dropped it.
+  - The same happens on edit ("Absence updated").
+- **Root cause:** The global response envelope keeps only `message`, `data` and `meta`. Services that return sibling keys lose them silently.
+- **Why it matters:** The office is not told that 24 visits and two carers' allocations were just removed. Errors (wrong dates, a missing end date) go unnoticed.
+- **Enterprise fix:**
+  - Put impact results inside `data` (or `meta`) by contract.
+  - Add a typed response DTO and an e2e test that the toast data arrives.
+  - Audit other endpoints that return sibling keys.
+- **Acceptance criteria:**
+  - [ ] The absence create and update responses include the jobs cancelled and the skip dates added, and the toast shows them.
+- **Related:** JRY-68, JRY-70 (pattern: misleading success messages)
+- **Verified:** UI (toast), network (response body), code
+
+### JRY-206 — Notify the right people at each incident step: action assigned, action overdue, closed with override, reopened
+- **Severity:** Medium
+- **Journey stage:** incident lifecycle
+- **Where:** `notification` rows for INC-2026-000002 from 19:17 to 19:30 UTC; `incidents.service.ts`
+- **Current behaviour:**
+  - The only notifications were "Accident reported — INC-2026-000002" (`INCIDENT_REPORTED`, 4 recipients) and "Escalation required — Hazel AgentH-Test" after the review answer.
+  - **No notification** was sent when:
+    - a mandatory action was assigned to Sophie Langley (already overdue);
+    - a second action was assigned to Eleanor Briggs;
+    - the incident was closed with an override of mandatory actions and candour;
+    - the incident was reopened.
+  - No notification type exists for incident actions, and no overdue-action job exists.
+  - The reporter (Chloe) is never told the outcome.
+- **Root cause:** Notification hooks exist only at raise and escalation. Actions have no assignee channel (QM-GOV-03), and closure overrides are only audit-logged.
+- **Why it matters:**
+  - Actions with owners and due dates do nothing if the owner never hears of them.
+  - A closure that overrides statutory steps should reach the registered manager.
+- **Enterprise fix:** An event-driven notification map per incident transition (assigned, due soon, overdue, closed, override used, reopened), with recipients configured by role and branch, delivered in-app and by email or push, plus a daily overdue digest.
+- **Acceptance criteria:**
+  - [ ] Assigning an action notifies the assignee; an overdue action notifies the assignee and the owner.
+  - [ ] An override close notifies the registered manager with the reason.
+- **Related:** QM-GOV-03, QM-JRN-05, QM-AUD-11
+- **Verified:** DB (notification rows), UI (assignment), code
+
+### JRY-207 — Refuse a corrective-measure due date in the past
+- **Severity:** Low
+- **Journey stage:** incident → corrective measures
+- **Where:** Add corrective measure dialog; `POST /incidents/:id/actions`
+- **Current behaviour:** I entered due date 01/12/2026 on 6 Dec. There was no warning. The action was created as `displayStatus:"OVERDUE"`, `isOverdue:true` from the start (`a0db4113…`).
+- **Root cause:** There is no date validation against today on create.
+- **Why it matters:** Typing errors create instantly overdue actions that skew overdue figures. It suggests the measure was planned late.
+- **Enterprise fix:** Validate that `dueDate ≥ today` on create (allow a past date only with a reason when recording historic actions).
+- **Acceptance criteria:**
+  - [ ] Creating an action with a past due date is rejected or needs a stated reason.
+- **Related:** QM-JRN-14
+- **Verified:** UI, network response
+
+### JRY-208 — Apply the funder's hospital-stay rules: retainer or hold period, carer pay protection and commissioner notice
+- **Severity:** Medium
+- **Journey stage:** service-user absence → billing and pay
+- **Where:** `Funder`, `ServiceUserFunding` (no retainer or hold fields; a schema search for "retain" finds nothing); absence flow
+- **Current behaviour:**
+  - The 24 visits called off by the hospital absence produce no charge and no pay. They have no cancellation records, so neither invoice nor timebank logic picks them up.
+  - The product cannot express the common council terms "pay a retainer for the first N days of an admission" or "hold the package for up to N weeks". Nor can it express a provider policy of protecting carers' pay for short-notice call-offs.
+  - The commissioner is not told about the admission.
+- **Root cause:** Funder contracts have no absence or hold terms, and the absence flow does not reach billing.
+- **Why it matters:**
+  - Lost retainer income where contracts allow it.
+  - Packages can be lost because the hold period was not tracked.
+  - Carers lose expected pay with no decision recorded (JRY-108).
+- **Enterprise fix:**
+  - Add contract terms on the funder agreement: a retainer percentage and maximum days, a hold period, and a notification requirement.
+  - The care pause applies them to create retainer charge lines, set a hold-expiry review, and send commissioner notice.
+  - Pay rules decide carer pay for call-offs.
+- **Acceptance criteria:**
+  - [ ] A funder with a 7-day 100% retainer produces retainer charge lines for the first 7 days of a hospital stay.
+  - [ ] Package-hold expiry raises a review task.
+- **Related:** JRY-108, JRY-110, JRY-196
+- **Verified:** DB (no cancellation rows, schema search), code
+
+### JRY-209 — Fix the incident close dialog's wording and the review section's invalid markup
+- **Severity:** Low
+- **Journey stage:** incident closure / review
+- **Where:** `IncidentNextStepBar.tsx:224`; `IncidentReviewSection.tsx` (severity legend)
+- **Current behaviour:**
+  - The close-reason field in "Close with items still open" uses the **reopen** placeholder "e.g. new information from the family, action not effective".
+  - The console logs "In HTML, <div> cannot be a descendant of <p>" on every incident page. A `Badge` (div) sits inside the severity legend `<p>`.
+- **Root cause:** A shared reason input is reused without context-specific copy. `Badge` renders a block element.
+- **Why it matters:** Managers write closure reasons against a misleading prompt, and those reasons become regulatory evidence. The invalid DOM is an accessibility and hydration risk.
+- **Enterprise fix:** Use a context-specific placeholder ("why you are closing with these items open"); render `Badge` as inline (span) or change the legend element.
+- **Acceptance criteria:**
+  - [ ] The close dialog shows close-specific guidance.
+  - [ ] No DOM-nesting errors on the incident page.
+- **Related:** QM-UX
+- **Verified:** UI (dialog DOM), console
+
+---
+
+### JRY-210 — Price sleeping and waking nights from a night rate that actually applies to the visit
+- **Severity:** High
+- **Journey stage:** night care, pay and charge
+- **Where:** visit plan "Night type" (`/service-users/:id/visit-plan` → Add visit — Night); `billing-cards.service.ts:1091` `resolveForEmployee` (one card per carer, chosen without looking at the visit); `visit-reconciliation.util.ts:898-921` (pay) and `:1142-1163` (charge) return `null` when the card has no `SLEEP_IN` / `WAKING_NIGHT` rule; `visit-reconciliations.service.ts:4255-4264` and `:4386-4396` raise `RATE_MISSING`.
+- **Current behaviour:**
+  - The visit editor says, for a sleeping night, "Ends the next morning. The carer may sleep. Paid and charged at the fixed sleep-in rate." and, for a waking night, "Paid and charged per hour at the waking night rate." The plan saved `nightDuty` SLEEPING_NIGHT (slot `d85f9055`) and WAKING_NIGHT (slot `07508e6e`), and every generated job carries it in `metadata.nightDuty`.
+  - **No pay card and no charge card in the organisation has a night rule.** DB: pay rule types in use are PER_VISIT_FEE, TRAVEL_TIME, PREMIUM, WAITING_TIME, UPLIFT, FIXED, DEDUCTION, HOURLY, MILEAGE; charge methods in use are HOURLY_PRO_RATA and FIXED_VISIT only.
+  - The seeded card "Sleep-in & Waking Night" (`PAY-NGT-2026`, ORGANISATION_DEFAULT, label "Night visits") holds `FIXED ANY £62.50 "Sleep-in shift fee"`, `HOURLY ANY £12.21 "Sleep-in awake"`, `HOURLY ANY £14.75 "Waking night hourly"`: these are day-visit rule types, so the night pricing branch never reads them.
+  - The card is also never chosen for a night visit: `GET /billing/pay-cards/resolve/{Amina}` and `/{Chloe}` both return `MATCHED PAY-INT-2026 Internal Staff Pay` (HOURLY weekday/Saturday/Sunday only). Pay cards are resolved per carer, not per visit type, so a day carer doing a night is always priced on her day card.
+  - Running the shipped pricing code (`dist/src/billing/visit-reconciliation.util.js`) for Chloe's 6 Dec waking night (22:00–07:00) on PAY-INT-2026: `calculatePayableAmount(..., 'WAKING_NIGHT')` → **null**. The same 9 hours as an ordinary visit → £118.70. Nora's charge card (`CHG-PVT-PREM-2026`, ORGANISATION_DEFAULT) also has no night rule, so the charge is null as well.
+  - Result: every sleeping and waking night planned on this system lands in the finance exception queue with "No sleeping night rate on this pay card…" for pay and for charge; nobody is warned when the night visit is planned, activated or allocated.
+- **Root cause:** Night duty is priced only from dedicated `SLEEP_IN`/`WAKING_NIGHT` rules on whichever card applies to the carer and the person; card selection ignores the type of visit; nothing checks at plan time that a night rate exists; seed data models night pay with day-visit rule types.
+- **Why it matters:** Carers doing nights are not paid until finance hand-prices each one; families and commissioners are not invoiced. The screen promises a rate that does not exist.
+- **Enterprise fix:** Resolve the night rate per visit: the carer's card must carry a night rate, or a night-duty card is selected by visit type, with a defined precedence. Block activation of a plan with a night visit (and allocation of a carer to one) when no pay or charge night rate resolves, naming the missing card. Migrate seeded night cards to `SLEEP_IN` / `WAKING_NIGHT` rule types.
+- **Acceptance criteria:**
+  - [ ] Activating a plan with a sleeping or waking night is refused, with the card named, when no night pay or charge rate resolves for the visit date.
+  - [ ] A completed sleeping night with a resolvable rate is priced without manual intervention.
+  - [ ] The "Sleep-in & Waking Night" card prices night visits for the carers it is meant for.
+- **Related:** JRY-107 (rates below NMW on the same cards), JRY-61
+- **Verified:** UI (visit editor text), API (resolve endpoints), DB (rule types, job metadata), shipped code executed, code read
+- **Tested on batch 4 code (20:25 UTC):** still open. `resolve` for Chloe → PAY-INT-2026. The new care-start gate (`care-start-readiness.service.ts`) checks that *a* charge card applies, not that it has a night rate, and does not check pay at all. Note: `quote-billing-carry-over.util.ts:218-302` does create SLEEP_IN / WAKING_NIGHT *charge* rules for people converted from a quote with night patterns, so the charge side is covered only on that path; pay never is.
+
+### JRY-211 — Record sleep-in disturbances and pay for the time actually worked during a sleep-in
+- **Severity:** High
+- **Journey stage:** night care, carer app and pay
+- **Where:** carer app `employee-app-visits.controller.ts` (no endpoint for night wake-ups/disturbances); `pay-overnight.util.ts:23` `calculateSleepInPay` (awake minutes, minimum call-out, conversion to waking night) has **no caller**; `visit-reconciliation.util.ts:898-908` pays `rule.amount` for any SLEEPING_NIGHT.
+- **Current behaviour:**
+  - Carer app visit detail for Nora's night shows "Waking night" / "Sleeping night" tags and the 22:00–07:00 window, but there is no way to log being woken, how long, or why. The only "disturbed" value is a sleep-quality observation about the person (`observation-sleep.catalog.ts`).
+  - Shipped pricing: a sleeping night pays the flat allowance whatever happened. With a `SLEEP_IN £62.50` rule, a carer who left at midnight after 2 hours is paid £62.50; a carer up for 4 hours with the person is also paid £62.50.
+  - `calculateSleepInPay` and `calculateWakingNightPay`, `calculateLiveInDayPay`, `calculateOnCallStandby` exist but nothing calls them.
+- **Root cause:** Sleep-in was modelled as a flat fee; the disturbance model was written as a helper but never wired to a carer record, the reconciliation or the charge.
+- **Why it matters:** Time a sleep-in carer is awake and working must be paid (and at least NMW, see JRY-212). Commissioners usually pay a disturbance supplement; without a record the provider cannot evidence or bill it, and frequent disturbances (a sign the person needs a waking night) are invisible to the care review (Reg 9, 12).
+- **Enterprise fix:** Carer app records each disturbance (start, end, reason, task) during a sleeping night; reconciliation pays allowance + awake time (with minimum call-out) from the card, converts to waking night when the rule says so, and charges disturbances per contract; repeated disturbances raise a review prompt on the care plan.
+- **Acceptance criteria:**
+  - [ ] A carer can log disturbances on a sleeping night and the office sees them.
+  - [ ] Pay = allowance + awake minutes priced by the card; charge follows the contract.
+  - [ ] A sleeping night with more than the configured awake time prompts a care review.
+- **Related:** JRY-210, JRY-212
+- **Verified:** carer API (visit detail), shipped code executed, code read (grep: no caller)
+
+### JRY-212 — Apply the minimum-wage rules for sleep-ins and live-in work, not the whole shift as working time
+- **Severity:** High
+- **Journey stage:** pay, NMW check
+- **Where:** `payroll-runs.service.ts:168-176` (hours for NMW = `visitReconciliation.payableMinutes` for every VISIT_PAY line); `nmw-period.util.ts:178-197` `nmwTreatment` (no night-duty case); `pay-items.util.ts:47-56` LIVE_IN pay item `includesInNmwPay: true, countsAsNmwHours: false`.
+- **Current behaviour:**
+  - A sleeping night is a VISIT_PAY line whose 540 payable minutes are counted as NMW working time. A £62.50 sleep-in therefore reads as £6.94/h and is reported as an NMW shortfall (and topped up), although under *Royal Mencap Society v Tomlinson-Blake* [2021] UKSC 8 time asleep on a sleep-in is not time work for NMW; only time awake for the purpose of working counts. That awake time is not recorded at all (JRY-211), so the real NMW position cannot be computed.
+  - Live-in pay entered as a pay item counts as NMW pay but adds no NMW hours. Live-in work is "unmeasured work" for NMW and needs a daily average agreement (hours) to be checked; as built, live-in pay inflates the pay side of the period with no hours, which can hide a shortfall on the carer's visit hours in the same period.
+- **Root cause:** The NMW engine treats every visit minute the same and has no notion of sleep-in time or unmeasured work.
+- **Why it matters:** HMRC enforcement either way: false shortfalls lead to wrong top-ups; hidden shortfalls are underpayment. Naming scheme exposure.
+- **Enterprise fix:** Classify night-duty minutes: sleeping-night minutes are "available, asleep" (excluded from NMW hours) except recorded awake minutes; waking-night minutes are working time. Live-in pay requires a recorded daily average agreement whose hours count. Show the classification on the NMW report.
+- **Acceptance criteria:**
+  - [ ] A sleep-in with no disturbance adds 0 NMW hours; recorded awake minutes are counted.
+  - [ ] Live-in pay cannot be paid without an hours agreement, and those hours count for NMW.
+- **Related:** JRY-107, JRY-61, JRY-211, JRY-215
+- **Verified:** code read (payroll and NMW utilities)
+
+### JRY-213 — Price night shifts that cross into or out of a bank holiday by the hours worked on each day
+- **Severity:** High
+- **Journey stage:** bank holidays, pay and charge
+- **Where:** `visit-reconciliation.util.ts:1027-1074` `pickNightDutyPayRule` ("The allowance of the local day the shift starts on (PC-19)"), `:918-921` waking night = one hourly rate × all minutes; charge `:1076-1121` and `:1153-1163` the same.
+- **Current behaviour (shipped code executed, Europe/London, England calendar 25 and 28 Dec, rules WAKING_NIGHT ANY £14.75 and BANK_HOLIDAY £22.00):**
+  - Waking night Sun 27 Dec 22:00 → Mon 28 Dec 07:00 (7 of 9 hours on the substitute Boxing Day bank holiday): **£132.75** (9 h × £14.75). Banded by day it would be £183.50.
+  - Waking night Mon 28 Dec 22:00 → Tue 29 Dec 07:00 (2 hours on the holiday): **£198.00** (9 h × £22.00). Banded: £74.25 + … = £147.25.
+  - Charge rules WAKING_NIGHT ANY £25 / BANK_HOLIDAY £40 for 27→28 Dec: **£225** (no enhancement for the 7 holiday hours).
+  - Nora's real rota has exactly these shifts: waking night `f0a5cd1b` (27→28 Dec, Chloe) and sleeping nights `1a2338ac` (25→26 Dec) and `450f44bb` (28→29 Dec, Amina).
+  - Ordinary hourly visits are priced by time band and day (the BANDED_HOURLY path splits at midnight), so the same 9 hours entered as a normal visit are paid correctly per day.
+- **Root cause:** Night duty bypasses the banded pricing engine and takes one rate for the shift from its start day.
+- **Why it matters:** Carers working Christmas and bank-holiday nights are underpaid, or overpaid on the night after; charges miss contractual enhancements. Pay and charge cannot be explained line by line to a carer or commissioner.
+- **Enterprise fix:** Price waking nights through the banded engine (per-minute day type and band); for sleep-ins, apply a defined, configurable rule (e.g. the day with most hours, or the holiday rate if any part falls on it) shown on the card, and show the split on the reconciliation.
+- **Acceptance criteria:**
+  - [ ] A waking night crossing midnight into a bank holiday pays and charges the holiday hours at the holiday rate.
+  - [ ] The reconciliation shows the per-day split for every night shift.
+  - [ ] The sleep-in holiday rule is configurable and visible on the card.
+- **Related:** JRY-210, JRY-214
+- **Verified:** shipped code executed (`I/price.cjs`), DB (rota), code read
+
+### JRY-214 — Keep the bank-holiday calendar complete ahead of the rota, and price charges from the same calendar as pay
+- **Severity:** High
+- **Journey stage:** bank holidays
+- **Where:** Billing → Bank holidays (`/billing?tab=bank-holidays`); `bank-holidays.service.ts:181` `importFromGovUk` (manual only, no scheduled job); `visit-reconciliations.service.ts:4221-4229` (charge holiday set loaded from the **pay** window, default region only); `calculateBillableAmount` window has no `calendar` (`visit-reconciliation.util.ts:1123-1137`), `pickNightDutyChargeRule` takes no calendar.
+- **Current behaviour:**
+  - DB `BankHoliday` for 2026–2027: only the 8 England & Wales 2026 dates (incl. 25 Dec and "Boxing Day (substitute)" 28 Dec). **No 2027 dates in any nation; no Scotland or Northern Ireland dates at all.** The screen says: "England & Wales 2027: No dates are recorded for 2027 … Visits on a missing date are paid as an ordinary day."
+  - The rota already contains 2027 visits (e.g. Nora `6ffafa8b` 1 Jan 2027 22:00, `9129dfc4` 2 Jan; Arthur's 1 Jan request; Doris's 1–3 Jan). Nothing alerts finance or payroll; the only signal is the banner on this settings tab.
+  - The banner is not what the code does: for a pay card with holiday rates, `calendarHoldForPay` (R-27) **holds** pay with a reason instead of paying an ordinary day. Charges are not held: `resolveSpecialDay` falls back to the fixed dates 25/26 Dec and 1 Jan, so New Year's Day 2027 is charged as a holiday, but Good Friday 26 Mar, Easter Monday 29 Mar, 3 May, 31 May, 30 Aug and the 27/28 Dec 2027 substitutes would be charged as ordinary days.
+  - The page's "When a holiday falls on a weekend" policy and organisation special days are "carer pay only; client charges are not changed by it" — so pay and charge can disagree about the same day (e.g. policy "substitute weekday only": carer paid ordinary on Sat 26 Dec 2026, client charged Boxing Day rate by fixed date).
+- **Root cause:** The calendar is reference data imported by hand; there is no horizon check against the rota; charges use a separate, simpler holiday resolution than pay.
+- **Why it matters:** Wrong pay and invoices for the highest-rate days of the year; carers' pay silently held from 1 Jan; disputes with commissioners whose contracts follow the published calendar.
+- **Enterprise fix:** Scheduled import from GOV.UK for all nations with an alert when any nation lacks dates within the rota horizon + 13 months; one calendar service used by pay and charge (with the contract's own holiday policy for charges); fix the banner text to state the actual behaviour (pay held, charge …).
+- **Acceptance criteria:**
+  - [ ] The calendar always covers the rota horizon; a gap raises a task to finance before any visit falls in it.
+  - [ ] Pay and charge classify every day from the same calendar service.
+  - [ ] The banner describes what happens to pay and to charges on a missing date.
+- **Related:** JRY-213, JRY-84 (bank holidays held separately in billing)
+- **Verified:** UI (bank holidays tab text), DB (BankHoliday rows, 2027 jobs), code read
+
+### JRY-215 — Make live-in care a scheduled, monitored and paid service, not a profile form
+- **Severity:** Critical
+- **Journey stage:** live-in care
+- **Where:** Profile → "Live in Service Profile" (`/service-users/:id/profile?tab=livein`), `service-user-live-in-profiles.service.ts`; `ServiceUserLiveInProfile` (schema `:6534`); no other module reads the profile except preferred/blocked carers in `allocation-checks.service.ts:421-466`.
+- **Current behaviour:**
+  - I created Lionel AgentI-Test's live-in profile in the UI: enabled, service type "Live-in care", level A, scan type NFC, 1 carer, start 07/12/2026, review 07/03/2027, status ACTIVE. Toast "Saved — Live-in profile updated."; DB `67a9173f` status ACTIVE; audit `live_in_profile_created`.
+  - The profile went ACTIVE with **no carer, no visit plan (0 plans, 0 jobs), no funding, no address, no contract document, no resident contact**. Nothing warned and nothing was created.
+  - The form has no fields for the carer's working pattern: rotation (e.g. 2 weeks on / 1 off), daily break (my instruction "2h daily break 14:00–16:00" can only be free text), days off and who covers them, handover days, night wake-ups. There is no live-in rota, so call monitoring has nothing to monitor (no check-in per day, no presence/handover check, no missed-handover alert).
+  - Pay: the seeded "Live-in Carer Package" card `PAY-LIV-2026` holds `FIXED ANY £650 "Live-in weekly rate"` and `HOURLY ANY £14 "Live-in day off cover"` — a FIXED rule is a per-visit fee, not a weekly live-in rate; `LIVE_IN_DAILY/WEEKLY` rates are only read by manual pay items (`pay-items.util.ts:47-56`); `calculateLiveInDayPay` (handover day, weekly cap) has no caller.
+  - Charge: `CHG-LIV-PKG-2026` matches only a funding line named exactly "Live-in" (CARE_PACKAGE key), unrelated to the profile.
+- **Root cause:** Live-in was built as a parallel profile (SSOT-noted) without scheduling, monitoring or finance integration.
+- **Why it matters:** A person can be shown as receiving ACTIVE live-in care while no carer is planned, present or monitored, and nobody is alerted: a direct risk to a person who depends on 24-hour presence (Reg 12 safe care, Reg 18 staffing; Care Act duty to meet assessed needs). Carer breaks and rest (Working Time Regulations) cannot be planned or evidenced.
+- **Enterprise fix:** A live-in service line generates a live-in rota (placements with carer, start/end, handover, daily break windows with cover, days off with cover visits) from the agreed pattern; activation requires a funded agreement, address and a carer for the first placement; call monitoring expects a daily presence confirmation and handover check-in/out, alerting when missing; pay and charge are priced per placement day from LIVE_IN rates with NMW daily-average agreement (JRY-212).
+- **Acceptance criteria:**
+  - [ ] A live-in service cannot be ACTIVE without a carer placement covering its start date.
+  - [ ] Breaks and days off are planned with cover and appear on the rota and in the carer app.
+  - [ ] A missing daily presence or handover raises an alert to the branch.
+  - [ ] Live-in days are priced automatically for pay and charge.
+- **Related:** SSOT (parallel DOM Care / live-in profiles, preferred/blocked carers), JRY-30, JRY-212
+- **Verified:** UI (form and toast), DB (profile, 0 jobs/plans, audit), code read
+- **Tested on batch 4 code (UI, 20:27 UTC):** still open, and now inconsistent with the new care-start gate. Lionel's live-in profile went ACTIVE → PAUSED → ACTIVE through "Workflow status → Apply status" ("Status updated" twice) with no initial assessment, no funding line and no charge card. The same person's peer Edna (same state) is refused for a visit plan on batch 4: `POST /service-users/deb61381…/visit-plans/56342d87…/activate` → 409 `CARE_START_NOT_READY` "3 required checks are not met (Initial assessment…; Funding line in force…; Charge card…)". The live-in path bypasses the gate entirely.
+
+### JRY-216 — Support a household visit that serves two people, or remove the household charge level
+- **Severity:** High
+- **Journey stage:** group / household visits
+- **Where:** `ScheduledJob.serviceUserId` (single person per visit, schema `ScheduledJob`); `billing-cards.service.ts:2064` and `quote-billing-carry-over.service.ts:275` hard-code `householdKey: null`; `charge-card-assignment.util.ts:156-161` matches GROUP_HOUSEHOLD only on that key; UI `/billing/charge-cards/new` → Attach to "Group / household" → "Household identifier * — Exact match value"; `ChargeCardAssignDialog.tsx:92` "Service type and household cards are used for automatic matching only".
+- **Current behaviour:**
+  - I created charge card **AGENTI-TEST-HH** "AgentI-Test Household Nights" (ACTIVE, Group / household, identifier "AgentI-Test household 1", weekday £30/h, sleeping night £120) in the UI. The list shows "Household: AgentI-Test household 1 — Attached 0".
+  - There is no household field on a service user, so nothing can ever match: `householdKey` is `null` in every resolution path. Arthur AgentI-Test resolves to `CHG-PVT-PREM-2026` (organisation default).
+  - A visit belongs to one person. To serve Arthur and Edna (same home) the office must create two visits; the allocate dialog then shows every carer as "Already booked" for the overlapping time (seen on Arthur's 08:00–09:00 plan visit), so one carer cannot be put on both; the person is charged twice for one carer's time, and MAR/notes cannot be recorded per person on one visit. The portal can only show each family a separate visit.
+- **Root cause:** No household/group entity; the charge level was added to the enum and UI without a data source.
+- **Why it matters:** Couples and shared households are common in domiciliary care; the product cannot schedule, charge (split or joint rate) or record them correctly, and a configured household card silently never applies (pattern of JRY-80/82/94: settings with no code behind them).
+- **Enterprise fix:** Add a household (people at one address with a household reference) and a shared visit with per-person participation (tasks, MAR, notes, outcome per person, one carer time record); charge per the contract (joint rate or split) and show each family their own part. Until then remove GROUP_HOUSEHOLD from the card form.
+- **Acceptance criteria:**
+  - [ ] One visit can serve two people at one address, with per-person records and one carer allocation.
+  - [ ] A household charge card applies to the members of that household.
+  - [ ] Each family sees only their person's part in the portal.
+- **Related:** JRY-80, JRY-82, JRY-94 (settings with no code behind them), JRY-49
+- **Verified:** UI (card form, list), API (charge card resolve), DB/schema, code read
+- **Tested on batch 4 code:** still open. The resolver was rewritten, but `householdKey: null` is still hard-coded (`charge-card-assignment.util.ts:310`, `quote-billing-carry-over.service.ts:275`); Arthur still resolves to `CHG-PVT-PREM-2026`. Edna's 08:00 plan (`56342d87`, API) duplicates Arthur's visit for the same home.
+
+### JRY-217 — Scope the Hours approvals queue and its decisions to the user's branches
+- **Severity:** High
+- **Journey stage:** hours approvals
+- **Where:** `employee-hours-approvals.controller.ts:46-50` `list(@Query('status'))` (no user passed), `:224-259` approve / reject-preview / reject (no branch check); `employee-hours-approvals.service.ts:1771` `list` (no location filter).
+- **Current behaviour:**
+  - As `om.greenwich` (Manager, Greenwich only): `GET /service-users/7c121efa…` (Doris, Merton) → **404 "Service user not found"**, but `GET /hours-approvals?status=PENDING` → **all 101 pending requests**, including Doris Clarke (Merton, 23), Fatima Al-Rashid (Transport branch, 33), David Thompson, James Okafor and Enid Morrison (Haringey) with names, visit dates and times. Same result for `coordinator`.
+  - `GET /hours-approvals/79c1da13…/reject-preview` (Doris's request) as om.greenwich → **200**. Approve and reject have the same (absent) scope check, so a branch manager can decide another branch's funding exceptions (I did not do this on Doris's records).
+- **Root cause:** The queue was built as an organisation-wide list; no `OrgScope` filter on list or decision endpoints.
+- **Why it matters:** Personal data of people outside the user's branch (UK GDPR data minimisation, confidentiality) and decisions about their care taken by managers with no responsibility for them.
+- **Enterprise fix:** Filter the list by the user's branches (via the service user's or employee's location) and enforce the same scope on every `:id` endpoint; return 404 outside scope.
+- **Acceptance criteria:**
+  - [ ] A branch user sees only requests for people and carers in their branches.
+  - [ ] Approve, reject, cancel and reject-preview return 404 outside scope.
+- **Related:** JRY-85, JRY-87, JRY-170
+- **Verified:** API as om.greenwich, coordinator and admin; code read
+- **Tested on batch 4 code:** still open — om.greenwich `GET /hours-approvals?status=PENDING` → 114 rows across Merton, Haringey, Transport and Greenwich.
+
+### JRY-218 — Show the approver the week as it will be after the decision, and record that figure
+- **Severity:** Medium
+- **Journey stage:** hours approvals
+- **Where:** `/hours-approvals` rows for SERVICE_USER_VISIT_OVER_HOURS; `EmployeeHoursApproval.projectedWeeklyHours`.
+- **Current behaviour:** Arthur AgentI-Test (3 h a week, 1 h every morning) got one request per withheld visit, each reading "3h · 4h that week · +1h". I approved 10 Dec (UI, Super Admin) and om.greenwich approved 11 Dec (API). The week of 7 Dec now has 5 h, yet after reload the 13 Dec row still reads "4h that week +1h", and the approval row for 11 Dec stores `projectedWeeklyHours: 4`. An approver clearing a week's requests one by one never sees the cumulative total.
+- **Root cause:** Projection is computed once at request time per visit and not recalculated against other decisions in the same week.
+- **Why it matters:** Managers approve more commissioned-hours overrun than they think; the audit record states the wrong basis for the decision (funding disputes with the commissioner).
+- **Enterprise fix:** Group requests by person and week; show the week as it stands with approved and pending items; recalculate on every decision and store the figure at decision time.
+- **Acceptance criteria:**
+  - [ ] After approving one visit, the remaining requests for that week show the new total.
+  - [ ] The stored decision records the week's hours at the moment of decision.
+- **Related:** JRY-75, JRY-113
+- **Verified:** UI (row text before/after), API, DB
+
+
+### JRY-219 — Check working-time rest when a carer is allocated a night after a day shift
+- **Severity:** High
+- **Journey stage:** night care allocation
+- **Where:** `allocation-checks.service.ts` (no rest-period rule; grep for daily/weekly rest, 48-hour opt-out finds nothing in allocation, visit plans or hours approvals; only `optOutReceivedOn` is stored on employment)
+- **Current behaviour:** Approving Amina's over-hours request (UI, 19:29 UTC) allocated her, CONFIRMED with `warningTypes: null`, to Nora's sleeping night Wed 9 Dec 22:00–Thu 10 Dec 07:00. Her rota that day: 08:00–09:30 Robert Chen, 13:00–14:00 Fatima, 20:00–21:30 James Okafor, then the sleep-in, then **Thu 10 Dec 08:00–09:30 Robert Chen** — one hour after the night ends. Same pattern 11→12 Dec. The allocate dialog showed only "Over weekly hours", "Not working Mon…" and booked hours.
+- **Root cause:** Allocation checks cover conflicts, compliance and weekly hours, not Working Time Regulations rest.
+- **Why it matters:** WTR 1998 requires 11 consecutive hours' daily rest (compensatory rest for night/shift work) and 24 h weekly rest; a sleep-in is working time for WTR. Fatigued carers on morning medication rounds are a safety risk (Reg 12, Reg 18).
+- **Enterprise fix:** Allocation rule (warning or block, configurable, with override reason) for daily and weekly rest and night-worker limits, counting sleep-ins as working time; record compensatory rest; report breaches.
+- **Acceptance criteria:**
+  - [ ] Allocating a shift that leaves less than the configured rest after a night warns or blocks with the gap shown.
+  - [ ] Overrides are audited with a reason.
+- **Related:** JRY-126
+- **Verified:** UI (approve), DB (allocations), code read/grep
+
+### JRY-220 — Tell the coordinator when a plan carer is not put on a night visit, and include it in the hours request
+- **Severity:** Medium — reported as **Evidence for JRY-128**
+- Evidence for JRY-128: Nora's sleeping night Mon 7 Dec 22:00 (`2a3c2685`) was generated NEEDS_ATTENTION with no carer, although Amina is the plan carer for Mondays; it is not in her over-hours request (withheld list: 9, 11, 12, 19, 26 Dec, 2 Jan) and no notice explains it (her day that day ends 21:30–22:00 at Gwen AgentG-Test). After the request was approved every other night was staffed; 7 Dec stays unstaffed, tonight+1, with nothing in Hours approvals.
+- **Verified:** DB (job, approval payload), UI (request shows "6 visits held back")
+- **Note:** tester I classes this as further evidence for JRY-128 (generation drops plan carers silently); fix the two together.
+### JRY-221 — Count commissioned sleep-ins as nights, not as hours against the weekly hours gate
+- **Severity:** Medium
+- **Journey stage:** night care planning
+- **Where:** visit plan summary "Includes up to 6 sleep-in nights a week — their full hours count towards the weekly contracted hours."; `visit-plan-weekly-hours.*`
+- **Current behaviour:** Nora's 6 sleep-ins × 9 h were counted as 54 commissioned hours; the plan showed "9h over weekly contract" until I cut nights. With the weekly-hours gate (JRY-75) this means a person commissioned "4 nights + 3 h day care" can have planned visits withheld because sleep-ins consume the hours.
+- **Root cause:** One unit (hours) for all commissioned care; no commissioned-nights quantity.
+- **Why it matters:** Commissioners buy sleep-ins as nights at a night rate; mixing units produces false over-commission exceptions and withheld care.
+- **Enterprise fix:** Commissioned quantity per service type (hours, sleep-in nights, waking-night hours, live-in days), checked separately.
+- **Acceptance criteria:**
+  - [ ] Sleep-in nights are compared with commissioned nights, not with weekly hours.
+- **Related:** JRY-75, SSOT-10
+- **Verified:** UI (plan summary text), code read
+
+### JRY-222 — Expire stale hours requests visibly and audit the expiry
+- **Severity:** Medium
+- **Journey stage:** hours approvals
+- **Where:** `employee-hours-approvals.service.ts:1067-1101` `expireStaleRequests` (status update only; no audit, no notification); runs on opening Hours approvals (`POST /hours-approvals/check-within-limit`), on approve, and from the 17:00 rolling-rota job.
+- **Current behaviour:** (see addendum below for the live test on Arthur's 6 Dec 21:10 extra visit request)
+- **Root cause:** Expiry is housekeeping, not a decision.
+- **Why it matters:** When an over-hours visit request expires, the person did not get the visit; nobody decided that and nobody is told. CQC expects missed care to be recorded and reviewed.
+- **Enterprise fix:** Escalate pending requests before the visit start (configurable lead time) to the next approver; on expiry record an audited "not decided in time" outcome, create a missed-care record for planned visits and notify the requester and branch manager.
+- **Acceptance criteria:**
+  - [ ] A request still pending N hours before the visit escalates.
+  - [ ] Expiry is audited and creates a missed-care record for planned visits.
+- **Related:** JRY-75, JRY-129
+- **Verified:** code read; live test below
+
+### JRY-223 — Use the right words for plan visits in Hours approvals and rota messages
+- **Severity:** Low
+- **Journey stage:** hours approvals
+- **Current behaviour:** Approving a *visit plan* visit shows the toast "Extra visit approved and added to the rota"; the reject dialog for it is titled "Reject extra visit?" and says "The extra visit … will not be added"; the extra-visit over-hours dialog lists "Arthur AgentI-Test — over **their** weekly hours" (a service user, worded as a carer); approving a carer's held nights says "Extra hours approved"; the rota toast said "12 visits created; 1 existing visits synced" when Arthur had no visits before.
+- **Root cause:** Shared dialog copy across request types.
+- **Why it matters:** Approvers misunderstand that they are refusing planned, assessed care, not an optional extra.
+- **Enterprise fix:** Type-specific wording that states the consequence ("Arthur will have no morning visit on 12 Dec").
+- **Acceptance criteria:**
+  - [ ] Each request type's dialogs and toasts name what is being approved or refused and the consequence.
+- **Related:** JRY-68
+- **Verified:** UI
+
+---
+
+### Walkthrough notes (7 Dec 2026, round 12)
+
+Round 12 was run by three parallel testers on the updated code (merge `83000607`): carer app robustness and lone-worker safety (JRY-179..194), incidents to closure and hospital stays (JRY-195..209), and night care, live-in care, household visits and the hours-approvals queue (JRY-210..223). Batch 4 (readiness, conversion, stages, onboarding) was re-verified against 48 front-door items: 4 fixed, 9 partly fixed, 35 still open, each with a "Status on batch 4 code (merge e97220b8, 7 Dec 2026)" line; it added JRY-224..227. Tester I's late finding on overnight visits after midnight is JRY-228. Reproduction steps for every open item are in `C:\Users\DELL\Documents\careflow-sigi\coordination\jry-batch4-reverify.md`. Two findings duplicated existing items and were merged there: recording a death through an incident or an absence (JRY-54) and dropping planned care when an over-hours request is rejected or expires (JRY-75). Reviewer spot checks: JRY-183 ("Reset to planned" hard-deletes ECM exceptions including SOS, `scheduled-jobs-housekeeping.service.ts:2240`; the reset visit had 0 exceptions and 0 timeline events afterwards) and JRY-195 (person Hazel AgentH-Test: absence ends 12 Dec but every visit 13–20 Dec is still CALLED_OFF). Batch 4 (readiness, conversion, stages, onboarding) was merged into the running API after this round (merge `e97220b8`).
+
+#### Tester G (carer app) notes
+#### Evidence for existing items (one line each)
+- **Evidence for JRY-40:** a GPS clock-in with no latitude/longitude at all (`4970cb05`) returned `withinArea: true, distanceMeters: null` and raised no exception. Clock-in with `timingStatus:"on_time"` was accepted 3 h early. Details in JRY-190.
+- **Evidence for JMAP-32:** a visit note and a handover were accepted on `3679a1a1` before clock-in (19:13:25 against a 19:13:38 clock-in). A visit note and a concern were accepted after clock-out (19:14:29). A pulse observation (`241b8001`, 19:32) was accepted on the same visit after it was completed. The office Log shows them without any flag. So JMAP-32's "require check-in" also needs "refuse writes after clock-out, except a timed late entry with a reason".
+- **Evidence for JRY-70:** the concern saved after clock-out returned `"officeNotified": true`, but no `Notification` row exists for it, and none exists for the concern on `135183b3` either.
+- **Evidence for JRY-38:** visit `135183b3` showed "Reviewed for safeguarding: no concern needed" while it carried three open SOS alerts and a concern. So did my brand-new, undelivered visit `dd79a763`.
+- **Evidence for JRY-149 / JRY-127:** "Mock location flagged", "Unable to start visit" and "Missing check-out" notifications all use type `SCHEDULE_UNALLOCATED_VISIT` and go to all 11 office users across the organisation.
+- **Evidence for JRY-85/JRY-87 (branch scope):** `PATCH /ecm/exceptions/:id/acknowledge|resolve|close|close-sos` act on an exception id without `assertJobAccessible`, unlike the grant endpoints in the same controller (`ecm-visits.controller.ts:340`). Code read only.
+
+#### Works as intended
+- Session per phone: logging out device B revoked only B's session (`AuthSession` 00e31b35 `SIGNED_OUT`). Device A kept working. B's old access token got `401 "You have been signed out." code SIGNED_OUT`, and its refresh token was refused with the same code.
+- By code, a password change or reset (`auth.service.ts:704-718`, `users.service.ts:220-227`, `staff-access.service.ts:468-475`), account switch-off and office "end sessions" revoke every Care app session of that carer. This was not exercised live, so the other testers' logins kept working.
+- The future-day guard blocks writes on tomorrow's visits and exempts SOS.
+- Same-key SOS within 30 s, including from a second sign-in, returned the existing alert.
+- Paris coordinates were refused by the geofence, also when a reason was given.
+- A co-carer who is not allocated cannot be marked present (404).
+- Completing a visit that was never clocked in is refused ("Actual start and end times are required…"). The first error shown, though, is "Write why you clocked out early", which is misleading but minor.
+- The manual check-in grant needs an office user with `ecm.exceptions.manage`, a catalogue reason and a note. It is limited to that carer, visit and day, consumed on use, and written to the ECM audit (`visit-check-in-method-grant.service.ts:277-375`). By code only: Amina could not request a grant live because her other open visit blocked her (JRY-184).
+- NFC check-in looks the tag up only among the visit client's own active tags (`resolveCheckInNfcTag`). A tag from another home is refused with `NFC_TAG_NOT_RECOGNISED` and raises `NFC_TAG_MISMATCH`. By code only: NFC is switched off for the organisation, so it could not be exercised without changing org settings.
+- The SOS card shows the SOS location separately from the clock-in location, with a map link. Acknowledge works from the card and is audited (`EXCEPTION_ACKNOWLEDGED`).
+- The handover report (`/dashboard/handover-report`) lists carer handovers, notes and unable-to-start notes for the office, subject to JRY-186 and JRY-188.
+
+#### Could not test (and why)
+- **No carer UI:** every carer step went through the API.
+- **NFC check-in with a real tag:** NFC is disabled for the organisation (`domCheckInNfcEnabled=false`), and the brief forbids changing org settings. No NFC tags exist in the database.
+- **Manual check-in grant end to end:** the request was refused with `OTHER_VISIT_ACTIVE` because Amina's clock-in on tester D's visit was still open. I did not close another tester's visit.
+- **Password change for Amina:** this would break the other testers' seeded logins, so I covered it by code read.
+- **Push delivery (SOS acknowledgement, signed-out phone):** Firebase is not configured locally ("FCM not ready — skip send"), which is expected.
+- **Screenshots:** the shared Browser pane was hidden, so screenshots timed out. UI evidence is page text, the accessibility tree and network requests from my tab.
+
+#### Test data created (all `AgentG-Test`)
+- Service user **Gwen AgentG-Test** `2d10652c-8b00-4695-83ea-cf4bcaab272d` (created in the UI). Greenwich branch, address "AgentG-Test 7 Park Vista, London", lat 51.4810 / lon -0.0005.
+- Visit plan `2fed1d6b-24b1-4b58-b422-bd6ad03d77f6` (ACTIVE, API). Rota 6–8 Dec: 12 jobs.
+- Extra visits on 6 Dec:
+  - `3679a1a1` 22:15: clocked in, completed twice, now PARTIALLY_COMPLETED.
+  - `4970cb05` 23:15: no-GPS clock-in, then unable to start.
+  - `85c92210` 22:50: untouched.
+  - `6e398681` 23:50: made a double-up, presence marked.
+- Night 6 Dec `135183b3`: clock-in with mock location, 3 SOS alerts (one closed "Unable to contact" by om.greenwich, two acknowledged by Super Admin), then **reset to planned** in the UI. It is now ALLOCATED with nothing recorded.
+- Allocations of Amina (confirmed) on 6 Dec Night and the extras, and on 7 Dec Midday, Afternoon and Night. The 6 Dec Evening `dd79a763`, 7 Dec Morning and Evening, and all of 8 Dec are unallocated.
+- Device token row `AgentG-Test-fcm-token-deviceB-0001` on Amina (still present: JRY-194). Sign-in sessions `AgentG-Test-A` (active) and `AgentG-Test-B` (signed out).
+- SOS voice note `23c8b118` (64-byte test file).
+- Helper scripts are in `scratchpad\G\`.
+
+#### Tester H (incidents and hospital stays) notes
+#### Evidence for existing items
+- **Evidence for JRY-77:** after the absence called off Chloe's 9–11 Dec visits, her Care-app schedule for 9 Dec simply omits them. `GET /employee-app/visits/b12725b3…` returns **403 "You are not allocated to this visit"** rather than "cancelled — client in hospital". The only notice is an FCM push (not configured locally; `cancelJobInTransaction` also sends it inside the transaction, before commit).
+- **Evidence for JRY-125:** the per-visit route gives `CANCELLED`/`NO_CHARGE`; the absence route gives `CALLED_OFF` with no record (see JRY-196).
+- **Evidence for QM-JRN-04:** after INC-2026-000002 was closed, it is still listed in `GET /cqc-notifications/candidates` as SERIOUS_INJURY "Admitted to hospital". No CQC decision was requested at any step of the incident workflow or the close dialog.
+- **Evidence for QM-NOT-10:** one death incident (INC-2026-000005) gives two candidates, DEATH and SERIOUS_INJURY.
+- **Evidence for JRY-57:** the incident form branch picker shows "Greenwich", while the incident page shows "Greenwich council - Greenwich".
+- **Evidence for QM-GOV-03:** incident actions assigned to office staff get no notification (JRY-206).
+
+#### Works as intended
+- **Absence add dialog:** a live impact preview ("24 scheduled visits would be cancelled or called off"); adds plan skip dates; carers' allocations on affected visits are set `CANCELLED`; one coordinator notification "Rota updated — client absence" with counts and reason.
+- **Incident raise form:** the branch is defaulted from the person, the person's medicines are offered for medication incidents, and the success page shows the reference.
+- **Review step:** the severity confirmation is recorded with name and time. Answering "escalation required" raised an "Escalation required" notification.
+- **Duty of Candour decision:**
+  - The prompt is correct ("High severity, admitted to hospital").
+  - Harm types follow Reg 20(9).
+  - A health professional is required.
+  - Not applicable is shown automatically for a staff-only incident.
+- **Workflow guards:** status moves are enforced (Under Review → Under Investigation → Actions Required → Awaiting Closure → Closed). Closing with a mandatory action open or candour incomplete requires a reason, and the status history keeps every transition with its reason.
+- **Reopen:** requires a reason, sets `reopenCount:1`, clears `closedAt` and returns to Under Review.
+- **CQC candidates:** a candidate is raised for the admitted-to-hospital fall (SERIOUS_INJURY).
+- **API log:** no ERROR, Prisma or 5xx lines for my requests in 00:05–00:35 local time.
+
+#### Reviewer errors (mine, not defects)
+- **Fall incident fields:**
+  - INC-2026-000002 has `occurredAt` 19:17 (the form default "now") rather than 18:30. I did not change the time on the successful attempt.
+  - "What was done" and "Who was informed" are empty because I did not re-select them after my first form attempt was lost. I lost that attempt by pressing Space while focus was not on the radio, which followed a toast link to ECM live.
+- **Prefilled fields that I typed into:**
+  - The action title "OtherAgentH-Test…": the dialog prefills the title with the type label, and I typed after it.
+  - The medication incident scheduled dose "3 tablets3 tablets": the field was prefilled from the medicine, and I typed after it.
+- **API instead of UI.** The investigation details, the second action, the outcome, the staff-injury incident (INC-2026-000004) and the death incident (INC-2026-000005) were entered through the API to save time. All other incident and absence steps were done in the UI.
+
+#### Not tested
+- The family portal view of a hospital stay. My person has no portal account, and Doris's is read-only for me. Code-read: `service-user-portal` has no reference to absences (see JRY-131).
+- Preparing and submitting a CQC notification from the candidate (fully covered by QM-NOT-*).
+- A local authority safeguarding referral from an incident through to a due clock (QM-JRN-16 covers the clock).
+- Pay effects on carers of called-off visits (JRY-108).
+
+#### Test data created (all AgentH-Test)
+- **Service user:** Hazel AgentH-Test `b0d758f0-9529-4fa8-9d5c-c083e14c09c0` (Greenwich), created through `POST /service-users`.
+- **Visit plan and visits:**
+  - Visit plan `53cce725-2d02-4091-8b60-8e89dcc9d6ef` (ACTIVE; Morning 09:00–09:45, Evening 18:00–18:30).
+  - 66 visits, 7 Dec 2026 to 8 Jan 2027.
+  - Chloe Mensah is allocated to `1d490004` (8 Dec 18:00). Her allocations on `b12725b3`, `77463542`, `ec7643df` and `68ec812a` are cancelled by the absence.
+- **Absence:** `a6d8f93a-3832-4a83-a782-9086bb488f2a` (Hospitalised, Unplanned, 9–12 Dec). The 24 visits on 9–20 Dec are `CALLED_OFF`; 8 skip exceptions remain.
+- **Medication and MAR:**
+  - Medication "AgentH-Test Warfarin 1mg" `94f93759-9170-4e8e-9dff-8fb8dbdb10f5`.
+  - MAR event `08135daf-9017-466a-93b3-e5e429778992` (Given, 5 tablets).
+- **Incidents:**
+  - INC-2026-000002 `e3df1a89-1086-4e81-9079-21b565c18287`: fall. Reopened, now Under Review. Investigation complete. Actions `a0db4113…` (mandatory, overdue) and `4c904b76…`. Candour Yes, in progress.
+  - INC-2026-000003 `6f4b3507-961a-45e0-9926-541defecf1d2`: medication, wrong dose. Reported.
+  - INC-2026-000004 `797f54b1-24c6-4165-909c-7fef86e0c872`: staff manual-handling injury, Chloe. Under Review.
+  - INC-2026-000005 `aa63f21f-8e5b-4eca-b093-38b2e7fcee80`: death, Critical. Reported. **This is fictional; Hazel's record is still Active.**
+- **Helper scripts:** `C:\Users\DELL\AppData\Local\Temp\claude\s\903016106359\scratchpad\H\`
+
+#### Tester I (nights, live-in, hours approvals) notes
+#### Works as intended
+- Night visits: the visit editor offers Normal / Waking / Sleeping night for Night-slot and past-midnight visits; the slot stores `nightDuty`, generated jobs end the next morning (22:00Z → 07:00Z, 540 min) and carry `metadata.nightDuty` and `isOvernight: true`.
+- Carer app: home list and visit detail show "Waking night" / "Sleeping night" tags, `isOvernight: true` and the 22:00–07:00 window across midnight (`GET /employee-app/home?date=2026-12-06`, `GET /employee-app/visits/:jobId`).
+- Hours approvals: a Care Coordinator cannot approve (`403 Insufficient permissions`); a rejection requires a reason; approving a plan visit creates the job on the rota (`8d5153bb`, `327e8ad9`) and writes an audit entry with `createdJobId`; approving a carer's held nights allocates the carer to all six withheld nights.
+- Reconciliation raises an explicit RATE_MISSING exception with an actionable message when a night rate is missing, rather than pricing silently (code read).
+- Bank holidays tab clearly reports incomplete calendars per nation and year.
+- Live-in profile: status transitions validated (ACTIVE requires enabled), created/viewed audited.
+
+#### Not tested / limits
+- Check-in and completion of the waking night across midnight and its reconciliation (scheduled 22:00 London; see addendum if present).
+- Portal view for my people: no portal account exists for them, and I did not create one.
+- Scotland/NI pay cards (no dates exist to test).
+
+#### Test data created (all AgentI-Test)
+- Service users (API `POST /service-users`, Greenwich; the add form has unlabelled fields, JRY-08): Nora `49fb6670-e0af-48cc-9ae2-ab5d844a1354`, Arthur `e97577db-3973-44d7-ba79-d4562f63dfd1`, Edna `deb61381-7cc9-4579-a161-92964934b9cc`, Lionel `c5c8c0a8-4a11-46ab-941a-6a54cf907dcd`.
+- Nora visit plan `d597d3e8-67bf-4fd1-93eb-dffaf9bde7b7` (UI, ACTIVE, 54 h): sleeping night Mon/Wed/Fri/Sat 22:00–07:00 (slot `d85f9055`, Amina) and waking night Sun (slot `07508e6e`, Chloe); 20 jobs 6 Dec–3 Jan.
+- Arthur visit plan `9656c68e-65eb-4ae5-9ac8-5b216032db91` (UI, ACTIVE, 3 h): morning 08:00–09:00 daily, no carer; 12 + 2 approved jobs; 15 SERVICE_USER_VISIT_OVER_HOURS requests (10 Dec approved by me, 11 Dec approved by om.greenwich, 12 Dec rejected, rest pending); extra visit 6 Dec 20:30–21:00 (created) and 6 Dec 21:10–00:10 (pending request, expiry test).
+- Hours request `7141363d-6f0e-47ac-83f1-2b9842867155` (Amina over hours for Nora) approved in UI → Amina allocated to 9, 11, 12, 19, 26 Dec, 2 Jan nights.
+- Lionel live-in profile `67a9173f-b756-4809-be1a-42656987aad2` (UI, ACTIVE).
+- Charge card AGENTI-TEST-HH "AgentI-Test Household Nights" (UI, ACTIVE, Group / household "AgentI-Test household 1"; matches nobody).
+- Scripts and query files in `scratchpad\I\`.
+
+
+### JRY-224 — Refuse to start an assessment on a lost enquiry, and keep declined referrals out of onboarding
+- **Severity:** High
+- **Journey stage:** enquiry outcome → pre-admission → onboarding
+- **Where:** `POST /crm/enquiries/:id/initial-assessment` (`CrmService` start initial assessment via `EnquiryConversionService`); `OnboardingService` / `deriveOnboarding` (`src/care-start-readiness/onboarding.util.ts`); `GET /onboarding/queue`; admin enquiry detail actions on a Lost enquiry.
+- **Current behaviour:** ENQ-2026-0008 was Lost "We had no capacity". The Lost page still offered "Start full initial assessment"; `POST …/initial-assessment {}` as Super Admin returned 201 and created Pre-admission person `77796306-…` with a draft IA, and set `Enquiry.convertedServiceUserId` while `stage` stayed LOST. The new onboarding queue (`GET /onboarding/queue?locationId=<Greenwich>`) then listed "Reverify4-Test Lostperson" with steps "Enquiry — From ENQ-2026-0008 — DONE" and "Converted — Enquiry linked — DONE", stage Assessment. A referral the provider declined for lack of capacity appears as a person being onboarded, with a current step and blockers.
+- **Root cause:** Start initial assessment is not covered by the enquiry stage policy (RP-05 refuses move/convert/accept on Lost, but not this person-making command), and `deriveOnboarding` marks ENQUIRY/CONVERTED done from the link alone, without reading the enquiry's outcome.
+- **Why it matters:** declined people get pre-admission records, a draft clinical assessment and onboarding tasks with no capacity decision; the queue overstates the onboarding pipeline; personal data of a declined referral is spread to a new record (UK GDPR minimisation).
+- **Enterprise fix:** the start-assessment command goes through the same stage policy as conversion (409 `ENQUIRY_LOST_REOPEN` on Lost, and on Won use the existing person); the onboarding derivation reads the source enquiry's stage and excludes or flags people whose enquiry is Lost; the admin hides person-making and quote actions on a Lost enquiry and shows Reopen.
+- **Acceptance criteria:**
+  - [ ] `POST /crm/enquiries/:id/initial-assessment` on a Lost enquiry returns 409 and creates nothing.
+  - [ ] A person whose source enquiry is Lost never appears in `/onboarding/queue` as onboarding.
+  - [ ] The Lost enquiry page offers no Start assessment / Create quotation / Create service user.
+- **Related:** JRY-164, JRY-06, RP-05, RP-16
+- **Verified:** UI (actions on the Lost page), API (201), DB (`convertedServiceUserId` on a LOST enquiry), API (onboarding queue row).
+- **Found by:** re-verification on batch 4 code (merge e97220b8); repro steps in `coordination/jry-batch4-reverify.md`
+
+### JRY-225 — Show no onboarding stage for people who have died or left
+- **Severity:** Medium
+- **Journey stage:** onboarding tracker / CRM board
+- **Where:** `GET /service-users/:id/onboarding`; enquiry presenter `onboarding` on Won cards (`EnquiryBoardPage` "Onboarding: …"); `deriveOnboarding`.
+- **Current behaviour:** Margaret Okafor-Test `a00a72ff-…` (DECEASED, death 05/12/2026) — Won card ENQ-2026-0001 on `/crm` shows "Onboarding: Assessment · 0d"; `GET /service-users/a00a72ff-…/onboarding` returns `stage ASSESSMENT, complete false` with blockers. Same for my Reverify4-Test Journeyperson after recording death. The queue itself excludes Deceased, so the card/record and the queue disagree.
+- **Root cause:** the status exclusion (Deceased, Discharged, Inactive) is applied in the queue query, not in the stage derivation used by the per-person endpoint and the enquiry presenter.
+- **Why it matters:** staff are prompted to "Start the initial assessment" / "Add the funding line" for a person who has died; distressing and wasteful, and contradicts JRY-54's need for one lifecycle.
+- **Enterprise fix:** `deriveOnboarding` returns a terminal state ("Ended: deceased / discharged") for those statuses, used by every caller; the card shows "Care ended".
+- **Acceptance criteria:**
+  - [ ] A Deceased or Discharged person's onboarding endpoint returns an ended state with no blockers, and their Won card shows no onboarding step.
+- **Related:** RP-16, JRY-54, SSOT-18
+- **Verified:** UI (board card text), API (onboarding endpoint), DB (status).
+- **Found by:** re-verification on batch 4 code (merge e97220b8); repro steps in `coordination/jry-batch4-reverify.md`
+
+### JRY-226 — Make "complete" and the current stage of onboarding agree
+- **Severity:** Low
+- **Journey stage:** onboarding tracker
+- **Where:** `GET /service-users/:id/onboarding` (`deriveOnboarding`).
+- **Current behaviour:** AgentF-Test Lostref `cb6ee557-…` (ACTIVE, care started before `enforceFrom`) returns `complete: true` together with `stage ASSESSMENT` and the Assessment step `state CURRENT` ("No initial assessment"). Its Won card says "Care started" while the record API says the current step is Assessment.
+- **Root cause:** "finished onboarding" (established before the policy) is set as a flag without moving the stage or step states to done.
+- **Why it matters:** two screens can render different answers from one response; the stepper may show a current blocker for someone whose onboarding is finished.
+- **Enterprise fix:** when complete, the derivation sets stage `ACTIVE`/`COMPLETE`, no step CURRENT, and gaps as warnings.
+- **Acceptance criteria:**
+  - [ ] Whenever `complete` is true no step has state CURRENT and the stage is the final one.
+- **Related:** RP-16
+- **Verified:** API.
+- **Found by:** re-verification on batch 4 code (merge e97220b8); repro steps in `coordination/jry-batch4-reverify.md`
+
+### JRY-227 — Name the person in full when conversion's care-start check refuses
+- **Severity:** Low
+- **Journey stage:** conversion
+- **Where:** admin `ConvertEnquiryDialog` → `CareStartBlockedDialog` title; API `notReadyMessage` personName for a person not yet created.
+- **Current behaviour:** Convert dialog with "Make them active now" → dialog "Not ready to make **Reverify4-Test** active" (first name only) and button "Override and make Reverify4-Test active"; the same check from the record says "Not ready to make **Reverify4-Test Journeyperson** active".
+- **Root cause:** the name for a not-yet-created person is taken from the enquiry's first name only.
+- **Why it matters:** inconsistent and, with common first names, ambiguous on an override that is audited.
+- **Enterprise fix:** use the full display name from the enquiry (first + last) when no person exists yet.
+- **Acceptance criteria:**
+  - [ ] Conversion and record refusals name the person identically.
+- **Related:** RP-61
+- **Verified:** UI.
+- **Found by:** re-verification on batch 4 code (merge e97220b8); repro steps in `coordination/jry-batch4-reverify.md`
+
+
+### JRY-228 — Keep an overnight visit in progress on the carer's Today screen after midnight
+- **Severity:** High
+- **Journey stage:** night care, carer app check-out
+- **Where:** `GET /employee-app/home` (`employee-app-home.service.ts:~330`, allocations filtered by `scheduledStartDateTime: { gte: start, lte: end }` of the requested day; `activeVisit` is chosen only from that list)
+- **Current behaviour (tested on batch 4 code):** Chloe checked in to Nora's waking night (6 Dec 22:00–07:00) at 23:25. At 00:01 London on 7 Dec, `GET /employee-app/home` (today) and `?date=2026-12-07` both returned **`activeVisit: null`** and a visit list without Nora (Sarah Williams 09:00, Michael Patel 15:00, Edith 18:00, Fatima 20:30). Only `?date=2026-12-06` (yesterday) still showed Nora as `in_progress`. A carer opening the app after midnight is shown no visit in progress and has to know to go back a day to clock out, take MAR, log notes or raise an SOS from the visit.
+- **Root cause:** The home screen is built from visits that *start* on the selected day; an in-progress visit is not carried over.
+- **Why it matters:** On every night shift the carer loses the visit screen for 7 of 9 hours: notes, medication, observations and the in-visit SOS are not where the carer looks; check-out is missed or done late, which feeds false missed/late alerts and wrong pay (Reg 12, Reg 17 records).
+- **Enterprise fix:** `activeVisit` = any allocation of this carer that is checked in and not checked out, whatever its start date; the Today list includes visits that overlap the day, not only those that start on it.
+- **Acceptance criteria:**
+  - [ ] After midnight, the in-progress night visit is the active visit on Today.
+  - [ ] Today lists every visit overlapping the day, including ones that started yesterday.
+- **Related:** JRY-210, JRY-42
+- **Verified:** carer API (home for 6 and 7 Dec, before and after midnight), code read
+
+---
 
 ---
 
@@ -4865,6 +6024,7 @@ With `CRON_MODE=external`, all in-process handlers are no-ops (`job-runner.servi
   - [ ] An e2e test: conversion → activate with no assessment fails; after IA review and care plan publish it succeeds.
 - **Related:** JMAP-03, JMAP-17, JMAP-02, JMAP-20
 - **Verified:** code-read + traced
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Partly fixed** (RP-12) — Server-side gate is enforced on person activation, conversion, package activation, rota generation and scheduled-job create; overrides need `service_users.care_start.override`, a 20-character reason, and are audited. Still failing the JMAP-01 criterion "409 when … no care plan is published": the care plan gate defaults to WARN, so my package was activated and rostered with "No published care plan" (the override covered only ASSESSMENT and FUNDING). ON_HOLD / PENDING are still rostered (RP-12 "Left"). Repro steps: `coordination/jry-batch4-reverify.md`.
 
 #### JMAP-02 — Run full allocation compliance on visit-plan generation and carer sync
 - **Severity:** Critical
@@ -4903,6 +6063,7 @@ With `CRON_MODE=external`, all in-process handlers are no-ops (`job-runner.servi
   - [ ] A test fails if any module other than the policy service writes `jobAllocation.create` or `createMany`.
 - **Related:** JMAP-21, JMAP-22
 - **Verified:** code-read + traced
+- **Status on batch 4 code (merge e97220b8, 7 Dec 2026):** **Still open** (code read, as originally) — Generation still writes `jobAllocation.create` with `status CONFIRMED, requiresConfirmation false, fromVisitPlan true` (`service-user-visit-plans.service.ts:3796-3809`) without `AllocationComplianceService`; compliance is evaluated only in `suggestCarers` (`:765`). `visit-plan-slot-carer-sync.util.ts` unchanged in batch 4. Repro steps: `coordination/jry-batch4-reverify.md`.
 
 #### JMAP-03 — Make care-plan approval mandatory and server-validated before publish
 - **Severity:** High
