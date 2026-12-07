@@ -139,7 +139,7 @@ const EVAL_INCLUDE = {
       },
       // Per-carer clock-in/out for double-up rows.
       attendanceEvents: {
-        where: { eventType: { in: CLOCK_EVENT_TYPES } },
+        where: { supersededByResetId: null, eventType: { in: CLOCK_EVENT_TYPES } },
         select: { employeeId: true, eventType: true, occurredAt: true },
       },
     },
@@ -1261,6 +1261,8 @@ export class EcmVisitsService {
           },
         },
         attendanceEvents: {
+          // Current delivery only (JRY-183): a reset's superseded clock events stay in the visit history.
+          where: { supersededByResetId: null },
           orderBy: { occurredAt: 'asc' },
           select: {
             id: true,
@@ -1815,6 +1817,7 @@ export class EcmVisitsService {
     if (unique.length === 0) return new Set();
     const grants = await this.prisma.visitCheckInMethodGrant.findMany({
       where: {
+        supersededByResetId: null,
         scheduledJobId: { in: unique },
         status: {
           in: [
@@ -1861,6 +1864,7 @@ export class EcmVisitsService {
     if (unique.length === 0) return new Set();
     const locks = await this.prisma.visitAreaLock.findMany({
       where: {
+        supersededByResetId: null,
         scheduledJobId: { in: unique },
         status: VisitAreaLockStatus.LOCKED,
       },
@@ -1897,6 +1901,7 @@ export class EcmVisitsService {
     if (unique.length === 0) return new Set();
     const events = await this.prisma.visitAttendanceEvent.findMany({
       where: {
+        supersededByResetId: null,
         scheduledJobId: { in: unique },
         isMockLocation: true,
       },

@@ -326,6 +326,7 @@ export class CarerTimebankService {
       }),
       this.prisma.visitReconciliation.findMany({
         where: {
+          supersededByResetId: null,
           employeeId: { in: ids },
           plannedStartDateTime: { gte: from },
           status: {

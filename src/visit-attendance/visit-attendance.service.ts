@@ -78,6 +78,7 @@ export class VisitAttendanceService {
     if (clientEventId) {
       const existing = await this.prisma.visitAttendanceEvent.findFirst({
         where: {
+          supersededByResetId: null,
           scheduledJobId: input.scheduledJobId,
           employeeId: input.employeeId,
           eventType: input.eventType,
@@ -126,6 +127,7 @@ export class VisitAttendanceService {
       ) {
         const existing = await this.prisma.visitAttendanceEvent.findFirst({
           where: {
+            supersededByResetId: null,
             scheduledJobId: input.scheduledJobId,
             employeeId: input.employeeId,
             eventType: input.eventType,

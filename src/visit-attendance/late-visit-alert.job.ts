@@ -112,7 +112,8 @@ export class LateVisitAlertJob {
           },
         },
         lateVisitAlerts: {
-          none: { alertKind: LateVisitAlertKind.LATE_START },
+          // A late alert sent for a delivery that was reset (JRY-183) does not stop one for the new delivery.
+          none: { alertKind: LateVisitAlertKind.LATE_START, supersededByResetId: null },
         },
       },
       take: 100,

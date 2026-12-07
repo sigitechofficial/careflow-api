@@ -185,6 +185,10 @@ export enum AuditAction {
   SERVICE_USER_ROTA_RESET_BY_OVERRIDE = 'service_user_rota_reset_by_override',
   /** RP-90: Settings > Dom Care rota reset switch or notice window changed. */
   ROTA_RESET_SETTINGS_CHANGED = 'rota_reset_settings_changed',
+  /** JRY-183: a visit reset to planned by the manager override (setting off, outside the window, or an open SOS / welfare alert). */
+  SCHEDULED_JOB_DELIVERY_RESET_BY_OVERRIDE = 'scheduled_job_delivery_reset_by_override',
+  /** JRY-183: Settings > Dom Care visit reset switched on/off or its window changed. */
+  VISIT_RESET_SETTINGS_CHANGED = 'visit_reset_settings_changed',
   SERVICE_USER_INITIAL_ASSESSMENT_UPDATED = 'service_user_initial_assessment_updated',
   INITIAL_ASSESSMENT_TEMPLATE_CREATED = 'initial_assessment_template_created',
   INITIAL_ASSESSMENT_TEMPLATE_UPDATED = 'initial_assessment_template_updated',

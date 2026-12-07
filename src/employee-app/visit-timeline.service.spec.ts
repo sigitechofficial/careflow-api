@@ -5,9 +5,10 @@ import type { OrganisationGeneralSettingsService } from '../organisation-general
 describe('VisitTimelineService', () => {
   const upsert = jest.fn();
   const findMany = jest.fn();
+  const findFirst = jest.fn();
   const findObservations = jest.fn();
   const prisma = {
-    visitTimelineEvent: { upsert, findMany },
+    visitTimelineEvent: { upsert, findMany, findFirst },
     serviceUserObservation: { findMany: findObservations },
   } as unknown as PrismaService;
   const orgSettings = {
@@ -19,6 +20,8 @@ describe('VisitTimelineService', () => {
   beforeEach(() => {
     upsert.mockReset();
     findMany.mockReset();
+    findFirst.mockReset();
+    findFirst.mockResolvedValue(null);
     findObservations.mockReset();
     findObservations.mockResolvedValue([]);
     (orgSettings.getOperationalTimezone as jest.Mock).mockResolvedValue('UTC');
@@ -51,19 +54,20 @@ describe('VisitTimelineService', () => {
     });
 
     expect(upsert).toHaveBeenCalledTimes(1);
-    expect(upsert.mock.calls[0][0].where).toEqual({
-      scheduledJobId_sourceType_sourceId_eventType: {
-        scheduledJobId: 'job-1',
-        sourceType: 'check_in',
-        sourceId: 'check_in',
-        eventType: 'clock_in',
-      },
+    // JRY-183: keyed among the current delivery only (rows superseded by a reset are never overwritten)
+    expect(findFirst.mock.calls[0][0].where).toEqual({
+      scheduledJobId: 'job-1',
+      sourceType: 'check_in',
+      sourceId: 'check_in',
+      eventType: 'clock_in',
+      supersededByResetId: null,
     });
     expect(item?.title).toBe('Clocked in');
     expect(item?.time).toBe('05:02');
   });
 
-  it('idempotent retry uses same unique key (no duplicate insert path)', async () => {
+  it('idempotent retry updates the current row (no duplicate insert path)', async () => {
+    findFirst.mockResolvedValue({ id: 'tl-note' });
     upsert.mockResolvedValue({
       id: 'tl-note',
       eventType: 'visit_note',
@@ -102,10 +106,31 @@ describe('VisitTimelineService', () => {
     });
 
     expect(upsert).toHaveBeenCalledTimes(2);
-    const keys = upsert.mock.calls.map(
-      (c) => c[0].where.scheduledJobId_sourceType_sourceId_eventType,
-    );
-    expect(keys[0]).toEqual(keys[1]);
+    const keys = upsert.mock.calls.map((c) => c[0].where);
+    expect(keys).toEqual([{ id: 'tl-note' }, { id: 'tl-note' }]);
+  });
+
+  it('JRY-183: the office history lists superseded rows, marked; the carer app does not', async () => {
+    findMany.mockResolvedValue([
+      {
+        id: 'tl-old',
+        eventType: 'clock_in',
+        occurredAt: new Date('2026-08-06T10:02:00.000Z'),
+        timeLabel: '10:02',
+        title: 'Clocked in',
+        detail: null,
+        tone: 'primary',
+        sourceType: 'check_in',
+        sourceId: 'check_in',
+        logEntryId: null,
+        isDraft: false,
+        supersededByResetId: 'reset-1',
+        supersededAt: new Date('2026-08-06T11:00:00.000Z'),
+      },
+    ]);
+    const items = await service.listForJob('job-1', { includeSuperseded: true });
+    expect(findMany.mock.calls[0][0].where).toEqual({ scheduledJobId: 'job-1', isDraft: false });
+    expect(items[0].superseded).toEqual({ resetId: 'reset-1', at: '2026-08-06T11:00:00.000Z' });
   });
 
   it('listForJob excludes drafts and returns ascending order', async () => {
@@ -140,7 +165,7 @@ describe('VisitTimelineService', () => {
 
     const items = await service.listForJob('job-1');
     expect(findMany).toHaveBeenCalledWith({
-      where: { scheduledJobId: 'job-1', isDraft: false },
+      where: { scheduledJobId: 'job-1', isDraft: false, supersededByResetId: null },
       orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
     });
     expect(items.map((i) => i.id)).toEqual(['tl-1', 'tl-2']);

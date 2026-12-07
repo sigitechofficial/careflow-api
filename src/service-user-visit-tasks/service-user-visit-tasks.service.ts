@@ -484,6 +484,7 @@ export class ServiceUserVisitTasksService {
         ? (
             await this.prisma.scheduledVisitTaskCompletion.findMany({
               where: {
+                supersededByResetId: null,
                 scheduledJobId: { in: cancelledJobIds },
                 assignmentId: { not: null },
                 isCompleted: true,

@@ -1176,6 +1176,10 @@ model OrganisationGeneralSettings {
   domRotaResetEnabled                  Boolean                    @default(false)
   /// RP-90: a rota reset always keeps visits starting within this many hours from now (0–168).
   domRotaResetNoticeHours              Int                        @default(24)
+  /// JRY-183: allow "Reset to planned" on one visit (default on; while off only the manager override resets).
+  domVisitResetEnabled     Boolean @default(true)
+  /// JRY-183: a visit whose planned start is more than this many hours ago needs the manager override (default 72).
+  domVisitResetWindowHours Int     @default(72)
   domShowWeeklyHours                   Boolean                    @default(true)
   domShowServiceUserName               Boolean                    @default(true)
   /// When true, carers blocked by a service user still appear in schedule pickers (marked, not assignable).
@@ -8294,6 +8298,7 @@ model ScheduledJob {
   careConsents             VisitCareConsent[]
   timebankEntries          ServiceUserTimebankEntry[]
 
+  deliveryResets          VisitDeliveryReset[]
   @@index([scheduleBatchId])
   @@index([scheduleAreaId])
   @@index([scheduleRunId])
@@ -8305,6 +8310,49 @@ model ScheduledJob {
   @@index([postcode])
   @@index([deletedAt])
   @@index([isActive])
+  @@schema("scheduling")
+}
+
+/// JRY-183: one "Reset to planned" of a visit. The earlier delivery's rows are kept and point here
+/// (supersededByResetId); this row records who reset it, why, any manager override, a snapshot of the
+/// state that was reset and the ids of every row superseded. Never changed after it is written (trigger).
+model VisitDeliveryReset {
+  id               String   @id @db.Uuid
+  scheduledJobId   String   @db.Uuid
+  serviceUserId    String?  @db.Uuid
+  /// 1 for the first reset of this visit, then 2, 3...
+  attemptNumber    Int
+  reason           String
+  overrideUsed     Boolean  @default(false)
+  overrideReason   String?
+  /// Blocks the manager override went past: SETTING_OFF | OUTSIDE_WINDOW | OPEN_SAFEGUARDING_ALERT
+  overriddenBlocks String[] @default([])
+  priorJobStatus   String   @db.VarChar(32)
+  priorSnapshot    Json     @default("{}")
+  /// { table: { count, ids } } of every row superseded
+  superseded       Json     @default("{}")
+  /// What a reset never changes (SOS / welfare alerts, MAR, observations, body maps), by id
+  kept             Json     @default("{}")
+  resetById        String   @db.Uuid
+  resetAt          DateTime @default(now())
+  createdAt        DateTime @default(now())
+
+  scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
+
+  supersededConsents             VisitCareConsent[]             @relation("supersededConsents")
+  supersededTaskCompletions      ScheduledVisitTaskCompletion[] @relation("supersededTaskCompletions")
+  supersededTimelineEvents       VisitTimelineEvent[]           @relation("supersededTimelineEvents")
+  supersededAreaLocks            VisitAreaLock[]                @relation("supersededAreaLocks")
+  supersededCheckInGrants        VisitCheckInMethodGrant[]      @relation("supersededCheckInGrants")
+  supersededNotificationEvidence EcmNotificationEvidence[]      @relation("supersededNotificationEvidence")
+  supersededLateAlerts           LateVisitAlertLog[]            @relation("supersededLateAlerts")
+  supersededPushReceipts         CarerVisitPushReceipt[]        @relation("supersededPushReceipts")
+  supersededEcmExceptions        EcmException[]                 @relation("supersededEcmExceptions")
+  supersededAttendanceEvents     VisitAttendanceEvent[]         @relation("supersededAttendanceEvents")
+  supersededReconciliations      VisitReconciliation[]          @relation("supersededReconciliations")
+
+  @@unique([scheduledJobId, attemptNumber])
+  @@index([resetAt])
   @@schema("scheduling")
 }
 
@@ -8335,9 +8383,16 @@ model CarerVisitPushReceipt {
   employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
 
-  @@unique([employeeId, scheduledJobId, kind])
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededPushReceipts", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index CarerVisitPushReceipt_employeeId_scheduledJobId_kind_key).
+  @@index([employeeId, scheduledJobId, kind])
   @@index([scheduledJobId])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 /// Durable carer-app visit activity timeline (GET details → data.log.timeline).
@@ -8369,10 +8424,17 @@ model VisitTimelineEvent {
 
   scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
 
-  @@unique([scheduledJobId, sourceType, sourceId, eventType])
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededTimelineEvents", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index VisitTimelineEvent_current_source_key).
+  @@index([scheduledJobId, sourceType, sourceId, eventType])
   @@index([scheduledJobId, occurredAt])
   @@index([scheduledJobId, isDraft])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 /// Carer voice note (audio) attached to a visit log entry (visit note / handover / concern).
@@ -8731,6 +8793,11 @@ model VisitAttendanceEvent {
   jobAllocation  JobAllocation?  @relation(fields: [jobAllocationId], references: [id], onDelete: SetNull)
   employee       Employee        @relation(fields: [employeeId], references: [id], onDelete: Restrict)
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededAttendanceEvents", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
   @@index([scheduledJobId, employeeId, eventType])
   @@index([clientEventId])
   @@index([scheduledJobId])
@@ -8741,6 +8808,7 @@ model VisitAttendanceEvent {
   @@index([outsideGeofence])
   @@index([isMockLocation])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 /// One carer's attendance verification on one visit job (R-16): which times are the record, where
@@ -9004,7 +9072,7 @@ enum VisitCareConsentStatus {
 /// One consent-to-care row per visit (lead records; support does not).
 model VisitCareConsent {
   id                   String                 @id @default(uuid()) @db.Uuid
-  scheduledVisitId     String                 @unique @db.Uuid
+  scheduledVisitId     String                 @db.Uuid
   scheduledJobId       String                 @db.Uuid
   serviceUserId        String                 @db.Uuid
   capturedByEmployeeId String                 @db.Uuid
@@ -9019,10 +9087,18 @@ model VisitCareConsent {
   serviceUser    ServiceUser    @relation(fields: [serviceUserId], references: [id], onDelete: Restrict)
   capturedBy     Employee       @relation(fields: [capturedByEmployeeId], references: [id], onDelete: Restrict)
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededConsents", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
   @@index([scheduledJobId])
   @@index([serviceUserId])
   @@index([capturedByEmployeeId])
   @@schema("scheduling")
+  /// Unique among current rows only (partial index VisitCareConsent_scheduledVisitId_key).
+  @@index([scheduledVisitId])
+  @@index([supersededByResetId])
 }
 
 /**
@@ -9041,9 +9117,16 @@ model LateVisitAlertLog {
 
   scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
 
-  @@unique([scheduledJobId, alertKind])
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededLateAlerts", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index LateVisitAlertLog_scheduledJobId_alertKind_key).
+  @@index([scheduledJobId, alertKind])
   @@index([alertedAt])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 /**
@@ -9290,12 +9373,18 @@ model EcmException {
   visitAreaLock        VisitAreaLock?
   checkInMethodGrant   VisitCheckInMethodGrant?
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededEcmExceptions", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
   @@index([scheduledJobId])
   @@index([lifecycle])
   @@index([kind])
   @@index([overdue])
   @@index([createdAt])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 enum VisitAreaLockStatus {
@@ -9328,9 +9417,15 @@ model VisitAreaLock {
   ecmException EcmException?                    @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
   allowReason  VisitLeftAreaAllowReasonCatalog? @relation(fields: [allowReasonId], references: [id], onDelete: SetNull)
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededAreaLocks", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
   @@index([scheduledJobId, status])
   @@index([scheduledJobId, lockedAt])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 enum VisitCheckInMethodGrantStatus {
@@ -9374,10 +9469,16 @@ model VisitCheckInMethodGrant {
   ecmException EcmException?                          @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
   officeReason VisitManualAuthorisationReasonCatalog? @relation(fields: [officeReasonId], references: [id], onDelete: SetNull)
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededCheckInGrants", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
   @@index([scheduledJobId, employeeId, operationalDay])
   @@index([scheduledJobId, status])
   @@index([employeeId, status])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 /**
@@ -9525,10 +9626,16 @@ model EcmNotificationEvidence {
   scheduledJob ScheduledJob  @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
   ecmException EcmException? @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededNotificationEvidence", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
   @@index([scheduledJobId, attemptedAt])
   @@index([ecmExceptionId])
   @@index([outcome])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 model ScheduledVisitTaskCompletion {
@@ -9550,10 +9657,17 @@ model ScheduledVisitTaskCompletion {
   assignment   ServiceUserVisitTaskAssignment? @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
   completedBy  Employee?                       @relation("VisitTaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
 
-  @@unique([scheduledJobId, assignmentId])
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededTaskCompletions", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index ScheduledVisitTaskCompletion_scheduledJobId_assignmentId_key).
+  @@index([scheduledJobId, assignmentId])
   @@index([scheduledJobId])
   @@index([assignmentId])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 // Append to schema.prisma — Care Pathway module
@@ -10652,6 +10766,8 @@ enum VisitReconciliationStatus {
   REJECTED_FOR_INVOICE
   REQUIRES_MANAGER_APPROVAL
   LOCKED
+  /// JRY-183: the visit was reset to planned; this pay/charge record belongs to the earlier delivery and is never paid or invoiced.
+  SUPERSEDED
 
   @@schema("billing")
 }
@@ -10807,7 +10923,13 @@ model VisitReconciliation {
   chargeLockedByInvoiceRun InvoiceRun?    @relation("ReconciliationChargeLockRun", fields: [chargeLockedByInvoiceRunId], references: [id], onDelete: SetNull)
   serviceUserFunding   ServiceUserFunding? @relation("ReconciliationPricedFunding", fields: [serviceUserFundingId], references: [id], onDelete: SetNull)
 
-  @@unique([scheduledVisitId, jobAllocationId])
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededReconciliations", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index VisitReconciliation_scheduledVisitId_jobAllocationId_key).
+  @@index([scheduledVisitId, jobAllocationId])
   @@index([scheduledVisitId])
   @@index([scheduledJobId])
   @@index([serviceUserId])
@@ -10821,6 +10943,7 @@ model VisitReconciliation {
   @@index([chargeLockedByInvoiceRunId])
   @@index([serviceUserFundingId])
   @@schema("billing")
+  @@index([supersededByResetId])
 }
 
 enum VisitOverrunDecision {

@@ -364,6 +364,9 @@ async function main() {
     // RP-90: reset one person's future rota (reason required; Settings > Dom Care), and the manager override.
     'scheduling.rota.reset',
     'scheduling.rota.reset.override',
+    // JRY-183: reset one visit to planned (earlier delivery kept as superseded) and its manager override.
+    'scheduling.visit.reset',
+    'scheduling.visit.reset.override',
     'service_users.initial_assessment.read',
     'service_users.initial_assessment.create',
     'service_users.initial_assessment.update',
@@ -804,6 +807,10 @@ async function main() {
   // RP-90: rota reset is a manager action (coordinators do not get it); Super Admin holds every permission.
   for (const role of ['Admin', 'Manager', 'Registered Manager']) {
     await assignPermKeys(role, ['scheduling.rota.reset', 'scheduling.rota.reset.override']);
+  }
+  // JRY-183: visit reset is a manager action too (Staff Allocation and coordinators do not get it).
+  for (const role of ['Admin', 'Manager', 'Registered Manager']) {
+    await assignPermKeys(role, ['scheduling.visit.reset', 'scheduling.visit.reset.override']);
   }
   // Complaints & compliments — coordinators see them, managers and admins record and manage them
   await assignPermKeys('Care Coordinator', ['complaints.read']);

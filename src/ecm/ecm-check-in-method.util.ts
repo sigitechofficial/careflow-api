@@ -90,7 +90,7 @@ export async function loadCheckInMethodsByJobIds(
   const unique = [...new Set(jobIds)];
   if (unique.length === 0) return result;
   const events = await db.visitAttendanceEvent.findMany({
-    where: { scheduledJobId: { in: unique }, eventType: 'CHECK_IN' },
+    where: { supersededByResetId: null, scheduledJobId: { in: unique }, eventType: 'CHECK_IN' },
     orderBy: { occurredAt: 'asc' },
     select: { scheduledJobId: true, verificationMethod: true, employeeId: true },
   });
