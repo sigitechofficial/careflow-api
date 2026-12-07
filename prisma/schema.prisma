@@ -1167,6 +1167,11 @@ model OrganisationGeneralSettings {
   domAutoExtendRotaRunHour             Int                        @default(12)
   /// Most days back a manager may create visits for (Backfill past visits). 0 = backfill off.
   domMaxBackfillDays                   Int                        @default(14)
+  /// RP-90: allow "Reset this person's rota" (scheduling.rota.reset). Off by default; while off a manager
+  /// with scheduling.rota.reset.override can still reset by giving an override reason.
+  domRotaResetEnabled                  Boolean                    @default(false)
+  /// RP-90: a rota reset always keeps visits starting within this many hours from now (0–168).
+  domRotaResetNoticeHours              Int                        @default(24)
   domShowWeeklyHours                   Boolean                    @default(true)
   domShowServiceUserName               Boolean                    @default(true)
   /// When true, carers blocked by a service user still appear in schedule pickers (marked, not assignable).
