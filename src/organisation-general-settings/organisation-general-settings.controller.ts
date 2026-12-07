@@ -26,6 +26,6 @@ export class OrganisationGeneralSettingsController {
   @AnyPermission('settings.general.update', 'lookups.manage')
   @ApiOperation({ summary: 'Update organisation general settings' })
   update(@CurrentUser() user: RequestUser, @Body() dto: UpdateOrganisationGeneralSettingsDto) {
-    return this.service.update(user.id, dto);
+    return this.service.update(user, dto);
   }
 }

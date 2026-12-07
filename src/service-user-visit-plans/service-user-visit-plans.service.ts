@@ -114,7 +114,6 @@ import {
 } from './visit-plan-slot-carer-sync.util';
 import { collectCarerPatternConflicts, employmentToPatternContext, type EmployeePatternContext, type SlotCarerPatternInput } from './visit-plan-carer-job-fit.util';
 import { VisitPlanCarerSyncPatternPreviewDto } from './dto/visit-plan-carer-sync-pattern-preview.dto';
-import { clearServiceUserVisitPlansAndRota, clearVisitPlansAndRota } from './clear-visit-plans-and-rota.util';
 import {
   resolveGlobalAssignedEmployeeIds,
   slotAssignedEmployeeIds,
@@ -2433,20 +2432,6 @@ export class ServiceUserVisitPlansService {
     };
   }
 
-  async clearAllVisitPlansAndRota(dryRun: boolean) {
-    const result = await clearVisitPlansAndRota(this.prisma, { dryRun });
-    return {
-      data: {
-        dryRun,
-        counts: result.counts,
-        deleted: result.deleted ?? null,
-      },
-      message: dryRun
-        ? 'Dry run — visit plans and rota counts only'
-        : 'Visit plans and rota cleared for all service users',
-    };
-  }
-
   /** Refuses a backfill over the organisation limit (Settings → Dom Care); returns that limit. */
   private async assertBackfillWithinOrgLimit(backfillDays: number): Promise<number> {
     const orgMax = await this.orgSettings.getMaxBackfillDays();
@@ -2461,37 +2446,6 @@ export class ServiceUserVisitPlansService {
       );
     }
     return orgMax;
-  }
-
-  /** One service user's visit plans and rota only (Reset rota → this service user). Others are not touched. */
-  async clearServiceUserVisitPlansAndRota(
-    userId: string,
-    serviceUserId: string,
-    dryRun: boolean,
-    meta?: RequestAuditMeta,
-  ) {
-    const su = await this.ensureServiceUser(serviceUserId);
-    const name = `${su.firstName} ${su.lastName}`.trim();
-    const result = await clearServiceUserVisitPlansAndRota(this.prisma, serviceUserId, { dryRun });
-    if (!dryRun) {
-      await this.audit.logAudit({
-        userId,
-        module: AuditModule.SERVICE_USER,
-        action: AuditAction.SERVICE_USER_VISIT_PLANS_AND_ROTA_CLEARED,
-        recordType: 'ServiceUser',
-        recordId: serviceUserId,
-        newValues: { deleted: result.deleted },
-        metadata: { serviceUserId, serviceUserName: name },
-        ipAddress: meta?.ipAddress,
-        userAgent: meta?.userAgent,
-      });
-    }
-    return {
-      data: { dryRun, serviceUserId, serviceUserName: name, counts: result.counts, deleted: result.deleted ?? null },
-      message: dryRun
-        ? `Dry run — ${name}'s visit plans and rota counts only`
-        : `Visit plans and rota cleared for ${name}`,
-    };
   }
 
   private async loadBankHolidayDateKeys(from: Date, to: Date, backfillDays: number): Promise<Set<string>> {

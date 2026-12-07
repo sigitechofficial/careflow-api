@@ -360,6 +360,9 @@ async function main() {
     'service_users.visit_tasks.read',
     'service_users.visit_tasks.write',
     'scheduling.generate_from_visit_plan',
+    // RP-90: reset one person's future rota (reason required; Settings > Dom Care), and the manager override.
+    'scheduling.rota.reset',
+    'scheduling.rota.reset.override',
     'service_users.initial_assessment.read',
     'service_users.initial_assessment.create',
     'service_users.initial_assessment.update',
@@ -796,6 +799,10 @@ async function main() {
   // Care start (RP-12, RP-63): managers decide when care starts — make active, re-admit, override a missing check.
   for (const role of ['Admin', 'Manager', 'Registered Manager']) {
     await assignPermKeys(role, ['service_users.care_start.activate', 'service_users.care_start.override', 'crm.enquiries.reopen']);
+  }
+  // RP-90: rota reset is a manager action (coordinators do not get it); Super Admin holds every permission.
+  for (const role of ['Admin', 'Manager', 'Registered Manager']) {
+    await assignPermKeys(role, ['scheduling.rota.reset', 'scheduling.rota.reset.override']);
   }
   // Complaints & compliments — coordinators see them, managers and admins record and manage them
   await assignPermKeys('Care Coordinator', ['complaints.read']);

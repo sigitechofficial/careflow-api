@@ -451,6 +451,29 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Max(31)
   domMaxBackfillDays?: number;
 
+  @ApiPropertyOptional({
+    description:
+      "RP-90: allow \"Reset this person's rota\". Off by default; while off a manager with scheduling.rota.reset.override " +
+      'can still reset with an override reason. Changing it needs settings.general.update and is audited.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  domRotaResetEnabled?: boolean;
+
+  @ApiPropertyOptional({
+    minimum: 0,
+    maximum: 168,
+    description:
+      'RP-90: how close to now a rota reset may reach — visits starting within this many hours are always kept. ' +
+      'Past, started, worked, priced and invoiced visits are always kept whatever this is. Audited.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(168)
+  domRotaResetNoticeHours?: number;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsBoolean()

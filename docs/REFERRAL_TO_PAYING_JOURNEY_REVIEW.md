@@ -98,6 +98,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-62 | High | Charge card check passed on an organisation default | Fixed | Batch 4 | API `76796856` | Whether billing should refuse a lapsed or draft explicit card |
 | RP-63 | High | Managers could not start care from the record | Fixed | Batch 4 | API `b3a9ef79`; admin `91106243` | — |
 | RP-64 | Low | Professional contacts table missing fields | Fixed | Batch 4 | admin `d3c7565e` | — |
+| RP-90 | Critical | Any coordinator could wipe every branch's rota through a dev endpoint | Fixed | Hotfix `hotfix-rota-reset` | API `ca26fe61`, `4190d8c1`, `7de36983`; admin `b6020a48`, `47075dab`, `5b81dadc` | Sibling bulk deletes listed under RP-90 (hours requests delete-all first) |
 
 ---
 
@@ -1700,6 +1701,106 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Problem:** RP-56 added organisation, role and professional reference, but the Professional Contacts section used the compact GP layout (Name, Phone, Other Phone, Portal Access). The new fields were only rendered in the personal layout, which never lists professionals.
 - **Fix:** the professional layout now has Name, Organisation, Role (falls back to the relationship type), Their reference, Phone, Other Phone, Portal Access and Action. GP stays compact. The personal layout's third column is now "Notes" (it only ever showed notes for family). The empty row spans the right number of columns.
 - **Status (2026-12-06, batch 4): Fixed.** Admin `d3c7565e`. Tests: `ServiceUserContactsTab.table.test.tsx` (3: headers and values for a referrer; role falls back to the relationship, dash when not recorded; empty row spans 8). Live: Margaret Okafor-Test (`f433af6b-5960-4701-b0cb-2a34ce46aacc`) › Contacts shows Priya Shah with RBG Adult Social Care / Social worker / ASC-77812.
+
+#### RP-90 — Critical — Rota and visit plans for every branch could be wiped by any coordinator through a dev endpoint
+- **Where:** API `visit-plan-governance.controller.ts` (`POST /visit-plans/dev/clear-visit-plans-and-rota` → `clearAllVisitPlansAndRota` → `clear-visit-plans-and-rota.util.ts`) and `service-user-visit-plans.controller.ts` (`POST /service-users/:id/visit-plans/dev/clear-visit-plans-and-rota`); admin `ServiceUserVisitPlanPage.tsx` "Reset rota" tab and `VisitPlanDevClearRotaToolbar.tsx`.
+- **Problem:**
+  - **The organisation-wide route.** In one transaction it hard-deleted every branch's visit plans, slots, amendments, scheduled jobs and visits, allocations, call-offs, visit actions, schedule runs, batches and area statuses. Anyone with `service_users.visit_plan.write`, `service_users.update` or `scheduling.write` could call it, coordinators included. It had no environment switch, no organisation or branch scope, no reason and no audit row.
+  - **The per-person route.** It was branch-scoped and audited, but needed only the same everyday permissions and no reason. It hard-deleted completed, priced, charge-locked and invoiced visits, so billing rows (`VisitReconciliation`, invoice lines) and care records could point at visits that no longer existed.
+  - **The admin tab.** A "Reset rota" tab appeared on every person's Visit plan page in normal builds, offering "this service user" and "all service users".
+- **Fix (decision):** the organisation-wide wipe becomes a maintenance script only. One person's rota is reset by a governed manager action that never removes worked or billed data.
+  - **Organisation-wide wipe removed from HTTP.** The route, `clearAllVisitPlansAndRota` and the util are gone.
+    - `prisma/scripts/clear-visit-plans-and-rota.ts` keeps the delete code, for dev and test databases only.
+    - The script prints the database name, host and row counts first.
+    - It refuses to delete when `NODE_ENV=production` or `DATABASE_URL` is not this machine, unless it is run with `--i-understand-this-deletes-all-rota-data` (`prisma/scripts/lib/destructive-script-guard.ts`).
+  - **Per-person dev route replaced by a governed reset.** The new routes are `POST /service-users/:id/visit-plans/rota-reset` and `GET /service-users/:id/visit-plans/rota-reset/preview`.
+    - **Access:** the new permission `scheduling.rota.reset`, plus `RecordScopeGuard` and `@ServiceUserScope('id')`, so branch scope is kept.
+    - **Reason:** at least 20 characters.
+    - **Deciding what goes:** the reset first locks the person's live jobs and plans (`SELECT … FOR UPDATE`), then decides in `rota-reset.util.ts`. A visit is removed only if all of these hold:
+      - it starts in the future, outside the notice window;
+      - its job is Draft, Unallocated or Allocated, and all its visits are Planned;
+      - it has no actual times, check-ins, care records (task completions, actions, voice notes or consents), timebank entries or visit reconciliation.
+    - **What is kept**, with the reasons in the response:
+      - past visits, and visits inside the notice window;
+      - completed, checked-in or started visits;
+      - cancelled or called-off visits, and missed or needs-attention visits;
+      - visits with care recorded;
+      - priced visits (any reconciliation) and charge-locked visits (`chargeLockedByInvoiceRunId`);
+      - invoiced visits (a reconciliation on an invoice, or a cancellation on an invoice);
+      - paid visits and visits in the timebank.
+    - **Soft delete only**, consistent with deleting an extra visit before it starts (`deleteExtraVisit`):
+      - Jobs and visits get `deletedAt`, `deletedById` and `isActive=false`. The job metadata records `rotaReset {resetId, reason, override}`.
+      - Allocations become Unallocated and inactive, with `unallocationReason` "Rota reset: …".
+      - Draft plans and plans that have not started are soft-deleted, unless a kept visit belongs to them. Their pending hours requests are cancelled with the reason.
+      - Each affected plan gets an amendment row.
+      - Carers on removed visits get the Visit removed push.
+    - **Audit:** one row, written in the same transaction, with the actor, reason, counts (removed, and kept by reason), job and plan ids, and the setting.
+  - **Setting.** Settings › General › Dom Care gets `domRotaResetEnabled` (default OFF) and `domRotaResetNoticeHours` (default 24, range 0–168).
+    - Changing them needs `settings.general.update`. The settings route also admits `lookups.manage`, but that is not enough for these two fields.
+    - Every change is audited as `rota_reset_settings_changed`, with old and new values.
+  - **Override.** While the setting is off, the reset is refused with 403 `ROTA_RESET_DISABLED` and a `canOverride` flag.
+    - Someone with `scheduling.rota.reset.override` can still go ahead by giving an override reason of at least 20 characters.
+    - An override is audited as `service_user_rota_reset_by_override`. A normal reset is `service_user_rota_reset`.
+    - Decision: "Manager or higher" is a permission, as with `service_users.care_start.override`, not a list of role names, so an organisation can change it in Roles & permissions.
+  - **Permissions.** Migration `20270307000000_rota_reset_governance` and the seed grant `scheduling.rota.reset` and `scheduling.rota.reset.override` to Super Admin, Admin, Registered Manager and Manager. Coordinators get neither.
+  - **Admin.**
+    - The Reset rota tab and the all-service-users option are gone. Old `?detailsTab=dev-tools` links fall back to the summary.
+    - A "Reset this person's rota" button in the Visit plan header is shown only to people with `scheduling.rota.reset`.
+    - Its dialog previews what will be removed and what will be kept and why, requires the reason, and explains the setting. While the setting is off, a manager sees the override reason field; everyone else is told who can allow it.
+    - Dom Care settings has "Allow rota reset" and the notice hours, editable only with `settings.general.update`.
+    - The search catalogue is regenerated.
+- **Status (2026-12-07, hotfix `hotfix-rota-reset`): Fixed.**
+  - **Commits:**
+    - API `ca26fe61`: setting, permissions, migration, audited settings change.
+    - API `4190d8c1`: script guard.
+    - API `7de36983`: old routes removed, governed reset added.
+    - Admin `b6020a48`: Dom Care setting.
+    - Admin `47075dab`: reset action and dialog.
+    - Admin `5b81dadc`: the dialog shows dates in the organisation format (date display guard).
+  - **API tests:**
+    - `rota-reset.util.spec.ts` (7): what may be removed and what is kept, for visits and plans.
+    - `rota-reset.service.spec.ts` (7):
+      - a short reason is refused;
+      - with the setting OFF, a reset without an override is refused;
+      - someone without the override permission is refused;
+      - a short override reason is refused;
+      - an override goes through and is audited as by-override in the same transaction;
+      - protected visits are kept and only the removable job is soft-deleted, with rows locked first and carers told;
+      - the preview changes nothing.
+    - `rota-reset.http.spec.ts` (6, with the real PermissionsGuard):
+      - both old routes return 404;
+      - a coordinator gets 403 on reset and preview;
+      - a manager reaches the service, with branch scope checked;
+      - invalid bodies return 400;
+      - route permissions and record scope are declared.
+    - `rota-reset-settings.spec.ts` (4) and `rota-wipe-script-guard.spec.ts` (4).
+    - `dev-tools.controller.spec.ts` updated.
+    - The route meta-test passes, and its pending list stays empty.
+  - **Admin tests:** `VisitPlanRotaResetAction.test.tsx` (3).
+  - **Live checks** (API on :3700, database careadmin_hotfix):
+    - **Old routes:** both return 404, with and without `dryRun`.
+    - **Coordinator refused:** `coord.greenwich.rp90@careadmin.local` (Care Coordinator, Greenwich, created for this check) gets 403 on reset and preview, although the role holds `service_users.visit_plan.write`.
+    - **om.greenwich (Manager), setting OFF:**
+      - No override reason → 403 `ROTA_RESET_DISABLED`, with `canOverride: true`.
+      - A short reason, or a short override reason → 400.
+      - With an override reason → 200 for Nora AgentI-Test (`49fb6670-e0af-48cc-9ae2-ab5d844a1354`), reset `1a58cad6-3840-4c2d-bf51-8e516ee60644`. 18 future visits and 18 allocations were soft-deleted.
+      - Kept: the completed, priced visit `bf14db31…`, and the needs-attention visit inside the notice window `2a3c2685…`.
+      - Audit `f9cf5373-8a25-42c2-b198-460f2f8be8fc` (`service_user_rota_reset_by_override`) records the reason and the override reason.
+    - **om.greenwich, other checks:**
+      - Changing the rota reset setting → 403. om holds `lookups.manage` but not `settings.general.update`.
+      - People outside Greenwich (`6c610a51…`, `9c34d14e…`) → 404, so branch scope holds.
+    - **Admin, setting ON:**
+      - Admin turned the setting on (audit `3c5d3521-5198-4ce9-827e-ed77b293f060`).
+      - Admin then reset Rowan ReverifyB-Test (`9c34d14e-3fbe-4e18-92e9-b17be784d255`): 0 visits removed, 4 completed visits kept. Two of them, `6d20e48c…` and `fb0ed398…`, are charge-locked and on invoice run `9aa37d44-2c57-4268-90d9-213e366b26dd`.
+      - Audit `729b8fd3-4052-4ed7-a509-027727b10f82` (`service_user_rota_reset`).
+      - Admin turned the setting back off (audit `d9b8377a-7d62-4398-85eb-2464616c4218`).
+    - **Database:** every kept job still has `deletedAt` null, and the reconciliations still point at the invoice run.
+  - **Left:**
+    - A plan in force fills the rota again at the next rota extension. The dialog says so; staff amend, suspend or end the plan to stop visits.
+    - Staff who signed in before the migration see the action after their next sign-in.
+    - The same sweep found other bulk deletes; they are listed in the hotfix report:
+      - `DELETE /hours-approvals?status=…`: organisation-wide, needs only `hours_approvals.manage`, no reason, but audited.
+      - Gated financial resets with gaps: `DELETE /billing/invoice-runs` writes no audit row; the summary of `DELETE /billing/employee-payouts` claims a filter the code does not apply; `DELETE /office-alerts/test` checks the role name only.
 
 ## 3. Recommended order of work (by capability, not by phase)
 

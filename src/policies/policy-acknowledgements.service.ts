@@ -649,11 +649,17 @@ export class PolicyAcknowledgementsService {
     const versions = await this.prisma.policyVersion.findMany({
       where: {
         status: PolicyStatus.PUBLISHED,
-        document: {
-          deletedAt: null,
-          isCatalogue: false,
-          tagLinks: { some: { tag: { name: { equals: CARER_APP_POLICY_TAG, mode: 'insensitive' }, deletedAt: null } } },
-        },
+        document: { deletedAt: null, isCatalogue: false },
+        // Tagged "Carer app", or one this carer is told to read and acknowledge (7 Dec 2026: the
+        // publish push named a policy the list did not show).
+        OR: [
+          {
+            document: {
+              tagLinks: { some: { tag: { name: { equals: CARER_APP_POLICY_TAG, mode: 'insensitive' }, deletedAt: null } } },
+            },
+          },
+          { acknowledgementRequired: true },
+        ],
       },
       include: requiredVersionInclude,
       orderBy: { titleSnapshot: 'asc' },
