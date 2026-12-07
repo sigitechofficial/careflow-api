@@ -1,0 +1,284 @@
+name: Tester DB - fix RP-06 failed migration
+
+# One-off ops workflow for the tester site (careflowbackend), 7 Dec 2026.
+# Migration 20270305060000_one_accepted_quote stopped on the tester database because an enquiry
+# had more than one ACCEPTED quote version, so every deploy since then fails with P3009.
+#
+#   inspect - read-only: shows the failed migration row, the enquiries with more than one
+#             ACCEPTED version (and what each version drove), and enquiries with more than one
+#             current quotation. Changes nothing.
+#   apply   - after the keep / supersede choice is approved: takes a pg_dump backup, supersedes the
+#             listed versions (same rule and audit trail as
+#             prisma/scripts/data-fixes/2026-12-07-rp06-duplicate-accepted-quotes.sql), and, only
+#             when no duplicates are left, marks the failed migration rolled back
+#             (prisma migrate resolve --rolled-back). Then re-run "Deploy Careflow API".
+#
+# Only ever targets the careflowbackend site (BACKEND_DEPLOY_PATH), never allforcare.
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "inspect (read-only) or apply"
+        required: true
+        type: choice
+        default: inspect
+        options:
+          - inspect
+          - apply
+      keep_version_id:
+        description: "apply only: ACCEPTED quote version id to keep (the agreement in force)"
+        required: false
+        type: string
+      supersede_version_ids:
+        description: "apply only: comma-separated ACCEPTED version ids of the same enquiry to mark SUPERSEDED"
+        required: false
+        type: string
+      approved_by:
+        description: "apply only: who approved the keep / supersede choice (written to the audit row)"
+        required: false
+        type: string
+      confirmation:
+        description: "apply only: type FIX_RP06 to confirm"
+        required: false
+        type: string
+
+concurrency:
+  # Same group as "Deploy Careflow API" so this never runs while a deploy is running.
+  group: careflow-api-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rp06:
+    name: RP-06 ${{ github.event.inputs.action }} on tester DB
+    runs-on: ubuntu-latest
+    environment: production
+
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_PORT: ${{ secrets.VPS_PORT }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      BACKEND_DEPLOY_PATH: ${{ secrets.BACKEND_DEPLOY_PATH }}
+      SSH_OPTS: -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=120 -o TCPKeepAlive=yes -o ConnectTimeout=30
+      ACTION: ${{ github.event.inputs.action }}
+      KEEP_ID: ${{ github.event.inputs.keep_version_id }}
+      SUPERSEDE_IDS: ${{ github.event.inputs.supersede_version_ids }}
+      APPROVED_BY: ${{ github.event.inputs.approved_by }}
+      CONFIRMATION: ${{ github.event.inputs.confirmation }}
+
+    steps:
+      - name: Check inputs
+        run: |
+          set -euo pipefail
+          UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+          if [ "$ACTION" = "apply" ]; then
+            [ "$CONFIRMATION" = "FIX_RP06" ] || { echo "Type FIX_RP06 in confirmation to apply."; exit 1; }
+            [[ "$KEEP_ID" =~ $UUID_RE ]] || { echo "keep_version_id must be a version id (uuid)."; exit 1; }
+            [ -n "$SUPERSEDE_IDS" ] || { echo "supersede_version_ids is required."; exit 1; }
+            IFS=',' read -ra IDS <<< "$SUPERSEDE_IDS"
+            for id in "${IDS[@]}"; do
+              id="$(echo "$id" | tr -d '[:space:]')"
+              [[ "$id" =~ $UUID_RE ]] || { echo "Not a version id: $id"; exit 1; }
+              [ "$id" != "$KEEP_ID" ] || { echo "The kept version can't also be superseded."; exit 1; }
+            done
+            [[ "$APPROVED_BY" =~ ^[A-Za-z0-9\ ._@-]{2,80}$ ]] || { echo "approved_by is required (letters, numbers, spaces, . _ @ -)."; exit 1; }
+          fi
+          echo "Inputs OK for $ACTION."
+
+      - name: Configure SSH access
+        run: |
+          set -e
+          mkdir -p ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          VPS_PORT="${VPS_PORT:-22}"
+          for i in 1 2 3 4 5; do
+            ssh-keyscan -T 20 -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts && break
+            echo "ssh-keyscan failed. Retrying in 5 seconds..."
+            sleep 5
+          done
+          [ -s ~/.ssh/known_hosts ] || { echo "Failed to add VPS host key."; exit 1; }
+
+      - name: Run on server
+        run: |
+          set -euo pipefail
+          VPS_PORT="${VPS_PORT:-22}"
+          SUPERSEDE_CLEAN="$(echo "$SUPERSEDE_IDS" | tr -d '[:space:]')"
+          # Inputs were validated above; they are passed as positional args, not pasted into the script.
+          # shellcheck disable=SC2086
+          ssh -i ~/.ssh/deploy_key -p "$VPS_PORT" $SSH_OPTS "$VPS_USER@$VPS_HOST" \
+            bash -s -- "$ACTION" "${BACKEND_DEPLOY_PATH:-}" "${KEEP_ID:-}" "$SUPERSEDE_CLEAN" "${APPROVED_BY:-}" << 'REMOTE_SCRIPT'
+          set -euo pipefail
+          ACTION="$1"; LIVE_PATH="$2"; KEEP_ID="$3"; SUPERSEDE_IDS="$4"; APPROVED_BY="$5"
+          [ -n "$LIVE_PATH" ] || LIVE_PATH="/home/sigisolutions/careflowbackend.sigisolutions.net"
+          MIGRATION="20270305060000_one_accepted_quote"
+          BACKUP_DIR="/home/sigisolutions/deployments/careflow-api/db-backups"
+
+          cd "$LIVE_PATH"
+          [ -f .env ] || { echo "Missing .env in $LIVE_PATH"; exit 1; }
+          set -a; . ./.env; set +a
+          [ -n "${DATABASE_URL:-}" ] || { echo "DATABASE_URL is not set"; exit 1; }
+          # psql does not accept Prisma's ?schema=... parameter.
+          DB_URL="${DATABASE_URL%%\?*}"
+
+          echo "Site: $LIVE_PATH"
+          [ -f release.json ] && { echo "Code on the site (release.json):"; cat release.json; echo; }
+
+          inspect() {
+            PGOPTIONS='-c default_transaction_read_only=on' psql "$DB_URL" -v ON_ERROR_STOP=1 -P pager=off <<'SQL'
+          \echo '== Migration row'
+          SELECT migration_name, started_at, finished_at, rolled_back_at, applied_steps_count
+            FROM public."_prisma_migrations" WHERE migration_name = '20270305060000_one_accepted_quote';
+          \echo '== Did the migration change anything? (enquiryId column on EnquiryQuotationVersion; expect 0 rows)'
+          SELECT column_name FROM information_schema.columns
+           WHERE table_schema = 'service_users' AND table_name = 'EnquiryQuotationVersion' AND column_name = 'enquiryId';
+          \echo '== Enquiries with more than one ACCEPTED quote version, and what each version drove'
+          SELECT e."referenceNumber" AS enquiry, e."firstName" || ' ' || e."lastName" AS person,
+                 q."quotationNumber" || ' V' || v."versionNumber" AS quote, v."id" AS version_id,
+                 v."acceptedAt", q."isCurrent" AS current_quotation,
+                 (SELECT count(*) FROM service_users."ServiceUserVisitPlan" p WHERE p."sourceEnquiryQuotationVersionId" = v."id") AS visit_plans,
+                 (SELECT count(*) FROM service_users."ServiceUserFunding" f WHERE f."sourceQuotationVersionId" = v."id") AS funding_lines,
+                 (SELECT count(*) FROM billing."ChargeCard" c WHERE c."sourceQuotationVersionId" = v."id") AS charge_cards,
+                 (SELECT count(*) FROM billing."ServiceUserAgreedCharge" a WHERE a."sourceQuotationVersionId" = v."id") AS agreed_charges,
+                 (SELECT count(*) FROM billing."QuoteBillingCarryOver" b WHERE b."quotationVersionId" = v."id") AS billing_carry_over
+            FROM service_users."EnquiryQuotationVersion" v
+            JOIN service_users."EnquiryQuotation" q ON q."id" = v."quotationId"
+            JOIN service_users."Enquiry" e ON e."id" = q."enquiryId"
+           WHERE v."status" = 'ACCEPTED'
+             AND q."enquiryId" IN (
+               SELECT q2."enquiryId" FROM service_users."EnquiryQuotationVersion" v2
+                 JOIN service_users."EnquiryQuotation" q2 ON q2."id" = v2."quotationId"
+                WHERE v2."status" = 'ACCEPTED' GROUP BY q2."enquiryId" HAVING count(*) > 1)
+           ORDER BY e."referenceNumber", v."acceptedAt";
+          \echo '== Enquiries with more than one current quotation (the migration also stops on these; expect 0 rows)'
+          SELECT e."referenceNumber" AS enquiry, count(*) AS current_quotations
+            FROM service_users."EnquiryQuotation" q JOIN service_users."Enquiry" e ON e."id" = q."enquiryId"
+           WHERE q."isCurrent" AND q."deletedAt" IS NULL
+           GROUP BY e."referenceNumber" HAVING count(*) > 1;
+          SQL
+          }
+
+          if [ "$ACTION" = "inspect" ]; then
+            inspect
+            echo "Inspect done. Nothing was changed."
+            exit 0
+          fi
+
+          # ---------- apply ----------
+          TS="$(date -u +%Y%m%d-%H%M%SZ)"
+          BACKUP="$BACKUP_DIR/db-before-rp06-fix-$TS.dump"
+          mkdir -p "$BACKUP_DIR"
+          echo "Backing up the database to $BACKUP ..."
+          pg_dump -Fc "$DB_URL" -f "$BACKUP" </dev/null
+          ls -lh "$BACKUP"
+
+          SUPERSEDE_ARRAY="{$SUPERSEDE_IDS}"
+          echo "Superseding $SUPERSEDE_IDS, keeping $KEEP_ID ..."
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -P pager=off \
+            -v keep_id="$KEEP_ID" -v supersede="$SUPERSEDE_ARRAY" -v approved_by="$APPROVED_BY" <<'SQL'
+          BEGIN;
+          SELECT set_config('rp06.keep', :'keep_id', true),
+                 set_config('rp06.supersede', :'supersede', true),
+                 set_config('rp06.approved_by', :'approved_by', true);
+          DO $$
+          DECLARE
+            keep_id uuid := current_setting('rp06.keep')::uuid;
+            supersede uuid[] := current_setting('rp06.supersede')::uuid[];
+            approved text := current_setting('rp06.approved_by');
+            old_id uuid;
+            keep_label text;
+            old_label text;
+            enq uuid;
+            keep_quotation uuid;
+            n int;
+          BEGIN
+            SELECT q."enquiryId", q."id", q."quotationNumber" || ' V' || v."versionNumber"
+              INTO enq, keep_quotation, keep_label
+              FROM service_users."EnquiryQuotationVersion" v
+              JOIN service_users."EnquiryQuotation" q ON q."id" = v."quotationId"
+             WHERE v."id" = keep_id AND v."status" = 'ACCEPTED';
+            IF enq IS NULL THEN
+              RAISE EXCEPTION 'RP-06 fix: version % is not ACCEPTED; inspect again', keep_id;
+            END IF;
+
+            -- Every other ACCEPTED version on this enquiry must be in the reviewed supersede list.
+            SELECT count(*) INTO n
+              FROM service_users."EnquiryQuotationVersion" v
+              JOIN service_users."EnquiryQuotation" q ON q."id" = v."quotationId"
+             WHERE q."enquiryId" = enq AND v."status" = 'ACCEPTED' AND v."id" <> keep_id
+               AND NOT (v."id" = ANY (supersede));
+            IF n > 0 THEN
+              RAISE EXCEPTION 'RP-06 fix: enquiry % has % ACCEPTED version(s) that were not listed', enq, n;
+            END IF;
+
+            FOREACH old_id IN ARRAY supersede LOOP
+              old_label := NULL;
+              SELECT q."quotationNumber" || ' V' || v."versionNumber" INTO old_label
+                FROM service_users."EnquiryQuotationVersion" v
+                JOIN service_users."EnquiryQuotation" q ON q."id" = v."quotationId"
+               WHERE v."id" = old_id AND v."status" = 'ACCEPTED' AND q."enquiryId" = enq;
+              IF old_label IS NULL THEN
+                RAISE EXCEPTION 'RP-06 fix: version % is not an ACCEPTED version of enquiry %', old_id, enq;
+              END IF;
+
+              UPDATE service_users."EnquiryQuotationVersion"
+                 SET "status" = 'SUPERSEDED', "statusChangedAt" = now(), "updatedAt" = now()
+               WHERE "id" = old_id;
+
+              INSERT INTO service_users."EnquiryEvent" ("id", "enquiryId", "action", "note", "userId", "at", "quotationVersionId")
+              VALUES (gen_random_uuid(), enq, 'Accepted quote superseded',
+                      old_label || ' replaced by ' || keep_label || ' (data correction for RP-06: the agreement in force is kept)',
+                      NULL, now(), old_id);
+
+              INSERT INTO audit."AuditLog" ("id", "userId", "action", "module", "recordType", "recordId", "description",
+                                            "oldValues", "newValues", "metadata", "status", "eventType", "createdAt")
+              VALUES (gen_random_uuid(), NULL, 'enquiry_quote_status_changed', 'CRM', 'EnquiryQuotationVersion', old_id::text,
+                      'Accepted quote ' || old_label || ' superseded by ' || keep_label || ' (RP-06 data correction)',
+                      '{"status": "ACCEPTED"}'::jsonb,
+                      jsonb_build_object('status', 'SUPERSEDED', 'supersededBy', keep_id),
+                      jsonb_build_object('source', '.github/workflows/tester-db-rp06-fix.yml',
+                                         'approvedBy', approved, 'approvedOn', to_char(now(), 'YYYY-MM-DD')),
+                      'SUCCESS', 'UPDATE', now());
+            END LOOP;
+
+            -- The quotation holding the agreement in force is the enquiry's current quotation.
+            UPDATE service_users."EnquiryQuotation"
+               SET "isCurrent" = ("id" = keep_quotation), "updatedAt" = now()
+             WHERE "enquiryId" = enq AND "deletedAt" IS NULL
+               AND "isCurrent" IS DISTINCT FROM ("id" = keep_quotation);
+          END $$;
+          COMMIT;
+          SQL
+
+          echo "Data fixed. Checking what the migration checks..."
+          DUPS="$(psql "$DB_URL" -tA -v ON_ERROR_STOP=1 -c "
+            SELECT (SELECT count(*) FROM (SELECT q.\"enquiryId\" FROM service_users.\"EnquiryQuotationVersion\" v
+                      JOIN service_users.\"EnquiryQuotation\" q ON q.\"id\" = v.\"quotationId\"
+                     WHERE v.\"status\" = 'ACCEPTED' GROUP BY q.\"enquiryId\" HAVING count(*) > 1) a)
+                 + (SELECT count(*) FROM (SELECT \"enquiryId\" FROM service_users.\"EnquiryQuotation\"
+                     WHERE \"isCurrent\" AND \"deletedAt\" IS NULL GROUP BY \"enquiryId\" HAVING count(*) > 1) b);")"
+          COL="$(psql "$DB_URL" -tA -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM information_schema.columns
+            WHERE table_schema = 'service_users' AND table_name = 'EnquiryQuotationVersion' AND column_name = 'enquiryId';")"
+          inspect
+          if [ "$DUPS" != "0" ]; then
+            echo "Other enquiries still break the migration ($DUPS). Run inspect and apply again for them. Migration left as failed."
+            exit 0
+          fi
+          if [ "$COL" != "0" ]; then
+            echo "The migration had already added EnquiryQuotationVersion.enquiryId - not marking it rolled back. Needs a manual check."
+            exit 1
+          fi
+
+          echo "No duplicates left. Marking $MIGRATION as rolled back so the next deploy runs it again..."
+          export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+          if [ -s "$NVM_DIR/nvm.sh" ]; then . "$NVM_DIR/nvm.sh"; nvm use 20 >/dev/null 2>&1 || true; fi
+          for C in /opt/cpanel/ea-nodejs22/bin /opt/cpanel/ea-nodejs20/bin; do [ -x "$C/node" ] && export PATH="$C:$PATH" && break; done
+          echo "node: $(node -v 2>/dev/null || echo MISSING)"
+          npx prisma migrate resolve --rolled-back "$MIGRATION" </dev/null
+          psql "$DB_URL" -P pager=off -c "SELECT migration_name, finished_at, rolled_back_at FROM public.\"_prisma_migrations\" WHERE migration_name = '$MIGRATION';"
+          echo "Done. Backup: $BACKUP"
+          echo "Next: re-run the 'Deploy Careflow API' workflow."
+          REMOTE_SCRIPT
