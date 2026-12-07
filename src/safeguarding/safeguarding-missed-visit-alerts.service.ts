@@ -4,9 +4,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../users/users.service';
 import { jobMeta, missedVisitReviewWhere, missedVisitSource } from './safeguarding.service';
+import { SYSTEM_ROLE, isSuperAdmin } from '../common/auth/system-roles';
 
 const MANAGE_PERMISSION = 'safeguarding.manage';
-const SUPER_ADMIN_ROLE = 'Super Admin';
 /** Only visits from the last day are alerted, so older ones (and a first run) do not flood the bell. */
 const ALERT_LOOKBACK_MS = 24 * 60 * 60_000;
 /** Most visits alerted in one run; the rest are picked up by the next run. */
@@ -123,7 +123,7 @@ export class SafeguardingMissedVisitAlertsService {
             role: {
               deletedAt: null,
               OR: [
-                { name: SUPER_ADMIN_ROLE },
+                { systemKey: SYSTEM_ROLE.SUPER_ADMIN },
                 { rolePermissions: { some: { permission: { key: MANAGE_PERMISSION } } } },
               ],
             },
@@ -136,7 +136,7 @@ export class SafeguardingMissedVisitAlertsService {
     for (const c of candidates) {
       const ctx = await this.users.getAuthContext(c.id);
       if (!ctx) continue;
-      if (!ctx.permissions.includes(MANAGE_PERMISSION) && !ctx.roles.includes(SUPER_ADMIN_ROLE)) continue;
+      if (!ctx.permissions.includes(MANAGE_PERMISSION) && !isSuperAdmin(ctx)) continue;
       out.push({ userId: ctx.id, assignedLocationIds: ctx.assignedLocationIds ?? null });
     }
     return out;

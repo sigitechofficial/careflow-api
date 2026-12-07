@@ -8,10 +8,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 
-const admin: any = { id: 'user-1', roles: ['Super Admin'], permissions: [], assignedLocationIds: null };
-const admin2: any = { id: 'user-2', roles: ['Super Admin'], permissions: [], assignedLocationIds: null };
-const branchUser: any = { id: 'user-3', roles: ['Manager'], permissions: [], assignedLocationIds: ['loc-a'] };
-const noBranchUser: any = { id: 'user-4', roles: ['Manager'], permissions: [], assignedLocationIds: [] };
+const admin: any = { id: 'user-1', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null };
+const admin2: any = { id: 'user-2', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null };
+const branchUser: any = { id: 'user-3', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], assignedLocationIds: ['loc-a'] };
+const noBranchUser: any = { id: 'user-4', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], assignedLocationIds: [] };
 
 function fullCase(overrides: Record<string, unknown> = {}) {
   const now = new Date();

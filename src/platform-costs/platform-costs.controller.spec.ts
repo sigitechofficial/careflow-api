@@ -19,6 +19,7 @@ import {
   UpdatePlatformCostSettingsDto,
 } from './dto/platform-costs.dto';
 import { normaliseRecipients } from './platform-costs.service';
+import { roleKeysForNames } from '../common/auth/system-roles.test-harness';
 
 const READ = 'platform_costs.read';
 const MANAGE = 'platform_costs.manage';
@@ -49,7 +50,7 @@ function user(
   roles: string[] = ['Admin'],
   accountKind: RequestUser['accountKind'] = 'user',
 ): RequestUser {
-  return { id: 'u1', email: 'u@test', roles, permissions, accountKind };
+  return { id: 'u1', email: 'u@test', roles, roleKeys: roleKeysForNames(roles), permissions, accountKind };
 }
 
 function canActivate(handlerName: string, u: RequestUser): boolean {

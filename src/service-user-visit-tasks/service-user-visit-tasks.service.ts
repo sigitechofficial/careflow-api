@@ -30,7 +30,7 @@ import {
   syncEmarMedicationPromptsForServiceUser,
 } from '../visit-tasks/visit-task-emar-prompt.sync';
 import { catalogueFeedsBodyMap } from '../employee-app/visit-task-obs-link.util';
-import { IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 type VisitLinkSummary = {
   dueDays: number;
@@ -118,7 +118,7 @@ export class ServiceUserVisitTasksService {
         isActive: true,
         userRoles: {
           some: {
-            role: { name: IDENTITY_ROLE.SUPER_ADMIN, deletedAt: null, isActive: true },
+            role: { systemKey: SYSTEM_ROLE.SUPER_ADMIN, deletedAt: null, isActive: true },
           },
         },
       },

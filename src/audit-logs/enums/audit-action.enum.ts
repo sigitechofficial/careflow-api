@@ -15,6 +15,11 @@ export enum AuditAction {
   ROLE_DELETED = 'role_deleted',
   PERMISSION_ASSIGNED = 'permission_assigned',
   PERMISSION_REMOVED = 'permission_removed',
+  /**
+   * QA-V4-001: a refused attempt to give more access than the actor holds (rename/switch off a built-in role,
+   * grant a permission or role above their own, manage a user outside their branches). Security event.
+   */
+  PRIVILEGE_ESCALATION_REFUSED = 'permission_escalation_refused',
   USER_ROLE_CHANGED = 'user_role_changed',
   /** Office login roles aligned from a staff record's RBAC level (employment save). */
   USER_ROLE_SYNCED_FROM_EMPLOYMENT = 'user_role_synced_from_employment',

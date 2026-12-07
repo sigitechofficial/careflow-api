@@ -87,7 +87,7 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
       // An independent reviewer's account (only role "Independent reviewer") never gets the
       // notifications socket: notifications are staff traffic and the account reaches nothing but
       // "Surveys to record". Fail closed: roles we can't read are refused too.
-      if (!Array.isArray(ctx.roles) || isReviewerOnly(ctx.roles)) {
+      if (!Array.isArray(ctx.roles) || isReviewerOnly(ctx)) {
         this.logger.warn('Socket connect rejected: independent reviewer account (or roles unreadable)');
         client.disconnect(true);
         return;

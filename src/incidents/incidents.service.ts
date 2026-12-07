@@ -167,8 +167,8 @@ import {
   formatIncidentReference,
   incidentOccurredAtRange,
 } from './incident-workflow.util';
+import { SYSTEM_ROLE, isSuperAdmin } from '../common/auth/system-roles';
 
-const SUPER_ADMIN_ROLE = 'Super Admin';
 
 /** Carer-app `incidentType` labels (API_CONTRACTS.md, API-18) → register category / subtype keys. */
 const CARER_APP_INCIDENT_TYPES: Record<string, { category: string; subtype?: string }> = {
@@ -362,7 +362,7 @@ export class IncidentsService {
 
   /** Highest privacy tier this user may view (0 normal, 1 restricted, 2 highly conf). */
   private maxViewablePrivacyRank(user: RequestUser): number {
-    if (user.roles?.includes(SUPER_ADMIN_ROLE)) return 2;
+    if (isSuperAdmin(user)) return 2;
     const perms = user.permissions ?? [];
     if (perms.includes('incidents.view_highly_confidential')) return 2;
     if (perms.includes('incidents.view_confidential')) return 1;
@@ -5468,7 +5468,7 @@ export class IncidentsService {
   // ---------------------------------------------------------------------------
 
   private can(user: RequestUser, permission: string): boolean {
-    if (user.roles?.includes(SUPER_ADMIN_ROLE)) return true;
+    if (isSuperAdmin(user)) return true;
     return (user.permissions ?? []).includes(permission);
   }
 
@@ -5537,7 +5537,7 @@ export class IncidentsService {
   private async managerUserIds(): Promise<string[]> {
     const roles = await this.prisma.role.findMany({
       where: {
-        name: { in: ['Admin', 'Manager', 'Care Coordinator', 'Super Admin'] },
+        systemKey: { in: [SYSTEM_ROLE.ADMIN, SYSTEM_ROLE.MANAGER, SYSTEM_ROLE.CARE_COORDINATOR, SYSTEM_ROLE.SUPER_ADMIN] },
         deletedAt: null,
       },
       select: { id: true },

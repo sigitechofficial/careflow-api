@@ -56,16 +56,16 @@ function build(serviceUsers: unknown[]) {
   return { service, findMany, audit };
 }
 
-const admin = { id: 'admin', roles: ['Admin'], permissions: [] } as unknown as RequestUser;
+const admin = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [] } as unknown as RequestUser;
 const branchManager = {
   id: 'mgr',
-  roles: ['Manager'],
+  roles: ['Manager'], roleKeys: ['MANAGER'],
   permissions: [],
   assignedLocationIds: ['loc-1'],
 } as unknown as RequestUser;
 const noBranchManager = {
   id: 'mgr2',
-  roles: ['Manager'],
+  roles: ['Manager'], roleKeys: ['MANAGER'],
   permissions: [],
   assignedLocationIds: [],
 } as unknown as RequestUser;

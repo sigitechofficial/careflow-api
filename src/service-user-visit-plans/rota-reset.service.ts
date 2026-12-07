@@ -37,6 +37,7 @@ import {
   type RotaResetPlanKeptReason,
 } from './rota-reset.util';
 import type { RotaResetDto } from './dto/rota-reset.dto';
+import { isSuperAdmin } from '../common/auth/system-roles';
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -62,8 +63,8 @@ type Assessment = {
   pendingHoursApprovalIds: string[];
 };
 
-function hasPermission(user: Pick<RequestUser, 'roles' | 'permissions'>, key: string): boolean {
-  return Boolean(user.roles?.includes('Super Admin') || user.permissions?.includes(key));
+function hasPermission(user: Pick<RequestUser, 'roles' | 'roleKeys' | 'permissions'>, key: string): boolean {
+  return Boolean(isSuperAdmin(user) || user.permissions?.includes(key));
 }
 
 function asRecord(v: Prisma.JsonValue): Record<string, unknown> {

@@ -17,6 +17,7 @@ import { SurveysService } from './surveys.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { usersInSurveyBranches } from './survey-office-recipients';
 import type { RecordSurveyResponseDto } from './dto/record-survey-response.dto';
+import { SYSTEM_ROLE, systemKeysOf } from '../common/auth/system-roles';
 
 /** The most people one reviewer's sample can hold (SUR-CQC-001 asks for 10 to 30). */
 export const MAX_REVIEW_SAMPLE = 100;
@@ -82,7 +83,7 @@ export class SurveyReviewersService {
     const branches = actor.assignedLocationIds;
     return {
       deletedAt: null,
-      userRoles: { some: { role: { name: INDEPENDENT_REVIEWER_ROLE } }, every: { role: { name: INDEPENDENT_REVIEWER_ROLE } } },
+      userRoles: { some: { role: { systemKey: SYSTEM_ROLE.INDEPENDENT_REVIEWER } }, every: { role: { systemKey: SYSTEM_ROLE.INDEPENDENT_REVIEWER } } },
       userLocations: { none: {} },
       ...(branches == null
         ? {}
@@ -278,7 +279,7 @@ export class SurveyReviewersService {
         isActive: true,
         userRoles: {
           some: { role: { isActive: true, deletedAt: null, rolePermissions: { some: { permission: { key: 'surveys.responses.record' } } } } },
-          none: { role: { name: INDEPENDENT_REVIEWER_ROLE } },
+          none: { role: { systemKey: SYSTEM_ROLE.INDEPENDENT_REVIEWER } },
         },
       },
       select: {
@@ -358,7 +359,7 @@ export class SurveyReviewersService {
   async reviewerIds(userIds: string[]): Promise<Set<string>> {
     if (!userIds.length) return new Set();
     const rows = await this.prisma.user.findMany({
-      where: { id: { in: userIds }, userRoles: { some: { role: { name: INDEPENDENT_REVIEWER_ROLE } } } },
+      where: { id: { in: userIds }, userRoles: { some: { role: { systemKey: SYSTEM_ROLE.INDEPENDENT_REVIEWER } } } },
       select: { id: true },
     });
     return new Set(rows.map((r) => r.id));
@@ -429,7 +430,7 @@ export class SurveyReviewersService {
         where: { email: { equals: email, mode: 'insensitive' }, employee: { deletedAt: null } },
         select: { employeeId: true },
       }),
-      this.prisma.role.findFirst({ where: { name: INDEPENDENT_REVIEWER_ROLE, deletedAt: null, isActive: true }, select: { id: true } }),
+      this.prisma.role.findFirst({ where: { systemKey: SYSTEM_ROLE.INDEPENDENT_REVIEWER, deletedAt: null, isActive: true }, select: { id: true } }),
     ]);
     if (staff) throw new BadRequestException('This email belongs to a member of staff. An independent reviewer must have no other role here.');
     if (existing) {
@@ -502,7 +503,7 @@ export class SurveyReviewersService {
         firstName: true,
         lastName: true,
         isActive: true,
-        userRoles: { select: { role: { select: { name: true } } } },
+        userRoles: { select: { role: { select: { name: true, systemKey: true } } } },
         userLocations: { select: { locationId: true } },
       },
     });
@@ -513,7 +514,7 @@ export class SurveyReviewersService {
       where: { email: { equals: account.email, mode: 'insensitive' }, employee: { deletedAt: null } },
       select: { employeeId: true },
     });
-    if (!isReviewerOnly(account.userRoles.map((r) => r.role.name)) || account.userLocations.length || staff) {
+    if (!isReviewerOnly({ roles: account.userRoles.map((r) => r.role.name), roleKeys: systemKeysOf(account.userRoles.map((r) => r.role)) }) || account.userLocations.length || staff) {
       throw new BadRequestException(NOT_A_REVIEWER_ACCOUNT);
     }
     if (!account.isActive) throw new BadRequestException('This reviewer account is switched off. Switch it on first (Settings, Users).');
@@ -615,7 +616,7 @@ export class SurveyReviewersService {
   // ─── The reviewer ─────────────────────────────────────────────────────────
 
   private assertReviewer(reviewer: RequestUser) {
-    if (reviewer.accountKind !== 'user' || !isReviewerOnly(reviewer.roles)) {
+    if (reviewer.accountKind !== 'user' || !isReviewerOnly(reviewer)) {
       throw new ForbiddenException('Only an independent reviewer account can do this.');
     }
   }
@@ -717,6 +718,7 @@ export class SurveyReviewersService {
       id: reviewer.id,
       email: reviewer.email,
       roles: [INDEPENDENT_REVIEWER_ROLE],
+      roleKeys: [SYSTEM_ROLE.INDEPENDENT_REVIEWER],
       permissions: ['surveys.responses.record'],
       accountKind: reviewer.accountKind,
       firstName: reviewer.firstName,

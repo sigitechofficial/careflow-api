@@ -33,7 +33,7 @@ function setup() {
   return { prisma, audit, service: new OrganisationGeneralSettingsService(prisma as never, audit as never) };
 }
 
-const SETTINGS_EDITOR = { id: 'admin', roles: ['Admin'], permissions: ['settings.general.update'] };
+const SETTINGS_EDITOR = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: ['settings.general.update'] };
 const LOOKUPS_ONLY = { id: 'lk', roles: ['Office Administrator'], permissions: ['lookups.manage'] };
 
 describe('RP-90 rota reset settings', () => {

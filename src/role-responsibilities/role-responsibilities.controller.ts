@@ -41,6 +41,6 @@ export class RoleResponsibilitiesController {
     @Param('key') key: string,
     @Body() dto: AssignResponsibilityDto,
   ) {
-    return this.service.assign(user.id, key, dto.roleIds);
+    return this.service.assign(user, key, dto.roleIds);
   }
 }

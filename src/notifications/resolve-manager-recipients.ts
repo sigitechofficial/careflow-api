@@ -1,7 +1,8 @@
 import type { PrismaClient } from '@prisma/client'
+import { SYSTEM_ROLE } from '../common/auth/system-roles'
 
 /** Roles that should see manager-attention queues and review notifications. */
-export const MANAGER_ATTENTION_ROLE_NAMES = ['Admin', 'Manager', 'Branch Admin'] as const
+export const MANAGER_ATTENTION_ROLE_KEYS = [SYSTEM_ROLE.ADMIN, SYSTEM_ROLE.MANAGER, SYSTEM_ROLE.BRANCH_ADMIN] as const
 
 /**
  * In-app recipients for IA / care-plan / assessment items that need a manager.
@@ -14,11 +15,11 @@ export async function resolveManagerUserIds(
 ): Promise<string[]> {
   const roles = await prisma.role.findMany({
     where: {
-      name: { in: [...MANAGER_ATTENTION_ROLE_NAMES] },
+      systemKey: { in: [...MANAGER_ATTENTION_ROLE_KEYS] },
       deletedAt: null,
       isActive: true,
     },
-    select: { id: true, name: true },
+    select: { id: true, systemKey: true },
   })
   if (!roles.length) return []
 
@@ -29,7 +30,7 @@ export async function resolveManagerUserIds(
   const allUserIds = [...new Set(links.map((l) => l.userId))]
   if (!allUserIds.length) return []
 
-  const adminRoleIds = new Set(roles.filter((r) => r.name === 'Admin').map((r) => r.id))
+  const adminRoleIds = new Set(roles.filter((r) => r.systemKey === SYSTEM_ROLE.ADMIN).map((r) => r.id))
   const adminUserIds = new Set(
     links.filter((l) => adminRoleIds.has(l.roleId)).map((l) => l.userId),
   )

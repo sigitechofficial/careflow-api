@@ -47,9 +47,9 @@ function row(overrides: Record<string, unknown> = {}) {
 const ACCEPTED = { id: 'v2', status: 'ACCEPTED', versionNumber: 2, proposedStartDate: null, quotation: { quotationNumber: 'EQ-2026-0001' } };
 
 /** Super Admin style: no branch restriction. */
-const admin: any = { id: 'u1', roles: ['Super Admin'], permissions: [], assignedLocationIds: null };
+const admin: any = { id: 'u1', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null };
 /** Branch-restricted user. */
-const branchUser: any = { id: 'u2', roles: ['Manager'], permissions: [], assignedLocationIds: ['loc-a'] };
+const branchUser: any = { id: 'u2', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], assignedLocationIds: ['loc-a'] };
 
 describe('CrmService', () => {
   let service: CrmService;

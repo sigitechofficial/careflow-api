@@ -41,6 +41,7 @@ import { GraphSession, microsoftAuthUrl, microsoftExchangeCode, microsoftOAuthCo
 import { hashWebhookToken, newWebhookToken, parseInboundPost, webhookTokenMatches } from './connectors/inbound-webhook';
 import { POLLED_PROVIDERS, ReferralConnectorsService, type RelayConfig } from './connectors/referral-connectors.service';
 import { RecruitmentInboxService } from '../hr/recruitment/inbox/recruitment-inbox.service';
+import { isSuperAdmin } from '../common/auth/system-roles';
 
 /** What a mailbox is for: care referrals (CRM enquiries) or job applications (recruitment inbox). */
 export const MAILBOX_PURPOSES = ['REFERRALS', 'RECRUITMENT'] as const;
@@ -545,7 +546,7 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
    * had been posted. On the live system only a Super Admin may: the made-up senders use .test addresses, which can't
    * exist, and replies to them always go to the mailbox itself (referral-automation sendReply).
    */
-  async insertTestReferral(scenario = 0, mailboxId?: string, user?: { roles?: string[] }) {
+  async insertTestReferral(scenario = 0, mailboxId?: string, user?: { roles?: string[]; roleKeys?: string[] }) {
     this.assertTestReferralsAllowed(user);
     const mb = mailboxId
       ? await this.mailbox(mailboxId)
@@ -618,14 +619,14 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     return [...new Set(all)].filter((x) => x !== own && mayGetCopy(x));
   }
 
-  testScenarios(user?: { roles?: string[] }) {
+  testScenarios(user?: { roles?: string[]; roleKeys?: string[] }) {
     this.assertTestReferralsAllowed(user);
     return { data: TEST_REFERRAL_SCENARIOS };
   }
 
   /** Test referrals: anyone with crm.manage outside production; only a Super Admin on the live system. */
-  private assertTestReferralsAllowed(user?: { roles?: string[] }) {
-    if (isProduction() && !user?.roles?.includes('Super Admin')) throw new NotFoundException();
+  private assertTestReferralsAllowed(user?: { roles?: string[]; roleKeys?: string[] }) {
+    if (isProduction() && !isSuperAdmin(user)) throw new NotFoundException();
   }
 
   /* ─── checking the mailboxes ─────────────────────────────────── */

@@ -427,7 +427,7 @@ function createPrismaMock(store: Store) {
 const admin: RequestUser = {
   id: 'user-admin',
   email: 'admin@test',
-  roles: ['Admin'],
+  roles: ['Admin'], roleKeys: ['ADMIN'],
   permissions: [
     'policies.read',
     'policies.create',
@@ -1163,7 +1163,7 @@ describe('PoliciesService', () => {
       const carer: RequestUser = {
         ...admin,
         id: 'user-carer',
-        roles: ['Carer/Domestic'],
+        roles: ['Carer/Domestic'], roleKeys: ['CARER_DOMESTIC'],
         assignedLocationIds: ['loc-london'],
       };
       const hidden = await service.listApplicable(carer, {
@@ -1194,7 +1194,7 @@ describe('PoliciesService', () => {
       const carer: RequestUser = {
         ...admin,
         id: 'user-carer',
-        roles: ['Carer/Domestic'],
+        roles: ['Carer/Domestic'], roleKeys: ['CARER_DOMESTIC'],
         assignedLocationIds: ['loc-london'],
       };
       await expect(service.getById(carer, created.id)).rejects.toThrow(NotFoundException);
@@ -1726,7 +1726,7 @@ describe('PoliciesService', () => {
       const carer: RequestUser = {
         ...admin,
         id: 'user-carer',
-        roles: ['Carer/Domestic'],
+        roles: ['Carer/Domestic'], roleKeys: ['CARER_DOMESTIC'],
         assignedLocationIds: ['loc-london'],
       };
       await expect(

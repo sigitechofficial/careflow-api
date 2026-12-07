@@ -381,9 +381,9 @@ describe('review fixes (part 5, second round)', () => {
     prisma.survey.update = jest.fn();
     const scoring = { scales: [{ label: 'Demands', questionKeys: ['k'], method: 'MEAN' }] };
     await expect(service.saveScoring({ id: 'u', roles: ['manager'], permissions: ['surveys.manage'] } as any, 's1', scoring)).rejects.toThrow(/locked once people have answered/);
-    await expect(service.saveScoring({ id: 'u', roles: ['Admin'], permissions: [] } as any, 's1', scoring)).rejects.toThrow(/Give the reason/);
+    await expect(service.saveScoring({ id: 'u', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [] } as any, 's1', scoring)).rejects.toThrow(/Give the reason/);
     const audit = (service as any).audit;
-    await service.saveScoring({ id: 'u', roles: ['Admin'], permissions: [] } as any, 's1', scoring, undefined, 'Wrong band in the HSE tool');
+    await service.saveScoring({ id: 'u', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [] } as any, 's1', scoring, undefined, 'Wrong band in the HSE tool');
     expect(audit.logAudit.mock.calls.at(-1)[0].newValues).toMatchObject({ unlockedAfterAnswers: true, reason: 'Wrong band in the HSE tool' });
   });
 });

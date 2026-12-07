@@ -10,9 +10,9 @@ import { ServiceUsersService } from './service-users.service';
 import { ServiceUserFundingService } from '../service-user-funding/service-user-funding.service';
 import { ServiceUserPortalAccountsService } from '../service-user-portal/service-user-portal-accounts.service';
 
-const branchA: any = { id: 'u-a', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
+const branchA: any = { id: 'u-a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
 const branchAC: any = { ...branchA, id: 'u-ac', assignedLocationIds: ['loc-a', 'loc-c'] };
-const admin: any = { id: 'admin', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+const admin: any = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
 
 function prismaMock() {
   return {

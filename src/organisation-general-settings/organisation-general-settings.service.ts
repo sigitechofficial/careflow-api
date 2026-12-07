@@ -81,6 +81,7 @@ import {
   type DateDisplayFormat,
   type TimeDisplayFormat,
 } from '../common/utils/organisation-display-format.util';
+import { isSuperAdmin } from '../common/auth/system-roles';
 
 const DEFAULT_SETTINGS_ID = '00000000-0000-4000-8000-000000000002';
 
@@ -754,7 +755,7 @@ export class OrganisationGeneralSettingsService {
     };
   }
 
-  async update(user: Pick<RequestUser, 'id' | 'roles' | 'permissions'>, dto: UpdateOrganisationGeneralSettingsDto) {
+  async update(user: Pick<RequestUser, 'id' | 'roles' | 'roleKeys' | 'permissions'>, dto: UpdateOrganisationGeneralSettingsDto) {
     const userId = user.id;
     const existing = await this.getOrCreate();
     const rotaResetBefore = rotaResetPolicyFromRow(existing);
@@ -772,7 +773,7 @@ export class OrganisationGeneralSettingsService {
     // rota reset fields need the General settings permission itself.
     if (
       rotaResetChanged &&
-      !user.roles?.includes('Super Admin') &&
+      !isSuperAdmin(user) &&
       !user.permissions?.includes(ROTA_RESET_SETTINGS_PERMISSION)
     ) {
       throw new ForbiddenException(

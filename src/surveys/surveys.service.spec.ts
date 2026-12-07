@@ -35,10 +35,10 @@ jest.mock('./survey-eligibility.util', () => {
 
 /* ─── Fixtures ─────────────────────────────────────────────────────────────── */
 
-const admin: any = { id: 'admin-1', roles: ['Super Admin'], permissions: [], assignedLocationIds: null };
+const admin: any = { id: 'admin-1', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null };
 const leedsManager: any = {
   id: 'mgr-leeds',
-  roles: ['Manager'],
+  roles: ['Manager'], roleKeys: ['MANAGER'],
   permissions: [],
   assignedLocationIds: ['loc-leeds'],
 };
@@ -742,9 +742,9 @@ describe('SurveysService', () => {
       prisma.userRole.findMany.mockResolvedValue([{ userId: 'office-1' }, { userId: 'rated-1' }, { userId: 'other-branch' }]);
       prisma.user.findMany.mockResolvedValue([
         // Branches as at sign-in: given to the account, or (none given) those of their own employment.
-        { id: 'office-1', email: 'o@x', userRoles: [{ role: { name: 'Care Coordinator' } }], userLocations: [{ locationId: 'loc-leeds' }] },
-        { id: 'rated-1', email: 'r@x', userRoles: [{ role: { name: 'Manager' } }], userLocations: [{ locationId: 'loc-leeds' }] },
-        { id: 'other-branch', email: 'b@x', userRoles: [{ role: { name: 'Manager' } }], userLocations: [{ locationId: 'loc-york' }] },
+        { id: 'office-1', email: 'o@x', userRoles: [{ role: { name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' } }], userLocations: [{ locationId: 'loc-leeds' }] },
+        { id: 'rated-1', email: 'r@x', userRoles: [{ role: { name: 'Manager', systemKey: 'MANAGER' } }], userLocations: [{ locationId: 'loc-leeds' }] },
+        { id: 'other-branch', email: 'b@x', userRoles: [{ role: { name: 'Manager', systemKey: 'MANAGER' } }], userLocations: [{ locationId: 'loc-york' }] },
       ]);
       prisma.surveyRecipient.count.mockResolvedValueOnce(12).mockResolvedValueOnce(30);
       await service.flushPendingResponses({ now: new Date('2026-11-05T09:00:00Z') });
@@ -772,7 +772,7 @@ describe('SurveysService', () => {
       prisma.role.findMany.mockResolvedValue([{ id: 'sa' }]);
       prisma.userRole.findMany.mockResolvedValue([{ userId: 'office-1' }]);
       prisma.survey.findUnique.mockResolvedValue({ ...surveyRow({ status: 'ACTIVE' }), title: 'Staff survey', isAnonymous: false });
-      prisma.user.findMany.mockResolvedValue([{ id: 'office-1', email: 'o@x', userRoles: [{ role: { name: 'Super Admin' } }], userLocations: [] }]);
+      prisma.user.findMany.mockResolvedValue([{ id: 'office-1', email: 'o@x', userRoles: [{ role: { name: 'Super Admin', systemKey: 'SUPER_ADMIN' } }], userLocations: [] }]);
       prisma.employeePersonalDetail.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs' });
 
       await service.submitPublicResponse('tok', { answers: [{ questionId: 'q1', booleanValue: true }] });
@@ -3841,11 +3841,11 @@ describe('SurveysService', () => {
       const summary = (res: any, id: string) => res.data.questionSummaries.find((s: any) => s.questionId === id);
 
       describe('per-survey access (survey-access.ts)', () => {
-        const coordinator: any = { id: 'cc-1', roles: ['Care Coordinator'], permissions: ['surveys.read'], assignedLocationIds: null };
+        const coordinator: any = { id: 'cc-1', roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'], permissions: ['surveys.read'], assignedLocationIds: null };
         const hr = { restricted: true, ownerKeys: ['HR_MANAGER'], roleIds: [], userIds: [] };
         beforeEach(() => {
           prisma.role.findMany.mockImplementation(async (args: any) => {
-            const all = [{ id: 'role-hr', name: 'HR' }, { id: 'role-cc', name: 'Care Coordinator' }];
+            const all = [{ id: 'role-hr', name: 'HR', systemKey: 'HR' }, { id: 'role-cc', name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' }];
             return args?.where?.name?.in ? all.filter((r) => args.where.name.in.includes(r.name)) : all;
           });
           prisma.surveyAlertOwnerRole = { findMany: jest.fn().mockResolvedValue([]) };
@@ -5987,7 +5987,7 @@ describe('SurveysService', () => {
       });
 
       describe('delete anyway without CQC evidence (company-wide admins)', () => {
-        const companyAdmin: any = { id: 'adm-2', roles: ['Admin'], permissions: [], assignedLocationIds: null };
+        const companyAdmin: any = { id: 'adm-2', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], assignedLocationIds: null };
         const failing = () => jest.fn(async () => ({ outcome: 'FAILED', detail: 'x' }));
         beforeEach(() => {
           givenSurvey(surveyRow({ status: 'CLOSED', updatedAt: new Date('2026-11-01T00:00:00.000Z') }));
@@ -6036,7 +6036,7 @@ describe('SurveysService', () => {
 
         it('only for an Admin or Super Admin with every branch', async () => {
           const branchAdmin = { ...companyAdmin, assignedLocationIds: ['loc-leeds'] };
-          for (const actor of [leedsManager, branchAdmin, { ...companyAdmin, roles: ['Manager'] }]) {
+          for (const actor of [leedsManager, branchAdmin, { ...companyAdmin, roles: ['Manager'], roleKeys: ['MANAGER'] }]) {
             await expect(withCqc(failing()).removeWithoutEvidence(actor, 's1', 'A good reason')).rejects.toThrow(/Only an Admin with access to every branch/);
           }
           await withCqc(failing()).removeWithoutEvidence(admin, 's1', 'A good reason');

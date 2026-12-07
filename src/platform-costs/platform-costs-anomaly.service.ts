@@ -23,6 +23,7 @@ import {
   PLATFORM_COSTS_READ,
 } from './platform-costs.constants';
 import { escapeHtml, formatMoney } from './platform-costs-format.util';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 /** How many recent usage days are re-evaluated after each cost sync. */
 export const ANOMALY_LOOKBACK_DAYS = 14;
@@ -50,7 +51,7 @@ export class PlatformCostsAnomalyService {
               deletedAt: null,
               isActive: true,
               OR: [
-                { name: 'Super Admin' },
+                { systemKey: SYSTEM_ROLE.SUPER_ADMIN },
                 {
                   rolePermissions: {
                     some: {

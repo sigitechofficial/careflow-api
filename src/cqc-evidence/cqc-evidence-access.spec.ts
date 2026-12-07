@@ -24,12 +24,12 @@ describe('CQC evidence: per-survey access', () => {
   const service = new CqcEvidenceService(prisma, {} as any, {} as any, {} as any);
 
   it('hides evidence from a survey whose results are limited to other people', async () => {
-    const where = await service.visibleWhere({ locationIds: null } as any, { id: 'cc', roles: ['Care Coordinator'], permissions: [] } as any);
+    const where = await service.visibleWhere({ locationIds: null } as any, { id: 'cc', roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'], permissions: [] } as any);
     expect(where).toEqual({ AND: [{ NOT: { sourceType: 'SURVEY_RESULT', sourceId: { in: ['staff-survey'] } } }] });
   });
 
   it('shows it to the named role and to admins', async () => {
-    expect(await service.visibleWhere({ locationIds: null } as any, { id: 'h', roles: ['HR'], permissions: [] } as any)).toEqual({});
-    expect(await service.visibleWhere({ locationIds: null } as any, { id: 'a', roles: ['Admin'], permissions: [] } as any)).toEqual({});
+    expect(await service.visibleWhere({ locationIds: null } as any, { id: 'h', roles: ['HR'], roleKeys: ['HR'], permissions: [] } as any)).toEqual({});
+    expect(await service.visibleWhere({ locationIds: null } as any, { id: 'a', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [] } as any)).toEqual({});
   });
 });

@@ -54,6 +54,7 @@ import { seedEcmThresholdLookups } from './seeds/ecm-threshold-lookups.seed';
 import { seedServiceUserFundingTypes } from './seeds/service-user-funding-types.seed';
 import { seedBillingCards } from './seeds/billing-cards.seed';
 import { ensureAdditionalRoles } from './seeds/additional-roles.seed';
+import { ensureSystemRoleKeys } from './seed-lib/system-role-keys';
 import { seedInvoiceTemplates } from './seeds/invoice-templates.seed';
 import { seedLearningCatalog } from './seeds/learning.seed';
 import { DEFAULT_MEDICATION_STATUS_CODES } from './seed-data/medication-status-codes.defaults';
@@ -3006,6 +3007,8 @@ async function main() {
   // The demo office logins for each hierarchy role are sample people.
   await ensureHierarchyRoles(prisma);
   await ensureAdditionalRoles(prisma);
+  // QA-V4-001: built-in roles carry their immutable system key (privilege never comes from a name).
+  await ensureSystemRoleKeys(prisma);
   await ensureSuperAdminAllPermissions(prisma);
   if (seedSamplePeople) {
     await seedDemoOfficeUsers(prisma);

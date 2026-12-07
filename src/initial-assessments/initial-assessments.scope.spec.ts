@@ -11,9 +11,9 @@ import { InitialAssessmentConversationFilesService } from './initial-assessment-
 import { InitialAssessmentAiFillService } from './initial-assessment-ai-fill.service';
 import { ServiceUserInitialAssessmentService } from '../service-user-initial-assessment/service-user-initial-assessment.service';
 
-const branchA: any = { id: 'u-a', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
-const noBranches: any = { id: 'u-0', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: [] };
-const admin: any = { id: 'admin', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+const branchA: any = { id: 'u-a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
+const noBranches: any = { id: 'u-0', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: [] };
+const admin: any = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
 
 /** su-a lives in branch A, su-b in branch B. */
 function prismaMock() {

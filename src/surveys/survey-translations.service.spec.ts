@@ -3,7 +3,7 @@ import { SurveyTranslationsService } from './survey-translations.service';
 import { copySurveyTranslations, translationsForAnswerPage } from './survey-translations.answer-page';
 import { sourceStrings } from './survey-translation.util';
 
-const actor: any = { id: 'u1', roles: ['Super Admin'], permissions: [] };
+const actor: any = { id: 'u1', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [] };
 
 const owner = {
   id: 'S',

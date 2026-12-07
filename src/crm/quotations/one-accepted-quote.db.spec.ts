@@ -28,7 +28,7 @@ d('RP-06 one accepted quote per enquiry (real database)', () => {
 
   beforeAll(async () => {
     const user = await prisma.user.findFirstOrThrow({ where: { deletedAt: null }, select: { id: true } });
-    actor = { id: user.id, roles: ['Super Admin'], permissions: [], assignedLocationIds: null };
+    actor = { id: user.id, roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null };
     locationId = (await prisma.location.findFirstOrThrow({ where: { deletedAt: null }, select: { id: true } })).id;
   });
 

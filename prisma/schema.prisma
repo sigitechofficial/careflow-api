@@ -744,8 +744,12 @@ model PasswordResetToken {
 
 model Role {
   id          String  @id @default(uuid()) @db.Uuid
+  /// Display name. Unique, also case-insensitively (index Role_name_ci_key); a built-in role's name is fixed.
   name        String  @unique
   description String?
+  /// QA-V4-001: immutable key of a built-in role (SUPER_ADMIN, ADMIN, ...; null for roles the organisation made).
+  /// Every privilege decision uses this key, never the name. Guarded by trigger identity.role_system_guard.
+  systemKey   String? @unique @db.VarChar(64)
 
   isActive    Boolean   @default(true)
   createdAt   DateTime  @default(now())

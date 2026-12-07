@@ -19,6 +19,7 @@ import {
   formatNotificationDateTime,
   loadNotificationDisplay,
 } from '../common/utils/notification-display.util';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 /** Wait for multi-step admin edits (e.g. remove lead, then add replacement) to settle. */
 const LEAD_CHANGE_PUSH_DELAY_MS = 3000;
@@ -178,7 +179,7 @@ export class ScheduleAllocationNotificationHook implements OnModuleDestroy {
 
   private async managerUserIds(): Promise<string[]> {
     const roles = await this.prisma.role.findMany({
-      where: { name: { in: ['Admin', 'Manager', 'Staff Allocation'] }, deletedAt: null },
+      where: { systemKey: { in: [SYSTEM_ROLE.ADMIN, SYSTEM_ROLE.MANAGER, SYSTEM_ROLE.STAFF_ALLOCATION] }, deletedAt: null },
       select: { id: true },
     });
     if (!roles.length) return [];
