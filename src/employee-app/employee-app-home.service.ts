@@ -493,7 +493,7 @@ export class EmployeeAppHomeService {
         },
       }),
       this.prisma.scheduledVisitTaskCompletion.findMany({
-        where: { scheduledJobId: { in: jobs.map((j) => j.id) } },
+        where: { supersededByResetId: null, scheduledJobId: { in: jobs.map((j) => j.id) } },
         select: {
           scheduledJobId: true,
           assignmentId: true,

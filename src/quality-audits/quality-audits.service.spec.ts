@@ -18,13 +18,13 @@ const NOW = new Date('2026-11-23T10:00:00.000Z');
 const day = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const ADMIN = {
   id: 'u-admin',
-  roles: ['Admin'],
+  roles: ['Admin'], roleKeys: ['ADMIN'],
   permissions: [],
   assignedLocationIds: null,
 } as any;
 const BRANCH_A = {
   id: 'u-a',
-  roles: ['Manager'],
+  roles: ['Manager'], roleKeys: ['MANAGER'],
   permissions: [],
   assignedLocationIds: ['loc-a'],
 } as any;

@@ -1,4 +1,4 @@
-import { COMPANY_WIDE_IDENTITY_ROLES, IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
+import { COMPANY_WIDE_SYSTEM_ROLES, SYSTEM_ROLE, systemKeysOf } from '../common/auth/system-roles';
 
 /**
  * Who can do what with carer pay. Read-only: it reports what the roles already grant, so an
@@ -99,7 +99,7 @@ export const FINANCIAL_POWERS: FinancialPower[] = [
 export type AuthorityUser = {
   id: string;
   name: string;
-  roles: Array<{ name: string; permissions: string[] }>;
+  roles: Array<{ name: string; systemKey?: string | null; permissions: string[] }>;
 };
 
 export type FinancialAuthorityWarning = {
@@ -111,14 +111,14 @@ export type FinancialAuthorityWarning = {
 /** Same rules as PermissionsGuard and PayrollScopeGuard, applied to a user's roles. */
 export function userHoldsPower(user: AuthorityUser, power: FinancialPower): boolean {
   const granted = new Set(user.roles.flatMap((r) => r.permissions));
-  const roleNames = user.roles.map((r) => r.name);
-  const superAdmin = roleNames.includes(IDENTITY_ROLE.SUPER_ADMIN);
+  const roleKeys = systemKeysOf(user.roles);
+  const superAdmin = roleKeys.includes(SYSTEM_ROLE.SUPER_ADMIN);
   const holdsAll = power.permissions.every(
     (p) => granted.has(p) || superAdmin,
   );
   if (!holdsAll) return false;
   if (!power.organisationWide) return true;
-  return roleNames.some((n) => COMPANY_WIDE_IDENTITY_ROLES.has(n)) || granted.has(PAYROLL_ORGANISATION_SCOPE);
+  return roleKeys.some((k) => COMPANY_WIDE_SYSTEM_ROLES.includes(k)) || granted.has(PAYROLL_ORGANISATION_SCOPE);
 }
 
 export function summariseFinancialAuthority(users: AuthorityUser[]) {

@@ -29,7 +29,7 @@ describe('NotificationsGateway.handleConnection', () => {
   };
 
   it('connects a staff account and joins its user and role rooms', async () => {
-    const { gateway, client, auditLogs } = make({ id: 'u1', roles: ['Manager'] });
+    const { gateway, client, auditLogs } = make({ id: 'u1', roles: ['Manager'], roleKeys: ['MANAGER'] });
     await gateway.handleConnection(client as never);
     expect(client.disconnect).not.toHaveBeenCalled();
     expect(client.join).toHaveBeenCalledWith('user:u1');
@@ -39,7 +39,7 @@ describe('NotificationsGateway.handleConnection', () => {
   });
 
   it('refuses an independent reviewer account before joining any room', async () => {
-    const { gateway, client, auditLogs } = make({ id: 'r1', roles: [INDEPENDENT_REVIEWER_ROLE] });
+    const { gateway, client, auditLogs } = make({ id: 'r1', roles: [INDEPENDENT_REVIEWER_ROLE], roleKeys: ['INDEPENDENT_REVIEWER'] });
     await gateway.handleConnection(client as never);
     expect(client.disconnect).toHaveBeenCalledWith(true);
     expect(client.join).not.toHaveBeenCalled();
@@ -50,7 +50,7 @@ describe('NotificationsGateway.handleConnection', () => {
   it('refuses a reviewer account even while it holds a live review grant', async () => {
     const { gateway, client } = make({
       id: 'r1',
-      roles: [INDEPENDENT_REVIEWER_ROLE],
+      roles: [INDEPENDENT_REVIEWER_ROLE], roleKeys: ['INDEPENDENT_REVIEWER'],
       permissions: ['surveys.review.record'],
     });
     await gateway.handleConnection(client as never);
@@ -74,7 +74,7 @@ describe('NotificationsGateway.handleConnection', () => {
   });
 
   it('refuses a missing token and an unknown account', async () => {
-    const noToken = make({ id: 'u1', roles: ['Manager'] });
+    const noToken = make({ id: 'u1', roles: ['Manager'], roleKeys: ['MANAGER'] });
     noToken.client.handshake.auth = {} as never;
     await noToken.gateway.handleConnection(noToken.client as never);
     expect(noToken.client.disconnect).toHaveBeenCalledWith(true);

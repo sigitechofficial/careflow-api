@@ -57,7 +57,6 @@ import {
 } from './policy-upload.util';
 import { existsSync } from 'fs';
 import { PolicyAcknowledgementNotificationsService } from './policy-acknowledgement-notifications.service';
-import { INDEPENDENT_REVIEWER_ROLE } from '../common/auth/independent-reviewer';
 import {
   assertApplicabilityShape,
   assertAudienceShape,
@@ -75,11 +74,12 @@ import {
   type PolicyLinkRow,
   type PolicyMatchContext,
 } from './policy-targeting';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 type Db = PrismaService | Prisma.TransactionClient;
 
 /** Sign-in roles that are not a group of employees, so not offered as a policy audience. */
-const NOT_STAFF_AUDIENCE_ROLES = new Set(['Super Admin', INDEPENDENT_REVIEWER_ROLE, 'CQC Inspector']);
+const NOT_STAFF_AUDIENCE_ROLE_KEYS = new Set<string>([SYSTEM_ROLE.SUPER_ADMIN, SYSTEM_ROLE.INDEPENDENT_REVIEWER, SYSTEM_ROLE.CQC_INSPECTOR]);
 
 @Injectable()
 export class PoliciesService {
@@ -100,10 +100,10 @@ export class PoliciesService {
   async audienceRoles(): Promise<Array<{ id: string; name: string; staff: boolean }>> {
     const roles = await this.prisma.role.findMany({
       where: { deletedAt: null, isActive: true },
-      select: { id: true, name: true },
+      select: { id: true, name: true, systemKey: true },
       orderBy: { name: 'asc' },
     });
-    return roles.map((r) => ({ ...r, staff: !NOT_STAFF_AUDIENCE_ROLES.has(r.name) }));
+    return roles.map((r) => ({ id: r.id, name: r.name, staff: !NOT_STAFF_AUDIENCE_ROLE_KEYS.has(r.systemKey ?? '') }));
   }
 
   /** Staff read-and-acknowledge: PENDING rows + "new policy to read" notices. Never fails the publish. */

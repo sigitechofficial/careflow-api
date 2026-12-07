@@ -3,7 +3,6 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
-import { IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
 import {
   planResponsibilityChange,
   ROLE_RESPONSIBILITIES,
@@ -11,14 +10,20 @@ import {
   type RoleResponsibility,
 } from './role-responsibilities.catalog';
 import { summariseFinancialAuthority } from './financial-authority.util';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
+import {
+  assertCanChangeRoleDefinitions,
+  assertCanEditRole,
+  assertCanGrantPermissions,
+  type PrivilegeActor,
+} from '../roles/role-privilege.util';
 
 /** Always hold every responsibility; never shown as a choice and never lose access. */
-const ADMIN_ROLE_NAMES: string[] = [
-  IDENTITY_ROLE.SUPER_ADMIN,
-  IDENTITY_ROLE.ADMIN,
-];
+const ADMIN_ROLE_KEYS: string[] = [SYSTEM_ROLE.SUPER_ADMIN, SYSTEM_ROLE.ADMIN];
 
-type RoleRow = { id: string; name: string; keys: Set<string> };
+type RoleRow = { id: string; name: string; systemKey: string | null; keys: Set<string> };
+
+const isAdminRole = (r: RoleRow) => ADMIN_ROLE_KEYS.includes(r.systemKey ?? '');
 
 /**
  * Role responsibilities — give a plain-language job (e.g. "Create payroll") to roles.
@@ -37,6 +42,7 @@ export class RoleResponsibilitiesService {
       select: {
         id: true,
         name: true,
+        systemKey: true,
         rolePermissions: { select: { permission: { select: { key: true } } } },
       },
       orderBy: { name: 'asc' },
@@ -44,6 +50,7 @@ export class RoleResponsibilitiesService {
     return roles.map((r) => ({
       id: r.id,
       name: r.name,
+      systemKey: r.systemKey,
       keys: new Set(r.rolePermissions.map((rp) => rp.permission.key)),
     }));
   }
@@ -60,7 +67,7 @@ export class RoleResponsibilitiesService {
     // Financial authorisation is not implied by an admin role, so admin roles are a choice there.
     const choosable = responsibility.explicitOnly
       ? roles
-      : roles.filter((r) => !ADMIN_ROLE_NAMES.includes(r.name));
+      : roles.filter((r) => !isAdminRole(r));
     const held = (r: RoleRow) => act.filter((k) => r.keys.has(k)).length;
     return {
       key: responsibility.key,
@@ -96,14 +103,14 @@ export class RoleResponsibilitiesService {
       message: 'Role responsibilities',
       data: {
         adminRoles: roles
-          .filter((r) => ADMIN_ROLE_NAMES.includes(r.name))
+          .filter((r) => isAdminRole(r))
           .map((r) => r.name),
         /** Admin roles as a choice, for the jobs an admin role does not hold automatically. */
         adminRoleOptions: roles
-          .filter((r) => ADMIN_ROLE_NAMES.includes(r.name))
+          .filter((r) => isAdminRole(r))
           .map((r) => ({ id: r.id, name: r.name })),
         roles: roles
-          .filter((r) => !ADMIN_ROLE_NAMES.includes(r.name))
+          .filter((r) => !isAdminRole(r))
           .map((r) => ({ id: r.id, name: r.name })),
         responsibilities: ROLE_RESPONSIBILITIES.map((x) =>
           this.summarise(x, roles, existing),
@@ -130,6 +137,7 @@ export class RoleResponsibilitiesService {
             role: {
               select: {
                 name: true,
+                systemKey: true,
                 rolePermissions: { select: { permission: { select: { key: true } } } },
               },
             },
@@ -146,6 +154,7 @@ export class RoleResponsibilitiesService {
           name: [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.email,
           roles: u.userRoles.map((ur) => ({
             name: ur.role.name,
+            systemKey: ur.role.systemKey,
             permissions: ur.role.rolePermissions.map((rp) => rp.permission.key),
           })),
         })),
@@ -153,7 +162,9 @@ export class RoleResponsibilitiesService {
     };
   }
 
-  async assign(actorId: string, key: string, roleIds: string[]) {
+  async assign(actor: PrivilegeActor, key: string, roleIds: string[]) {
+    const actorId = actor.id;
+    assertCanChangeRoleDefinitions(actor);
     const responsibility = ROLE_RESPONSIBILITIES.find((x) => x.key === key);
     if (!responsibility)
       throw new NotFoundException('Responsibility not found');
@@ -167,7 +178,7 @@ export class RoleResponsibilitiesService {
 
     const adminIds = responsibility.explicitOnly
       ? []
-      : roles.filter((r) => ADMIN_ROLE_NAMES.includes(r.name)).map((r) => r.id);
+      : roles.filter((r) => isAdminRole(r)).map((r) => r.id);
     const known = new Set(roles.map((r) => r.id));
     const selected = [...new Set(roleIds)].filter(
       (id) => known.has(id) && !adminIds.includes(id),
@@ -178,6 +189,17 @@ export class RoleResponsibilitiesService {
       selected,
       adminIds,
     );
+    // QA-V4-001: no escalation through responsibilities either. Every role whose permissions change must be
+    // one the actor may edit, and nothing is given that the actor does not hold.
+    for (const change of [...plan.grant, ...plan.revoke]) {
+      const role = roles.find((r) => r.id === change.roleId);
+      if (!role) continue;
+      assertCanEditRole(actor, { name: role.name, systemKey: role.systemKey, permissionKeys: [...role.keys] });
+    }
+    for (const g of plan.grant) {
+      const role = roles.find((r) => r.id === g.roleId);
+      assertCanGrantPermissions(actor, role?.name ?? 'this', g.keys);
+    }
     const idsFor = (keys: string[]) =>
       keys
         .map((k) => permissionIds.get(k))

@@ -5,7 +5,6 @@ import {
   scheduledJobLocationIdsScope,
 } from './org-scope.service';
 import type { OrgScope } from './org-scope.types';
-import { IDENTITY_ROLE } from './org-scope.types';
 
 function scope(partial: Partial<OrgScope>): OrgScope {
   return {
@@ -13,7 +12,7 @@ function scope(partial: Partial<OrgScope>): OrgScope {
     companyWide: false,
     locationIds: null,
     scopeType: 'company',
-    roles: [IDENTITY_ROLE.ADMIN],
+    roles: ['Admin'], roleKeys: ['ADMIN'],
     permissions: [],
     ...partial,
   };

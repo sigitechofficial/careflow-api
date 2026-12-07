@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import type { Prisma } from '@prisma/client';
 import { endAllSignInSessions } from '../auth/sign-in-sessions/sign-in-sessions.service';
 import { hashPassword } from '../common/utils/password.util';
-import { IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 import type { StaffAccess } from '../account-emails/staff-account-emails.content';
 
 /**
@@ -102,14 +102,14 @@ export async function endStaffSignIns(
   let website = false;
   const email = employee.personalDetail?.email?.trim();
   const user = portal?.userId
-    ? await tx.user.findFirst({ where: { id: portal.userId, deletedAt: null }, select: { id: true, isActive: true, userRoles: { select: { role: { select: { name: true } } } } } })
+    ? await tx.user.findFirst({ where: { id: portal.userId, deletedAt: null }, select: { id: true, isActive: true, userRoles: { select: { role: { select: { systemKey: true } } } } } })
     : email
       ? await tx.user.findFirst({
           where: { email: { equals: email, mode: 'insensitive' }, deletedAt: null },
-          select: { id: true, isActive: true, userRoles: { select: { role: { select: { name: true } } } } },
+          select: { id: true, isActive: true, userRoles: { select: { role: { select: { systemKey: true } } } } },
         })
       : null;
-  const isSuperAdmin = user?.userRoles.some((r) => r.role.name === IDENTITY_ROLE.SUPER_ADMIN) ?? false;
+  const isSuperAdmin = user?.userRoles.some((r) => r.role.systemKey === SYSTEM_ROLE.SUPER_ADMIN) ?? false;
   if (user && !isSuperAdmin && user.id !== actorUserId) {
     if (user.isActive) {
       await tx.user.update({ where: { id: user.id }, data: { isActive: false, refreshTokenHash: null, ...(actorUserId ? { updatedById: actorUserId } : {}) } });

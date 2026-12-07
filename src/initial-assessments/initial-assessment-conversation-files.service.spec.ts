@@ -27,7 +27,7 @@ describe('InitialAssessmentConversationFilesService', () => {
     audit as never,
     new OrgScopeService(prisma),
   );
-  const actor: any = { id: 'u1', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+  const actor: any = { id: 'u1', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
 
   const upload = (name = 'visit.webm'): Express.Multer.File => {
     const path = join(tempDir, `${Date.now()}-${name}`);

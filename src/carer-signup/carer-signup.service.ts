@@ -25,7 +25,6 @@ import { EmployeesService } from '../employees/employees.service';
 import { AllocationComplianceService } from '../employee-compliance/allocation-compliance.service';
 import { hashPassword } from '../common/utils/password.util';
 import { branchLabelsById } from '../location-management/location-management.util';
-import { IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
@@ -35,6 +34,7 @@ import type {
   CarerSignupDecisionDto,
   CarerSignupDto,
 } from './dto/carer-signup.dto';
+import { SYSTEM_ROLE, holdsAnySystemRole, type SystemRoleKey } from '../common/auth/system-roles';
 export * from './carer-signup.constants';
 
 /** RoleTask.sourceType values raised by this feature (shown in admin › My tasks). */
@@ -46,12 +46,12 @@ export const CARER_DELETION_TASK_SOURCE = 'CARER_DELETION_REQUEST';
  * Managers and Branch Admins, plus Admins and Super Admins (company-wide). One My-tasks task per role;
  * a decision by any of them closes them all.
  */
-export const CARER_REVIEW_ROLE_NAMES = [
-  IDENTITY_ROLE.MANAGER,
-  IDENTITY_ROLE.BRANCH_ADMIN,
-  IDENTITY_ROLE.ADMIN,
-  IDENTITY_ROLE.SUPER_ADMIN,
-] as const;
+export const CARER_REVIEW_ROLE_KEYS: readonly SystemRoleKey[] = [
+  SYSTEM_ROLE.MANAGER,
+  SYSTEM_ROLE.BRANCH_ADMIN,
+  SYSTEM_ROLE.ADMIN,
+  SYSTEM_ROLE.SUPER_ADMIN,
+];
 
 /** Job details given on approval when the office does not choose others (approved default, 19 Nov 2026). */
 const DEFAULT_ROLE_NAME = 'Carer';
@@ -74,7 +74,7 @@ const fullName = (p: { firstName?: string | null; lastName?: string | null } | n
  * (sign-up) / delete staff (delete request).
  */
 export function canDecideCarerRequest(actor: RequestUser, kind: 'signup' | 'deletion'): boolean {
-  if ((actor.roles ?? []).some((r) => (CARER_REVIEW_ROLE_NAMES as readonly string[]).includes(r))) return true;
+  if (holdsAnySystemRole(actor, CARER_REVIEW_ROLE_KEYS)) return true;
   return (actor.permissions ?? []).includes(kind === 'signup' ? 'employees.update' : 'employees.delete');
 }
 
@@ -649,7 +649,7 @@ export class CarerSignupService {
     input: { sourceType: string; sourceId: string; locationId: string | null; title: string; description: string; link: string },
   ) {
     const roles = await tx.role.findMany({
-      where: { name: { in: [...CARER_REVIEW_ROLE_NAMES] }, deletedAt: null },
+      where: { systemKey: { in: [...CARER_REVIEW_ROLE_KEYS] }, deletedAt: null },
       select: { id: true },
     });
     const today = new Date();
@@ -685,22 +685,22 @@ export class CarerSignupService {
     try {
       const links = await this.prisma.userRole.findMany({
         where: {
-          role: { name: { in: [...CARER_REVIEW_ROLE_NAMES] }, deletedAt: null },
+          role: { systemKey: { in: [...CARER_REVIEW_ROLE_KEYS] }, deletedAt: null },
           user: { deletedAt: null, isActive: true },
         },
         select: {
           userId: true,
-          role: { select: { name: true } },
+          role: { select: { systemKey: true } },
           user: { select: { userLocations: { select: { locationId: true } } } },
         },
       });
-      const companyWide = new Set<string>([IDENTITY_ROLE.SUPER_ADMIN, IDENTITY_ROLE.ADMIN]);
+      const companyWide = new Set<string>([SYSTEM_ROLE.SUPER_ADMIN, SYSTEM_ROLE.ADMIN]);
       const ids = [
         ...new Set(
           links
             .filter(
               (l) =>
-                companyWide.has(l.role.name) ||
+                companyWide.has(l.role.systemKey ?? '') ||
                 !locationId ||
                 !l.user.userLocations.length ||
                 l.user.userLocations.some((x) => x.locationId === locationId),

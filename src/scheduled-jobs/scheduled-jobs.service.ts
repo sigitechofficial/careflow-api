@@ -91,6 +91,8 @@ const jobDetailInclude = {
       outsideGeofence: true,
       outsideGeofenceReason: true,
       distanceMeters: true,
+      // History: clock events of an earlier delivery that "Reset to planned" superseded stay listed, marked.
+      supersededByResetId: true,
     },
   },
 } satisfies Prisma.ScheduledJobInclude;
@@ -185,7 +187,7 @@ export class ScheduledJobsService {
     if (!job) throw new NotFoundException('Scheduled job not found');
 
     const rows = await this.prisma.visitCareConsent.findMany({
-      where: { scheduledJobId: jobId },
+      where: { supersededByResetId: null, scheduledJobId: jobId },
       orderBy: { createdAt: 'asc' },
       select: {
         id: true,
@@ -230,7 +232,7 @@ export class ScheduledJobsService {
     if (!job) throw new NotFoundException('Scheduled job not found');
 
     await this.prisma.visitCareConsent.deleteMany({
-      where: { scheduledJobId: jobId },
+      where: { supersededByResetId: null, scheduledJobId: jobId },
     });
 
     const previousMeta =
@@ -837,6 +839,7 @@ export class ScheduledJobsService {
         outsideGeofence: e.outsideGeofence,
         outsideGeofenceReason: e.outsideGeofenceReason,
         distanceMeters: e.distanceMeters,
+        supersededByResetId: e.supersededByResetId,
       })),
       timingException: timingExceptionReasonCode
         ? {

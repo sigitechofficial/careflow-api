@@ -17,9 +17,9 @@ import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { endAllSignInSessions } from '../auth/sign-in-sessions/sign-in-sessions.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
-import { IDENTITY_ROLE, maxRolePrivilege } from '../common/org-scope/org-scope.types';
+import { maxRolePrivilege } from '../common/org-scope/org-scope.types';
 import { RbacEmploymentSyncService } from '../employee-employment/rbac-employment-sync.service';
-import { RBAC_LEVEL_TO_IDENTITY_ROLE_NAME } from '../employee-employment/rbac-employment-sync.config';
+import { RBAC_LEVEL_TO_SYSTEM_ROLE } from '../employee-employment/rbac-employment-sync.config';
 import { hashPassword } from '../common/utils/password.util';
 import { loadBranchContact, type BranchContact } from '../account-emails/account-email-branding';
 import {
@@ -42,6 +42,7 @@ import {
 } from './staff-access.util';
 import { FcmPushService } from '../notifications/fcm-push.service';
 import { signedOutCode } from '../auth/sign-in-sessions/sign-in-sessions.service';
+import { SYSTEM_ROLE, isSuperAdmin, systemKeysOf } from '../common/auth/system-roles';
 
 const employeeSelect = {
   id: true,
@@ -80,7 +81,7 @@ const userSelect = {
   firstName: true,
   isActive: true,
   passwordSetAt: true,
-  userRoles: { select: { role: { select: { name: true } } } },
+  userRoles: { select: { role: { select: { name: true, systemKey: true } } } },
 } satisfies Prisma.UserSelect;
 
 type UserRow = Prisma.UserGetPayload<{ select: typeof userSelect }>;
@@ -178,8 +179,10 @@ export class StaffAccessService {
       if (!level) {
         throw new BadRequestException('Choose an RBAC level on the Employment tab first. It decides what they can see in CareFlow.');
       }
-      const role = RBAC_LEVEL_TO_IDENTITY_ROLE_NAME[level] ?? level;
-      if (maxRolePrivilege([role]) > maxRolePrivilege(actor.roles)) {
+      // The level stands for a built-in role (by system key); the role itself is given by the RBAC sync,
+      // which applies the full no-escalation rule (rank and permissions) for the person saving.
+      const levelKey = RBAC_LEVEL_TO_SYSTEM_ROLE[level];
+      if (maxRolePrivilege(levelKey ? [levelKey] : []) > maxRolePrivilege(actor.roleKeys)) {
         throw new ForbiddenException(`You can't give an office login at the ${level} level, because it is above your own access.`);
       }
     }
@@ -191,13 +194,13 @@ export class StaffAccessService {
     // A typed password also becomes their existing office login's password (one password): same rules as changing it.
     if (want.password !== undefined && websiteOn && userBefore) {
       this.assertCanManageWebsite(actor);
-      if (this.isSuperAdmin(userBefore) && !actor.roles.includes(IDENTITY_ROLE.SUPER_ADMIN)) {
+      if (this.isSuperAdmin(userBefore) && !isSuperAdmin(actor)) {
         throw new ForbiddenException('Only a Super Admin can set a Super Admin’s password.');
       }
     }
     if (turnWebsiteOff && userBefore) {
       if (userBefore.id === actor.id) throw new BadRequestException('You can’t switch off your own office login.');
-      if (this.isSuperAdmin(userBefore) && !actor.roles.includes(IDENTITY_ROLE.SUPER_ADMIN)) {
+      if (this.isSuperAdmin(userBefore) && !isSuperAdmin(actor)) {
         throw new ForbiddenException('Only a Super Admin can switch off a Super Admin’s login.');
       }
     }
@@ -426,7 +429,7 @@ export class StaffAccessService {
     if (!website && !portal) throw new BadRequestException('Switch on an office login or the Care app first.');
     if (website) {
       this.assertCanManageWebsite(actor);
-      if (this.isSuperAdmin(website) && !actor.roles.includes(IDENTITY_ROLE.SUPER_ADMIN)) {
+      if (this.isSuperAdmin(website) && !isSuperAdmin(actor)) {
         throw new ForbiddenException('Only a Super Admin can set a Super Admin’s password.');
       }
     }
@@ -518,7 +521,7 @@ export class StaffAccessService {
     });
     if (!user) throw new NotFoundException('User not found');
     if (!user.isActive) throw new BadRequestException('This login is switched off.');
-    if (maxRolePrivilege(user.userRoles.map((r) => r.role.name)) > maxRolePrivilege(actor.roles)) {
+    if (maxRolePrivilege(systemKeysOf(user.userRoles.map((r) => r.role))) > maxRolePrivilege(actor.roleKeys)) {
       throw new ForbiddenException('Cannot invite a user with higher privilege');
     }
     const personal = await this.prisma.employeePersonalDetail.findFirst({
@@ -629,7 +632,7 @@ export class StaffAccessService {
   }
 
   private isSuperAdmin(user: UserRow): boolean {
-    return user.userRoles.some((r) => r.role.name === IDENTITY_ROLE.SUPER_ADMIN);
+    return user.userRoles.some((r) => r.role.systemKey === SYSTEM_ROLE.SUPER_ADMIN);
   }
 
   private assertCanManageWebsite(actor: RequestUser) {

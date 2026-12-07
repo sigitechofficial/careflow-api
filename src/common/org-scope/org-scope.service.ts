@@ -63,7 +63,8 @@ export class OrgScopeService {
   /** Build scope from an authenticated staff RequestUser (JWT context). */
   fromRequestUser(user: RequestUser): OrgScope {
     const roles = user.roles ?? [];
-    const scopeType = resolveScopeType(roles);
+    const roleKeys = user.roleKeys ?? [];
+    const scopeType = resolveScopeType(roleKeys);
     const platformWide = scopeType === 'platform';
     const companyWide = scopeType === 'company' || platformWide;
     return {
@@ -72,6 +73,7 @@ export class OrgScopeService {
       locationIds: user.assignedLocationIds ?? null,
       scopeType,
       roles,
+      roleKeys,
       permissions: user.permissions ?? [],
       userId: user.id,
     };

@@ -241,11 +241,11 @@ export class ServiceUserPrivacyService {
     const [visitCounts, lastDeclined, bodyMapPhotos, obsPhotos, optOuts, sharing] = await Promise.all([
       this.prisma.visitCareConsent.groupBy({
         by: ['status'],
-        where: { serviceUserId, createdAt: { gte: since } },
+        where: { supersededByResetId: null, serviceUserId, createdAt: { gte: since } },
         _count: { _all: true },
       }),
       this.prisma.visitCareConsent.findFirst({
-        where: { serviceUserId, status: 'DECLINED' },
+        where: { supersededByResetId: null, serviceUserId, status: 'DECLINED' },
         orderBy: { createdAt: 'desc' },
         select: { createdAt: true, reason: true },
       }),

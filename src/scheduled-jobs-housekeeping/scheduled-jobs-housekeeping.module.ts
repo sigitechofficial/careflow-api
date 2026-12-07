@@ -11,6 +11,7 @@ import { VisitTimelineService } from '../employee-app/visit-timeline.service';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { ScheduledJobsHousekeepingController } from './scheduled-jobs-housekeeping.controller';
 import { ScheduledJobsHousekeepingService } from './scheduled-jobs-housekeeping.service';
+import { VisitDeliveryResetService } from './visit-delivery-reset.service';
 
 @Module({
   imports: [
@@ -25,7 +26,7 @@ import { ScheduledJobsHousekeepingService } from './scheduled-jobs-housekeeping.
     forwardRef(() => EcmModule),
   ],
   controllers: [ScheduledJobsHousekeepingController],
-  providers: [ScheduledJobsHousekeepingService, VisitTimelineService],
+  providers: [ScheduledJobsHousekeepingService, VisitTimelineService, VisitDeliveryResetService],
   exports: [ScheduledJobsHousekeepingService],
 })
 export class ScheduledJobsHousekeepingModule {}

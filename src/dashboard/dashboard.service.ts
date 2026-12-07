@@ -57,6 +57,7 @@ export class DashboardService {
 
     const timelineEvents = await this.prisma.visitTimelineEvent.findMany({
       where: {
+        supersededByResetId: null,
         isDraft: false,
         eventType: { in: ['handover', 'visit_note'] },
         occurredAt: { gte: rangeStart, lte: rangeEnd },

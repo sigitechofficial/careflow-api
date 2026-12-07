@@ -5,7 +5,7 @@ import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type { SendMailInput } from '../mail/mail.service';
 import { MessageHeldError } from '../message-delivery/message-held.error';
 
-type User = { id: string; email: string; firstName: string | null; isActive: boolean; passwordSetAt: Date | null; roles: string[] };
+type User = { id: string; email: string; firstName: string | null; isActive: boolean; passwordSetAt: Date | null; roles: string[]; roleKeys?: string[] };
 type Portal = { id: string; email: string; isEnabled: boolean; deletedAt: Date | null; passwordSetAt: Date | null; userId: string | null; lastLoginAt: Date | null };
 
 function setup(opts: { level?: string | null; email?: string | null; users?: User[]; portal?: Portal | null; isActive?: boolean; endDate?: Date | null } = {}) {
@@ -97,7 +97,7 @@ function setup(opts: { level?: string | null; email?: string | null; users?: Use
   return { service, s, prisma, auth, mail, audit, rbac };
 }
 
-const admin: RequestUser = { id: 'actor', email: 'a@example.test', roles: ['Admin'], permissions: ['employees.update', 'employees.read', 'users.create'] } as RequestUser;
+const admin: RequestUser = { id: 'actor', email: 'a@example.test', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: ['employees.update', 'employees.read', 'users.create'] } as RequestUser;
 const coordinator: RequestUser = { ...admin, permissions: ['employees.update', 'employees.read'] } as RequestUser;
 
 describe('StaffAccessService', () => {
@@ -169,7 +169,7 @@ describe('StaffAccessService', () => {
 
   it('switching off signs them out everywhere', async () => {
     const { service, s } = setup({
-      users: [{ id: 'u9', email: 'priya.shah@example.test', firstName: 'Priya', isActive: true, passwordSetAt: new Date(), roles: ['Branch Admin'] }],
+      users: [{ id: 'u9', email: 'priya.shah@example.test', firstName: 'Priya', isActive: true, passwordSetAt: new Date(), roles: ['Branch Admin'], roleKeys: ['BRANCH_ADMIN'] }],
       portal: { id: 'p1', email: 'priya.shah@example.test', isEnabled: true, deletedAt: null, passwordSetAt: new Date(), userId: 'u9', lastLoginAt: null },
     });
     const r = await service.setAccess(admin, 'e1', { website: false, app: false });
@@ -189,7 +189,7 @@ describe('StaffAccessService', () => {
     await expect(setup({ email: null }).service.setAccess(admin, 'e1', { app: true })).rejects.toThrow(/email address on the Personal tab/);
     await expect(setup({ level: null }).service.setAccess(admin, 'e1', { website: true })).rejects.toThrow(/Choose an RBAC level/);
     await expect(setup().service.setAccess(coordinator, 'e1', { website: true })).rejects.toThrow(ForbiddenException);
-    const branchAdmin = { ...admin, roles: ['Branch Admin'] } as RequestUser;
+    const branchAdmin = { ...admin, roles: ['Branch Admin'], roleKeys: ['BRANCH_ADMIN'] } as RequestUser;
     await expect(setup({ level: 'Administrator' }).service.setAccess(branchAdmin, 'e1', { website: true })).rejects.toThrow(/above your own access/);
     await expect(setup({ isActive: false }).service.setAccess(admin, 'e1', { app: true })).rejects.toThrow(/Priya is inactive/);
     await expect(setup({ endDate: new Date('2020-01-01') }).service.setAccess(admin, 'e1', { app: true })).rejects.toThrow(/Priya has left/);
@@ -252,7 +252,7 @@ describe('StaffAccessService', () => {
 
   it('set a password: one password for both, signed out everywhere, nothing emailed', async () => {
     const { service, s, mail, prisma } = setup({
-      users: [{ id: 'u9', email: 'priya.shah@example.test', firstName: 'Priya', isActive: true, passwordSetAt: null, roles: ['Branch Admin'] }],
+      users: [{ id: 'u9', email: 'priya.shah@example.test', firstName: 'Priya', isActive: true, passwordSetAt: null, roles: ['Branch Admin'], roleKeys: ['BRANCH_ADMIN'] }],
       portal: { id: 'p1', email: 'priya.shah@example.test', isEnabled: true, deletedAt: null, passwordSetAt: null, userId: 'u9', lastLoginAt: null },
     });
     const r = await service.setPasswordByOffice(admin, 'e1', 'Office-Set-456');

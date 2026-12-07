@@ -17,9 +17,10 @@ import { SystemJobsController } from './system-jobs.controller';
 import { SystemJobsService } from './system-jobs.service';
 import type { JobRunner } from './job-runner.service';
 import { JOB_NAMES } from './job-catalogue';
+import { roleKeysForNames } from '../common/auth/system-roles.test-harness';
 
 function user(permissions: string[], roles: string[] = ['Admin']): RequestUser {
-  return { id: 'u1', email: 'u@test', roles, permissions, accountKind: 'user' };
+  return { id: 'u1', email: 'u@test', roles, roleKeys: roleKeysForNames(roles), permissions, accountKind: 'user' };
 }
 
 function canActivate(handlerName: string, u: RequestUser): boolean {

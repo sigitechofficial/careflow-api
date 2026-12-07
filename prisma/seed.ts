@@ -54,6 +54,7 @@ import { seedEcmThresholdLookups } from './seeds/ecm-threshold-lookups.seed';
 import { seedServiceUserFundingTypes } from './seeds/service-user-funding-types.seed';
 import { seedBillingCards } from './seeds/billing-cards.seed';
 import { ensureAdditionalRoles } from './seeds/additional-roles.seed';
+import { ensureSystemRoleKeys } from './seed-lib/system-role-keys';
 import { seedInvoiceTemplates } from './seeds/invoice-templates.seed';
 import { seedLearningCatalog } from './seeds/learning.seed';
 import { DEFAULT_MEDICATION_STATUS_CODES } from './seed-data/medication-status-codes.defaults';
@@ -363,6 +364,9 @@ async function main() {
     // RP-90: reset one person's future rota (reason required; Settings > Dom Care), and the manager override.
     'scheduling.rota.reset',
     'scheduling.rota.reset.override',
+    // JRY-183: reset one visit to planned (earlier delivery kept as superseded) and its manager override.
+    'scheduling.visit.reset',
+    'scheduling.visit.reset.override',
     'service_users.initial_assessment.read',
     'service_users.initial_assessment.create',
     'service_users.initial_assessment.update',
@@ -803,6 +807,10 @@ async function main() {
   // RP-90: rota reset is a manager action (coordinators do not get it); Super Admin holds every permission.
   for (const role of ['Admin', 'Manager', 'Registered Manager']) {
     await assignPermKeys(role, ['scheduling.rota.reset', 'scheduling.rota.reset.override']);
+  }
+  // JRY-183: visit reset is a manager action too (Staff Allocation and coordinators do not get it).
+  for (const role of ['Admin', 'Manager', 'Registered Manager']) {
+    await assignPermKeys(role, ['scheduling.visit.reset', 'scheduling.visit.reset.override']);
   }
   // Complaints & compliments — coordinators see them, managers and admins record and manage them
   await assignPermKeys('Care Coordinator', ['complaints.read']);
@@ -3006,6 +3014,8 @@ async function main() {
   // The demo office logins for each hierarchy role are sample people.
   await ensureHierarchyRoles(prisma);
   await ensureAdditionalRoles(prisma);
+  // QA-V4-001: built-in roles carry their immutable system key (privilege never comes from a name).
+  await ensureSystemRoleKeys(prisma);
   await ensureSuperAdminAllPermissions(prisma);
   if (seedSamplePeople) {
     await seedDemoOfficeUsers(prisma);

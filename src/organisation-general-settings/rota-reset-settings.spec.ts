@@ -33,7 +33,7 @@ function setup() {
   return { prisma, audit, service: new OrganisationGeneralSettingsService(prisma as never, audit as never) };
 }
 
-const SETTINGS_EDITOR = { id: 'admin', roles: ['Admin'], permissions: ['settings.general.update'] };
+const SETTINGS_EDITOR = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: ['settings.general.update'] };
 const LOOKUPS_ONLY = { id: 'lk', roles: ['Office Administrator'], permissions: ['lookups.manage'] };
 
 describe('RP-90 rota reset settings', () => {
@@ -68,6 +68,24 @@ describe('RP-90 rota reset settings', () => {
         action: AuditAction.ROTA_RESET_SETTINGS_CHANGED,
         oldValues: { domRotaResetEnabled: false, domRotaResetNoticeHours: 24 },
         newValues: { domRotaResetEnabled: true, domRotaResetNoticeHours: 48 },
+      }),
+    );
+  });
+});
+
+describe('JRY-183 visit reset settings', () => {
+  it('only a General settings editor changes them; the change is audited with old and new values', async () => {
+    const lookups = setup();
+    await expect(lookups.service.update(LOOKUPS_ONLY, { domVisitResetEnabled: false })).rejects.toThrow(/visit reset settings/);
+    await expect(lookups.service.update(LOOKUPS_ONLY, { domVisitResetWindowHours: 24 })).rejects.toThrow(/visit reset settings/);
+
+    const { service, audit } = setup();
+    await service.update(SETTINGS_EDITOR, { domVisitResetEnabled: false, domVisitResetWindowHours: 24 });
+    expect(audit.logAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: AuditAction.VISIT_RESET_SETTINGS_CHANGED,
+        oldValues: { domVisitResetEnabled: true, domVisitResetWindowHours: 72 },
+        newValues: { domVisitResetEnabled: false, domVisitResetWindowHours: 24 },
       }),
     );
   });

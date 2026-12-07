@@ -491,7 +491,7 @@ export class EmployeeAppVisitsService {
       .filter((w): w is NonNullable<typeof w> => w != null);
     if (rows.length === 0) return;
     await this.prisma.scheduledVisitTaskCompletion.updateMany({
-      where: { scheduledJobId: jobId, isCompleted: true, OR: rows },
+      where: { supersededByResetId: null, scheduledJobId: jobId, isCompleted: true, OR: rows },
       data: { completedById: employeeId },
     });
   }
@@ -1195,8 +1195,9 @@ export class EmployeeAppVisitsService {
   }
 
   async getCareConsent(_employeeId: string, scheduledVisitId: string) {
-    const row = await this.prisma.visitCareConsent.findUnique({
-      where: { scheduledVisitId },
+    // The current delivery's consent; one superseded by "Reset to planned" (JRY-183) stays as evidence only.
+    const row = await this.prisma.visitCareConsent.findFirst({
+      where: { scheduledVisitId, supersededByResetId: null },
       select: {
         status: true,
         reason: true,
@@ -1250,24 +1251,27 @@ export class EmployeeAppVisitsService {
       dto.status === 'DECLINED' ? VisitCareConsentStatus.DECLINED : VisitCareConsentStatus.GRANTED;
     const reason = dto.status === 'DECLINED' ? dto.reason!.trim() : dto.reason?.trim() || null;
 
-    const row = await this.prisma.visitCareConsent.upsert({
-      where: { scheduledVisitId: visit.id },
-      create: {
-        scheduledVisitId: visit.id,
-        scheduledJobId: jobId,
-        serviceUserId: ctx.job.serviceUserId,
-        capturedByEmployeeId: employeeId,
-        status,
-        reason,
-        deviceRecordedAt,
-      },
-      update: {
-        capturedByEmployeeId: employeeId,
-        status,
-        reason,
-        deviceRecordedAt,
-      },
+    // One consent per visit among the CURRENT delivery (partial unique index); a superseded one is kept.
+    const current = await this.prisma.visitCareConsent.findFirst({
+      where: { scheduledVisitId: visit.id, supersededByResetId: null },
+      select: { id: true },
     });
+    const row = current
+      ? await this.prisma.visitCareConsent.update({
+          where: { id: current.id },
+          data: { capturedByEmployeeId: employeeId, status, reason, deviceRecordedAt },
+        })
+      : await this.prisma.visitCareConsent.create({
+          data: {
+            scheduledVisitId: visit.id,
+            scheduledJobId: jobId,
+            serviceUserId: ctx.job.serviceUserId,
+            capturedByEmployeeId: employeeId,
+            status,
+            reason,
+            deviceRecordedAt,
+          },
+        });
 
     const data = this.mapCareConsent(row);
     await this.mergeEmployeeAppMeta(jobId, (ea) => ({
@@ -1752,7 +1756,7 @@ export class EmployeeAppVisitsService {
     this.assertLeadMayWriteCareRecord(employeeId, await this.loadJobForEmployee(employeeId, jobId));
     // Which tasks were already done before this save (e.g. marked by the office).
     const doneBefore = await this.prisma.scheduledVisitTaskCompletion.findMany({
-      where: { scheduledJobId: jobId, isCompleted: true },
+      where: { supersededByResetId: null, scheduledJobId: jobId, isCompleted: true },
       select: { assignmentId: true, taskCatalogueTaskId: true },
     });
     const result = await this.housekeeping.saveVisitJobTasks('', jobId, dto);
@@ -6352,7 +6356,7 @@ export class EmployeeAppVisitsService {
         input.timeZone,
       ),
       this.prisma.scheduledVisitTaskCompletion.findMany({
-        where: { scheduledJobId: input.jobId, assignmentId: { not: null } },
+        where: { supersededByResetId: null, scheduledJobId: input.jobId, assignmentId: { not: null } },
         select: { assignmentId: true },
       }),
     ]);
@@ -6375,7 +6379,7 @@ export class EmployeeAppVisitsService {
         jobId: ctx.job.id,
       }),
       this.prisma.scheduledVisitTaskCompletion.findMany({
-        where: { scheduledJobId: ctx.job.id },
+        where: { supersededByResetId: null, scheduledJobId: ctx.job.id },
         select: {
           assignmentId: true,
           isCompleted: true,
@@ -6543,7 +6547,7 @@ export class EmployeeAppVisitsService {
     const now = new Date();
     for (const match of emarAssignments) {
       const existing = await this.prisma.scheduledVisitTaskCompletion.findFirst({
-        where: { scheduledJobId: input.jobId, assignmentId: match.id },
+        where: { supersededByResetId: null, scheduledJobId: input.jobId, assignmentId: match.id },
       });
       // Do not overwrite an existing row — office unmark (isCompleted false)
       // must survive GET details. Heal only fills a missing completion.
@@ -6600,7 +6604,7 @@ export class EmployeeAppVisitsService {
     if (!match) return;
 
     const existing = await this.prisma.scheduledVisitTaskCompletion.findFirst({
-      where: { scheduledJobId: input.jobId, assignmentId: match.id },
+      where: { supersededByResetId: null, scheduledJobId: input.jobId, assignmentId: match.id },
     });
     if (existing?.isCompleted) return;
 

@@ -29,6 +29,7 @@ import {
 } from './dto/cancel-job.dto';
 import { ReinstateJobDto } from './dto/reinstate-job.dto';
 import { ResetJobDeliveryDto } from './dto/reset-job-delivery.dto';
+import { VISIT_RESET_PERMISSION } from '../organisation-general-settings/visit-reset-settings.util';
 import { ResetJobTaskDto } from './dto/reset-job-task.dto';
 import { SaveVisitJobTasksDto } from './dto/save-visit-job-tasks.dto';
 import {
@@ -257,16 +258,33 @@ export class ScheduledJobsHousekeepingController {
     return this.service.reinstateJob(user, id, dto, getRequestAuditMeta(req));
   }
 
-  @Post('jobs/:id/reset-delivery')
-  @Permissions('scheduled_jobs_housekeeping.complete')
+  @Get('jobs/:id/reset-delivery/preview')
+  @Permissions(VISIT_RESET_PERMISSION)
   @ApiOperation({
-    summary: 'Reset visit delivery to planned (wipe clock-in and this-visit care writes)',
+    summary: 'JRY-183: what "Reset to planned" would supersede and keep, and what blocks it',
     description:
-      'Office-only. Returns the visit to the carer initial Clock-in state — hard-deletes attendance events (incl. SOS), tasks, MAR, observations, body maps and the visit reconciliation (pay/charge). Does not change allocations or planned times. Works whether or not the visit was completed. Cancelled visits must be reinstated first, and visits already in a payroll or invoice run cannot be reset until removed from that run.',
+      'Lists the earlier delivery rows that would be kept and marked superseded, what a reset never changes (SOS / welfare ' +
+      'alerts, MAR, observations, body maps), the hard holds (pay or charge in a run, paid, charge-locked, invoiced) and the ' +
+      'blocks a manager may override (Settings > Dom Care switch and window, an open SOS / welfare alert).',
+  })
+  resetDeliveryPreview(@CurrentUser() user: RequestUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.resetJobDeliveryPreview(user, id);
+  }
+
+  @Post('jobs/:id/reset-delivery')
+  @Permissions(VISIT_RESET_PERMISSION)
+  @ApiOperation({
+    summary: 'JRY-183: reset a visit to planned, keeping the earlier delivery as superseded evidence',
+    description:
+      'Manager action (scheduling.visit.reset). Nothing is deleted: the earlier delivery is kept, marked superseded and ' +
+      'shown in the visit history; the visit can be delivered again. Needs a reason (20+ characters). While Settings > ' +
+      'Dom Care has visit reset off, the visit is outside the window, or an SOS / welfare alert is open, only ' +
+      'scheduling.visit.reset.override with an override reason can go ahead. Visits whose pay or charge is in a run, ' +
+      'paid, charge-locked or invoiced can never be reset.',
   })
   resetDelivery(
     @CurrentUser() user: RequestUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ResetJobDeliveryDto,
     @Req() req: Request,
   ) {

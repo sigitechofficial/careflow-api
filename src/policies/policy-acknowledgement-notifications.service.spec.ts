@@ -41,7 +41,7 @@ function setup(options: { pushFails?: boolean; managers?: Record<string, string[
   const users = {
     getAuthContext: jest.fn(async (id: string) => ({
       id,
-      roles: ['Manager'],
+      roles: ['Manager'], roleKeys: ['MANAGER'],
       permissions: ['policies.acknowledgements.manage'],
       assignedLocationIds: managers[id] ?? null,
     })),

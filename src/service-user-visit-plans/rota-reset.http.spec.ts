@@ -25,12 +25,12 @@ const REASON = 'Rota generated from the wrong plan version';
 
 const COORDINATOR = {
   id: 'coord',
-  roles: ['Care Coordinator'],
+  roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'],
   permissions: ['service_users.visit_plan.write', 'service_users.update', 'scheduling.write', 'scheduling.read'],
   accountKind: 'staff',
   assignedLocationIds: null,
 };
-const MANAGER = { ...COORDINATOR, id: 'mgr', roles: ['Manager'], permissions: [...COORDINATOR.permissions, 'scheduling.rota.reset', 'scheduling.rota.reset.override'] };
+const MANAGER = { ...COORDINATOR, id: 'mgr', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [...COORDINATOR.permissions, 'scheduling.rota.reset', 'scheduling.rota.reset.override'] };
 
 let current: Record<string, unknown> = MANAGER;
 const authAs: CanActivate = {
