@@ -1,4 +1,5 @@
 import { isVisitPlanExtraJobMetadata } from './visit-plan-extra-visit.util';
+import { findInactiveCarerIds, INACTIVE_CARER_NOT_ASSIGNED } from './visit-plan-inactive-carers.util';
 import { rotaApprovedAfterRejection } from '../employee-hours-approvals/rota-approval-override.util';
 import {
   AllocationStatus,
@@ -366,8 +367,13 @@ export async function resolveVisitCarerAssignment(
   const respectWorkingPattern =
     options.respectWorkingPattern ||
     allocationRuleBehavior(rules, 'job_outside_working_pattern') === 'DONT_ALLOW';
+  // Suspended / switched-off carers stay on the plan but are never put on its visits.
+  const inactive = await findInactiveCarerIds(tx, desired);
+  const inactiveWarnings = [...inactive].map(
+    (id) => `${options.patternByEmployee.get(id)?.employeeName ?? 'A carer'}: ${INACTIVE_CARER_NOT_ASSIGNED}`,
+  );
   const employeeIds = targetEmployeeIdsForVisit(
-    desired,
+    desired.filter((id) => !inactive.has(id)),
     visit,
     required,
     respectWorkingPattern,
@@ -430,7 +436,7 @@ export async function resolveVisitCarerAssignment(
   return {
     employeeIds: allowed,
     patternWarnings,
-    rotaConflictWarnings: [...withoutConflict.warnings, ...ruleWarnings],
+    rotaConflictWarnings: [...inactiveWarnings, ...withoutConflict.warnings, ...ruleWarnings],
   };
 }
 
