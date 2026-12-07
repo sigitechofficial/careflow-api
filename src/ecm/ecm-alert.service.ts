@@ -13,23 +13,31 @@ import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EcmAuditService } from './ecm-audit.service';
 import { slaTargetsForCriticality } from './ecm-sla.util';
-import {
-  ecmExceptionQueueHref,
-  isUrgentOfficeAlertKind,
-} from './ecm-urgent-alert.util';
-import { SYSTEM_ROLE, type SystemRoleKey } from '../common/auth/system-roles';
-import { buildEcmAlertMessage } from './ecm-alert-message.util';
+import { isUrgentOfficeAlertKind } from './ecm-urgent-alert.util';
+import { VisitAlertsService, VISIT_SUBJECT, OFFICE_ALERT_ROLE_KEYS } from '../notifications/visit-alerts.service';
+import { ecmAlertBody, ecmAlertTitle, visitAlertHref } from '../notifications/visit-alert-text.util';
+import { ecmKindLabel, ecmNotificationKind } from '../notifications/notification-kinds';
 
-/** Built-in office roles alerted about ECM exceptions (by system key, never by display name). */
-export const OFFICE_ALERT_ROLE_KEYS: SystemRoleKey[] = [
-  SYSTEM_ROLE.SUPER_ADMIN,
-  SYSTEM_ROLE.ADMIN,
-  SYSTEM_ROLE.BRANCH_ADMIN,
-  SYSTEM_ROLE.MANAGER,
-  SYSTEM_ROLE.CARE_COORDINATOR,
-  SYSTEM_ROLE.STAFF_ALLOCATION,
-  SYSTEM_ROLE.MASTER_STAFF_ALLOCATION,
-];
+/** Built-in office roles alerted about ECM exceptions (by system key). Shared with late-visit alerts. */
+export { OFFICE_ALERT_ROLE_KEYS };
+
+/**
+ * Exceptions an office user causes by recording attendance for a carer (a manual entry, a geofence
+ * override). The person who recorded it is never alerted about their own entry.
+ */
+const OFFICE_CAUSED_KINDS = new Set(['MANUAL_ATTENDANCE', 'OUTSIDE_GEOFENCE']);
+
+/**
+ * Severity by what the office has to do: a person may be at risk or a visit is not happening
+ * (critical); something needs checking (warning); a record to review (info).
+ */
+export function ecmAlertSeverity(kind: string): NotificationSeverity {
+  if (isUrgentOfficeAlertKind(kind) || kind === 'POTENTIAL_MISSED' || kind === 'CONFIRMED_MISSED' || kind === 'VERY_LATE_ARRIVAL') {
+    return NotificationSeverity.CRITICAL;
+  }
+  if (kind === 'MANUAL_ATTENDANCE' || kind === 'EARLY_ARRIVAL' || kind === 'LONG_VISIT') return NotificationSeverity.INFO;
+  return NotificationSeverity.WARNING;
+}
 
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
@@ -41,6 +49,7 @@ type AlertExceptionRow = {
   id: string;
   kind: string;
   title: string;
+  detail: string | null;
   scheduledJobId: string;
   context: Prisma.JsonValue | null;
   scheduledJob: {
@@ -83,6 +92,7 @@ export class EcmAlertService {
     private readonly prisma: PrismaService,
     private readonly audit: EcmAuditService,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private readonly visitAlerts?: VisitAlertsService,
   ) {}
 
   async applySlaAndAlert(params: {
@@ -159,7 +169,7 @@ export class EcmAlertService {
       eventType: EcmAuditEventType.ALERT_GENERATED,
       scheduledJobId: row.scheduledJobId,
       ecmExceptionId: row.id,
-      summary: `Alert generated: ${row.kind} — ${row.title}`,
+      summary: `Office alerted: ${ecmKindLabel(row.kind)}`,
       detail: {
         kind: row.kind,
         criticality: params.criticality ?? null,
@@ -173,6 +183,19 @@ export class EcmAlertService {
     }
 
     return updated;
+  }
+
+  /**
+   * The office has answered the alert (allowed the carer to continue, approved or declined a manual
+   * check-in): the bell entry is resolved for everyone with that answer as the reason.
+   */
+  async resolveAlert(exceptionId: string, reason: string, resolvedById?: string | null): Promise<void> {
+    if (!this.notifications) return;
+    try {
+      await this.notifications.resolve({ recordType: 'EcmException', recordIds: [exceptionId], reason, resolvedById });
+    } catch (err) {
+      this.logger.warn(`ECM alert resolve failed for ${exceptionId}: ${String(err)}`);
+    }
   }
 
   async refreshOverdueFlags(limit = 200) {
@@ -221,54 +244,48 @@ export class EcmAlertService {
       text: Boolean(settings?.domLateVisitAlertText),
     };
 
-    const su = row.scheduledJob.serviceUser;
-    const fullName =
-      [su.firstName, su.lastName].filter(Boolean).join(' ').trim() ||
-      su.preferredName?.trim() ||
-      'Service user';
-    const suName = su.preferredName?.trim() || fullName;
     const context =
       row.context && typeof row.context === 'object' && !Array.isArray(row.context)
         ? (row.context as Record<string, unknown>)
         : {};
     const contextString = (key: string) =>
       typeof context[key] === 'string' ? (context[key] as string) : null;
-    // jobName already carries the preferred name ("Morning — Harry"), so the
-    // bracket shows the full name instead of repeating it.
-    const message = buildEcmAlertMessage({
+    const isTest = context.test === true;
+
+    const visit = this.visitAlerts ? await this.visitAlerts.loadVisit(row.scheduledJobId) : null;
+    if (!visit || !this.visitAlerts) {
+      this.logger.warn(`ECM alert skipped for ${exceptionId}: visit ${row.scheduledJobId} not found`);
+      return;
+    }
+    const display = await this.visitAlerts.display();
+    // An office user who recorded the attendance themselves is not alerted about it.
+    const recorder = OFFICE_CAUSED_KINDS.has(row.kind) ? await this.manualAttendanceRecorder(row.scheduledJobId) : null;
+    const title = ecmAlertTitle(row.kind, visit, isTest && !row.title.startsWith('[TEST]'));
+    const message = ecmAlertBody({
       kind: row.kind,
-      title: row.title,
-      jobName: row.scheduledJob.jobName,
-      serviceUserFullName: fullName,
+      visit,
+      display,
       carerName: await this.carerNameForAlert(row, context),
       startVarianceMinutes: row.ecmVisitEvaluation?.startVarianceMinutes,
       actualDurationMinutes: row.ecmVisitEvaluation?.actualDurationMinutes,
       plannedDurationMinutes: row.ecmVisitEvaluation?.plannedDurationMinutes,
       reasonLabel: contextString('reasonLabel'),
       carerNote: contextString('message') ?? contextString('note'),
+      detail: row.detail,
+      recordedByName: recorder?.name ?? null,
     });
-    // Test alerts (Administration › Test office alerts) say so, everywhere they show.
-    const testPrefix = context.test === true && !row.title.startsWith('[TEST]') ? '[TEST] ' : '';
-    const title = testPrefix + (isCarerSos
-      ? `Carer SOS — ${suName}`
-      : row.kind === 'LEFT_VISIT_AREA'
-        ? `Carer left visit area — ${suName}`
-        : row.kind === 'WELFARE_ON_ARRIVAL'
-          ? `Welfare concern on arrival — ${suName}`
-        : row.kind === 'UNABLE_TO_START'
-          ? `Unable to start visit — ${suName}`
-          : row.kind === 'NFC_TAG_MISMATCH'
-          ? `Wrong NFC tag scanned — ${suName}`
-          : row.kind === 'OUTSIDE_AREA_CHECK_IN_REQUEST'
-            ? `Manual check-in needs approval — ${suName}`
-            : `${row.title} — ${suName}`);
 
     let recipientCount = 0;
     if (channels.notification && this.notifications) {
       try {
-        const recipients = onlyTo ?? (await this.managerUserIds());
+        const recipients =
+          onlyTo ??
+          (await this.visitAlerts.officeRecipients({
+            locationId: visit.locationId,
+            excludeUserIds: [recorder?.userId],
+          }));
         if (recipients.length) {
-          await this.notifications.notifyUsers({
+          const sent = await this.notifications.notifyUsers({
             recipientUserIds: recipients,
             type: isCarerSos
               ? NotificationType.SECURITY_ALERT
@@ -276,23 +293,25 @@ export class EcmAlertService {
             title,
             message,
             module: isCarerSos ? NotificationModule.SECURITY : NotificationModule.SCHEDULING,
-            severity:
-              urgent || row.kind.includes('MISSED') || row.kind.includes('VERY_LATE')
-                ? NotificationSeverity.CRITICAL
-                : NotificationSeverity.WARNING,
+            severity: ecmAlertSeverity(row.kind),
             recordType: 'EcmException',
             recordId: exceptionId,
+            kind: ecmNotificationKind(row.kind),
+            subject: { type: VISIT_SUBJECT, id: row.scheduledJobId },
+            dedupeKey: `ecm-exception:${exceptionId}`,
             metadata: {
               kind: row.kind,
               scheduledJobId: row.scheduledJobId,
-              href: ecmExceptionQueueHref(row.scheduledJobId),
-              ...(context.test === true ? { test: true } : {}),
+              href: visitAlertHref(visit, display),
+              ...(isTest ? { test: true } : {}),
             },
           });
-          recipientCount = recipients.length;
+          recipientCount = sent.recipientCount;
+          // A later stage replaces an earlier one ("not started" then "potential missed" then "confirmed missed").
+          await this.visitAlerts.reconcileSafe(row.scheduledJobId);
         } else {
           this.logger.warn(
-            `ECM notify skipped for ${exceptionId}: no office users found for roles ${OFFICE_ALERT_ROLE_KEYS.join(', ')}`,
+            `ECM notify skipped for ${exceptionId}: no active office users for the visit branch`,
           );
         }
       } catch (err) {
@@ -306,15 +325,32 @@ export class EcmAlertService {
       return;
     }
     if (channels.email) {
-      this.logger.warn(`[ECM alert EMAIL channel] ${message}`);
+      this.logger.warn(`[ECM alert EMAIL channel] ${title}. ${message}`);
     }
     if (channels.text) {
-      this.logger.warn(`[ECM alert SMS channel] ${message}`);
+      this.logger.warn(`[ECM alert SMS channel] ${title}. ${message}`);
     }
 
     this.logger.log(
       `ECM alert routed exception=${exceptionId} channels=${JSON.stringify(channels)} recipients=${recipientCount}`,
     );
+  }
+
+  /** The office user who recorded the latest manual check-in/out on this visit (from the event approvedBy note). */
+  private async manualAttendanceRecorder(scheduledJobId: string): Promise<{ userId: string; name: string } | null> {
+    const event = await this.prisma.visitAttendanceEvent.findFirst({
+      where: { scheduledJobId, verificationMethod: 'MANUAL_OFFICE', supersededByResetId: null },
+      orderBy: { createdAt: 'desc' },
+      select: { notes: true },
+    });
+    const userId = event?.notes?.match(/approvedBy:([0-9a-f-]{36})/i)?.[1];
+    if (!userId) return null;
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { firstName: true, lastName: true, email: true },
+    });
+    if (!user) return { userId, name: 'Someone in the office' };
+    return { userId, name: [user.firstName, user.lastName].filter(Boolean).join(' ').trim() || user.email };
   }
 
   /**
@@ -358,21 +394,5 @@ export class EcmAlertService {
     );
     const names = employeeIds.map((id) => byId.get(id)).filter(Boolean) as string[];
     return names.length ? names.join(' & ') : null;
-  }
-
-  private async managerUserIds(): Promise<string[]> {
-    const roles = await this.prisma.role.findMany({
-      where: {
-        systemKey: { in: OFFICE_ALERT_ROLE_KEYS },
-        deletedAt: null,
-      },
-      select: { id: true },
-    });
-    if (!roles.length) return [];
-    const links = await this.prisma.userRole.findMany({
-      where: { roleId: { in: roles.map((r) => r.id) } },
-      select: { userId: true },
-    });
-    return [...new Set(links.map((l) => l.userId))];
   }
 }

@@ -23,7 +23,9 @@ import { NotificationQueryDto } from './dto/notification-query.dto';
 import { UpdateNotificationPreferencesDto } from './dto/update-notification-preferences.dto';
 import { NotificationsGateway } from './notifications.gateway';
 import type { NotificationNewSocketPayload } from './types/notification-event.type';
+import { notificationKindDef } from './notification-kinds';
 
+/** Every type a user can switch on or off for themselves (the enum, in display order). */
 const ALL_NOTIFICATION_TYPES: NotificationType[] = [
   NotificationType.COMPLIANCE_EXPIRING,
   NotificationType.COMPLIANCE_EXPIRED,
@@ -37,6 +39,20 @@ const ALL_NOTIFICATION_TYPES: NotificationType[] = [
   NotificationType.REPORT_READY,
   NotificationType.SECURITY_ALERT,
   NotificationType.SYSTEM_MESSAGE,
+  NotificationType.APPOINTMENT_REMINDER,
+  NotificationType.GP_APPOINTMENT_REMINDER,
+  NotificationType.HOSPITAL_APPOINTMENT_REMINDER,
+  NotificationType.CARE_REVIEW_REMINDER,
+  NotificationType.MEDICATION_REVIEW_REMINDER,
+  NotificationType.ASSESSMENT_DUE_REMINDER,
+  NotificationType.BIRTHDAY_REMINDER,
+  NotificationType.HR_APPLICATION_RECEIVED,
+  NotificationType.HR_CANDIDATE_SHORTLISTED,
+  NotificationType.HR_INTERVIEW_SCHEDULED,
+  NotificationType.HR_OFFER_ACCEPTED,
+  NotificationType.SUPERVISION_DUE,
+  NotificationType.POLICY_ACKNOWLEDGEMENT_DUE,
+  NotificationType.POLICY_ACKNOWLEDGEMENT_SUMMARY,
 ];
 
 export type NotifyUsersParams = {
@@ -51,7 +67,68 @@ export type NotifyUsersParams = {
   metadata?: unknown;
   createdById?: string;
   expiresAt?: Date;
+  /** Kind from the notification kind catalogue; the organisation can switch a kind off. */
+  kind?: string;
+  /** What the alert is about, shared by every alert on it (the bell groups by it). */
+  subject?: { type: string; id: string };
+  /** At most one open notification per key: a re-run, retry or second scan sends nothing new. */
+  dedupeKey?: string;
+  /**
+   * Manual sends (POST /notifications) are strict: an unknown or inactive recipient is an error.
+   * System alerts leave out inactive and opted-out users instead of losing the alert for everyone.
+   */
+  strictRecipients?: boolean;
 };
+
+export type NotifyUsersResult = {
+  id: string | null;
+  recipientCount: number;
+  /** An open notification with the same dedupe key already exists: nothing new was sent. */
+  deduped?: boolean;
+  /** Why nothing was sent. */
+  skipped?: 'KIND_DISABLED' | 'NO_RECIPIENTS';
+};
+
+/** Which notifications stopped being current, and why. Shown in the bell as "Resolved · reason". */
+export type ResolveNotificationsParams = {
+  /** Exactly these notifications… */
+  ids?: string[];
+  /** Match by what the alert is about (e.g. ScheduledJob + id)… */
+  subjectType?: string;
+  subjectId?: string;
+  /** …and/or by the record it was raised for (e.g. EcmException + ids). */
+  recordType?: string;
+  recordIds?: string[];
+  /** Only these kinds (default: every kind that matches). */
+  kinds?: string[];
+  /** Only notifications created at or before this instant. */
+  createdBefore?: Date;
+  reason: string;
+  resolvedById?: string | null;
+};
+
+type NotificationRow = {
+  id: string;
+  title: string;
+  message: string;
+  type: NotificationType;
+  module: NotificationModule;
+  severity: NotificationSeverity;
+  recordType: string | null;
+  recordId: string | null;
+  metadata: Prisma.JsonValue | null;
+  createdAt: Date;
+  kind: string | null;
+  subjectType: string | null;
+  subjectId: string | null;
+  resolvedAt: Date | null;
+  resolvedReason: string | null;
+};
+
+/** Expired notifications are neither listed nor counted. */
+function notExpired(): Prisma.NotificationWhereInput {
+  return { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] };
+}
 
 @Injectable()
 export class NotificationsService {
@@ -75,22 +152,7 @@ export class NotificationsService {
     };
   }
 
-  private buildNewPayload(
-    n: {
-      id: string;
-      title: string;
-      message: string;
-      type: NotificationType;
-      module: NotificationModule;
-      severity: NotificationSeverity;
-      recordType: string | null;
-      recordId: string | null;
-      metadata: Prisma.JsonValue | null;
-      createdAt: Date;
-    },
-    recipient: { readAt: Date | null; dismissedAt: Date | null },
-    playSound: boolean,
-  ): NotificationNewSocketPayload {
+  private toItem(n: NotificationRow, recipient: { readAt: Date | null; dismissedAt: Date | null }) {
     return {
       id: n.id,
       title: n.title,
@@ -104,11 +166,31 @@ export class NotificationsService {
       createdAt: n.createdAt.toISOString(),
       readAt: recipient.readAt?.toISOString() ?? null,
       dismissedAt: recipient.dismissedAt?.toISOString() ?? null,
-      playSound,
+      kind: n.kind,
+      subjectType: n.subjectType,
+      subjectId: n.subjectId,
+      resolvedAt: n.resolvedAt?.toISOString() ?? null,
+      resolvedReason: n.resolvedReason,
     };
   }
 
-  async notifyUsers(params: NotifyUsersParams) {
+  private buildNewPayload(
+    n: NotificationRow,
+    recipient: { readAt: Date | null; dismissedAt: Date | null },
+    playSound: boolean,
+  ): NotificationNewSocketPayload {
+    return { ...this.toItem(n, recipient), playSound };
+  }
+
+  /** Whether the organisation has this kind switched on (no row = the kind's default). */
+  async isKindEnabled(kind: string | null | undefined): Promise<boolean> {
+    if (!kind) return true;
+    const row = await this.prisma.notificationKindSetting.findUnique({ where: { kind } });
+    if (row) return row.enabled;
+    return notificationKindDef(kind)?.defaultEnabled ?? true;
+  }
+
+  async notifyUsers(params: NotifyUsersParams): Promise<NotifyUsersResult> {
     const {
       recipientUserIds,
       type,
@@ -121,53 +203,92 @@ export class NotificationsService {
       metadata,
       createdById,
       expiresAt,
+      kind,
+      subject,
+      dedupeKey,
+      strictRecipients = false,
     } = params;
 
-    const uniqueRecipients = [...new Set(recipientUserIds)];
+    const uniqueRecipients = [...new Set(recipientUserIds.filter(Boolean))];
     if (!uniqueRecipients.length) {
-      throw new BadRequestException('At least one recipient is required');
+      if (strictRecipients) throw new BadRequestException('At least one recipient is required');
+      return { id: null, recipientCount: 0, skipped: 'NO_RECIPIENTS' };
+    }
+
+    if (!(await this.isKindEnabled(kind))) {
+      return { id: null, recipientCount: 0, skipped: 'KIND_DISABLED' };
+    }
+
+    if (dedupeKey) {
+      const open = await this.prisma.notification.findFirst({
+        where: { dedupeKey, resolvedAt: null },
+        select: { id: true, _count: { select: { recipients: true } } },
+      });
+      if (open) return { id: open.id, recipientCount: open._count.recipients, deduped: true };
     }
 
     const users = await this.prisma.user.findMany({
       where: { id: { in: uniqueRecipients }, deletedAt: null, isActive: true },
       select: { id: true },
     });
-    if (users.length !== uniqueRecipients.length) {
+    if (strictRecipients && users.length !== uniqueRecipients.length) {
       throw new BadRequestException('One or more recipient user ids are invalid');
     }
+    // One deactivated manager must not cost every other manager the alert.
+    const activeIds = new Set(users.map((u) => u.id));
+    const active = uniqueRecipients.filter((id) => activeIds.has(id));
 
     const eligible: string[] = [];
-    for (const uid of uniqueRecipients) {
+    for (const uid of active) {
       const pref = await this.effectivePreference(uid, type);
       if (pref.inAppEnabled) eligible.push(uid);
     }
     if (!eligible.length) {
-      throw new BadRequestException('No recipients have in-app notifications enabled for this type');
+      if (strictRecipients) {
+        throw new BadRequestException('No recipients have in-app notifications enabled for this type');
+      }
+      return { id: null, recipientCount: 0, skipped: 'NO_RECIPIENTS' };
     }
 
-    const notification = await this.prisma.notification.create({
-      data: {
-        type,
-        title,
-        message,
-        module,
-        severity,
-        recordType: recordType ?? undefined,
-        recordId: recordId ?? undefined,
-        metadata: metadata === undefined ? undefined : (metadata as Prisma.InputJsonValue),
-        createdById: createdById ?? undefined,
-        expiresAt: expiresAt ?? undefined,
-        recipients: {
-          create: eligible.map((userId) => ({ userId })),
+    let notification;
+    try {
+      notification = await this.prisma.notification.create({
+        data: {
+          type,
+          title,
+          message,
+          module,
+          severity,
+          recordType: recordType ?? undefined,
+          recordId: recordId ?? undefined,
+          metadata: metadata === undefined ? undefined : (metadata as Prisma.InputJsonValue),
+          createdById: createdById ?? undefined,
+          expiresAt: expiresAt ?? undefined,
+          kind: kind ?? undefined,
+          subjectType: subject?.type,
+          subjectId: subject?.id,
+          dedupeKey: dedupeKey ?? undefined,
+          recipients: {
+            create: eligible.map((userId) => ({ userId })),
+          },
         },
-      },
-      include: { recipients: true },
-    });
+        include: { recipients: true },
+      });
+    } catch (err) {
+      // Two scans raced on the same open alert: the partial unique index kept one of them.
+      if (dedupeKey && err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        const open = await this.prisma.notification.findFirst({
+          where: { dedupeKey, resolvedAt: null },
+          select: { id: true },
+        });
+        return { id: open?.id ?? null, recipientCount: 0, deduped: true };
+      }
+      throw err;
+    }
 
     for (const recipient of notification.recipients) {
       const pref = await this.effectivePreference(recipient.userId, notification.type);
-      const playSound = pref.soundEnabled;
-      const payload = this.buildNewPayload(notification, recipient, playSound);
+      const payload = this.buildNewPayload(notification, recipient, pref.soundEnabled);
       await this.prisma.notificationRecipient.update({
         where: { id: recipient.id },
         data: { deliveredAt: new Date() },
@@ -180,8 +301,55 @@ export class NotificationsService {
     return { id: notification.id, recipientCount: notification.recipients.length };
   }
 
+  /**
+   * Mark notifications resolved because the condition behind them no longer holds (the visit was
+   * checked in, the request was decided, a later stage superseded it). Resolved notifications stay
+   * in the bell as history, marked "Resolved · reason", and no longer count as unread.
+   * Returns how many were resolved.
+   */
+  async resolve(params: ResolveNotificationsParams): Promise<number> {
+    const { ids, subjectType, subjectId, recordType, recordIds, kinds, createdBefore, reason, resolvedById } = params;
+    const byId = Boolean(ids?.length);
+    const bySubject = Boolean(subjectType && subjectId);
+    const byRecord = Boolean(recordType && recordIds?.length);
+    if (!byId && !bySubject && !byRecord) return 0;
+    const where: Prisma.NotificationWhereInput = {
+      resolvedAt: null,
+      ...(byId ? { id: { in: ids } } : {}),
+      ...(bySubject ? { subjectType, subjectId } : {}),
+      ...(byRecord ? { recordType, recordId: { in: recordIds } } : {}),
+      ...(kinds?.length ? { kind: { in: kinds } } : {}),
+      ...(createdBefore ? { createdAt: { lte: createdBefore } } : {}),
+    };
+    const rows = await this.prisma.notification.findMany({
+      where,
+      select: { id: true, recipients: { select: { userId: true } } },
+    });
+    if (!rows.length) return 0;
+    const resolvedAt = new Date();
+    const resolvedReason = reason.slice(0, 300);
+    await this.prisma.notification.updateMany({
+      where: { id: { in: rows.map((r) => r.id) }, resolvedAt: null },
+      data: { resolvedAt, resolvedReason, resolvedById: resolvedById ?? null },
+    });
+    const users = new Set<string>();
+    for (const r of rows) {
+      for (const rec of r.recipients) {
+        users.add(rec.userId);
+        this.gateway.emitNotificationResolved(rec.userId, {
+          id: r.id,
+          resolvedAt: resolvedAt.toISOString(),
+          resolvedReason,
+        });
+      }
+    }
+    for (const userId of users) this.gateway.emitUnreadCount(userId, await this.getUnreadCount(userId));
+    return rows.length;
+  }
+
   async createNotification(dto: CreateNotificationDto, currentUser: RequestUser) {
     const result = await this.notifyUsers({
+      strictRecipients: true,
       recipientUserIds: dto.recipientUserIds,
       type: dto.type,
       title: dto.title,
@@ -200,7 +368,7 @@ export class NotificationsService {
       module: AuditModule.NOTIFICATION,
       action: AuditAction.NOTIFICATION_CREATED,
       recordType: 'Notification',
-      recordId: result.id,
+      recordId: result.id ?? undefined,
       newValues: { recipientCount: result.recipientCount, type: dto.type },
     });
 
@@ -212,12 +380,16 @@ export class NotificationsService {
     const limit = query.limit ?? 20;
     const sortOrder = query.sortOrder ?? 'desc';
     const includeDismissed = query.includeDismissed === true;
+    // Resolved alerts stay visible as history unless the caller asks for current ones only.
+    const includeResolved = query.includeResolved !== false && !query.unreadOnly;
 
     const where: Prisma.NotificationRecipientWhereInput = {
       userId,
       ...(!includeDismissed ? { dismissedAt: null } : {}),
       ...(query.unreadOnly ? { readAt: null } : {}),
       notification: {
+        ...notExpired(),
+        ...(!includeResolved ? { resolvedAt: null } : {}),
         ...(query.type ? { type: query.type } : {}),
         ...(query.module ? { module: query.module } : {}),
         ...(query.severity ? { severity: query.severity } : {}),
@@ -243,20 +415,7 @@ export class NotificationsService {
       }),
     ]);
 
-    const data = rows.map((r) => ({
-      id: r.notification.id,
-      title: r.notification.title,
-      message: r.notification.message,
-      type: r.notification.type,
-      module: r.notification.module,
-      severity: r.notification.severity,
-      recordType: r.notification.recordType,
-      recordId: r.notification.recordId,
-      metadata: r.notification.metadata ?? {},
-      createdAt: r.notification.createdAt.toISOString(),
-      readAt: r.readAt?.toISOString() ?? null,
-      dismissedAt: r.dismissedAt?.toISOString() ?? null,
-    }));
+    const data = rows.map((r) => this.toItem(r.notification, r));
 
     return {
       data,
@@ -264,9 +423,15 @@ export class NotificationsService {
     };
   }
 
+  /** Unread = not read, not dismissed, not resolved and not expired: alerts that still need someone. */
   async getUnreadCount(userId: string) {
     return this.prisma.notificationRecipient.count({
-      where: { userId, readAt: null, dismissedAt: null },
+      where: {
+        userId,
+        readAt: null,
+        dismissedAt: null,
+        notification: { resolvedAt: null, ...notExpired() },
+      },
     });
   }
 
@@ -276,20 +441,7 @@ export class NotificationsService {
       include: { notification: true },
     });
     if (!row) throw new NotFoundException('Notification not found');
-    return {
-      id: row.notification.id,
-      title: row.notification.title,
-      message: row.notification.message,
-      type: row.notification.type,
-      module: row.notification.module,
-      severity: row.notification.severity,
-      recordType: row.notification.recordType,
-      recordId: row.notification.recordId,
-      metadata: row.notification.metadata ?? {},
-      createdAt: row.notification.createdAt.toISOString(),
-      readAt: row.readAt?.toISOString() ?? null,
-      dismissedAt: row.dismissedAt?.toISOString() ?? null,
-    };
+    return this.toItem(row.notification, row);
   }
 
   async markAsRead(userId: string, notificationId: string) {
@@ -360,35 +512,17 @@ export class NotificationsService {
   }
 
   /**
-   * Take notifications about these records off every recipient's list (e.g. "waiting for a
-   * manager" once the request was approved on the spot). Returns how many were dismissed.
+   * Notifications about these records stopped being current for everyone (e.g. "waiting for a
+   * manager" once the request was decided). They are resolved, not hidden: each recipient still
+   * sees them as history. Returns how many were resolved.
    */
-  async dismissForRecords(recordType: string, recordIds: string[], createdBefore?: Date): Promise<number> {
-    if (!recordIds.length) return 0;
-    const rows = await this.prisma.notificationRecipient.findMany({
-      where: {
-        dismissedAt: null,
-        notification: {
-          recordType,
-          recordId: { in: recordIds },
-          ...(createdBefore ? { createdAt: { lte: createdBefore } } : {}),
-        },
-      },
-      select: { id: true, userId: true, notificationId: true },
-    });
-    if (!rows.length) return 0;
-    const dismissedAt = new Date();
-    await this.prisma.notificationRecipient.updateMany({
-      where: { id: { in: rows.map((r) => r.id) } },
-      data: { dismissedAt },
-    });
-    for (const r of rows) {
-      this.gateway.emitNotificationDismissed(r.userId, { id: r.notificationId, dismissedAt: dismissedAt.toISOString() });
-    }
-    for (const userId of new Set(rows.map((r) => r.userId))) {
-      this.gateway.emitUnreadCount(userId, await this.getUnreadCount(userId));
-    }
-    return rows.length;
+  async dismissForRecords(
+    recordType: string,
+    recordIds: string[],
+    createdBefore?: Date,
+    reason = 'Already dealt with',
+  ): Promise<number> {
+    return this.resolve({ recordType, recordIds, createdBefore, reason });
   }
 
   async getMyPreferences(userId: string) {

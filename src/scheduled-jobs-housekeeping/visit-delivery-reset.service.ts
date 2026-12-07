@@ -36,6 +36,13 @@ import {
 import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
 import { NotificationsService } from '../notifications/notifications.service';
 import { resolveManagerUserIds } from '../notifications/resolve-manager-recipients';
+import { formatNotificationDateTime, loadNotificationDisplay } from '../common/utils/notification-display.util';
+import {
+  SAFEGUARDING_MISSED_VISIT_KIND,
+  VISIT_LATE_START_KIND,
+  VISIT_RESET_KIND,
+  ecmNotificationKind,
+} from '../notifications/notification-kinds';
 import {
   applyVisitDeliveryResetMetadata,
   deliveryMetadataSnapshot,
@@ -43,6 +50,14 @@ import {
 } from './visit-delivery-reset.util';
 
 type Db = Prisma.TransactionClient | PrismaService;
+
+/** ECM alert kinds a reset resolves (SOS and welfare-on-arrival stay open: they are about people, not the delivery). */
+const ECM_RESET_KINDS = [
+  'LATE_ARRIVAL', 'VERY_LATE_ARRIVAL', 'EARLY_ARRIVAL', 'EARLY_DEPARTURE', 'SHORT_VISIT', 'LONG_VISIT',
+  'EXCESSIVE_OVERRUN', 'POTENTIAL_MISSED', 'CONFIRMED_MISSED', 'MISSING_CHECKOUT', 'OUTSIDE_GEOFENCE',
+  'LEFT_VISIT_AREA', 'MANUAL_ATTENDANCE', 'MOCK_LOCATION', 'OUTSIDE_AREA_CHECK_IN_REQUEST', 'UNABLE_TO_START',
+  'NFC_TAG_MISMATCH', 'OTHER',
+].map(ecmNotificationKind);
 
 /** SOS and welfare-on-arrival alerts are safeguarding evidence: a reset never supersedes or closes them. */
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
@@ -657,6 +672,16 @@ export class VisitDeliveryResetService {
       { timeout: 60_000 },
     );
 
+    // Alerts about the earlier delivery (late, missed, safeguarding, ECM exceptions) stop being current.
+    await this.notifications
+      ?.resolve({
+        subjectType: 'ScheduledJob',
+        subjectId: result.a.job.id,
+        kinds: [VISIT_LATE_START_KIND, SAFEGUARDING_MISSED_VISIT_KIND, ...ECM_RESET_KINDS],
+        reason: 'Visit reset to planned',
+        resolvedById: user.id,
+      })
+      .catch((err) => this.logger.warn(`Visit reset alert resolve failed for job ${result.a.job.id}: ${String(err)}`));
     this.notify(result.a, resetId, result.attemptNumber, reason, result.override, user.id);
     return {
       resetId,
@@ -700,8 +725,10 @@ export class VisitDeliveryResetService {
         await this.notifications!.notifyUsers({
           recipientUserIds: managers,
           type: NotificationType.SYSTEM_MESSAGE,
-          title: override ? 'Visit reset by manager override' : 'Visit reset to planned',
-          message: `"${a.job.jobName}" for ${this.serviceUserName(a)} was reset (attempt ${attempt}). The earlier delivery is kept in the visit history. Reason: ${reason}`.slice(0, 1000),
+          title: `${override ? 'Visit reset by manager override' : 'Visit reset to planned'} — ${this.serviceUserName(a)}`,
+          message: `Planned ${formatNotificationDateTime(a.job.scheduledStartDateTime, await loadNotificationDisplay(this.prisma))}. Reset attempt ${attempt}; the earlier delivery is kept in the visit history. Reason: ${reason}`.slice(0, 1000),
+          kind: VISIT_RESET_KIND,
+          subject: { type: 'ScheduledJob', id: a.job.id },
           module: NotificationModule.SCHEDULING,
           severity: override ? NotificationSeverity.WARNING : NotificationSeverity.INFO,
           recordType: 'ScheduledJob',

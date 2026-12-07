@@ -13,6 +13,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { VisitReconciliationsService } from '../billing/visit-reconciliations.service';
 import { recordOfficeAttendanceTime } from '../visit-attendance/visit-attendance-verification.store';
 import { VisitAttendanceService } from '../visit-attendance/visit-attendance.service';
+import { humaniseCode } from '../notifications/notification-kinds';
 import { EcmAuditService } from './ecm-audit.service';
 import { EcmEvaluationService } from './ecm-evaluation.service';
 
@@ -112,7 +113,7 @@ export class EcmManualAttendanceService {
       eventType: EcmAuditEventType.ATTENDANCE_AMENDED,
       scheduledJobId: job.id,
       actorUserId: input.approvedByUserId,
-      summary: `Manual ${eventType} recorded (${input.reasonCode.trim()})`,
+      summary: `Office recorded the ${eventType === VisitAttendanceEventType.CHECK_OUT ? 'check-out' : 'check-in'}: ${humaniseCode(input.reasonCode.trim())}`,
       detail: {
         eventId: event.id,
         eventType,
@@ -242,7 +243,7 @@ export class EcmManualAttendanceService {
         eventType: EcmAuditEventType.ATTENDANCE_AMENDED,
         scheduledJobId: input.scheduledJobId,
         actorUserId: input.approvedByUserId,
-        summary: `Amendment supersedes event ${input.originalEventId}`,
+        summary: 'Office corrected an earlier attendance time (the earlier entry is kept)',
         detail: {
           originalEventId: input.originalEventId,
           newEventId: result.data.eventId,

@@ -7889,6 +7889,17 @@ model Notification {
   metadata    Json?
   createdById String?              @db.Uuid
   expiresAt   DateTime?
+  /// Stable event kind from the notification kind catalogue (e.g. visit.late_start, ecm.potential_missed).
+  kind        String?
+  /// The thing staff act on, shared by every alert about it (e.g. ScheduledJob + id), so the bell can group them.
+  subjectType String?
+  subjectId   String?              @db.Uuid
+  /// At most one unresolved notification per key (partial unique index in SQL): a re-run never repeats an open alert.
+  dedupeKey   String?
+  /// Set when the condition behind the alert no longer holds (visit checked in, request decided, superseded).
+  resolvedAt     DateTime?
+  resolvedReason String?
+  resolvedById   String?           @db.Uuid
   createdAt   DateTime             @default(now())
   updatedAt   DateTime             @updatedAt
 
@@ -7900,6 +7911,22 @@ model Notification {
   @@index([severity])
   @@index([createdAt])
   @@index([recordType, recordId])
+  @@index([subjectType, subjectId])
+  @@index([kind])
+  @@index([resolvedAt])
+  @@schema("notifications")
+}
+
+/// Organisation-wide switch for one notification kind (Settings › Notifications). No row = the kind's default.
+/// Turning off a safety-critical kind needs a Manager+ user and a reason; every change is audited.
+model NotificationKindSetting {
+  kind        String   @id
+  enabled     Boolean  @default(true)
+  reason      String?
+  updatedById String?  @db.Uuid
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
   @@schema("notifications")
 }
 

@@ -281,6 +281,7 @@ export class VisitAreaLockService {
           ownerUserId: adminUserId,
         },
       });
+      await this.alerts.resolveAlert(lock.ecmExceptionId, 'The office allowed the carer to continue', adminUserId);
     }
 
     await this.logAreaLock(scheduledJobId, lock.employeeId, areaAllowedEntry(updated), allowedAt);

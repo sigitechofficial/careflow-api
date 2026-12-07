@@ -342,6 +342,11 @@ export class EmployeeHoursApprovalNotificationHook {
     requestedById?: string;
   }): Promise<void> {
     if (!this.notifications || !params.approved.length) return;
+    // The "waiting for approval" notices for these requests are answered.
+    await this.resolveWaiting(
+      params.approved.map((a) => a.approvalId),
+      'Approved automatically: back within the weekly hours',
+    );
     try {
       const recipientUserIds = await this.approverUserIds();
       if (!recipientUserIds.length) return;
@@ -350,9 +355,9 @@ export class EmployeeHoursApprovalNotificationHook {
       await this.notifications.notifyUsers({
         recipientUserIds,
         type: NotificationType.SYSTEM_MESSAGE,
-        title: `${n} hours request${n === 1 ? '' : 's'} approved automatically`,
+        title: n === 1 ? 'Hours request approved automatically' : `${n} hours requests approved automatically`,
         message:
-          `The carer is back within their weekly hours, so ${n === 1 ? 'this request was' : 'these requests were'} approved and the carer put on the visit: ` +
+          `${n === 1 ? 'The carer is' : 'The carers are'} back within their weekly hours, so ${n === 1 ? 'this request was' : 'these requests were'} approved and put on the visit: ` +
           `${shown.join('; ')}${n > shown.length ? ` and ${n - shown.length} more` : ''}. See Hours Approvals → Approved.`,
         module: NotificationModule.SERVICE_USER,
         severity: NotificationSeverity.INFO,
@@ -397,13 +402,27 @@ export class EmployeeHoursApprovalNotificationHook {
     }
   }
 
-  /** Requests approved by the person who sent them: the "waiting for you" notifications go. */
+  /** Requests approved by the person who sent them: the "waiting for you" notifications are resolved. */
   async dismissWaiting(approvalIds: string[], sentBefore: Date): Promise<void> {
+    await this.resolveWaiting(approvalIds, 'Approved by the person who asked', sentBefore);
+  }
+
+  /**
+   * A request was decided: every approver's "waiting for approval" notice about it is resolved (not
+   * left saying "approve or reject" next to the decision). Never throws.
+   */
+  private async resolveWaiting(approvalIds: string[], reason: string, sentBefore = new Date(), resolvedById?: string): Promise<void> {
     if (!this.notifications || !approvalIds.length) return;
     try {
-      await this.notifications.dismissForRecords('EmployeeHoursApproval', approvalIds, sentBefore);
+      await this.notifications.resolve({
+        recordType: 'EmployeeHoursApproval',
+        recordIds: approvalIds,
+        createdBefore: sentBefore,
+        reason,
+        resolvedById,
+      });
     } catch (err) {
-      this.logger.warn(`Hours request notification dismiss failed: ${(err as Error).message}`);
+      this.logger.warn(`Hours request notification resolve failed: ${(err as Error).message}`);
     }
   }
 
@@ -417,6 +436,8 @@ export class EmployeeHoursApprovalNotificationHook {
     message: string;
     href?: string;
   }): Promise<void> {
+    // Every decision path ends here, so this is where the approvers' "waiting" notices are answered.
+    await this.resolveWaiting([params.approvalId], params.approved ? 'Approved' : 'Rejected', new Date(), params.decidedById);
     if (!this.notifications || !params.requestedById || params.requestedById === params.decidedById) return;
     try {
       await this.notifications.notifyUsers({
