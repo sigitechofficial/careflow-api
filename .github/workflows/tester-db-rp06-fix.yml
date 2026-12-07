@@ -222,6 +222,36 @@ jobs:
                 FROM service_users."EnquiryQuotationExtra" x WHERE x."versionId" = d.vid
             ) t
            ORDER BY d.enquiry, t.part, d.quote;
+          \echo '== Visit plan each ACCEPTED version was converted into, and its visits'
+          SELECT d.quote, v."convertedVisitPlanId" AS visit_plan, p."status" AS plan_status, p."isActive" AS plan_active,
+                 p."deletedAt" AS plan_deleted, p."effectiveFrom",
+                 su."firstName" || ' ' || su."lastName" AS service_user, su."isActive" AS su_active, su."deletedAt" AS su_deleted,
+                 (SELECT count(DISTINCT j."id") FROM scheduling."ScheduledVisit" sv
+                    JOIN service_users."VisitPlanSlot" s ON s."id" = sv."visitPlanSlotId"
+                    JOIN scheduling."ScheduledJob" j ON j."id" = sv."scheduledJobId"
+                   WHERE s."visitPlanId" = p."id" AND j."deletedAt" IS NULL) AS jobs,
+                 (SELECT count(DISTINCT j."id") FROM scheduling."ScheduledVisit" sv
+                    JOIN service_users."VisitPlanSlot" s ON s."id" = sv."visitPlanSlotId"
+                    JOIN scheduling."ScheduledJob" j ON j."id" = sv."scheduledJobId"
+                   WHERE s."visitPlanId" = p."id" AND j."deletedAt" IS NULL AND j."status" = 'COMPLETED') AS completed_jobs,
+                 (SELECT count(DISTINCT j."id") FROM scheduling."ScheduledVisit" sv
+                    JOIN service_users."VisitPlanSlot" s ON s."id" = sv."visitPlanSlotId"
+                    JOIN scheduling."ScheduledJob" j ON j."id" = sv."scheduledJobId"
+                   WHERE s."visitPlanId" = p."id" AND j."deletedAt" IS NULL AND j."scheduledStartDateTime" > now()
+                     AND j."status" NOT IN ('CANCELLED', 'CALLED_OFF', 'COMPLETED', 'PARTIALLY_COMPLETED', 'MISSED')) AS upcoming_jobs
+            FROM (SELECT e."referenceNumber" AS enquiry, q."quotationNumber" || ' V' || v."versionNumber" AS quote, v."id" AS vid
+                    FROM service_users."EnquiryQuotationVersion" v
+                    JOIN service_users."EnquiryQuotation" q ON q."id" = v."quotationId"
+                    JOIN service_users."Enquiry" e ON e."id" = q."enquiryId"
+                   WHERE v."status" = 'ACCEPTED'
+                     AND q."enquiryId" IN (
+                       SELECT q2."enquiryId" FROM service_users."EnquiryQuotationVersion" v2
+                         JOIN service_users."EnquiryQuotation" q2 ON q2."id" = v2."quotationId"
+                        WHERE v2."status" = 'ACCEPTED' GROUP BY q2."enquiryId" HAVING count(*) > 1)) d
+            JOIN service_users."EnquiryQuotationVersion" v ON v."id" = d.vid
+            LEFT JOIN service_users."ServiceUserVisitPlan" p ON p."id" = v."convertedVisitPlanId"
+            LEFT JOIN service_users."ServiceUser" su ON su."id" = p."serviceUserId"
+           ORDER BY d.quote;
           \echo '== Visit patterns of each ACCEPTED version'
           WITH rp06_dup AS (
             SELECT e."referenceNumber" AS enquiry, q."quotationNumber" || ' V' || v."versionNumber" AS quote, v."id" AS vid
