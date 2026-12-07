@@ -10,6 +10,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { EmployeeHoursApprovalsModule } from '../employee-hours-approvals/employee-hours-approvals.module';
 import { ServiceUserVisitPlansController } from './service-user-visit-plans.controller';
 import { ServiceUserVisitPlansService } from './service-user-visit-plans.service';
+import { RotaResetService } from './rota-reset.service';
 import { VisitPlanBulkScheduleController } from './visit-plan-bulk-schedule.controller';
 import { VisitPlanBulkScheduleService } from './visit-plan-bulk-schedule.service';
 import { VisitPlanAmendmentImpactService } from './visit-plan-amendment-impact.service';
@@ -48,6 +49,7 @@ import { CareStartReadinessModule } from '../care-start-readiness/care-start-rea
   ],
   providers: [
     ServiceUserVisitPlansService,
+    RotaResetService,
     VisitPlanBulkScheduleService,
     VisitPlanAmendmentImpactService,
     VisitPlanDateChangesService,
