@@ -103,6 +103,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-67 | Medium | Overlapping runs; invoice numbers at draft | Not started | Not scheduled (found in batch 5) | — | All of it |
 | RP-68 | Medium | Quote rounding and VAT vs invoices | Not started | Not scheduled (found in batch 5) | — | All of it (VAT decision) |
 | RP-69 | High | Four-weekly people never on a run | Not started | Not scheduled (found in batch 5) | — | All of it |
+| RP-70 | Medium | Test files are never type-checked | Not started | Not scheduled (found reviewing batch 5) | Batch 5 test files fixed: API `017d1607` | The rest of the code base, and a CI check |
 
 ---
 
@@ -1838,6 +1839,19 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Problem:** conversion can set FOUR_WEEKLY from a council invoice template, but no run cadence includes it, so those people are never billed by a normal run.
 - **Fix:** a four-weekly cadence for runs, with periods anchored to the person's billing start (or the template), and every frequency the system lets you set included by some run; tests per cadence.
 - **Status:** Not started (cadence design, RP-29 area; outside financial controls).
+
+#### RP-70 — Medium — Test files are never type-checked, so tests drift from the code they test
+- **Found:** 2026-12-07, by the coordinator re-running batch 5 (`npx tsc --noEmit -p tsconfig.json`). Jest compiles specs without type checking, and the build config (`tsconfig.build.json`) excludes specs and `prisma/`, so nothing checks them.
+- **Evidence:**
+  - On main (`1cec66e2`): about 130 type errors in 41 `src/**/*.spec.ts` files, plus errors in `prisma/scripts/` and `prisma/seeds/` (for example `persona-schedule.seed.ts:274` uses a visit status `ALLOCATED` that no longer exists).
+  - `src/billing/quote-to-billing.rp19.e2e.spec.ts`: 24 errors (`result.billing.summary` no longer exists on `QuoteBillingCarryOverResult`). The suite is skipped without a database, so it has drifted unnoticed.
+  - Batch 5 added 7 more: two scope specs built services with too few constructor arguments (`referral-mailbox.scope.spec.ts:87,196`, `service-users.scope.spec.ts:122`), so a test that reaches the new dependency would fail on `undefined`; approval handler mocks did not match the handler signature. Fixed in API `017d1607`.
+- **Why it matters:** a test that no longer matches the code can pass while proving nothing, and a missing constructor argument hides until a test reaches it.
+- **Fix:**
+  - Fix every existing error (specs, `prisma/scripts`, `prisma/seeds`); delete scripts that are no longer used rather than patching them.
+  - Add a `typecheck` script covering `src/**/*.spec.ts`, `test/` and `prisma/`, and run it in CI so a new error fails the build.
+- **Acceptance criteria:** `npx tsc --noEmit -p tsconfig.json` exits 0 on main, and CI fails on a new type error in a test or script.
+- **Status:** Not started. Batch 5 files are clean (API `017d1607`).
 
 ## 3. Recommended order of work (by capability, not by phase)
 
