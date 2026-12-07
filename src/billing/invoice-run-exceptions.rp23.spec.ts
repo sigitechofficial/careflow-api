@@ -242,7 +242,7 @@ describe('RP-23 approving a run with exceptions', () => {
 
   it('is refused without a reason, and nothing changes', async () => {
     const { db, state } = makeDb(InvoiceRunStatus.EXCEPTION_FOUND, lines());
-    const err = await approveRun(db, service(db)).catch((e) => e);
+    const err = await approveRun(db, service(db)).catch((e: unknown) => e as Error);
     expect(err).toBeInstanceOf(BadRequestException);
     expect(err.message).toContain('1 exception line');
     expect(state.run.status).toBe(InvoiceRunStatus.EXCEPTION_FOUND);

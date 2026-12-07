@@ -119,7 +119,7 @@ describe('Service user funding branch scope (RP-39)', () => {
 
   beforeEach(() => {
     prisma = prismaMock();
-    funding = new ServiceUserFundingService(prisma, {} as never, {} as never, new OrgScopeService(prisma));
+    funding = new ServiceUserFundingService(prisma, {} as never, {} as never, new OrgScopeService(prisma), {} as never);
   });
 
   it.each([

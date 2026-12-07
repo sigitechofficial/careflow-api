@@ -92,6 +92,7 @@ describe('Referral inbox branch scope (RP-02)', () => {
       {} as never,
       {} as never,
       new OrgScopeService(prisma),
+      {} as never,
     );
     const send = jest.spyOn(automation, 'sendReply');
     const process = jest.spyOn(automation, 'process');
@@ -201,6 +202,7 @@ describe('Referral settings branch scope (RP-02)', () => {
         {} as never,
         {} as never,
         new OrgScopeService(prisma),
+        {} as never,
       );
       jest.spyOn(automation, 'settings').mockResolvedValue({ data: { id: 's1', ...settings } } as never);
       return { automation, prisma };

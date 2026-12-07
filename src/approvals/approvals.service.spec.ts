@@ -10,7 +10,7 @@ import {
   parseFinancialApprovalPolicy,
   validateFinancialApprovalPolicyInput,
 } from './approval-policy';
-import { snapshotHash } from './approval-snapshot.util';
+import { snapshotHash, type ApprovalSnapshot } from './approval-snapshot.util';
 
 type Row = Record<string, any>;
 
@@ -65,8 +65,10 @@ function setup(policy: Record<string, unknown> = {}) {
   const record = { total: '100.00' };
   const handler: jest.Mocked<ApprovalHandler> = {
     kind: ApprovalKind.INVOICE_RUN,
-    currentSnapshot: jest.fn(async () => ({ runId: 'run-1', total: record.total })),
-    apply: jest.fn(async () => undefined),
+    currentSnapshot: jest.fn<Promise<ApprovalSnapshot | null>, Parameters<ApprovalHandler['currentSnapshot']>>(
+      async () => ({ runId: 'run-1', total: record.total }),
+    ),
+    apply: jest.fn<Promise<void>, Parameters<ApprovalHandler['apply']>>(async () => undefined),
     onClosed: jest.fn(async () => undefined),
     afterCommit: jest.fn(async () => undefined),
   };
