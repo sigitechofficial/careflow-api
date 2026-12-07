@@ -14,6 +14,8 @@ import { VisitReconciliationsController } from './visit-reconciliations.controll
 import { PayrollRunsController } from './payroll-runs.controller';
 import { InvoiceRunsController } from './invoice-runs.controller';
 import { PaymentsController } from './payments.controller';
+import { InvoiceCorrectionsController } from './invoice-corrections.controller';
+import { InvoiceCorrectionsService } from './invoice-corrections.service';
 import { EmployeePayoutsController } from './employee-payouts.controller';
 import { PayCardsService, ChargeCardsService } from './billing-cards.service';
 import { FundingContractsService } from './funding-contracts.service';
@@ -60,6 +62,7 @@ import { MileageRatesService } from './mileage-rates.service';
     PayrollRunsController,
     InvoiceRunsController,
     PaymentsController,
+    InvoiceCorrectionsController,
     EmployeePayoutsController,
     WageTypesController,
     BankHolidaysController,
@@ -79,6 +82,7 @@ import { MileageRatesService } from './mileage-rates.service';
     InvoiceRunsService,
     InvoiceTimebankService,
     PaymentsService,
+    InvoiceCorrectionsService,
     EmployeePayoutsService,
     EmployeePayoutAutoJob,
     InvoiceRunCalculationRecoveryJob,

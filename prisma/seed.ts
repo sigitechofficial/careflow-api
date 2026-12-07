@@ -422,6 +422,8 @@ async function main() {
     'billing.invoice_runs.read',
     'billing.invoice_runs.manage',
     'billing.invoice_runs.approve',
+    'billing.invoices.correct',
+    'billing.invoices.credit_approve',
     'billing.payments.read',
     'billing.payments.manage',
     'ecm.read',
@@ -634,6 +636,8 @@ async function main() {
     'billing.invoice_runs.read',
     'billing.invoice_runs.manage',
     'billing.invoice_runs.approve',
+    'billing.invoices.correct',
+    'billing.invoices.credit_approve',
     'billing.payments.read',
     'billing.payments.manage',
     // Incident Management
@@ -1051,6 +1055,8 @@ async function main() {
     'billing.invoice_runs.read',
     'billing.invoice_runs.manage',
     'billing.invoice_runs.approve',
+    'billing.invoices.correct',
+    'billing.invoices.credit_approve',
     'billing.payments.read',
     'billing.payments.manage',
 

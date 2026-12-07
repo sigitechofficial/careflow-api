@@ -10569,6 +10569,8 @@ model ServiceUserAgreedCharge {
   invoiceRunId             String?               @db.Uuid
   sourceQuotationVersionId String?               @db.Uuid
   sourceQuotationExtraId   String?               @unique @db.Uuid
+  /// RP-27: a supplementary charge correcting this invoice (billed on the next run).
+  adjustmentOfInvoiceDocumentId String?          @db.Uuid
   notes                    String?
   createdById              String?               @db.Uuid
   createdAt                DateTime              @default(now())
@@ -10988,6 +10990,11 @@ enum InvoiceRunAuditAction {
   EXCEPTIONS_EXCLUDED
   /// RP-35: a payment allocation was reversed (who, when, why in metadata); never deleted.
   PAYMENT_ALLOCATION_REVERSED
+  /// RP-27: invoice corrections (details in metadata).
+  INVOICE_VOIDED
+  CREDIT_NOTE_ISSUED
+  INVOICE_ADJUSTED
+  INVOICE_DISPUTE
 
   @@schema("billing")
 }
@@ -11589,9 +11596,22 @@ model InvoiceDocument {
   status         InvoiceDocumentStatus @default(OPEN)
   /// RP-34 migration: the number this payer actually received when one number covered several payers.
   issuedAsNumber String?
+  /// RP-27: void (only before it was sent or paid), with who, when and why.
+  voidedAt            DateTime?
+  voidedById          String?   @db.Uuid
+  voidReason          String?
+  /// RP-27: dispute with the payer: reason, owner, and how it was resolved (credit or confirmation).
+  disputedAt          DateTime?
+  disputedById        String?   @db.Uuid
+  disputeReason       String?
+  disputeOwnerId      String?   @db.Uuid
+  disputeResolvedAt   DateTime?
+  disputeResolvedById String?   @db.Uuid
+  disputeResolution   String?
 
   invoiceRun  InvoiceRun          @relation(fields: [invoiceRunId], references: [id], onDelete: Cascade)
   allocations PaymentAllocation[]
+  creditNotes CreditNote[]
 
   @@unique([invoiceRunId, serviceUserId, payerKey])
   @@index([funderId])
@@ -11724,6 +11744,46 @@ model InvoiceRunClaim {
   @@index([invoiceRunId])
   @@index([serviceUserId])
   @@index([agreedChargeId])
+  @@schema("billing")
+}
+
+/// RP-27: a credit note against one payer's invoice, in its own number sequence (CN-1001, …), approved
+/// through RP-37 (CREDIT_NOTE). Issued credits reduce the invoice balance (creditedAmount). Never deleted.
+model CreditNote {
+  id                String    @id @default(uuid()) @db.Uuid
+  invoiceDocumentId String    @db.Uuid
+  invoiceRunId      String    @db.Uuid
+  serviceUserId     String    @db.Uuid
+  creditNumber      String?   @unique
+  sequenceValue     Int?
+  /// FULL or PARTIAL
+  kind              String    @db.VarChar(10)
+  amount            Decimal   @db.Decimal(12, 2)
+  reason            String
+  /// A full credit that sends the visits to the next run (credit + re-bill).
+  rebillVisits      Boolean   @default(false)
+  /// PENDING_APPROVAL, ISSUED, REJECTED, WITHDRAWN
+  status            String    @default("PENDING_APPROVAL") @db.VarChar(20)
+  approvalRequestId String?   @db.Uuid
+  createdById       String    @db.Uuid
+  createdAt         DateTime  @default(now())
+  issuedAt          DateTime?
+  approvedById      String?   @db.Uuid
+  updatedAt         DateTime  @updatedAt
+
+  invoiceDocument InvoiceDocument @relation(fields: [invoiceDocumentId], references: [id], onDelete: Restrict)
+
+  @@index([invoiceDocumentId])
+  @@index([serviceUserId])
+  @@schema("billing")
+}
+
+/// RP-27: single-row counter for credit note numbers (starts at 1000 → CN-1001).
+model CreditNoteNumberSequence {
+  id        Int      @id @default(1)
+  lastValue Int      @default(1000)
+  updatedAt DateTime @default(now())
+
   @@schema("billing")
 }
 

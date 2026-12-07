@@ -623,6 +623,8 @@ export class PaymentsService {
       include: {
         invoiceRun: { select: { periodLabel: true, periodStart: true, periodEnd: true, status: true } },
         allocations: { include: { payment: { select: { reference: true, receivedDate: true, paymentType: true } } }, orderBy: { createdAt: 'asc' } },
+        // RP-27: issued credit notes appear on the statement with their own numbers.
+        creditNotes: { where: { status: 'ISSUED' }, orderBy: { issuedAt: 'asc' } },
       },
       orderBy: [{ invoiceDate: 'asc' }, { invoiceNumber: 'asc' }],
     });
@@ -654,6 +656,12 @@ export class PaymentsService {
           amount: gbp(a.amount),
           reversed: a.reversedAt != null,
           reversalReason: a.reversalReason,
+        })),
+        creditNotes: d.creditNotes.map((c) => ({
+          creditNumber: c.creditNumber,
+          issuedAt: c.issuedAt?.toISOString().slice(0, 10) ?? null,
+          amount: gbp(c.amount),
+          reason: c.reason,
         })),
       };
     });

@@ -779,5 +779,11 @@ export enum AuditAction {
   // RP-35: payment allocations (central audit log)
   PAYMENT_ALLOCATED = 'payment_allocated',
   PAYMENT_ALLOCATION_REVERSED = 'payment_allocation_reversed',
+  // RP-27: invoice corrections
+  INVOICE_VOIDED = 'invoice_voided',
+  CREDIT_NOTE_ISSUED = 'credit_note_issued',
+  INVOICE_ADJUSTED = 'invoice_adjusted',
+  INVOICE_DISPUTED = 'invoice_disputed',
+  INVOICE_DISPUTE_RESOLVED = 'invoice_dispute_resolved',
   QUOTE_STANDARD_RATE_VERSION = 'quote_standard_rate_version',
 }

@@ -60,14 +60,14 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-24 | High | Invoiced visits can be re-priced | Fixed | `journey-fixes` | API `0815bce`, `58a7021`, `9ffbcd5` | — |
 | RP-25 | High | Run status changes not atomic | Fixed | `journey-fixes` | API `24b7810`; admin `4414f117` | — |
 | RP-26 | High | Runs sent unlocked; resend broken | Fixed | `journey-fixes` | API `24b7810`, `4387763`, `fc756eb`; admin `c2f7abd9` | — |
-| RP-27 | High | Invoices cannot be corrected | Not started | Batch 5 | — | All of it |
+| RP-27 | High | Invoices cannot be corrected | Fixed | Batch 5 (`journey-financial-controls`) | API `(RP-27 commit)`; admin `0f6d7491` | Refunds of money already paid |
 | RP-28 | High | Multi-funder split by name | Fixed | Integration | API `2aefe66` | — |
 | RP-29 | Medium | Run silently leaves out other cadences | Partly fixed | `journey-pricing` + integration | API `6796a37`, `9a0eed8`, `0022ae8`; admin `4d0fbb74`, `fe344c23` | See "Current status" under RP-29 |
 | RP-30 | Medium | Private client invoices as CSV | Not started | Batch 8 | — | All of it |
 | RP-31 | Medium | Billing exceptions not fixable | Not started | Batch 8 | — | All of it |
 | RP-32 | Medium | Invoice reads write; dates fixed at draft | Not started | Not scheduled | — | All of it |
 | RP-33 | Low | Invoice run tidy-ups | Not started | Batch 8 | — | All of it |
-| RP-34 | High | Payments allocated to a whole run | Fixed | Batch 5 (`journey-financial-controls`) | API `(RP-34 commit)`; admin `dd080547` | Reminders; per-payer payment terms |
+| RP-34 | High | Payments allocated to a whole run | Fixed | Batch 5 (`journey-financial-controls`) | API `7b625529`; admin `dd080547` | Reminders; per-payer payment terms |
 | RP-35 | High | Payment allocation race; hard delete | Fixed | Batch 5 (`journey-financial-controls`) | API `4cd4eb31`; admin `d75914fe` | — |
 | RP-36 | Medium | Payments pages not in navigation | Not started | Batch 8 | — | All of it |
 | RP-37 | High | No maker/checker on money | Fixed | Batch 5 (`journey-financial-controls`) | API `4eccec05`; admin `eb64dbaf` | — |
@@ -99,6 +99,8 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-63 | High | Managers could not start care from the record | Fixed | Batch 4 | API `b3a9ef79`; admin `91106243` | — |
 | RP-64 | Low | Professional contacts table missing fields | Fixed | Batch 4 | admin `d3c7565e` | — |
 | RP-65 | High | Approved funding terms editable without approval | Not started | Not scheduled (found in batch 5) | — | All of it |
+| RP-66 | High | Visit override reason, false success, bill-window charge changes | Not started | Not scheduled (found in batch 5) | — | All of it |
+| RP-67 | Medium | Overlapping runs; invoice numbers at draft | Not started | Not scheduled (found in batch 5) | — | All of it |
 
 ---
 
@@ -428,6 +430,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - **Admin:** quote page — "Submit for approval" on a draft (plus "Approve" for a quote approver), the approval panel with who asked, Approve / Reject (reason) / Withdraw and the history, and toasts that say whether it was approved or is waiting. Charge card edit — on a card in use, "New rates take effect from" and "Why the rates change", with the explanation that the rates are never changed in place; the card shows its rate history and any change waiting for approval. Referral settings › standard rates — the date changed rates take effect and the list of changes waiting for approval or starting later.
   - Tests: `src/billing/rate-versions.rp07.spec.ts` (13: rates in force by visit day, current rates with no day, change size for card and standard rates; a card that priced visits keeps its rates and asks for a version with date, size and note; no back-dated rates; a draft card that never priced is replaced directly; a standard rate change is a new pending version and the version in force is untouched; same rates change nothing; empty asks to withdraw; DRAFT → APPROVED refused; approve asks with every preparer and the discount; a sent quote cannot be approved; an automatic quote asks as the system). `approval-db-guards.race.spec.ts` (+1, `CAREFLOW_DB_RACE=1`: a standard rate version cannot be edited or deleted but can be approved; superseded charge card rates cannot be changed or deleted). Existing CRM, referral and billing suites pass unchanged except the referral scope spec, which now passes the standard rates service.
   - Left: notes on a standard rate version cannot be changed on their own (a note change alone is not a new version); a hand-typed weekly total on a quote always counts as "no measure" (always needs the second person when quotes do).
+  - **Journey work log cross-reference:** Covers JMAP-13 (quote preparation separated from approval). Covers JMAP-11 under the default policy: automatic quotes are no longer approved or sent on their own (they wait for a person unless the organisation's policy allows them within a discount threshold) and the standard rates they use are approved versions; the wider referral-automation auto-send rules in `REFERRAL_AUTOMATION_REVIEW.md` are not changed here.
 
 #### RP-08 — Medium — Quote expiry inconsistent; legacy CareQuotation writes not atomic; third-party funding can be saved as CONFIRMED by the client
 - **Sources:** BE-19, BE-20, SEC-6(2).
@@ -891,6 +894,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - Tests: `src/service-user-funding/funding-status.rp20.spec.ts` (9: status on create / update is a 400 through the real validation pipe; the transition table for approve, reject, suspend, resume, end; the refusal wording; suspend writes the reason, audits from / to and supersedes a waiting approval; reject of an Active line is 409 with nothing written; approve of an Ended line is 409 before anything is asked; approve of a Pending line is asked with the line's preparers and the snapshot; resume is asked for approval and never written directly; the snapshot changes with any approved field). `service-users.scope.spec.ts` covers reject / suspend / resume for another branch's person (404). `quote-to-billing.rp19.e2e.spec.ts`: the council share of a mixed quote is Pending and asked for approval with the converter as maker; the client share is Approved.
   - Live data to review (not changed by any migration): funding lines that are Approved / Active with no approver recorded were made so through the removed status route or the old create path. They stay as they are (they bill today); the list for the main database is in the batch 5 report so an approver can confirm them.
   - Left: changing the billing terms of a line that is already Approved / Active (funder, dates, amounts, split, card) still takes effect without approval — new item **RP-65**.
+  - **Journey work log cross-reference:** SSOT-14 (accepted quote's funding split becomes funding lines) was already closed by RP-19's carry-over; the part that waited on RP-20 — council funding confirmed on the quote being approved by the converting user — is closed here (Pending + approval by someone else).
 
 #### RP-21 — Medium — Split percentages: totals below 100% allowed, dates ignored, the last funder absorbs any difference
 - **Sources:** BE-15.
@@ -1004,6 +1008,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
     - a claim clash while calculating says to calculate again;
     - a clash at lock says nothing changed and to contact CareAdmin support quoting the run and visits.
   - These refusals are 409s. Spec: `invoice-lock-messages.spec.ts` (3).
+- **Status update (2026-12-07, batch 5):** JRY-100 re-check: visits billed on runs approved by older code after the first backfill had `includedInInvoiceRunId` but no charge lock, so their bill window could still be edited (200 on PAID INV-1002). Migration `20270306050000_charge_lock_backfill_issued_runs` locks every such visit to the run that already claims or included it (0 rows on careadmin_integration; 2 rows on the main database, fixed when it migrates). API `@@BACKFILL@@`.
 
 #### RP-25 — High — Invoice run status changes are not atomic, and CALCULATING has no way out
 - **Sources:** BE-5, SEC-9 (part).
@@ -1074,6 +1079,19 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Acceptance criteria:**
   - A locked line can be corrected with a credit plus a re-bill, linked in the audit trail.
   - Totals per person and per funder net correctly.
+- **Status (2026-12-07, batch 5): Fixed.** API `(RP-27 commit)`; admin `0f6d7491`. Migration `20270306040000_invoice_corrections`. Covers JRY-101 and the screen half of JRY-47.
+  - **A sent invoice is never edited in place.** Every correction names one payer's invoice (RP-34) through `InvoiceCorrectionsService` (`/billing/invoices`, organisation finance scope like invoice runs):
+    - **Void** (`POST /billing/invoices/:id/void`, reason ≥ 5, `billing.invoices.correct`): only on a locked run, before the invoice is emailed or the run recorded as sent, and with nothing paid or credited; otherwise 409 with the reason ("This invoice has been sent, so it cannot be voided. Issue a credit note instead."). The invoice becomes VOID with who / when / why; its visits and charged cancellations go to the next run when no other standing invoice on the run bills them (claim removed, RP-24 charge lock released through the guarded release path).
+    - **Credit note** (`POST /billing/invoices/:id/credit-notes`, FULL or PARTIAL, reason): created waiting for approval and asked through RP-37 (kind CREDIT_NOTE, permission `billing.invoices.credit_approve`, threshold on the amount). The checker's approval numbers it in its own sequence (`CN-1001`, …), issues it and records approver and maker. Issued credits reduce the invoice balance through the same balance as payments (`creditedAmount`, trigger), so outstanding = total − credited − paid; credits plus payments can never exceed the total (service check and trigger `OVER_CREDIT`). A full credit with "re-bill the visits" releases their charge lock and claim so the next run bills them again at the corrected price (credit + re-bill). A credit note is never deleted or changed once decided (trigger `CREDIT_HISTORY`).
+    - **Supplementary charge** (`POST …/supplementary-charges`, amount, description): a one-off agreed charge for that person and payer's funding line, linked to the original invoice (`adjustmentOfInvoiceDocumentId`), billed on the next run.
+    - **Dispute** (`POST …/dispute` with reason and owner; `POST …/resolve-dispute` with how it was resolved).
+    - Each is audited on the run's trail (`INVOICE_VOIDED`, `CREDIT_NOTE_ISSUED`, `INVOICE_ADJUSTED`, `INVOICE_DISPUTE`) and in the central log (`invoice_voided`, `credit_note_issued`, `invoice_adjusted`, `invoice_disputed`, `invoice_dispute_resolved`). A run's Paid / Part paid status counts credits like payments.
+  - **Statements and exports:** the statement of account (RP-34) lists each invoice's issued credit notes with their numbers; `GET /billing/invoices/credit-notes/export` gives issued credit notes as CSV for the accounts system.
+  - **Messages:** the frozen-charge refusal now points to the correction that exists ("correct invoice … on its invoice run page: a credit note … or a supplementary charge") instead of "CareAdmin cannot raise credit notes yet".
+  - **Permissions:** `billing.invoices.correct` (every role holding `billing.invoice_runs.manage`) and `billing.invoices.credit_approve` (every role holding `billing.invoice_runs.approve`), on the Invoices and Approve money jobs.
+  - **Admin:** invoice run page › "Invoices by payer and corrections": each payer's invoice with total, paid, credited, outstanding and status, its credit notes (waiting / issued with CN number), supplementary charges, void and dispute, and Credit note / Add charge / Void / Dispute / Resolve dispute buttons with plain-English explanations ("Sent: cannot be voided" when it was sent). JRY-47: the invoice run and visit reconciliation "Delete all" buttons show only in builds made for testing (`VITE_ALLOW_FINANCIAL_TEST_RESET=true`); the API was already refused outside test environments. (The pay-side "Delete all periods" on employee payouts is payroll, outside this batch.)
+  - Tests: `src/billing/invoice-corrections.race.spec.ts` (3, `CAREFLOW_DB_RACE=1`): a void is refused after sending and recorded with the reason before sending; a partial credit waits, the maker cannot approve it, the checker's approval gives a `CN-` number and reduces the balance, a payment over the remaining balance is refused, paying the rest makes the invoice and run Paid; a credit over what is owed is refused, an issued credit cannot be deleted, a full credit settles the invoice. `invoice-lock-messages.spec.ts` updated.
+  - Left: refunds of money already paid (a credit can only cover what is still owed; reverse the allocation first); voiding on an approved but not yet locked run (lock first).
 
 #### RP-28 — High — Multi-funder invoice split matches funders by display name and parses formatted money strings
 - **Sources:** BE-14.
@@ -1235,7 +1253,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - A council remittance marks only that council's documents as paid.
   - Allocating more than a document's outstanding amount fails.
   - Aged debt per payer matches the per-document balances.
-- **Status (2026-12-07, batch 5): Fixed.** API `(RP-34 commit)`; admin `dd080547`. Migration `20270306030000_invoice_per_payer`.
+- **Status (2026-12-07, batch 5): Fixed.** API `7b625529`; admin `dd080547`. Migration `20270306030000_invoice_per_payer`.
   - **One invoice per (run, person, payer):** `InvoiceDocument` has `funderId` / `payerKey` (funder id, or `direct`), its own `total` (exact sum of that payer's billable lines), and a balance derived by trigger from live allocations: `paidAmount`, `creditedAmount` (credit notes, RP-27) and `status` OPEN / PART_PAID / PAID / VOID. Unique key (run, person, payer). Each payer has its own invoice number. `syncInvoiceDocuments` keeps documents in step with the lines on a run not yet issued (new payers numbered from the sequence, vanished payers removed when nothing was paid), and never renumbers or re-totals an issued run. Approving with exceptions re-syncs documents per payer.
   - **Allocations go to one payer's invoice:** `PaymentAllocation.invoiceDocumentId` (required for a live allocation, check constraint); the API takes `invoiceDocumentId` (no longer `invoiceRunId`). A payment can pay several invoices of one run (a council remittance for several people); one live allocation per payment and invoice. The over-allocation trigger now locks the payment and that invoice and checks the invoice's outstanding (total − credited − paid); a void invoice cannot be paid. The service locks payment, invoice and run in id order.
   - **Run status derived from its invoices:** Paid when no invoice has anything outstanding, Part paid when money has been received, else Sent.
@@ -1244,6 +1262,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - **Admin:** payment dialogs list and link to one payer's invoice ("INV-1002 · person · payer — £x due"); the funder payment dialog on a run finds that payer's invoice; the payment's links show the invoice number; the profile Invoices tab has a Statement of account (each payer's invoices, payments, credits, outstanding, status, balance).
   - Tests: `payment-allocation.race.spec.ts` now allocates to invoices and adds (`CAREFLOW_DB_RACE=1`): a council remittance pays only the council's invoice (Part paid) while the family invoice stays Open; more than the council invoice's outstanding is refused even with money left on the payment; both paid → invoices and run Paid. `invoice-run-exceptions.rp23.spec.ts` updated for per-payer documents.
   - Left: payment reminders by invoice; payment terms per payer (terms still come from the person's card, not the funder).
+  - **Journey work log cross-reference:** Covers JRY-102 (one invoice per payer, unique key changed) and JRY-103 (council remittance pays only the council's invoice; aged debt from invoice balances). JRY-103's overpayment: money beyond an invoice's balance cannot be allocated and stays on the payment as unlinked credit ("Still to link"); a credit ledger for overpayments is not built. JRY-114 (overlapping runs, numbers taken at draft) is outside financial controls: logged as **RP-67**.
 
 #### RP-35 — High — Payment allocation race over-allocates; removal is a hard delete with no audit; money handled as floats
 - **Sources:** BE-10, BE-16, SEC-11.
@@ -1322,6 +1341,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - Tests: `src/approvals/approvals.service.spec.ts` (22: defaults, thresholds, validation; preparer only asks, Super Admin included; another approver applies at once; no permission only asks; no known preparer means the actor is the maker; policy off is single-person; threshold below / at; system approval only within policy; same values keep the request, changed values supersede; approver on a waiting record decides it; maker and preparer 403 on decide; permission needed; checker approves with audit and follow-up; stale record 409 and superseded; decided cannot be decided again; reject needs a reason and a checker; withdraw rules; canonical hash). `src/approvals/approval-db-guards.race.spec.ts` (4, `CAREFLOW_DB_RACE=1`, rolled back: checker = maker / preparer refused by the database, one pending per record, history cannot be deleted or rewritten, an issued run and its lines are frozen while payment progress is allowed and the reset switch opens it). Route meta-test (+1). Updated `invoice-run-exceptions.rp23.spec.ts`, `charge-lock.rp24.spec.ts`, `invoice-run-lifecycle.rp25.spec.ts` for the approval running inside the decision. Admin `ApprovalStatusPanel.test.tsx` (4).
   - Live checks: see "Batch 5 live checks" under RP-27.
   - Left: none for this item. Funding status commands are RP-20, quote approval RP-07, credit notes RP-27.
+  - **Journey work log cross-reference (batch 5):** Covers JMAP-28 (maker / checker on invoice run approval; the atomic-claim half was RP-22 / RP-25). JRY-46, JRY-69 and JRY-104 are confirmed in code but go past this fix (the per-visit manager override's optional reason and false success, and bill-window edits that change the charge without approval or charge-side audit): logged as **RP-66**.
 
 ### H. Access control and data protection
 
@@ -1773,6 +1793,21 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Fix:** treat a change to the billing terms of an Approved / Active line as an amendment: an RP-37 FUNDING request (snapshot = the proposed terms and the date they take effect) that a second person approves; until then the line keeps its approved terms. Non-billing fields (contact, notes, references) stay directly editable. Splits changed together across lines (RP-21) go as one request. Apply the same policy threshold (weekly budget).
 - **Acceptance:** an edit of the weekly budget, split, dates, funder or card on an Active line by its preparer leaves the line unchanged and creates a pending request; the checker's approval applies it with an audit entry naming both; a contact or note edit applies at once.
 - **Status:** Not started (found in batch 5; outside this batch's brief).
+
+#### RP-66 — High — Per-visit manager override: optional reason, false success, and charge changes through the bill window without approval or audit
+- **Found:** batch 5, from the journey work log (JRY-46, JRY-69, JRY-104), confirmed in code.
+- **Where:** admin `BillingVisitReconciliationPanel.tsx` (override dialog: "You can confirm without a reason"); `visit-reconciliations.service.ts` `approve` (manager override path) and `update` (bill window fields), `evaluateInternal` (re-stamps approval evidence).
+- **Problem:** the manager override on a visit can be confirmed without a reason; when the visit cannot move it still returns 201 and writes an "approved" audit row while the visit stays Pending review (also for pay-only approval); changing the billable window changes the charge (e.g. 60 minutes at £8.17) with no reason, no second person and only pay fields in the audit, and a later re-evaluation re-stamps manager approvals as AUTO_VERIFIED. RP-37 put the manual billable amount (`setBillableAmount`) behind maker / checker but not these paths.
+- **Fix:** a mandatory reason on every override; the override either moves the visit or fails with 409 (and audits nothing); a bill-window change that changes the charge goes through the RP-37 BILLABLE_OVERRIDE request like a manual amount; charge-side old / new values in the audit; re-evaluation keeps a manager's approval evidence.
+- **Repro:** open a visit in Pending review › Approve with override without a reason (accepted); PATCH `approvedBillEnd` on an unlocked visit (charge changes, audit shows pay fields only).
+- **Status:** Not started (outside this batch's scope).
+
+#### RP-67 — Medium — Overlapping invoice runs can be created, and invoice numbers are taken at draft and on read
+- **Found:** batch 5, from the journey work log (JRY-114).
+- **Where:** `invoice-runs.service.ts` `create` (number at create), `getById` / `list` (numbers allocated on read), invoice date = calculation date.
+- **Problem:** a second run for an overlapping period and cadence is created with no warning (RP-22 stops double billing, not the duplicate run); draft runs consume invoice numbers; reads write numbers (RP-32).
+- **Fix:** one open run per period, cadence and scope; numbers and invoice dates assigned when the run is issued (lock); reads never write.
+- **Status:** Not started (outside financial controls).
 
 ## 3. Recommended order of work (by capability, not by phase)
 

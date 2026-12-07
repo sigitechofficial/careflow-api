@@ -1,8 +1,8 @@
 /**
  * What the office is told when an invoiced charge or a claimed visit stops what they are doing.
- * One place, so every refusal names the invoice and a next step that exists today. CareAdmin has no
- * credit notes yet (RP-27) and an approved invoice run cannot be reopened, so the next step for a
- * wrong invoiced charge is finance correcting that invoice in the accounts system.
+ * One place, so every refusal names the invoice and a next step that exists today. An approved invoice
+ * run cannot be reopened; a wrong invoiced charge is corrected on the invoice (RP-27): a credit note
+ * (which can send the visit to the next run to be billed again) or a supplementary charge.
  */
 
 export type InvoiceRef = { invoiceNumber: string | null; periodLabel?: string | null } | null;
@@ -22,9 +22,9 @@ export function chargeFrozenMessage(ref: InvoiceRef, what: 'visit' | 'cancellati
   const subject = what === 'visit' ? "This visit's charge" : 'This cancellation charge';
   return (
     `${subject} is on ${label}, which has been approved, so it can no longer be changed in CareAdmin. ` +
-    `If the charge is wrong, ask your finance team to correct ${label}: CareAdmin cannot raise credit ` +
-    'notes yet, so they issue the credit note in your accounts system. You can record the reason in ' +
-    (what === 'visit' ? "this visit's approval notes." : 'the cancellation notes.')
+    `If the charge is wrong, correct ${label} on its invoice run page: a credit note (a full credit can send ` +
+    'this visit to the next run to be billed again at the right price) or a supplementary charge. You can ' +
+    'record the reason in ' + (what === 'visit' ? "this visit's approval notes." : 'the cancellation notes.')
   );
 }
 
