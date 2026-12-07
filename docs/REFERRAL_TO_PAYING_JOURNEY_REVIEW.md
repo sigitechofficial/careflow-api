@@ -98,7 +98,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-62 | High | Charge card check passed on an organisation default | Fixed | Batch 4 | API `76796856` | Whether billing should refuse a lapsed or draft explicit card |
 | RP-63 | High | Managers could not start care from the record | Fixed | Batch 4 | API `b3a9ef79`; admin `91106243` | — |
 | RP-64 | Low | Professional contacts table missing fields | Fixed | Batch 4 | admin `d3c7565e` | — |
-| RP-90 | Critical | Any coordinator could wipe every branch's rota through a dev endpoint | Fixed | Hotfix `hotfix-rota-reset` | API `ca26fe61`, `4190d8c1`, `7de36983`; admin `b6020a48`, `47075dab` | Sibling bulk deletes listed under RP-90 (hours requests delete-all first) |
+| RP-90 | Critical | Any coordinator could wipe every branch's rota through a dev endpoint | Fixed | Hotfix `hotfix-rota-reset` | API `ca26fe61`, `4190d8c1`, `7de36983`; admin `b6020a48`, `47075dab`, `5b81dadc` | Sibling bulk deletes listed under RP-90 (hours requests delete-all first) |
 
 ---
 
@@ -1756,6 +1756,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
     - API `7de36983`: old routes removed, governed reset added.
     - Admin `b6020a48`: Dom Care setting.
     - Admin `47075dab`: reset action and dialog.
+    - Admin `5b81dadc`: the dialog shows dates in the organisation format (date display guard).
   - **API tests:**
     - `rota-reset.util.spec.ts` (7): what may be removed and what is kept, for visits and plans.
     - `rota-reset.service.spec.ts` (7):
