@@ -3406,6 +3406,9 @@ export class InvoiceRunsService implements OnModuleInit {
       data: { approvedAt, approvedById: approverId },
     });
     const excluded = await this.excludeExceptionLines(tx, id, approverId, reason, approvedAt);
+    // L4-M6-011: a visit whose charge changed after the run was calculated would be frozen at an amount
+    // the invoice does not show. Nothing is approved; the run must be calculated again.
+    await this.assertLinesMatchCurrentCharges(tx, id);
     // RP-24: from approval on, the charge of every visit the run bills is frozen.
     await this.lockChargesOfRun(tx, id, approvedAt);
     // RP-19: a one-off agreed charge the run bills is now invoiced (never billed again).
@@ -3424,6 +3427,48 @@ export class InvoiceRunsService implements OnModuleInit {
         : {}),
       ...(Object.keys(metadata).length ? { metadata } : {}),
     });
+  }
+
+  /** RP-34: Sent / Part paid / Paid from the run's (non-void) invoices: payments and credits against totals. */
+  private async syncPaymentProgress(tx: Prisma.TransactionClient, id: string): Promise<void> {
+    const run = await tx.invoiceRun.findUnique({
+      where: { id },
+      include: { documents: { where: { status: { not: 'VOID' } } } },
+    });
+    const progress: InvoiceRunStatus[] = [InvoiceRunStatus.SENT, InvoiceRunStatus.PART_PAID, InvoiceRunStatus.PAID];
+    if (!run || !progress.includes(run.status)) return;
+    const zero = new Prisma.Decimal(0);
+    const documents = run.documents ?? [];
+    const settled = documents.reduce((t, d) => t.plus(d.paidAmount).plus(d.creditedAmount), zero);
+    const outstanding = documents.reduce(
+      (t, d) => t.plus(Prisma.Decimal.max(zero, new Prisma.Decimal(d.total).minus(d.paidAmount).minus(d.creditedAmount))),
+      zero,
+    );
+    const next = settled.lte(0) ? InvoiceRunStatus.SENT : outstanding.lte(0) ? InvoiceRunStatus.PAID : InvoiceRunStatus.PART_PAID;
+    if (next !== run.status) await transitionInvoiceRun(tx, { id, from: run.status, to: next });
+  }
+
+  /** L4-M6-011: every billed visit line still equals the visit's current payer share. */
+  private async assertLinesMatchCurrentCharges(tx: Prisma.TransactionClient, id: string): Promise<void> {
+    const lines = await tx.invoiceRunLine.findMany({
+      where: { invoiceRunId: id, exceptionMessage: null, lineType: InvoiceRunLineType.VISIT_CHARGE, visitReconciliationId: { not: null } },
+      select: { visitReconciliationId: true, serviceUserFundingId: true, amount: true, visitRef: true },
+    });
+    if (!lines.length) return;
+    const shares = await tx.visitChargeShare.findMany({
+      where: { visitReconciliationId: { in: [...new Set(lines.map((l) => l.visitReconciliationId!))] } },
+      select: { visitReconciliationId: true, serviceUserFundingId: true, amount: true },
+    });
+    const shareOf = new Map(shares.map((sh) => [`${sh.visitReconciliationId}|${sh.serviceUserFundingId}`, sh.amount]));
+    const changed = lines.filter((l) => {
+      const now = shareOf.get(`${l.visitReconciliationId}|${l.serviceUserFundingId}`);
+      return now === undefined || !new Prisma.Decimal(now).equals(l.amount);
+    });
+    if (changed.length) {
+      throw new ConflictException(
+        `The charge of ${changed.length === 1 ? `visit ${changed[0]!.visitRef ?? ''}` : `${changed.length} visits`} changed after this run was calculated. Nothing was approved: calculate the run again.`,
+      );
+    }
   }
 
   /**
@@ -4036,6 +4081,9 @@ export class InvoiceRunsService implements OnModuleInit {
         actorUserId: userId,
         occurredAt: sentAt,
       });
+      // L4-M7-003: money allocated (or credited) while the run was approved or locked counts at once:
+      // the run moves on from Sent to Part paid / Paid from its invoices' balances.
+      await this.syncPaymentProgress(tx, id);
     });
     return this.getById(id);
   }

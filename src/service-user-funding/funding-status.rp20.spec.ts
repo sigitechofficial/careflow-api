@@ -179,3 +179,30 @@ describe('RP-20 funding commands', () => {
     expect(a).not.toEqual(b);
   });
 });
+
+describe('RP-20 / L4-M5-013 unapproved funding is never invoiced', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { invoiceFundingOn, invoiceFundingIssue } = require('../billing/funding-at-date.util');
+  const dayOf = (d: Date) => d.toISOString().slice(0, 10);
+  const line = (status: string) => ({
+    id: status,
+    status,
+    isActive: true,
+    startDate: new Date('2026-01-01'),
+    endDate: null,
+    createdAt: new Date('2026-01-01'),
+    funder: { name: `Funder ${status}` },
+  });
+
+  it('a Pending (or Unknown) line covering the day does not bill; the visit says it waits for approval', () => {
+    const onDay = invoiceFundingOn([line('PENDING'), line('UNKNOWN')], '2026-03-02', dayOf);
+    expect(onDay.inForce).toEqual([]);
+    expect(onDay.awaitingApproval.map((l: { id: string }) => l.id)).toEqual(['PENDING', 'UNKNOWN']);
+    expect(invoiceFundingIssue(onDay, (l: { funder: { name: string } }) => l.funder.name)).toContain('waiting for approval');
+  });
+
+  it('an Approved or Active line bills', () => {
+    const onDay = invoiceFundingOn([line('ACTIVE'), line('APPROVED')], '2026-03-02', dayOf);
+    expect(onDay.inForce.map((l: { id: string }) => l.id)).toEqual(['ACTIVE', 'APPROVED']);
+  });
+});

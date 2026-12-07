@@ -18,7 +18,11 @@ import { transitionInvoiceRun } from './invoice-run-state.util';
 import { DIRECT_PAYER_KEY } from './invoice-runs.service';
 
 const ZERO = new Prisma.Decimal(0);
-const gbp = (v: Prisma.Decimal | string | number) => `£${new Prisma.Decimal(v as Prisma.Decimal.Value).toFixed(2)}`;
+/** £1,234.50: exact, two decimals, thousands grouped. */
+const gbp = (v: Prisma.Decimal | string | number) => {
+  const [whole, pence] = new Prisma.Decimal(v as Prisma.Decimal.Value).toFixed(2).split('.');
+  return `£${whole!.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${pence}`;
+};
 const SENT_RUN_STATUSES: InvoiceRunStatus[] = [
   InvoiceRunStatus.SENT,
   InvoiceRunStatus.PART_PAID,

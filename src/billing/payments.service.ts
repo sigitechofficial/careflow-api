@@ -108,8 +108,12 @@ function documentOutstanding(d: { total: Prisma.Decimal; creditedAmount: Prisma.
   return Prisma.Decimal.max(ZERO, new Prisma.Decimal(d.total).minus(d.creditedAmount).minus(paid));
 }
 
+/** £1,234.50: exact, two decimals, thousands grouped (L5 money format). */
 function gbp(v: Prisma.Decimal | number | string): string {
-  return `£${new Prisma.Decimal(v as Prisma.Decimal.Value).toFixed(2)}`;
+  const fixed = new Prisma.Decimal(v as Prisma.Decimal.Value).toFixed(2);
+  const neg = fixed.startsWith('-');
+  const [whole, pence] = (neg ? fixed.slice(1) : fixed).split('.');
+  return `${neg ? '-' : ''}£${whole!.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${pence}`;
 }
 
 /** Locks rows in id order (a fixed order, so two transactions never wait on each other in a cycle). */

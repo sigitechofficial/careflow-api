@@ -178,4 +178,18 @@ d('RP-37 database guards (real database)', () => {
     });
     expect(err).toBeNull();
   });
+
+  it('L4-M5-006: a person cannot have two primary funding lines', async () => {
+    const err = await inRollback(async (tx) => {
+      const su = await tx.serviceUser.findFirstOrThrow({ where: { deletedAt: null }, select: { id: true } });
+      const ft = await tx.fundingType.findFirstOrThrow({ select: { id: true } });
+      await tx.serviceUserFunding.updateMany({ where: { serviceUserId: su.id }, data: { isPrimary: false } });
+      await tx.serviceUserFunding.create({ data: { serviceUserId: su.id, fundingTypeId: ft.id, isPrimary: true, status: 'PENDING' } });
+      const second = await savepoint(tx, () =>
+        tx.serviceUserFunding.create({ data: { serviceUserId: su.id, fundingTypeId: ft.id, isPrimary: true, status: 'PENDING' } }),
+      );
+      expect(String(second)).toContain('Unique constraint failed');
+    });
+    expect(err).toBeNull();
+  });
 });

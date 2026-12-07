@@ -679,6 +679,8 @@ export class ServiceUserFundingService implements OnModuleInit {
     await this.assertActorInScope(actor, serviceUserId);
     await this.loadFundingOrThrow(serviceUserId, fundingId);
     const result = await this.prisma.$transaction(async (tx) => {
+      // L4-M5-006: one change to this person's funding at a time (a unique index backs one primary line).
+      await lockServiceUserFunding(tx, serviceUserId);
       await this.unsetOtherPrimaries(tx, serviceUserId, fundingId, userId);
       const updated = await tx.serviceUserFunding.update({
         where: { id: fundingId },

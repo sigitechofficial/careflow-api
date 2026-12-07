@@ -101,6 +101,8 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-65 | High | Approved funding terms editable without approval | Not started | Not scheduled (found in batch 5) | — | All of it |
 | RP-66 | High | Visit override reason, false success, bill-window charge changes | Not started | Not scheduled (found in batch 5) | — | All of it |
 | RP-67 | Medium | Overlapping runs; invoice numbers at draft | Not started | Not scheduled (found in batch 5) | — | All of it |
+| RP-68 | Medium | Quote rounding and VAT vs invoices | Not started | Not scheduled (found in batch 5) | — | All of it (VAT decision) |
+| RP-69 | High | Four-weekly people never on a run | Not started | Not scheduled (found in batch 5) | — | All of it |
 
 ---
 
@@ -431,6 +433,8 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - Tests: `src/billing/rate-versions.rp07.spec.ts` (13: rates in force by visit day, current rates with no day, change size for card and standard rates; a card that priced visits keeps its rates and asks for a version with date, size and note; no back-dated rates; a draft card that never priced is replaced directly; a standard rate change is a new pending version and the version in force is untouched; same rates change nothing; empty asks to withdraw; DRAFT → APPROVED refused; approve asks with every preparer and the discount; a sent quote cannot be approved; an automatic quote asks as the system). `approval-db-guards.race.spec.ts` (+1, `CAREFLOW_DB_RACE=1`: a standard rate version cannot be edited or deleted but can be approved; superseded charge card rates cannot be changed or deleted). Existing CRM, referral and billing suites pass unchanged except the referral scope spec, which now passes the standard rates service.
   - Left: notes on a standard rate version cannot be changed on their own (a note change alone is not a new version); a hand-typed weekly total on a quote always counts as "no measure" (always needs the second person when quotes do).
   - **Journey work log cross-reference:** Covers JMAP-13 (quote preparation separated from approval). Covers JMAP-11 under the default policy: automatic quotes are no longer approved or sent on their own (they wait for a person unless the organisation's policy allows them within a discount threshold) and the standard rates they use are approved versions; the wider referral-automation auto-send rules in `REFERRAL_AUTOMATION_REVIEW.md` are not changed here.
+  - **Live (2026-12-07):** quote EQ-2026-0002 V1 (`f5f08e23-7a4e-4f74-901f-5287dd9f21ce`, enquiry ENQ-2026-0005) drafted by admin: admin Approve → Pending approval, request `dc79e20b-7c19-4405-a1b0-55b3d42643b2`, admin approving it → 403; approved in Finance › Approvals by the test approver (clicked Approve; History shows "Approved by a second person · Batch5 Approver").
+  - **QA lens (L4-M2-019/020):** quote % discounts are rounded in floating point while invoices round in Decimal (1p differences), and quote VAT is never charged on invoices. Not changed here: logged as **RP-68** with the decision needed.
 
 #### RP-08 — Medium — Quote expiry inconsistent; legacy CareQuotation writes not atomic; third-party funding can be saved as CONFIRMED by the client
 - **Sources:** BE-19, BE-20, SEC-6(2).
@@ -895,6 +899,9 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - Live data to review (not changed by any migration): funding lines that are Approved / Active with no approver recorded were made so through the removed status route or the old create path. They stay as they are (they bill today); the list for the main database is in the batch 5 report so an approver can confirm them.
   - Left: changing the billing terms of a line that is already Approved / Active (funder, dates, amounts, split, card) still takes effect without approval — new item **RP-65**.
   - **Journey work log cross-reference:** SSOT-14 (accepted quote's funding split becomes funding lines) was already closed by RP-19's carry-over; the part that waited on RP-20 — council funding confirmed on the quote being approved by the converting user — is closed here (Pending + approval by someone else).
+- **Status update (2026-12-07, batch 5, QA lenses):** API `(QA commit)`. Migration `20270306060000_one_primary_funding`.
+  - Covers L4-M5-013: the invoicing funding resolver (`invoiceFundingOn`) no longer bills a Pending or Unknown line; a visit paid by one is an exception "Funding on <day> is waiting for approval (…)", left for the next run, until someone other than the maker approves the line (consistent with the care-start rule). Suspended stays "unclear"; Rejected never bills. Spec `funding-status.rp20.spec.ts` (+2). On the main database 1 line is Pending today.
+  - Covers L4-M5-006: setting the primary line now takes the person's funding lock, and a partial unique index allows one primary line per person (the migration stops with a list if anyone already has two; none on either database). `approval-db-guards.race.spec.ts` (+1).
 
 #### RP-21 — Medium — Split percentages: totals below 100% allowed, dates ignored, the last funder absorbs any difference
 - **Sources:** BE-15.
@@ -1092,6 +1099,8 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - **Admin:** invoice run page › "Invoices by payer and corrections": each payer's invoice with total, paid, credited, outstanding and status, its credit notes (waiting / issued with CN number), supplementary charges, void and dispute, and Credit note / Add charge / Void / Dispute / Resolve dispute buttons with plain-English explanations ("Sent: cannot be voided" when it was sent). JRY-47: the invoice run and visit reconciliation "Delete all" buttons show only in builds made for testing (`VITE_ALLOW_FINANCIAL_TEST_RESET=true`); the API was already refused outside test environments. (The pay-side "Delete all periods" on employee payouts is payroll, outside this batch.)
   - Tests: `src/billing/invoice-corrections.race.spec.ts` (3, `CAREFLOW_DB_RACE=1`): a void is refused after sending and recorded with the reason before sending; a partial credit waits, the maker cannot approve it, the checker's approval gives a `CN-` number and reduces the balance, a payment over the remaining balance is refused, paying the rest makes the invoice and run Paid; a credit over what is owed is refused, an issued credit cannot be deleted, a full credit settles the invoice. `invoice-lock-messages.spec.ts` updated.
   - Left: refunds of money already paid (a credit can only cover what is still owed; reverse the allocation first); voiding on an approved but not yet locked run (lock first).
+  - **Live (2026-12-07):** void of sent INV-1001 → 409 "This invoice has been sent, so it cannot be voided. Issue a credit note instead." (the run page shows "Sent: cannot be voided"). Credit of £15.20 on INV-1002 asked by admin → waiting; approved in Finance › Approvals by the test approver (note "Checked against the visit log") → issued as **CN-1005**; INV-1002 now £115.20 total, £15.20 credited, £100.00 outstanding.
+  - **UX lens (L5-M6-001/002):** Calculate, Approve / Send for approval, Lock, Record as sent and New invoice run now always show a success message or the server's refusal reason (list and run page).
 
 #### RP-28 — High — Multi-funder invoice split matches funders by display name and parses formatted money strings
 - **Sources:** BE-14.
@@ -1263,6 +1272,9 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - Tests: `payment-allocation.race.spec.ts` now allocates to invoices and adds (`CAREFLOW_DB_RACE=1`): a council remittance pays only the council's invoice (Part paid) while the family invoice stays Open; more than the council invoice's outstanding is refused even with money left on the payment; both paid → invoices and run Paid. `invoice-run-exceptions.rp23.spec.ts` updated for per-payer documents.
   - Left: payment reminders by invoice; payment terms per payer (terms still come from the person's card, not the funder).
   - **Journey work log cross-reference:** Covers JRY-102 (one invoice per payer, unique key changed) and JRY-103 (council remittance pays only the council's invoice; aged debt from invoice balances). JRY-103's overpayment: money beyond an invoice's balance cannot be allocated and stays on the payment as unlinked credit ("Still to link"); a credit ledger for overpayments is not built. JRY-114 (overlapping runs, numbers taken at draft) is outside financial controls: logged as **RP-67**.
+  - **QA lens (L4-M7-003):** allocations to approved or locked runs left the run Sent with nothing outstanding once recorded as sent. Invoice balances and statuses come from allocations at every allocation (trigger), and recording a run as sent now re-derives Sent / Part paid / Paid from its invoices. API `(QA commit)`.
+  - **Live (2026-12-07):** run `104954c4-1f65-4465-a462-5641c02b9cc8` (week ending 06 Dec, sent): INV-1001 (Croydon Council, £108) paid in full by payment `9dffcafb-74e3-4d52-bdbc-ebdd8deaaa7e` → Paid; a £50 council remittance (`50e76aa9-7614-4343-bd09-add371b97584`) on INV-1002-2 (Croydon Council's share, "issued as INV-1002") → Part paid, £79.60 outstanding, while the family's INV-1002 stayed Open; the run shows Partial paid. Seen on the run page "Invoices by payer and corrections".
+  - **UX lens:** money on the payment, statement and correction screens is shown as £1,234.50 (API strings grouped; corrections section formats the same way); the Record payment dialog no longer loses what was typed on an outside click (Esc asks first).
 
 #### RP-35 — High — Payment allocation race over-allocates; removal is a hard delete with no audit; money handled as floats
 - **Sources:** BE-10, BE-16, SEC-11.
@@ -1292,6 +1304,8 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - **Admin:** the payment link dialog shows "Reverse" instead of the bin, asks for the reason, and keeps reversed links on the payment (struck through, with the reason); the enquiry quote fields are typed as exact strings.
   - Tests: `src/billing/payment-allocation.race.spec.ts` (4, `CAREFLOW_DB_RACE=1`, real Postgres, cleans up with the test-reset switch): £1,000 allocated at the same moment to £700 and £600 invoices — exactly one succeeds, six rounds, `matchedAmount` = SUM every time; two £500 payments to one £700 invoice at the same moment — never over-paid, run Part paid; the database refuses an over-allocation written around the service; a reversal keeps the row, frees both balances (Paid → Sent, payment Unmatched), the row cannot be deleted, and the pair can be allocated again. `src/billing/payments.money.rp35.spec.ts` (float guard). Route meta-test pins the new reverse route as organisation-wide.
   - Left: aged debt and statements per payer are RP-34 (allocations move to one payer's invoice there).
+  - **QA lens:** Covers L4-M7-001, -002 and -006 (payment read outside the transaction and an absolute `matchedAmount` written; concurrent over-allocation) and L4-M7-004 (hard delete with no actor or audit).
+  - **Live (2026-12-07):** INV-1003 (`b6bf372a-f6dd-406f-b841-2c916594f54d`, £50): two payments of £50 (`12380df4-…`, `bffe65dc-…`) allocated at the same moment → one 201, the other 400 "Allocation exceeds the outstanding balance of invoice INV-1003 (£0.00)".
 
 #### RP-36 — Medium — Payments and service user invoices pages cannot be found from the navigation
 - **Sources:** UX-18.
@@ -1342,6 +1356,8 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - Live checks: see "Batch 5 live checks" under RP-27.
   - Left: none for this item. Funding status commands are RP-20, quote approval RP-07, credit notes RP-27.
   - **Journey work log cross-reference (batch 5):** Covers JMAP-28 (maker / checker on invoice run approval; the atomic-claim half was RP-22 / RP-25). JRY-46, JRY-69 and JRY-104 are confirmed in code but go past this fix (the per-visit manager override's optional reason and false success, and bill-window edits that change the charge without approval or charge-side audit): logged as **RP-66**.
+  - **QA lens (L4-M6-011):** a visit charge or payer share changed between Calculate and Approve was frozen at an amount the invoice did not show. Approval now checks every billed visit line against the visit's current payer share inside the approval transaction and refuses (409, "calculate the run again") on any difference, so the checker can never freeze a different amount. Spec `invoice-run-exceptions.rp23.spec.ts` (+1). API `(QA commit)`.
+  - **Live (2026-12-07, API :3510 / admin :5187 on careadmin_integration):** run INV-1005 `1fdf556b-e1bd-4a70-9a36-42ee9bfc09b1` (5 Dec, calculated by admin@careadmin.local, Super Admin): Approve gave "Sent for approval…", request `197eb626-0ad6-4ca0-9635-51e86c383800`, `canApprove=false` "You asked for this approval. Someone else must approve it."; admin's `POST /approvals/:id/approve` → 403 with the same text; the test approver `approver.batch5@careadmin.local` (Admin role, created in careadmin_integration only for this check) approved → APPROVED, SECOND_PERSON. om.greenwich: `/approvals` 200 with no requests (organisation-wide kinds hidden), run approval state 403. The visit override `POST /billing/visit-reconciliations/:id/approve` with `managerOverride` returned 201 while the visits stayed Pending review — the JRY-69 false success, logged in RP-66.
 
 ### H. Access control and data protection
 
@@ -1809,6 +1825,19 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Fix:** one open run per period, cadence and scope; numbers and invoice dates assigned when the run is issued (lock); reads never write.
 - **Status:** Not started (outside financial controls).
 
+#### RP-68 — Medium — Quote rounding and VAT do not match invoicing
+- **Found:** batch 5, QA integrity lens (L4-M2-019, L4-M2-020).
+- **Where:** `crm/quotations/quote-pricing.util.ts` (percentage discounts in floating point, `round2`); invoice runs (Decimal rounding; no VAT line).
+- **Problem:** a % discount can differ by 1p between the quote and the invoice; a quote that shows VAT (`vatWeekly`) bills without it, silently.
+- **Fix:** price quotes in Decimal with the same rounding rule as invoicing (round per line, half up); decide the VAT rule (care services are usually VAT-exempt; where VAT applies, carry the rate on the charge card and bill a VAT line) and show it on both, never drop it silently.
+- **Status:** Not started (needs the VAT decision).
+
+#### RP-69 — High — People invoiced four-weekly are never on a normal invoice run
+- **Found:** batch 5, QA functional lens (L1-M6-012); confirmed in `invoice-runs.service.ts` (`periodCadence` treats 6–8 days as weekly and 28–31 as monthly; people whose frequency does not match are left out and only listed in the RP-29 notice).
+- **Problem:** conversion can set FOUR_WEEKLY from a council invoice template, but no run cadence includes it, so those people are never billed by a normal run.
+- **Fix:** a four-weekly cadence for runs, with periods anchored to the person's billing start (or the template), and every frequency the system lets you set included by some run; tests per cadence.
+- **Status:** Not started (cadence design, RP-29 area; outside financial controls).
+
 ## 3. Recommended order of work (by capability, not by phase)
 
 Progress on 7 Dec 2026 (detail in "Status at a glance" and each item's Status entries):
@@ -1817,7 +1846,7 @@ Progress on 7 Dec 2026 (detail in "Status at a glance" and each item's Status en
 2. **Close cross-branch data exposure** (RP-38, RP-39, RP-40, RP-02, RP-42, RP-41, with RP-45): **mostly done**. Left: staff and recruitment files (RP-42), the two-branch e2e fixture (RP-45), and the follow-ups listed under RP-38 / RP-39 / RP-41.
 3. **Bill the right payer at the agreed price** (RP-19, RP-28, RP-21, RP-29): **mostly done**. RP-28 and RP-21 are fixed. Left: the RP-19 re-quote amendment and discount scope, and the RP-29 quote frequency field.
 4. **One conversion and readiness model** (RP-12, RP-10, RP-11, RP-05, RP-06, RP-16, with RP-09, RP-13, RP-14, RP-56 and the verification items RP-59 to RP-64): **done** (batch 4).
-5. **Financial controls and receivables** (RP-37, RP-20, RP-07, RP-34, RP-35, RP-27): **to do, next** (batch 5).
+5. **Financial controls and receivables** (RP-37, RP-20, RP-07, RP-34, RP-35, RP-27): **done** (batch 5). Follow-ups found: RP-65 to RP-69.
 6. **One referral model** (RP-01): **to do** (batch 6).
 7. **Audit and data protection** (RP-49, RP-50, RP-51, RP-43, RP-44): **to do** (batch 7).
 8. **Findability and polish** (RP-36, RP-31, RP-30, RP-15, RP-17, RP-33, RP-48, RP-52, RP-53, RP-54): **to do** (batch 8).

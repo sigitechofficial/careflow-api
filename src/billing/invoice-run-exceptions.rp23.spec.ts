@@ -131,6 +131,12 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
       create: jest.fn(async ({ data }: any) => state.documents.push({ id: `doc-new-${state.documents.length}`, ...data })),
     },
     serviceUserTimebankCharge: { groupBy: jest.fn(async () => []) },
+    // L4-M6-011: the payer shares the lines were priced from (unchanged since calculation).
+    visitChargeShare: {
+      findMany: jest.fn(async () =>
+        state.lines.map((l: any) => ({ visitReconciliationId: l.visitReconciliationId, serviceUserFundingId: l.serviceUserFundingId, amount: l.amount })),
+      ),
+    },
     visitReconciliation: {
       updateMany: jest.fn(async ({ where, data }: any) => {
         let count = 0;
@@ -310,5 +316,15 @@ describe('RP-23 approving a run with exceptions', () => {
     const configCalls = db.$executeRaw.mock.calls.filter((c: any[]) => String(c[0].join('?')).includes('careflow.charge_lock_release'));
     expect(configCalls).toHaveLength(2);
     expect(configCalls[0][1]).toBe('run-1');
+  });
+});
+
+describe('L4-M6-011 a charge changed after calculation is never frozen at a different amount', () => {
+  it('approval is refused and nothing changes when a visit share no longer matches its line', async () => {
+    const { db, state } = makeDb(InvoiceRunStatus.READY_FOR_REVIEW, [line('l1', 'su-1', 'r1', '50.10')]);
+    db.visitChargeShare.findMany.mockResolvedValue([{ visitReconciliationId: 'r1', serviceUserFundingId: (state.lines[0] as any).serviceUserFundingId, amount: new Prisma.Decimal('55.00') }]);
+    const err = await approveRun(db, service(db)).catch((e: unknown) => e);
+    expect(String(err)).toContain('changed after this run was calculated');
+    expect(state.run.status).toBe(InvoiceRunStatus.READY_FOR_REVIEW);
   });
 });

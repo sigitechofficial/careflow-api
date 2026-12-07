@@ -140,6 +140,11 @@ export type InvoiceFundingOnDay<T> = {
   inForce: T[];
   /** Lines that may or may not have applied: undated and added later, or stopped on an unrecorded day. */
   unclear: T[];
+  /**
+   * RP-20 / L4-M5-013: lines covering the day that were never approved (Pending / Unknown). They do not
+   * bill: a visit paid by them is an exception until someone other than the maker approves the line.
+   */
+  awaitingApproval: T[];
 };
 
 /**
@@ -160,10 +165,15 @@ export function invoiceFundingOn<T extends FundingLineForInvoice>(
 ): InvoiceFundingOnDay<T> {
   const inForce: T[] = [];
   const unclear: T[] = [];
+  const awaitingApproval: T[] = [];
   for (const line of lines) {
     if (line.status === 'REJECTED') continue;
     const day = lineCoversDay(line, dayKey, dayOf);
     if (!day.inRange) continue;
+    if (line.status === 'PENDING' || line.status === 'UNKNOWN') {
+      awaitingApproval.push(line);
+      continue;
+    }
     const stopped = !line.isActive || line.status === 'ENDED';
     if (day.dated) {
       if (line.status === 'SUSPENDED' || (stopped && !day.hasEnd)) unclear.push(line);
@@ -174,7 +184,7 @@ export function invoiceFundingOn<T extends FundingLineForInvoice>(
     if (day.existedOnDay && (billableNow || day.hasEnd)) inForce.push(line);
     else unclear.push(line);
   }
-  return { dayKey, inForce, unclear };
+  return { dayKey, inForce, unclear, awaitingApproval };
 }
 
 /**
@@ -186,6 +196,10 @@ export function invoiceFundingIssue<T extends FundingLineForInvoice>(
   nameOf: (line: T) => string,
 ): string | null {
   if (onDay.inForce.length) return null;
+  if (onDay.awaitingApproval?.length) {
+    const names = [...new Set(onDay.awaitingApproval.map(nameOf))].join(', ');
+    return `Funding on ${onDay.dayKey} is waiting for approval (${names}). It is billed once someone other than the person who set it up approves it`;
+  }
   if (onDay.unclear.length) {
     const names = [...new Set(onDay.unclear.map(nameOf))].join(', ');
     return `Funding on ${onDay.dayKey} is unclear (${names}: no start or end date that covers the day). Add the dates to the funding line`;
