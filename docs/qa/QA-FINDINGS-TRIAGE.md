@@ -22,6 +22,17 @@ Each finding keeps its full detail (what happens, what should happen, reproducti
 | 6 | Q6 Search, screens and accessibility | Search: QA-V2-015, QA-V4-009, QA-V4-027, QA-V4-022, QA-V4-019. Screens: QA-V1-019, 020, 021, 022, 024; QA-V2-016, 018, 019, 020, 021, 022, 023; QA-V3-021; QA-V4-023, 024, 026, 028 | Mostly admin | Queued |
 | — | Product decision | QA-V4-021: role grants differ from the documented matrix | Needs the product owner | Waiting |
 
+## Shortfalls on items marked fixed (reported by the main-branch session, 2026-12-08)
+| Item | Shortfall | Goes into |
+|---|---|---|
+| JRY-85 / JRY-174 (RP-38, RP-39, RP-45) | The branch guard is applied by path prefix, not to every route that takes a person id: `/service-user-hours/timebank`, `/balance` and `/over-care` still return other branches' people; the meta-test covers only 4 prefixes | Q1 (every person-id route scope-checked; meta-test enumerates the routes) |
+| JRY-116 (RP-21) | A single 70% funding line is billed at 100% on purpose (`3b0c8077`), against the acceptance criterion | Batch 5 follow-up (funding split) |
+| JRY-100 (RP-24) | Visits approved before the charge lock were never backfilled and stay editable after invoicing | Checked at the batch 5 merge (`20270306050000_charge_lock_backfill_issued_runs`); fixed there if still open |
+| JMAP-01 | The care-plan gate defaults to warn; the rule is a safe default (block) with a Manager+ override | Q5 |
+
+## Work split with the main-branch session (2026-12-08)
+That session takes carer-app lone-worker and SOS, medication and MAR, observations, clinical records, incidents and complaints, and workforce lifecycle and compliance, in its own worktree and database. This review keeps the referral-to-paying items, these six QA batches, batch 5 and the batch 4 follow-ups. Shared files (schema, seed, audit action enum, this review) are edited additively; the other session's migrations use their own date range.
+
 ## Why this order
 1. Q1 first: staff can see or change other branches' people, door codes are readable without permission and stored in plain text. These are data-protection breaches today.
 2. Q2 next: one platform fix (the global validation pipe's implicit conversion in `src/main.ts`) plus shared date, text and id validators removes about 20 findings, including three High "false means true" defects, and every later batch then builds on correct input handling.
