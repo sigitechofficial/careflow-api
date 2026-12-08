@@ -1197,7 +1197,7 @@ export class EmployeeAppVisitsService {
   async getCareConsent(_employeeId: string, scheduledVisitId: string) {
     // The current delivery's consent; one superseded by "Reset to planned" (JRY-183) stays as evidence only.
     const row = await this.prisma.visitCareConsent.findFirst({
-      where: { scheduledVisitId, supersededByResetId: null },
+      where: { scheduledVisitId, supersededByResetId: null, voidedAt: null },
       select: {
         status: true,
         reason: true,
@@ -1253,7 +1253,7 @@ export class EmployeeAppVisitsService {
 
     // One consent per visit among the CURRENT delivery (partial unique index); a superseded one is kept.
     const current = await this.prisma.visitCareConsent.findFirst({
-      where: { scheduledVisitId: visit.id, supersededByResetId: null },
+      where: { scheduledVisitId: visit.id, supersededByResetId: null, voidedAt: null },
       select: { id: true },
     });
     const row = current

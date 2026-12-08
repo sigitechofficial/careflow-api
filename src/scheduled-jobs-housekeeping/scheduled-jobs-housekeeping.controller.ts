@@ -29,8 +29,8 @@ import {
 } from './dto/cancel-job.dto';
 import { ReinstateJobDto } from './dto/reinstate-job.dto';
 import { ResetJobDeliveryDto } from './dto/reset-job-delivery.dto';
-import { VISIT_RESET_PERMISSION } from '../organisation-general-settings/visit-reset-settings.util';
-import { ResetJobTaskDto } from './dto/reset-job-task.dto';
+import { VISIT_CONSENT_VOID_PERMISSION, VISIT_RESET_PERMISSION } from '../organisation-general-settings/visit-reset-settings.util';
+import { ResetJobTaskDto, VoidCareConsentDto } from './dto/reset-job-task.dto';
 import { SaveVisitJobTasksDto } from './dto/save-visit-job-tasks.dto';
 import {
   VISIT_CANCELLATION_REASONS,
@@ -291,20 +291,63 @@ export class ScheduledJobsHousekeepingController {
     return this.service.resetJobDelivery(user, id, dto, getRequestAuditMeta(req));
   }
 
-  @Post('jobs/:id/tasks/:assignmentId/reset')
-  @Permissions('scheduled_jobs_housekeeping.complete')
+  @Get('jobs/:id/tasks/:assignmentId/reset/preview')
+  @Permissions(VISIT_RESET_PERMISSION)
   @ApiOperation({
-    summary: 'Reset one visit task (wipe completion and linked MAR/obs for this visit)',
+    summary: 'RP-93: what resetting one visit task would supersede, and what holds or blocks it',
+  })
+  resetTaskPreview(
+    @CurrentUser() user: RequestUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('assignmentId') assignmentId: string,
+  ) {
+    return this.service.resetJobTaskPreview(user, id, assignmentId);
+  }
+
+  @Post('jobs/:id/tasks/:assignmentId/reset')
+  @Permissions(VISIT_RESET_PERMISSION)
+  @ApiOperation({
+    summary: 'RP-93: reset one visit task so the carer records it again, keeping the earlier record as superseded evidence',
     description:
-      'Office-only. Returns that task to the carer initial state. Linked this-visit MAR or observations are cleared when the task is an eMAR prompt or obs-linked. Clock-in stays.',
+      'Manager action (scheduling.visit.reset). Nothing is deleted: the task completion and its visit log entries are kept ' +
+      'and marked superseded. Never changes MAR, observations or body maps: while one recorded on this visit hangs on the ' +
+      'task, the reset is held until it is corrected through its own flow. Needs a reason (20+ characters); while Settings > ' +
+      'Dom Care has visit reset off or the visit is outside the window, only scheduling.visit.reset.override with an ' +
+      'override reason can go ahead.',
   })
   resetTask(
     @CurrentUser() user: RequestUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Param('assignmentId') assignmentId: string,
     @Body() dto: ResetJobTaskDto,
     @Req() req: Request,
   ) {
     return this.service.resetJobTask(user, id, assignmentId, dto, getRequestAuditMeta(req));
+  }
+
+  @Get('jobs/:id/care-consents/void/preview')
+  @Permissions(VISIT_CONSENT_VOID_PERMISSION)
+  @ApiOperation({ summary: 'RP-94: the consent-to-care record a void would set aside, and what holds or blocks it' })
+  voidCareConsentPreview(@CurrentUser() user: RequestUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.voidCareConsentPreview(user, id);
+  }
+
+  @Post('jobs/:id/care-consents/void')
+  @Permissions(VISIT_CONSENT_VOID_PERMISSION)
+  @ApiOperation({
+    summary: 'RP-94: void a visit’s consent-to-care record so the lead carer records consent again',
+    description:
+      'Manager action (scheduling.visit.consent.void). The record is kept with who voided it, when and why, and never ' +
+      'changes again. Not the person withdrawing consent (the carer records that as declined). Needs a reason (20+ ' +
+      'characters); while Settings > Dom Care has visit reset off or the visit is outside the window, only ' +
+      'scheduling.visit.reset.override with an override reason can go ahead.',
+  })
+  voidCareConsent(
+    @CurrentUser() user: RequestUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: VoidCareConsentDto,
+    @Req() req: Request,
+  ) {
+    return this.service.voidCareConsent(user, id, dto, getRequestAuditMeta(req));
   }
 }

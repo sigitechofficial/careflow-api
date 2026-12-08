@@ -43,3 +43,33 @@ export function visitResetPolicyFromRow(
     windowHours: clampVisitResetWindowHours(row?.domVisitResetWindowHours),
   };
 }
+
+/** RP-94: void a visit's consent-to-care record (kept with who, when and why) so consent is recorded again. */
+export const VISIT_CONSENT_VOID_PERMISSION = 'scheduling.visit.consent.void';
+
+/** Blocks a manager may pass with an override reason when correcting a visit's delivery (reset, task reset, consent void). */
+export type VisitCorrectionBlockCode = 'SETTING_OFF' | 'OUTSIDE_WINDOW';
+
+/**
+ * RP-93 / RP-94: the Settings > General > Dom Care switch and window apply to every correction of a visit's
+ * delivery, not only the whole-visit reset. `what` names the action for the message ("This task reset").
+ */
+export function visitCorrectionBlocks(
+  policy: VisitResetPolicy,
+  plannedStart: Date,
+  now: Date,
+  what: string,
+): Array<{ code: VisitCorrectionBlockCode; label: string }> {
+  const blocks: Array<{ code: VisitCorrectionBlockCode; label: string }> = [];
+  if (!policy.enabled) {
+    blocks.push({ code: 'SETTING_OFF', label: `Visit corrections are turned off in Settings › General › Dom Care (Allow visit reset). ${what} needs a manager override.` });
+  }
+  const hours = (now.getTime() - plannedStart.getTime()) / 3_600_000;
+  if (hours > policy.windowHours) {
+    blocks.push({
+      code: 'OUTSIDE_WINDOW',
+      label: `The visit was planned to start ${Math.floor(hours)} hours ago, more than the ${policy.windowHours} hours allowed in Settings › General › Dom Care. ${what} needs a manager override.`,
+    });
+  }
+  return blocks;
+}
