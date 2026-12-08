@@ -100,7 +100,10 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-64 | Low | Professional contacts table missing fields | Fixed | Batch 4 | admin `d3c7565e` | — |
 | RP-90 | Critical | Any coordinator could wipe every branch's rota through a dev endpoint | Fixed | Hotfix `hotfix-rota-reset` | API `ca26fe61`, `4190d8c1`, `7de36983`; admin `b6020a48`, `47075dab`, `5b81dadc` | Sibling bulk deletes listed under RP-90 (hours requests delete-all first) |
 | RP-91 | Critical | A one-branch Branch Admin could take over the company by renaming a role (QA-V4-001) | Fixed | Hotfix `hotfix-roles-visit-reset` | API `f08402ef`, `acb45170`; admin `9d61a5a6`, `9999972d` | Survey owner routing and socket rooms still use role names (routing, not privilege); decide whether role permissions must nest |
-| RP-92 | High | "Reset to planned" hard-deleted a visit's care evidence, SOS alerts and pay record (JRY-183) | Fixed | Hotfix `hotfix-roles-visit-reset` | API `8535e9aa`; admin `a9f51ad8`, `91cc7c82` | Single-task reset (`resetJobTask`) and `DELETE /scheduled-jobs/:id/care-consents` still hard-delete; confirm defaults (on, 72 h) |
+| RP-92 | High | "Reset to planned" hard-deleted a visit's care evidence, SOS alerts and pay record (JRY-183) | Fixed | Hotfix `hotfix-roles-visit-reset` | API `8535e9aa`; admin `a9f51ad8`, `91cc7c82` | Single-task reset and consent delete: fixed in RP-93 / RP-94; confirm defaults (on, 72 h) |
+| RP-93 | High | Resetting one visit task deleted its record and soft-deleted the visit's MAR and observations; anyone with housekeeping complete could do it | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212`; admin `bea3fb73` | The carer app still learns of a reset task through job metadata `taskResets` (unchanged) |
+| RP-94 | High | "Unmark" consent hard-deleted the visit's consent-to-care record with no reason, actor, audit or branch check | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212`; admin `bea3fb73` | A carer re-recording consent on the same delivery still overwrites the record in place (next batch) |
+| RP-95 | Medium | A carer's attendance verification was overwritten by the next delivery after a visit reset | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212` | — |
 
 ---
 
@@ -2037,6 +2040,67 @@ This table summarises the dated Status entries under each item in section 2. Tho
     - `DELETE /scheduled-jobs/:id/care-consents` (`scheduled-jobs.controller.ts:37-41`, `scheduled_jobs.update`, no reason, no branch scope check) hard-deletes consent records. It now deletes current rows only.
     - `VisitAttendanceVerification` (one row per job × carer) is overwritten by the next delivery, as before. It is not superseded.
     - The reset record and history are shown in the log and audit; a CQC evidence-pack view of superseded deliveries is not built.
+
+#### RP-93 — High — Resetting one visit task deleted its record and soft-deleted the visit's MAR and observations
+- **Sources:** found while fixing RP-92 (the JRY-183 hotfix report of 7 Dec 2026, "found but not fixed").
+- **Where** (main `57c5c109`):
+  - API `scheduled-jobs-housekeeping.controller.ts:294-310`: `POST /scheduled-jobs-housekeeping/jobs/:id/tasks/:assignmentId/reset`, `@Permissions('scheduled_jobs_housekeeping.complete')` (Staff Allocation and coordinators hold it). DTO `reset-job-task.dto.ts`: a 3-character reason.
+  - API `scheduled-jobs-housekeeping.service.ts:2181-2378` (`resetJobTask`).
+  - Admin `ScheduleJobResetTaskDialog.tsx` ("This wipes this task's completion…"), shown to everyone on the visit Tasks tab.
+- **Problem:**
+  - It hard-deleted the task's `ScheduledVisitTaskCompletion` and its visit log rows (`deleteMany`).
+  - For a medication-prompt task it soft-deleted **every** MAR administration on the visit (`deletedAt`, `isActive = false`). Medicine given disappears from the MAR, which can lead to a second dose.
+  - For an observation-linked task it soft-deleted the person's observations recorded on the visit; for a body-map task it unlinked body map entries from the visit.
+  - No setting, no window, no override, no preview; the audit row held only the task name and reason.
+- **Root cause:** the task reset returned a task to its start state by removing rows, the pattern RP-92 removed from the whole-visit reset, and it treated the clinical records hanging on a task as part of the task.
+- **Enterprise fix** (nothing is deleted; clinical records are never changed by a reset):
+  - **Reset record:** a task reset is a `VisitDeliveryReset` with `scope = 'TASK'`, `taskKey` and `taskName` (migration `20270309000000_task_reset_consent_void_verification_history`; check constraint `VisitDeliveryReset_scope_check`). Attempts are numbered per task (`VisitDeliveryReset_task_attempt_key`) and visit attempts per visit (`VisitDeliveryReset_visit_attempt_key`, scope VISIT).
+  - **Supersede:** the task's completion and its visit log entries are marked `supersededByResetId` / `supersededAt` (trigger `superseded_marker_guard` keeps them so). The prior completion is kept in the reset's `priorSnapshot`.
+  - **Hard holds (no override):** the visit is cancelled; nothing is recorded on the task; the visit's pay and charge record is locked; **medicine given on the visit is on the MAR** (prompt task); **an observation recorded from the task** is on the person's record; **a body map entry from the task**. Each hold names the record's own correction flow (the MAR correction keeps the original; observation removal is audited there; body map).
+  - **Gate:** Manager and above (`scheduling.visit.reset`, the permission for resetting the whole visit: both change delivery evidence and belong to the same roles). The Settings › General › Dom Care switch and window (`domVisitResetEnabled`, `domVisitResetWindowHours`) apply; a manager with `scheduling.visit.reset.override` passes them with an override reason. Reasons are 20+ characters. The holds are integrity rules and are not configurable.
+  - **Preview:** `GET …/tasks/:assignmentId/reset/preview` lists what is superseded, the holds, the blocks, earlier resets of the task and whether the user can override.
+  - **Audit:** `scheduled_job_task_reset` or `scheduled_job_task_reset_by_override` with the reset id, reason, override reason, blocks overridden, setting and superseded ids. Office row in the visit log; branch managers are notified of an override.
+  - **Admin:** the Reset task button is shown only with `scheduling.visit.reset`; the dialog shows the preview, holds, what is kept, the reason and the override.
+- **Acceptance criteria:** no row is deleted by a task reset; MAR, observations and body maps are never changed by it; Staff Allocation is refused; the switch and window need a manager override with a reason; superseded rows cannot be un-marked.
+- **Status (2026-12-08, hotfix `hotfix-task-reset-consent`): Fixed.** API `4131a212`; admin `bea3fb73`. Migration `20270309000000_task_reset_consent_void_verification_history`.
+  - Tests: `visit-task-reset.service.spec.ts` (11: superseded not deleted; attempts per task; reason length; the five holds, MAR and observation included, refused even with an override reason; MAR, observations and body maps never written; outside the window refused, then the override reason asked for, then audited as an override; the setting-off preview). Admin `VisitCorrectionButtons.rp93.test.tsx` (button hidden from Staff Allocation, shown with `scheduling.visit.reset`).
+  - **Live (2026-12-08, API :3700 / admin :5197 on careadmin_hotfix):** visit `17a901fa-c182-4df0-9aba-a37ca730b916` ("Q1 — Margaret", Margaret Okafor-Test).
+    - `sa.greenwich` (Staff Allocation): preview and reset → 403. `om.greenwich` (Manager): an 11-character reason → 400.
+    - "Strip wash" (`13d12c48…`): held, `OBSERVATION_RECORDED` (an observation was recorded from it), also with an override reason.
+    - "Teeth / denture cleaning" (`f7dd1268…`): the preview allows it; with the setting switched off the preview shows `SETTING_OFF`, a reset without override → 403 and with an override → 201: reset `103cbd3b-9551-4a9f-94dd-ea84262a6863` (TASK, attempt 1, override, `{SETTING_OFF}`); completion `c1433e38-d4d7-4362-9d08-d6140d0f4a2e` kept and superseded; audit `eda107ae-0be7-41c0-9d68-c7fa5987c78b` `scheduled_job_task_reset_by_override`; un-marking it in SQL → `CF_SUPERSEDED_LOCKED`; the task shows as not completed again. The setting was switched back on.
+    - MAR: administration `9f00f96a-9ee8-4cf1-8893-03043f651fa1` recorded on the visit and "Medication prompt" completed → preview `MEDICATION_RECORDED`; reset with an override → 400; the MAR record stays.
+    - Admin, visit `8faf26bb…`: the dialog shows the preview, "Kept in the visit history as superseded" and the 20-character reason. The count wording ("1 the task's recorded completion") was corrected to "1 recorded completion of this task" after this check.
+
+#### RP-94 — High — "Unmark" consent hard-deleted the visit's consent-to-care record
+- **Sources:** found while fixing RP-92.
+- **Where** (main `57c5c109`): API `scheduled-jobs.controller.ts:37-41` `DELETE /scheduled-jobs/:id/care-consents` ("testing / office override"), `@Permissions('scheduled_jobs.update')`, no branch scope check; `scheduled-jobs.service.ts:227-257` (`clearCareConsents`, `deleteMany`). Admin `VisitCareConsentSection.tsx`: "Unmark" behind a browser confirm.
+- **Problem:** consent to care is legal evidence. Anyone with `scheduled_jobs.update` could delete it on any branch's visit with no reason, no actor and no audit row.
+- **Root cause:** an office testing convenience shipped as a production route, and consent had no "set aside" state: only present or deleted.
+- **Enterprise fix:**
+  - `VisitCareConsent` gets `voidedAt`, `voidedById`, `voidReason`, `voidOverrideReason` (all or none: `VisitCareConsent_void_complete`). Trigger `visit_care_consent_void_guard`: a voided record never changes again. The one-consent-per-visit index covers current, not voided records.
+  - `POST /scheduled-jobs-housekeeping/jobs/:id/care-consents/void` (and `…/void/preview`): new permission `scheduling.visit.consent.void` (Super Admin, Admin, Registered Manager, Manager by system key; seed too), branch scope check, reason 20+, the Dom Care switch and window with the manager override and reason. Audit `visit_care_consent_voided` / `…_by_override` with the old record. The carer app's cached consent is cleared so the lead carer records it again. Office row in the visit log (as a task-type entry: the carer app takes timeline types as they are, and a note would show in the next visit's previous notes).
+  - Voiding is not the person withdrawing consent; the dialog says the carer records that as declined.
+  - The `DELETE` route and `clearCareConsents` are removed. Every reader of the current consent (office list, carer app read and save, privacy counts) ignores voided records; a visit reset does not supersede an already voided record again.
+  - Admin: "Unmark" is replaced by "Void record…" (only with the permission) and a dialog with the reason and override.
+- **Acceptance criteria:** no consent row is ever deleted; voiding needs the permission, a reason and branch scope; a voided record cannot be changed; consent can then be recorded again.
+- **Status (2026-12-08): Fixed.** API `4131a212`; admin `bea3fb73`.
+  - Tests: `visit-consent-void.service.spec.ts` (4); admin `VisitCorrectionButtons.rp93.test.tsx` (no void action without the permission; "Void record…" with it; no "Unmark").
+  - **Live (2026-12-08):** test consent `5b07cdc6-3ce6-471e-8551-d1c49a1d9fc2` (labelled qa.hotfix2) on visit `17a901fa…`. `sa.greenwich` preview → 403; `om.greenwich` with a 7-character reason → 400; the preview allows it; void → 201; the row is kept `GRANTED`, voided, with the reason; the office list shows no current consent; `DELETE /scheduled-jobs/:id/care-consents` → 404; changing the voided row in SQL → `CF_CONSENT_VOIDED`; audit `779bb916-fe92-4e8b-a9eb-51ec5d1f0995` `visit_care_consent_voided`; a new consent for the visit could then be recorded (`5f53c737…`). Admin visit `8faf26bb…`: "Void record…" opens the dialog with the explanation and the 20-character reason.
+  - Left (not fixed here): when the lead carer records consent again on the same delivery, `saveCareConsent` updates the current record in place, so a change from granted to declined overwrites the earlier answer. Recommended: keep each answer (supersede the previous one).
+
+#### RP-95 — Medium — A carer's attendance verification was overwritten by the next delivery after a visit reset
+- **Sources:** found while fixing RP-92.
+- **Where:** `VisitAttendanceVerification` `@@unique([scheduledJobId, employeeId])`; `visit-attendance-verification.store.ts` (`findAttendanceVerification`, `changeInTransaction`) read and locked that one row.
+- **Problem:** after "Reset to planned" the next delivery's completion and office times were merged into the earlier delivery's verification row; the earlier server, device and office times and who verified them were lost.
+- **Enterprise fix:** the table gets `supersededByResetId` / `supersededAt` (foreign key to the reset, trigger `superseded_marker_guard`); the unique index covers current rows only; the visit reset supersedes the row with the rest of the delivery (preview: "attendance time checks"); the store reads, creates and locks the current row only. The legacy copy in job metadata cannot come back: the reset clears `employeeApp`.
+- **Status (2026-12-08): Fixed.** API `4131a212`.
+  - Tests: `visit-attendance-verification.store.rp95.spec.ts` (2); `visit-delivery-reset.service.spec.ts` (verification superseded).
+  - **Live (2026-12-08):** a verification row on visit `17a901fa…` was superseded by visit reset `cdb3be35-e3a0-4e9a-be88-f311d74db500`; a new current row for the same visit and carer could then be created (`bbda6f95…`); the visit now has one superseded and one current row.
+
+**RP-92 follow-ups in the same hotfix (2026-12-08):**
+- The visit reset preview warns when a "potential missed visit" alert will follow (the planned start is past the visit's missed-visit time and nobody is clocked in after the reset) and who receives it; the admin dialog shows it under "After the reset". Raised by the main-branch session on visit `4970cb05…`. Live: on visit `8faf26bb…` the dialog shows "The visit was due to start 22 hours ago … a "potential missed visit" alert will be raised for it straight away…".
+- Visit attempts are numbered from visit resets only, so a task reset does not change a visit's attempt number.
+- Test runs: full API jest 6,766 passed; the failures are `secret-fields.spec.ts` and `survey-audience-migration.spec.ts` (already failing on main) and `medication-openapi.contract.spec.ts`, which times out at 5 s on this machine on this branch and on `qa-journey-test-logs` alike. Admin vitest 2,570 passed; five survey tests timed out only in the full parallel run and pass on their own (30/30).
 
 ## 3. Recommended order of work (by capability, not by phase)
 
