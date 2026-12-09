@@ -2056,6 +2056,8 @@ export class EmployeeAppVisitsService {
           title: 'INCIDENTS',
           reportLabel: 'Report an incident',
           description: 'Falls, medication errors, safeguarding concerns.',
+          // IN1: a new report can still be linked here (open, or finished within the window).
+          canReport: this.incidentLinkAllowed(ctx),
           items: storedIncidents.map((inc) => {
             const bodyMapRaw =
               inc.bodyMap && typeof inc.bodyMap === 'object' && !Array.isArray(inc.bodyMap)
@@ -2600,19 +2602,26 @@ export class EmployeeAppVisitsService {
       : false;
     if (existing) return;
     const policy = resolveIncidentVisitLookback();
-    const plannedStart = ctx.primaryVisit.scheduledStartDateTime ?? ctx.job.scheduledStartDateTime;
-    const ok = canLinkIncidentToVisit({
-      jobStatus: ctx.job.status,
-      visitDayYmd: dayKeyInTimeZone(plannedStart, ctx.timeZone),
-      todayYmd: dayKeyInTimeZone(new Date(), ctx.timeZone),
-      policy,
-    });
-    if (!ok) {
+    if (!this.incidentLinkAllowed(ctx, policy)) {
       throw new ForbiddenException({
         code: 'INCIDENT_VISIT_OUTSIDE_LOOKBACK',
         message: incidentLookbackRefusal(policy),
       });
     }
+  }
+
+  /** INCIDENT_VISIT_LOOKBACK for this visit (open visits always pass). */
+  private incidentLinkAllowed(
+    ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
+    policy = resolveIncidentVisitLookback(),
+  ): boolean {
+    const plannedStart = ctx.primaryVisit.scheduledStartDateTime ?? ctx.job.scheduledStartDateTime;
+    return canLinkIncidentToVisit({
+      jobStatus: ctx.job.status,
+      visitDayYmd: dayKeyInTimeZone(plannedStart, ctx.timeZone),
+      todayYmd: dayKeyInTimeZone(new Date(), ctx.timeZone),
+      policy,
+    });
   }
 
   private async assertOperationsUnlocked(employeeId: string, jobId: string) {
