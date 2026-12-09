@@ -1,4 +1,5 @@
 import type { PrismaService } from '../prisma/prisma.service';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 import type { MarExportContext } from './medication-mar-export-shared.util';
 import {
   formatReportMonthLabel,
@@ -26,7 +27,7 @@ export async function loadMarExportContext(
   month: string,
   chart: ChartForExport,
 ): Promise<MarExportContext> {
-  const [su, exporter, company] = await Promise.all([
+  const [su, exporter, company, timeZone] = await Promise.all([
     prisma.serviceUser.findFirst({
       where: { id: serviceUserId, deletedAt: null },
       select: {
@@ -51,6 +52,7 @@ export async function loadMarExportContext(
     prisma.companyProfile.findFirst({
       select: { displayName: true, companyName: true },
     }),
+    loadOperationalTimeZone(prisma),
   ]);
 
   const legal = [su?.firstName, su?.lastName].filter(Boolean).join(' ').trim();
@@ -86,7 +88,8 @@ export async function loadMarExportContext(
     reportMonthLabel: chart.periodLabel ?? formatReportMonthLabel(month),
     periodStart,
     periodEnd,
-    generatedAt: formatUkDateTime(),
+    generatedAt: formatUkDateTime(timeZone),
+    timeZone,
     generatedBy: exporterName,
     medicationCount: chart.medicationCount ?? 0,
     administrationRowCount: chart.scheduleRowCount ?? 0,

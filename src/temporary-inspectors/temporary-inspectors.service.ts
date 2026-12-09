@@ -8,6 +8,7 @@ import {
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 import { hashPassword } from '../common/utils/password.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { CreateTemporaryInspectorDto } from './dto/create-temporary-inspector.dto';
@@ -34,8 +35,9 @@ export type TemporaryInspectorListRow = {
   expireOnLabel: string;
 };
 
-function formatExpireLabel(d: Date): string {
-  return d.toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' });
+/** When inspector access ends, as `09/12/2026, 20:00` in the organisation's zone (RC17). */
+function formatExpireLabel(d: Date, timeZone: string): string {
+  return d.toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short', timeZone });
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -205,7 +207,7 @@ export class TemporaryInspectorsService {
     serviceUserKeys: string[];
     validFrom: Date;
     validTo: Date;
-  }, names: Map<string, string>): TemporaryInspectorListRow {
+  }, names: Map<string, string>, timeZone: string): TemporaryInspectorListRow {
     const now = new Date();
     const expired = r.validTo.getTime() < now.getTime();
     return {
@@ -219,7 +221,7 @@ export class TemporaryInspectorsService {
       validFrom: r.validFrom.toISOString(),
       validTo: r.validTo.toISOString(),
       status: expired ? 'Expired' : 'Active',
-      expireOnLabel: formatExpireLabel(r.validTo),
+      expireOnLabel: formatExpireLabel(r.validTo, timeZone),
     };
   }
 
@@ -240,7 +242,8 @@ export class TemporaryInspectorsService {
       },
     });
     const names = await this.scopeNames(rows.flatMap((r) => r.serviceUserKeys));
-    return rows.map((r) => this.toRow(r, names));
+    const timeZone = await loadOperationalTimeZone(this.prisma);
+    return rows.map((r) => this.toRow(r, names, timeZone));
   }
 
   async create(actor: RequestUser, dto: CreateTemporaryInspectorDto): Promise<{ id: string }> {

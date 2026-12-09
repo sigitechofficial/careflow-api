@@ -18,6 +18,8 @@ function job(overrides: Record<string, unknown> = {}) {
 
 describe('SafeguardingMissedVisitAlertsService', () => {
   const prisma: any = {
+    // RC17: services read the organisation time zone (none saved → platform default).
+    organisationGeneralSettings: { findFirst: jest.fn().mockResolvedValue(null) },
     scheduledJob: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
     user: { findMany: jest.fn() },
   };

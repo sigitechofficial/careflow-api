@@ -583,7 +583,7 @@ function addMarWorksheet(
   row += 1;
 
   const sections = buildMarExportSections(chart.medications);
-  const todayDay = exportChartTodayDay(chart.month);
+  const todayDay = exportChartTodayDay(chart.month, ctx.timeZone);
   let firstSection = true;
 
   for (const section of sections) {

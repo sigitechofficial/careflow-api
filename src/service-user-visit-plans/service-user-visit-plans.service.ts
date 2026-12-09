@@ -66,6 +66,7 @@ import {
   operationalDayBounds,
   operationalTodayIso,
 } from '../common/utils/operational-day.util';
+import { formatUkDayMonthInZone } from '../common/utils/uk-date-label.util';
 import { weekdayIndexInTimeZone } from '../scheduling/schedule-date-range.util';
 import {
   CARER_NO_CONTRACTED_HOURS_MESSAGE,
@@ -1111,7 +1112,9 @@ export class ServiceUserVisitPlansService {
       }
       const parentalLeave = parentalLeaveByEmployee.get(emp.id);
       if (parentalLeave && !ruleHits.some((h) => h.key === 'carer_on_leave' && h.block)) {
-        const fmt = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+        // Leave dates in the organisation's zone, not the server's (RC17).
+        const leaveTimeZone = await this.orgSettings.getOperationalTimezone();
+        const fmt = (d: Date) => formatUkDayMonthInZone(d, leaveTimeZone);
         ruleHits.push({
           key: 'carer_on_leave',
           message: `On ${parentalLeave.absenceType.toLowerCase()} leave ${fmt(parentalLeave.fromDateTime)} – ${fmt(parentalLeave.toDateTime)}`,

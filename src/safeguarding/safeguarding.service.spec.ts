@@ -65,6 +65,8 @@ describe('SafeguardingService', () => {
   const audit = { logAudit: jest.fn() };
 
   const prisma: any = {
+    // RC17: services read the organisation time zone (none saved → platform default).
+    organisationGeneralSettings: { findFirst: jest.fn().mockResolvedValue(null) },
     serviceUser: { findFirst: jest.fn(), findMany: jest.fn() },
     user: { findFirst: jest.fn(), findMany: jest.fn() },
     location: { findMany: jest.fn() },

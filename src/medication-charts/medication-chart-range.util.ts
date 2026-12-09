@@ -56,7 +56,13 @@ function monthBounds(month: string): { start: Date; end: Date; lastDay: number }
 function formatUkPeriodLabel(start: string, end: string): string {
   const s = parseUtcDate(start);
   const e = parseUtcDate(end);
-  const opts: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short', year: 'numeric' };
+  // Calendar days stored as UTC midnight: read in UTC so the server's zone can't shift them.
+  const opts: Intl.DateTimeFormatOptions = {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  };
   const a = s.toLocaleDateString('en-GB', opts);
   const b = e.toLocaleDateString('en-GB', opts);
   return a === b ? a : `${a} – ${b}`;
@@ -176,6 +182,7 @@ export function resolveChartRange(input: {
         ? new Date(bounds.start.getTime()).toLocaleDateString('en-GB', {
             month: 'long',
             year: 'numeric',
+            timeZone: 'UTC',
           })
         : formatUkPeriodLabel(periodStart, periodEnd),
     daySpecs,

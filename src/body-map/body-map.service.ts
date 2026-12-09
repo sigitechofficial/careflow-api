@@ -60,6 +60,8 @@ import { buildBodyMapCqcPdf } from './body-map-cqc-pdf.util';
 import { mapBodyMapVideo } from './body-map-video.util';
 import { uploadBasePath } from '../common/utils/upload-path.util';
 import { CareAlertService, type CareAlertResult } from '../care-alerts/care-alert.service';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
+import { formatUkDateTimeInZone } from '../common/utils/uk-date-label.util';
 
 const PHOTO_SEGMENTS = ['body-map', 'photos'] as const;
 
@@ -1305,10 +1307,14 @@ export class BodyMapService {
     const pdf = await buildBodyMapCqcPdf({
       serviceUserName: su?.name ?? 'Service user',
       serviceUserNumber: su?.serviceUserNumber ?? null,
+      // Date of birth is a calendar date; the export time is shown in the org's zone (RC17).
       dateOfBirth: su?.dateOfBirth
-        ? new Date(su.dateOfBirth).toLocaleDateString('en-GB')
+        ? new Date(su.dateOfBirth).toLocaleDateString('en-GB', { timeZone: 'UTC' })
         : null,
-      generatedAt: new Date(pack.exportedAt).toLocaleString('en-GB'),
+      generatedAt: formatUkDateTimeInZone(
+        new Date(pack.exportedAt),
+        await loadOperationalTimeZone(this.prisma),
+      ),
       summary: {
         activeCount: pack.summary.activeCount,
         reviewDueCount: pack.summary.reviewDueCount,

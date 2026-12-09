@@ -160,6 +160,7 @@ import {
   initialAssessmentPdfFilename,
 } from './initial-assessment-pdf.util';
 import { buildInitialAssessmentPdfData, type InitialAssessmentPdfData } from './initial-assessment-pdf-data.util';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 import { buildSignOffSnapshot } from './initial-assessment-sign-off.util';
 import { enrichWaterlowMetadata } from './initial-assessment-waterlow.util';
 import {
@@ -3524,6 +3525,7 @@ export class InitialAssessmentsService {
       submittedByName,
       reviewedByName,
       generatedByName,
+      timeZone: await loadOperationalTimeZone(this.prisma),
       includeSecureFields,
       sectionRows: sectionRows.map((s) => ({
         sectionNumber: s.sectionNumber,

@@ -172,7 +172,7 @@ export function buildMarExportHtml(
     .join('');
 
   const sections = buildMarExportSections(chart.medications);
-  const todayDay = exportChartTodayDay(chart.month);
+  const todayDay = exportChartTodayDay(chart.month, ctx.timeZone);
   const bodyRows: string[] = [];
   let firstSection = true;
 

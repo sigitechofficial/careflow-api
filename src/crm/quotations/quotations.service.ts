@@ -20,6 +20,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { createHash } from 'crypto';
 import { ApprovalsService } from '../../approvals/approvals.service';
 import { QuoteStandardRatesService } from './quote-standard-rates.service';
+import { yearInTimeZone } from '../../common/utils/uk-date-label.util';
+import { loadOperationalTimeZone } from '../../visit-tasks/visit-task-window.util';
 import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 import { AuditModule } from '../../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../../audit-logs/enums/audit-action.enum';
@@ -1250,7 +1252,8 @@ export class QuotationsService implements OnModuleInit {
     const created = await this.prisma.$transaction(async (tx) => {
       const enquiry = await this.enquiry(actor, enquiryId, tx);
       const locationId = this.resolveBranch(actor, dto.locationId, enquiry);
-      const year = new Date().getFullYear();
+      // Reference numbers run per organisation year, not the server's (RC17).
+      const year = yearInTimeZone(new Date(), await loadOperationalTimeZone(this.prisma));
       const seq = await tx.enquiryQuotationNumberSequence.upsert({
         where: { year },
         create: { year, lastValue: 1 },

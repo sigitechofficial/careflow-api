@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import type { BodyMapBodyView } from '@prisma/client';
 import type { BodyMapMedicationSiteDto } from './dto/body-map-medication-site.dto';
+import { formatUkDateInZone } from '../common/utils/uk-date-label.util';
 
 const DEFAULT_ROTATION_DISTANCE = 0.08;
 
@@ -97,8 +98,11 @@ export type PatchRotationPriorSite = {
 export function buildPatchRotationWarning(
   prior: PatchRotationPriorSite,
   maxDistance: number,
+  timeZone: string,
 ): string {
-  return `New patch site is close to a recent patch at ${prior.bodyPart} (${prior.medicineName}, ${prior.appliedAt ? new Date(prior.appliedAt).toLocaleDateString('en-GB') : 'recent'}). Confirm site rotation.`;
+  // The day the patch went on, in the organisation's zone (RC17).
+  const applied = prior.appliedAt ? formatUkDateInZone(new Date(prior.appliedAt), timeZone) : 'recent';
+  return `New patch site is close to a recent patch at ${prior.bodyPart} (${prior.medicineName}, ${applied}). Confirm site rotation.`;
 }
 
 export function evaluatePatchRotationWarnings(
@@ -108,6 +112,7 @@ export function evaluatePatchRotationWarnings(
     y: number;
   },
   priorSites: PatchRotationPriorSite[],
+  timeZone: string,
 ): string[] {
   const maxDist = patchRotationMaxDistance();
   const warnings: string[] = [];
@@ -115,7 +120,7 @@ export function evaluatePatchRotationWarnings(
     if (prior.bodyView !== opts.bodyView) continue;
     const dist = markerDistance({ x: opts.x, y: opts.y }, { x: prior.x, y: prior.y });
     if (dist <= maxDist) {
-      warnings.push(buildPatchRotationWarning(prior, maxDist));
+      warnings.push(buildPatchRotationWarning(prior, maxDist, timeZone));
     }
   }
   return warnings;

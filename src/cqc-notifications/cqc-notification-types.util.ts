@@ -1,3 +1,4 @@
+import { DEFAULT_OPERATIONAL_TIMEZONE } from '../common/utils/operational-day.util';
 import { CqcNotificationStatus, CqcNotificationType } from '@prisma/client';
 
 /**
@@ -373,12 +374,14 @@ export function awarenessProblem(
   aware: Date,
   knownBy: Date | null,
   now: Date,
+  /** Organisation zone for the printed time (RC17). */
+  timeZone: string = DEFAULT_OPERATIONAL_TIMEZONE,
 ): string | null {
   if (aware.getTime() > now.getTime() + AWARENESS_TOLERANCE_MS)
     return 'When the service became aware cannot be in the future';
   if (knownBy && aware.getTime() > knownBy.getTime() + AWARENESS_TOLERANCE_MS) {
     const when = knownBy.toLocaleString('en-GB', {
-      timeZone: 'Europe/London',
+      timeZone,
       dateStyle: 'medium',
       timeStyle: 'short',
     });

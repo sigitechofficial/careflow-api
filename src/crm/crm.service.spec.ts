@@ -63,6 +63,8 @@ describe('CrmService', () => {
   };
 
   const prisma: any = {
+    // RC17: services read the organisation time zone (none saved → platform default).
+    organisationGeneralSettings: { findFirst: jest.fn().mockResolvedValue(null) },
     enquiry: { findFirst: jest.fn(), update: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn(), findUnique: jest.fn() },
     roleTask: { count: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
     conversionSideEffect: { upsert: jest.fn().mockResolvedValue({ id: 'se1' }) },
