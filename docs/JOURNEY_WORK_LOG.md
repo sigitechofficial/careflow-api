@@ -2722,6 +2722,15 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** JRY-78 (MAR integrity), JRY-59 (date-only)
 - **Verified:** UI (workflow button, no dialog), DB (`ServiceUserMedication` status, schedules, events, audit), carer API (before and after stop), API (MAR chart) — tested on old API code (before the 47-commit update)
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `PATCH /service-users/<Edith>/medications/9c860b32…/status {"status":"ENDED"}` succeeded with no reason or authoriser (`statusEndReason "MANUAL"`). On the still-open visit `917c6df4`, where the dose had just been recorded G, the carer MAR dropped from `medsLabel 1/1` to `0/0` and the Metformin row disappeared.
+- **Status on fix branch `fix-mar-append-only` (careflow-api `be028d18`, admin `4d4090eb`; not merged; tested on API :3800, DB `careadmin_fixes`, 9 Dec 2026):** **Fixed on the branch, awaiting merge**:
+  - Stopping Doris's Metformin with no details returns 400 "Stopping a medicine needs a reason, who authorised it (role and name)". Restarting is refused the same way.
+  - With PRESCRIBER_STOPPED, GP "Dr A Patel" and source "GP phone call 9 Dec", it is stopped and a row is written to the append-only `MedicationStatusChange` history. A database trigger blocked an update to that row.
+  - `GET …/status-impact` listed 5 visit doses in the next 7 days.
+  - On carer3's open visit, where Metformin was already recorded, the medicine stays listed with `medicationStatus: ENDED`, the "Stopped" tag and its recorded dose. Correcting that record still works.
+  - Recording a new dose on the cancelled Amlodipine returns 409 `MEDICATION_NOT_ACTIVE`.
+  - Ramipril added today with no start date starts today. Its 08:30 dose shows N/A today and due tomorrow, and 17:15 is due today (`firstDoseTime`).
+  - Admin: the Pause / Stop / Cancel / Reactivate buttons open a dialog with the impact, reason, authoriser, source and effective time, plus the earlier changes (component tests).
+  - The setting is `marStatusChangeDetailsRequired`. Decisions D22–D24 are on the branch.
 
 ### JRY-146 — Give medication reviews a screen, a reviewer and reminders, or remove the settings and dashboard figures that imply them
 - **Severity:** Medium
