@@ -1,4 +1,9 @@
 import { ObservationEscalationService } from '../service-user-observations/observation-escalation.service';
+import {
+  canLinkIncidentToVisit,
+  incidentLookbackRefusal,
+  resolveIncidentVisitLookback,
+} from './incident-visit-lookback.policy';
 import { carerPhotoConsent } from '../service-user-privacy/service-user-privacy.util';
 import {
   BadRequestException,
@@ -2577,6 +2582,37 @@ export class EmployeeAppVisitsService {
         : null;
     const raw = mine?.method ?? ctx.checkIn?.method;
     return normalizeCheckInMethod(typeof raw === 'string' ? raw : null);
+  }
+
+  /**
+   * IN1: a finished visit can still take an incident within the INCIDENT_VISIT_LOOKBACK window.
+   * An entry already on this visit (a draft saved during it, or a report being corrected) is
+   * never refused.
+   */
+  private assertIncidentLinkable(
+    ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
+    incidentId: string,
+  ) {
+    const existing = Array.isArray(ctx.employeeAppMeta.incidents)
+      ? (ctx.employeeAppMeta.incidents as unknown[]).some(
+          (i) => !!i && typeof i === 'object' && String((i as Record<string, unknown>).id) === incidentId,
+        )
+      : false;
+    if (existing) return;
+    const policy = resolveIncidentVisitLookback();
+    const plannedStart = ctx.primaryVisit.scheduledStartDateTime ?? ctx.job.scheduledStartDateTime;
+    const ok = canLinkIncidentToVisit({
+      jobStatus: ctx.job.status,
+      visitDayYmd: dayKeyInTimeZone(plannedStart, ctx.timeZone),
+      todayYmd: dayKeyInTimeZone(new Date(), ctx.timeZone),
+      policy,
+    });
+    if (!ok) {
+      throw new ForbiddenException({
+        code: 'INCIDENT_VISIT_OUTSIDE_LOOKBACK',
+        message: incidentLookbackRefusal(policy),
+      });
+    }
   }
 
   private async assertOperationsUnlocked(employeeId: string, jobId: string) {
@@ -5253,6 +5289,7 @@ export class EmployeeAppVisitsService {
     if (replay) return { data: replay };
 
     const incidentId = dto.clientEntryId ?? randomUUID();
+    this.assertIncidentLinkable(ctx, incidentId);
     const now = new Date().toISOString();
     // Same clientEntryId already submitted from this visit = the carer edited their report.
     // (Newer app builds send a new idempotency key per save, so it is not a replay.)

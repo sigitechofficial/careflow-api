@@ -79,3 +79,8 @@ export function isVisitNotDelivered(
   if (isNotDeliveredStatus(status)) return true;
   return metadata?.careNotDelivered === true;
 }
+
+/** Nothing more will happen on the job (closed after attendance, missed, cancelled, called off). */
+export function isTerminalJobStatus(status: StatusLike): boolean {
+  return has(TERMINAL_JOB_STATUSES, status);
+}

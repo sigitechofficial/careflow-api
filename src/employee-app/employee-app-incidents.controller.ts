@@ -32,6 +32,15 @@ export class EmployeeAppIncidentsController {
     return this.incidents.getCatalog();
   }
 
+  @Get('linkable-visits')
+  @ApiOperation({
+    summary:
+      'Visits an incident can be linked to: open ones, plus finished ones within the organisation window (IN1)',
+  })
+  linkableVisits(@CurrentUser() user: RequestUser) {
+    return this.incidents.linkableVisits(user.employeeId!);
+  }
+
   @Post()
   @ApiOperation({
     summary: 'Report (or, before review, change) an incident that did not happen during a visit',

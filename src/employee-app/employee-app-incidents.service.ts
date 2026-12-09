@@ -14,6 +14,30 @@ import { EmployeeAppVisitsService } from './employee-app-visits.service';
 import { validationError } from './employee-app-contract.util';
 import type { EmployeeAppStandaloneIncidentDto } from './dto/employee-app-visit-writes.dto';
 
+import { AllocationStatus, ScheduledJobStatus } from '@prisma/client';
+import { dayKeyInTimeZone, operationalDayBounds } from '../common/utils/operational-day.util';
+import { loadVisitRefsByScheduledVisitIds } from '../scheduling/visit-ref-lookup.util';
+import { isTerminalJobStatus } from '../scheduling/visit-status-groups.util';
+import {
+  canLinkIncidentToVisit,
+  earliestLinkableDay,
+  resolveIncidentVisitLookback,
+} from './incident-visit-lookback.policy';
+
+const LINKABLE_ALLOCATION: AllocationStatus[] = [
+  AllocationStatus.PENDING_CONFIRMATION,
+  AllocationStatus.ALLOCATED,
+  AllocationStatus.CONFIRMED,
+];
+
+/** Visits the carer never attended: an incident can't have happened during them. */
+const NOT_ATTENDED_JOB_STATUSES: ScheduledJobStatus[] = [
+  ScheduledJobStatus.DRAFT,
+  ScheduledJobStatus.MISSED,
+  ScheduledJobStatus.CANCELLED,
+  ScheduledJobStatus.CALLED_OFF,
+];
+
 /**
  * Incidents a carer reports from Me → "Report an incident" when it did not happen during a
  * visit (a car accident between calls, a lost rota sheet, a dog bite before clocking in…).
@@ -31,6 +55,104 @@ export class EmployeeAppIncidentsService {
     private readonly visits: EmployeeAppVisitsService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
   ) {}
+
+  /**
+   * Visits the carer may link an incident to (IN1): open visits, plus finished ones within
+   * the INCIDENT_VISIT_LOOKBACK window. Newest first. Visits the carer never attended
+   * (missed, cancelled, called off) are left out; "not during a visit" is always offered.
+   */
+  async linkableVisits(employeeId: string) {
+    const policy = resolveIncidentVisitLookback();
+    const timeZone = await this.orgSettings.getOperationalTimezone();
+    const todayYmd = dayKeyInTimeZone(new Date(), timeZone);
+    const earliestYmd = earliestLinkableDay(policy, todayYmd) ?? todayYmd;
+    const { start } = operationalDayBounds(earliestYmd, timeZone);
+    const { end } = operationalDayBounds(todayYmd, timeZone);
+
+    const allocations = await this.prisma.jobAllocation.findMany({
+      where: {
+        employeeId,
+        deletedAt: null,
+        isActive: true,
+        status: { in: LINKABLE_ALLOCATION },
+        scheduledJob: {
+          deletedAt: null,
+          isActive: true,
+          scheduledStartDateTime: { gte: start, lte: end },
+          status: { notIn: NOT_ATTENDED_JOB_STATUSES },
+        },
+      },
+      orderBy: { scheduledJob: { scheduledStartDateTime: 'desc' } },
+      select: {
+        scheduledJob: {
+          select: {
+            id: true,
+            status: true,
+            jobName: true,
+            serviceUserId: true,
+            scheduledStartDateTime: true,
+            scheduledEndDateTime: true,
+            serviceUser: { select: { firstName: true, lastName: true } },
+            visits: {
+              where: { deletedAt: null, isActive: true },
+              orderBy: { scheduledStartDateTime: 'asc' },
+              take: 1,
+              select: {
+                id: true,
+                visitName: true,
+                scheduledStartDateTime: true,
+                scheduledEndDateTime: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const rows = allocations
+      .map((a) => a.scheduledJob)
+      .filter((job) => {
+        const plannedStart = job.visits[0]?.scheduledStartDateTime ?? job.scheduledStartDateTime;
+        return canLinkIncidentToVisit({
+          jobStatus: job.status,
+          visitDayYmd: dayKeyInTimeZone(plannedStart, timeZone),
+          todayYmd,
+          policy,
+        });
+      });
+    const visitIds = rows.map((j) => j.visits[0]?.id).filter((id): id is string => !!id);
+    const refs = visitIds.length
+      ? await loadVisitRefsByScheduledVisitIds(this.prisma, visitIds)
+      : new Map<string, string>();
+
+    return {
+      data: {
+        policy,
+        visits: rows.map((job) => {
+          const visit = job.visits[0] ?? null;
+          const su = job.serviceUser;
+          const startAt = visit?.scheduledStartDateTime ?? job.scheduledStartDateTime;
+          const endAt = visit?.scheduledEndDateTime ?? job.scheduledEndDateTime ?? null;
+          return {
+            jobId: job.id,
+            clientId: job.serviceUserId,
+            clientName:
+              [su.firstName, su.lastName].filter(Boolean).join(' ').trim() || 'Service user',
+            initials:
+              `${su.firstName.trim().charAt(0)}${su.lastName.trim().charAt(0)}`.toUpperCase() ||
+              '?',
+            visitType: visit?.visitName?.trim() || job.jobName?.trim() || 'Visit',
+            visitRef: visit ? (refs.get(visit.id) ?? null) : null,
+            scheduledStartIso: startAt.toISOString(),
+            scheduledEndIso: endAt?.toISOString() ?? null,
+            /** Organisation day of the visit, for "Today" / "Mon 7 Dec" grouping. */
+            day: dayKeyInTimeZone(startAt, timeZone),
+            finished: isTerminalJobStatus(job.status),
+          };
+        }),
+      },
+    };
+  }
 
   async getCatalog() {
     return { data: await this.visits.getIncidentCatalog() };
