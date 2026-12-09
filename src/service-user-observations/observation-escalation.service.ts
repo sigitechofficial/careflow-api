@@ -235,6 +235,9 @@ export class ObservationEscalationService {
           abnormal: severity !== 'NORMAL',
           critical: severity === 'CRITICAL',
           serverSeverity: severity,
+          // OB1: kept with the reading so every later read tells the carer the truth.
+          officeAlerted: alert?.officeAlerted ?? false,
+          escalationMessage: this.carerMessage(severity, news2, alert),
         },
         severity,
         news2Band: news2?.band ?? null,

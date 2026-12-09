@@ -45,6 +45,10 @@ export type VisitObservationRecordedRow = {
   unableReasonLabel: string | null;
   abnormal: boolean;
   critical: boolean;
+  /** OB1: true only when the server actually alerted the office about this reading. */
+  officeAlerted: boolean;
+  /** The server's words for the carer (what was flagged, what to do); null when normal. */
+  escalationMessage: string | null;
   recordedAt: string;
   deviceRecordedAt: string | null;
   time: string;
@@ -372,6 +376,9 @@ function mapObservationRow(
     unableReasonLabel: unableReasonLabel(resolvedUnable),
     abnormal: Boolean(payload.abnormal),
     critical: Boolean(payload.critical),
+    officeAlerted: payload.officeAlerted === true,
+    escalationMessage:
+      typeof payload.escalationMessage === 'string' ? payload.escalationMessage : null,
     recordedAt: row.recordedAt.toISOString(),
     deviceRecordedAt,
     time: clock,
@@ -399,6 +406,9 @@ function mapObservationRow(
             'unableReasonCode',
             'abnormal',
             'critical',
+            'serverSeverity',
+            'officeAlerted',
+            'escalationMessage',
             'deviceRecordedAt',
             'idempotencyKey',
             'scheduledJobId',
@@ -433,6 +443,8 @@ function mergeRecordingIntoDefinition(
     deviceRecordedAt: recording.deviceRecordedAt,
     abnormal: recording.abnormal,
     critical: recording.critical,
+    officeAlerted: recording.officeAlerted,
+    escalationMessage: recording.escalationMessage,
     observationId: recording.id,
   };
 }
