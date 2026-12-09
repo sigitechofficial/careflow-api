@@ -18,6 +18,7 @@ export const JOB_NAMES = [
   'supervision-reminders',
   'compliance-expiry-reminders',
   'assessment-review-reminders',
+  'medication-review-reminders',
   'policy-acknowledgement-reminders',
   'referral-mailbox-check',
   'over-care-review',
@@ -221,6 +222,20 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     schedule: {
       cron: '25 * * * *',
       human: 'Hourly at :25 (sends from the reminder time, organisation time)',
+    },
+    expectedIntervalMinutes: 60,
+    period: { kind: 'minutes', minutes: 60 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'medication-review-reminders',
+    label: 'Medication review reminders',
+    description:
+      'Hourly check; from the reminder time in Settings → Reviews & reminders (organisation time) tells key workers, named nurses and branch managers about medication reviews due soon or overdue (JRY-146). Each reminder is sent once.',
+    trigger: 'function',
+    schedule: {
+      cron: '35 * * * *',
+      human: 'Hourly at :35 (sends from the reminder time, organisation time)',
     },
     expectedIntervalMinutes: 60,
     period: { kind: 'minutes', minutes: 60 },

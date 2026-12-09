@@ -10,9 +10,9 @@ import {
 const def = (name: string) => getJobDefinition(name)!;
 
 describe('job catalogue', () => {
-  it('lists the 20 jobs once each, 15 functions + 5 container jobs', () => {
+  it('lists the 21 jobs once each, 16 functions + 5 container jobs', () => {
     expect(JOB_CATALOGUE.map((j) => j.name)).toEqual([...JOB_NAMES]);
-    expect(new Set(JOB_NAMES).size).toBe(20);
+    expect(new Set(JOB_NAMES).size).toBe(21);
     expect(
       JOB_CATALOGUE.filter((j) => j.trigger === 'function').map((j) => j.name),
     ).toEqual([
@@ -26,6 +26,7 @@ describe('job catalogue', () => {
       'supervision-reminders',
       'compliance-expiry-reminders',
       'assessment-review-reminders',
+      'medication-review-reminders',
       'policy-acknowledgement-reminders',
       'referral-mailbox-check',
       'recruitment-application-summary',

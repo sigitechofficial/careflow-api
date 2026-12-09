@@ -2616,6 +2616,7 @@ model ComplianceReminder {
 enum ReviewReminderSubject {
   CARE_PLAN
   ASSESSMENT
+  MEDICATION_REVIEW
 
   @@schema("service_users")
 }
@@ -7606,6 +7607,12 @@ model MedicationReview {
   outcome        String?
   notes          String?
   nextReviewDate DateTime?
+  /// JRY-146: the clinician who carried out the review (GP, PHARMACIST, NURSE_PRESCRIBER, OTHER_PRESCRIBER) and their name.
+  reviewerRole   String?   @db.VarChar(32)
+  reviewerName   String?   @db.VarChar(200)
+  /// JRY-146: what changed as a result, and the medicines it concerned.
+  changesMade    String?
+  medicationIds  String[]  @default([]) @db.Uuid
   isActive       Boolean   @default(true)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt

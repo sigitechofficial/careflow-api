@@ -173,3 +173,22 @@ Where a choice would normally need the user, the decision is taken here and reco
 
 - 409 `MEDICATION_NOT_ACTIVE` when recording a new dose on a medicine that is not active.
 - Items carry `medicationStatus` and a "Stopped" or "Paused" tag.
+
+## Medication reviews (JRY-146)
+
+**D25: A medication review records the clinician who carried it out (GP, pharmacist, nurse prescriber or other prescriber) and their name. It also records the findings, the changes made, the medicines concerned and the next review date.**
+- The review date cannot be in the future. The next review must be after the review and after today.
+- With no next date, it is the review date plus `medicationReviewIntervalDays` (Settings › Reviews & reminders, default 180).
+- The existing `reviewedById` (a staff member) stays optional: the review is a clinician's, not the office's.
+- Changes to the medicines themselves are still made on each medicine (stop, start, dose), where they get their own history (D22). The review records why.
+
+*Why:* this follows NICE SC1. The JRY-146 repro (a past next date with no reviewer) is now refused. The 180-day default reflects six-monthly review for people with care and support needs; organisations can set it from 7 to 730 days.
+
+**D26: Medication reviews join the shared review-reminder framework.**
+- New subject `MEDICATION_REVIEW` in ReviewReminderLog, and an hourly job `medication-review-reminders` at :35.
+- Only each person's latest review counts.
+- Due soon is INFO, overdue is WARNING, sent to the key worker, named nurse and branch managers. Overdue reviews repeat every `reminderRepeatDays`.
+- Turned on or off with `medicationReviewRemindersEnabled`.
+
+*Why:* care plans and assessments already use this framework, so the reminders behave the same and are sent exactly once each.
+- Not built: a reminder for people on medicines who have never had a review. There is no due date to anchor it to. This is logged as a follow-up for the medication dashboard.

@@ -21,6 +21,7 @@ import { CarePlanReviewRemindersJob } from '../service-user-care-plans/care-plan
 import { SupervisionRemindersJob } from '../supervision/supervision-reminders.job';
 import { ComplianceExpiryRemindersJob } from '../employee-compliance/compliance-expiry-reminders.job';
 import { AssessmentReviewRemindersJob } from '../service-user-assessments/assessment-review-reminders.job';
+import { MedicationReviewRemindersJob } from '../medication-reviews/medication-review-reminders.job';
 import { PolicyAcknowledgementRemindersJob } from '../policies/policy-acknowledgement-reminders.job';
 import { ReferralMailboxService } from '../referral-mailbox/referral-mailbox.service';
 import { OverCareReviewJob } from '../service-user-visit-plans/over-care-review.job';
@@ -78,6 +79,7 @@ describe('job classes', () => {
       SupervisionRemindersJob,
       ComplianceExpiryRemindersJob,
       AssessmentReviewRemindersJob,
+      MedicationReviewRemindersJob,
       PolicyAcknowledgementRemindersJob,
       ReferralMailboxService,
       OverCareReviewJob,
