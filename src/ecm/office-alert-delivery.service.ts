@@ -41,7 +41,7 @@ export class OfficeAlertDeliveryService {
         warning: mailReady
           ? null
           : this.config?.get<boolean>('mail.realSendingBlocked')
-            ? 'Real email is blocked on this server (not production), so alert emails and the daily digest are written to the API log.'
+            ? 'Real email is blocked on this server (D33), so alert emails and the daily digest are written to the API log.'
             : 'Email is not set up (MAIL_MODE is "log"), so alert emails and the daily digest are written to the API log, not sent.',
       },
       text: {

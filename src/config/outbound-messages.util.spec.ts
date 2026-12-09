@@ -6,6 +6,13 @@ import { TextMessageService } from '../text-messages/text-message.service';
 describe('no real email or texts outside production (D33)', () => {
   it('only production, or an explicit allow, sends for real', () => {
     expect(realOutboundMessagesAllowed({ NODE_ENV: 'production' })).toBe(true);
+    // A staging container built from the production image is made safe explicitly.
+    expect(
+      realOutboundMessagesAllowed({
+        NODE_ENV: 'production',
+        ALLOW_REAL_OUTBOUND_MESSAGES: 'false',
+      }),
+    ).toBe(false);
     expect(realOutboundMessagesAllowed({ NODE_ENV: 'development' })).toBe(
       false,
     );

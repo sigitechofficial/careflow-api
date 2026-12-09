@@ -78,7 +78,7 @@ export class TextMessageService {
       });
     if (blocked) {
       this.logger.warn(
-        'TEXT_MESSAGE_MODE=live ignored: real texts are blocked outside production (set ALLOW_REAL_OUTBOUND_MESSAGES=true to allow them)',
+        'TEXT_MESSAGE_MODE=live ignored: real texts are blocked on this server (outside production, or ALLOW_REAL_OUTBOUND_MESSAGES=false)',
       );
     }
     const mode = blocked ? 'log' : requested;
