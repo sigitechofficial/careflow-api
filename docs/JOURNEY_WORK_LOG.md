@@ -2691,6 +2691,14 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** SSOT-36
 - **Verified:** UI (dialog, toast, Records list, preview error), network (400 body), carer API (`medsTotal 0`), API (MAR chart), code read — tested on old API code (before the 47-commit update)
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `POST /service-users/:id/medication-schedule-preview` with a schedule item containing `dose` (as the admin dialog sends it) still returns 400 "property dose should not exist"; without `dose` it returns 200. The weekly MAR for 7–8 Dec still shows Flucloxacillin and Phenoxymethylpenicillin at 08:00 (and Co-amoxiclav at 19:30) as `Due` on every day.
+- **Status on fix branch `fix-mar-append-only` (careflow-api `9865da62`, admin `bb5a8d91`; not merged; tested on API :3800, DB `careadmin_fixes`, 9 Dec 2026):** **Fixed on the branch, awaiting merge**:
+  - The schedule preview now accepts the dialog's payload, including `dose`, and returns 200. Its item DTO reuses the save DTO's. For Doris (visits 08:00–09:30 and 17:00–18:30) it shows "08:30 → morning visit 08:00–09:30" and "13:00 → no visit on every day".
+  - Saving Lisinopril at 13:00 returns 409 `MEDICATION_DOSE_NOT_ON_A_VISIT` ("No visit covers 13:00 (every day)…"). It saves with `doseCoverageResolution` FAMILY_OR_SELF and a note, which are kept on the medicine and in the audit.
+  - Adding a 22:00 time through `POST …/medications/:id/schedules` is refused the same way.
+  - The weekly MAR (7–13 Dec) shows Amlodipine and Metformin as **NV "No visit"** on 12–13 Dec, because the rota has no visits those days, and Lisinopril 13:00 as **FS "Family / self"**. These cells are not counted as due, missed or in completion; today's count is `summary.notOnVisit`.
+  - The setting is `marUncoveredDoseMode` (BLOCK default, WARN). The admin dialogs ask how uncovered doses will be given.
+  - Decisions D18–D21 are in `docs/fix-batches/DECISIONS.md` on the branch.
+  - Not built: an office alert for "visit to be added". It was requested from the notification session, which now owns the medication alert hook.
 
 ### JRY-145 — Make stopping a medicine a confirmed clinical action with a reason, and keep doses already given visible on the open visit
 - **Severity:** Medium
@@ -4586,14 +4594,15 @@ Round 12 was run by three parallel testers on the updated code (merge `83000607`
 - **Severity:** Medium
 - **Journey stage:** visit delivery (eMAR), controlled drugs
 - **Where:** `src/medications/medication-notification.hook.ts`, the controlled-drug notification and its de-duplication key (the notification session's area, NTF)
-- **Current behaviour (fix branch, 9 Dec 2026):** three Codeine 30 mg doses in one visit for Doris raised "Controlled medication given — Doris" once. "PRN given over limit" fired twice and the stock discrepancy alert once, as expected.
-- **Root cause:** the alert is de-duplicated by person and visit (inferred from the counts), not by administration event.
+- **Current behaviour (fix branch, 9 Dec 2026):** three Codeine 30 mg doses in one visit for Doris raised "Controlled medication given — Doris" once, and "PRN given over limit — Doris" twice. Only one alert said the medicine is a controlled drug.
+- **Root cause (corrected by the notification session):** there is no de-duplication. Each dose raised exactly one alert, titled by its most serious part. The over-limit title did not say "controlled", so two controlled-drug doses looked like ordinary PRN alerts.
 - **Why it matters:** a controlled-drug register is reviewed dose by dose. A manager reading alerts sees one dose where three were given.
 - **Enterprise fix:** key the controlled-drug alert on the MAR event id. Group several doses into one alert only if the alert lists each dose.
 - **Acceptance criteria:**
   - [ ] Three controlled doses in one visit produce three alerts, or one alert listing all three.
 - **Related:** JRY-81, NTF-034
 - **Verified:** DB notification rows on `careadmin_fixes`. Passed to the notification session on 9 Dec 2026.
+- **Status (9 Dec 2026):** **Fixed on the notification branch, awaiting merge** (`claude/bold-pike-e6c330` `d7c0dbc6`, stacked on `fix-mar-append-only`; merge that first). Every medication alert title now says "(controlled drug)" when it applies. A routine controlled-drug dose given is INFO. A controlled PRN over-limit dose is CRITICAL. There is still one alert per dose. Tested in `medication-notification.hook.spec.ts` (the three-dose case).
 
 ### JRY-230 — Give each medicine a stock unit so liquids and patches can be balanced
 - **Severity:** Medium
