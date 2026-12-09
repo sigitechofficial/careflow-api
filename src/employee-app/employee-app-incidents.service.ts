@@ -1,4 +1,11 @@
-import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -54,6 +61,7 @@ export class EmployeeAppIncidentsService {
     private readonly clients: EmployeeAppClientsService,
     private readonly visits: EmployeeAppVisitsService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
 
   /**
@@ -62,7 +70,9 @@ export class EmployeeAppIncidentsService {
    * (missed, cancelled, called off) are left out; "not during a visit" is always offered.
    */
   async linkableVisits(employeeId: string) {
-    const policy = resolveIncidentVisitLookback();
+    const policy = this.carePolicies
+      ? await this.carePolicies.incidentVisitLookback()
+      : resolveIncidentVisitLookback();
     const timeZone = await this.orgSettings.getOperationalTimezone();
     const todayYmd = dayKeyInTimeZone(new Date(), timeZone);
     const earliestYmd = earliestLinkableDay(policy, todayYmd) ?? todayYmd;

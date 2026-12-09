@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { DEFAULT_CARER_UNSYNCED_REMINDER_MINUTES } from '../care-policies/care-policy.catalog';
 import {
   AllocationStatus,
   MedicationRecordStatus,
@@ -62,6 +64,7 @@ export class EmployeeAppHomeService {
     private readonly prisma: PrismaService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
     private readonly visitReconciliations: VisitReconciliationsService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
 
   async getHome(employeeId: string, dateParam?: string) {
@@ -357,10 +360,16 @@ export class EmployeeAppHomeService {
     const estimatedPay =
       hourlyRate != null ? Math.round(hourlyRate * (totalMinutes / 60) * 100) / 100 : null;
 
+    // RC14: organisation rules the carer app applies on the phone (OF1 reminder).
+    const carerUnsyncedReminderMinutes = this.carePolicies
+      ? await this.carePolicies.carerUnsyncedReminderMinutes()
+      : DEFAULT_CARER_UNSYNCED_REMINDER_MINUTES;
+
     return {
       data: buildEmployeeAppHomeData({
         date,
         organisationTimezone: timeZone,
+        policies: { carerUnsyncedReminderMinutes },
         activeVisit,
         visits,
         endOfShift: {
@@ -718,10 +727,13 @@ export function buildEmployeeAppHomeData(input: {
   activeVisit: ReturnType<typeof buildActiveVisit> | null;
   visits: Array<Record<string, unknown>>;
   endOfShift: Record<string, unknown>;
+  /** RC14 organisation rules the app applies on the phone. */
+  policies?: { carerUnsyncedReminderMinutes: number | null };
 }) {
   return {
     date: input.date,
     organisationTimezone: input.organisationTimezone,
+    ...(input.policies ? { policies: input.policies } : {}),
     activeVisit: input.activeVisit,
     visits: input.visits,
     endOfShift: input.endOfShift,

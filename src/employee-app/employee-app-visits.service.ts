@@ -3,7 +3,9 @@ import {
   canLinkIncidentToVisit,
   incidentLookbackRefusal,
   resolveIncidentVisitLookback,
+  type IncidentVisitLookback,
 } from './incident-visit-lookback.policy';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { carerPhotoConsent } from '../service-user-privacy/service-user-privacy.util';
 import {
   BadRequestException,
@@ -12,6 +14,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
@@ -485,7 +488,15 @@ export class EmployeeAppVisitsService {
     private readonly medNotifications: MedicationNotificationHook,
     private readonly auditLogs: AuditLogsService,
     private readonly obsEscalation: ObservationEscalationService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
+
+  /** INCIDENT_VISIT_LOOKBACK as the office set it (RC14); the D21 default without the service. */
+  private incidentLookbackPolicy(): Promise<IncidentVisitLookback> {
+    return this.carePolicies
+      ? this.carePolicies.incidentVisitLookback()
+      : Promise.resolve(resolveIncidentVisitLookback());
+  }
 
   /**
    * Shared (multi-carer) visit: only the LEAD writes tasks, MAR, body map and identity.
@@ -2057,7 +2068,7 @@ export class EmployeeAppVisitsService {
           reportLabel: 'Report an incident',
           description: 'Falls, medication errors, safeguarding concerns.',
           // IN1: a new report can still be linked here (open, or finished within the window).
-          canReport: this.incidentLinkAllowed(ctx),
+          canReport: this.incidentLinkAllowed(ctx, await this.incidentLookbackPolicy()),
           items: storedIncidents.map((inc) => {
             const bodyMapRaw =
               inc.bodyMap && typeof inc.bodyMap === 'object' && !Array.isArray(inc.bodyMap)
@@ -2591,7 +2602,7 @@ export class EmployeeAppVisitsService {
    * An entry already on this visit (a draft saved during it, or a report being corrected) is
    * never refused.
    */
-  private assertIncidentLinkable(
+  private async assertIncidentLinkable(
     ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
     incidentId: string,
   ) {
@@ -2601,7 +2612,7 @@ export class EmployeeAppVisitsService {
         )
       : false;
     if (existing) return;
-    const policy = resolveIncidentVisitLookback();
+    const policy = await this.incidentLookbackPolicy();
     if (!this.incidentLinkAllowed(ctx, policy)) {
       throw new ForbiddenException({
         code: 'INCIDENT_VISIT_OUTSIDE_LOOKBACK',
@@ -2613,7 +2624,7 @@ export class EmployeeAppVisitsService {
   /** INCIDENT_VISIT_LOOKBACK for this visit (open visits always pass). */
   private incidentLinkAllowed(
     ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
-    policy = resolveIncidentVisitLookback(),
+    policy: IncidentVisitLookback,
   ): boolean {
     const plannedStart = ctx.primaryVisit.scheduledStartDateTime ?? ctx.job.scheduledStartDateTime;
     return canLinkIncidentToVisit({
@@ -5298,7 +5309,7 @@ export class EmployeeAppVisitsService {
     if (replay) return { data: replay };
 
     const incidentId = dto.clientEntryId ?? randomUUID();
-    this.assertIncidentLinkable(ctx, incidentId);
+    await this.assertIncidentLinkable(ctx, incidentId);
     const now = new Date().toISOString();
     // Same clientEntryId already submitted from this visit = the carer edited their report.
     // (Newer app builds send a new idempotency key per save, so it is not a replay.)

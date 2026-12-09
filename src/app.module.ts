@@ -117,6 +117,7 @@ import { ScheduleReportsModule } from './schedule-reports/schedule-reports.modul
 import { AddressLookupModule } from './address-lookup/address-lookup.module';
 import { CompanyProfileModule } from './company-profile/company-profile.module';
 import { OrganisationGeneralSettingsModule } from './organisation-general-settings/organisation-general-settings.module';
+import { CarePoliciesModule } from './care-policies/care-policies.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { LocationManagementModule } from './location-management/location-management.module';
 import { CarePathwayModule } from './care-pathway/care-pathway.module';
@@ -295,6 +296,7 @@ import { JobsModule } from './jobs/jobs.module';
     CompanyProfileModule,
     AddressLookupModule,
     OrganisationGeneralSettingsModule,
+    CarePoliciesModule,
     DashboardModule,
     LocationManagementModule,
     CarePathwayModule,

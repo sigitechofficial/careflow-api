@@ -14,8 +14,8 @@ import { isTerminalJobStatus } from '../scheduling/visit-status-groups.util';
  * An open visit can always be chosen. A carer can always report "not during a visit",
  * whatever the setting, so no incident is ever blocked: only its link to a visit is.
  *
- * The office can change this per organisation once the care policy service (RC14) is in;
- * until then the default applies everywhere.
+ * The office sets it in Settings › Care policies (RC14, `INCIDENT_VISIT_LOOKBACK`);
+ * with nothing set, the default below applies.
  */
 export type IncidentVisitLookbackMode = 'IN_PROGRESS' | 'TODAY' | 'LAST_DAYS';
 
@@ -30,7 +30,7 @@ export const DEFAULT_INCIDENT_VISIT_LOOKBACK: IncidentVisitLookback = {
   days: 7,
 };
 
-/** RC14 replaces this with the organisation's setting. */
+/** The D21 default, used only when the care policy service (RC14) is not available. */
 export function resolveIncidentVisitLookback(): IncidentVisitLookback {
   return DEFAULT_INCIDENT_VISIT_LOOKBACK;
 }

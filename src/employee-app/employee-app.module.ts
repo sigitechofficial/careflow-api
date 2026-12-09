@@ -44,6 +44,7 @@ import { EmployeeDocumentsModule } from '../employee-documents/employee-document
 import { EmployeeComplianceModule } from '../employee-compliance/employee-compliance.module';
 import { PoliciesModule } from '../policies/policies.module';
 import { EmployeeAppPoliciesController } from './employee-app-policies.controller';
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
 
 @Module({
   imports: [
@@ -54,6 +55,7 @@ import { EmployeeAppPoliciesController } from './employee-app-policies.controlle
     ServiceUserObservationsModule,
     ObservationEscalationModule,
     OrganisationGeneralSettingsModule,
+    CarePoliciesModule,
     ScheduledJobsHousekeepingModule,
     BodyMapModule,
     VisitAttendanceModule,

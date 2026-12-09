@@ -2,9 +2,9 @@ import { EcmCriticality } from '@prisma/client';
 
 /**
  * Care events that reach the office through the care-alert pipeline (RC4), and how each
- * is routed by default (D21). The office can change any of these per organisation /
- * branch / client once the care policy service (RC14) is in; until then these defaults
- * apply everywhere.
+ * is routed by default (D21). The office changes any of these per organisation /
+ * branch / client in Settings › Care policies (RC14, `ALERT_ROUTING_<kind>`); these defaults
+ * apply wherever nothing is set.
  */
 export const CARE_ALERT_KINDS = [
   'OBSERVATION_WARNING',
@@ -70,8 +70,8 @@ export function isCareAlertKind(
 }
 
 /**
- * Where the route for a kind comes from. One implementation today (D21 defaults);
- * the care policy service (RC14) replaces it with org / branch / client settings.
+ * Where the route for a kind comes from: the care policy service (RC14) in the app,
+ * the D21 defaults where that service is not provided (tests).
  */
 export interface CareAlertRouteResolver {
   resolve(
