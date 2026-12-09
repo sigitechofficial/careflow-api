@@ -159,6 +159,6 @@ describe('cqc-notification-links.util', () => {
         permissions: ['incidents.view_confidential'],
       }),
     ).toHaveLength(2);
-    expect(viewableIncidentPrivacy({ roles: ['Super Admin'] })).toHaveLength(3);
+    expect(viewableIncidentPrivacy({ roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'] })).toHaveLength(3);
   });
 });

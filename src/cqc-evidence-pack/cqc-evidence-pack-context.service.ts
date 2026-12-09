@@ -20,8 +20,8 @@ import type {
   PackKeyGroup,
   PackServiceDetails,
 } from './cqc-evidence-pack-pdf.util';
+import { isSuperAdmin } from '../common/auth/system-roles';
 
-const SUPER_ADMIN = 'Super Admin';
 /** Key data covers the last 12 months. */
 const KEY_DATA_MONTHS = 12;
 
@@ -62,7 +62,7 @@ export class CqcEvidencePackContextService {
 
   private can(user: RequestUser, ...permissions: string[]) {
     return (
-      Boolean(user.roles?.includes(SUPER_ADMIN)) ||
+      Boolean(isSuperAdmin(user)) ||
       permissions.some((p) => user.permissions?.includes(p))
     );
   }
@@ -264,7 +264,7 @@ export class CqcEvidencePackContextService {
             deletedAt: null,
             isArchived: false,
             occurredAt: inPeriod,
-            ...(user.roles?.includes(SUPER_ADMIN)
+            ...(isSuperAdmin(user)
               ? {}
               : { privacyLevel: { in: allowedPrivacyLevels(user) } }),
           },

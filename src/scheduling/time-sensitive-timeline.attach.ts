@@ -191,7 +191,7 @@ export async function attachTimeSensitiveToTimelineJobs<T extends TimelineJobLik
       },
     }),
     prisma.scheduledVisitTaskCompletion.findMany({
-      where: { scheduledJobId: { in: jobIds } },
+      where: { supersededByResetId: null, scheduledJobId: { in: jobIds } },
       select: {
         scheduledJobId: true,
         assignmentId: true,

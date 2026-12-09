@@ -1,17 +1,18 @@
 import { BadRequestException } from '@nestjs/common';
 import { IncidentPrivacyLevel, IncidentStatus } from '@prisma/client';
 import { INCIDENT_PRIVACY_RANK } from './incident-workflow.util';
+import { isSuperAdmin } from '../common/auth/system-roles';
 
-const SUPER_ADMIN_ROLE = 'Super Admin';
 
 export type IncidentAccessUser = {
   roles?: string[];
+  roleKeys?: string[];
   permissions?: string[];
 };
 
 /** Highest privacy tier this user may view (0 normal, 1 restricted, 2 highly conf). */
 export function maxViewablePrivacyRank(user: IncidentAccessUser): number {
-  if (user.roles?.includes(SUPER_ADMIN_ROLE)) return 2;
+  if (isSuperAdmin(user)) return 2;
   const perms = user.permissions ?? [];
   if (perms.includes('incidents.view_highly_confidential')) return 2;
   if (perms.includes('incidents.view_confidential')) return 1;
@@ -49,6 +50,6 @@ export function hasIncidentPermission(
   user: IncidentAccessUser,
   permission: string,
 ): boolean {
-  if (user.roles?.includes(SUPER_ADMIN_ROLE)) return true;
+  if (isSuperAdmin(user)) return true;
   return (user.permissions ?? []).includes(permission);
 }

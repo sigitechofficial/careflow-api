@@ -4,8 +4,8 @@ import { DEFAULT_CARE_START_READINESS_POLICY } from './care-start-readiness.poli
 import type { CareStartReadinessResult } from './care-start-readiness.util';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 
-const manager: any = { id: 'm1', roles: ['Manager'], permissions: [CARE_START_OVERRIDE_PERMISSION], assignedLocationIds: null };
-const coordinator: any = { id: 'c1', roles: ['Care Coordinator'], permissions: [], assignedLocationIds: null };
+const manager: any = { id: 'm1', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [CARE_START_OVERRIDE_PERMISSION], assignedLocationIds: null };
+const coordinator: any = { id: 'c1', roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'], permissions: [], assignedLocationIds: null };
 
 function result(over: Partial<CareStartReadinessResult> = {}): CareStartReadinessResult {
   const blocking = over.blocking ?? ['FUNDING'];

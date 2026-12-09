@@ -22,7 +22,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     // An independent reviewer's account (only role "Independent reviewer") reaches its account,
     // signing out and "Surveys to record" only; every other route is refused, permissions or not.
     const user = context.switchToHttp().getRequest()?.user as RequestUser | undefined;
-    if (user?.accountKind === 'user' && isReviewerOnly(user.roles)) {
+    if (user?.accountKind === 'user' && isReviewerOnly(user)) {
       const allowed = this.reflector.getAllAndOverride<boolean>(REVIEWER_ALLOWED_KEY, [
         context.getHandler(),
         context.getClass(),

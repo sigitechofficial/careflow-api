@@ -14903,35 +14903,6 @@
         ]
       }
     },
-    "/visit-plans/dev/clear-visit-plans-and-rota": {
-      "post": {
-        "operationId": "VisitPlanGovernanceController_clearVisitPlansAndRota",
-        "parameters": [
-          {
-            "name": "dryRun",
-            "required": true,
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "201": {
-            "description": ""
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "Delete all visit plans and rota (same as prisma/scripts/clear-visit-plans-and-rota.ts)",
-        "tags": [
-          "Visit Plans Governance"
-        ]
-      }
-    },
     "/scheduled-jobs": {
       "get": {
         "operationId": "ScheduledJobsController_list",

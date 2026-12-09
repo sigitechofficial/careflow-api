@@ -27,7 +27,7 @@ import {
 import { combineOperationalDateAndHm, dayKeyInTimeZone } from '../common/utils/operational-day.util';
 
 const TZ = 'Europe/London';
-const admin: any = { id: '00000000-0000-4000-8000-000000000001', roles: ['Super Admin'], permissions: [], assignedLocationIds: null };
+const admin: any = { id: '00000000-0000-4000-8000-000000000001', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null };
 const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
 const BANK_HOLIDAY = '2027-05-03'; // Early May bank holiday (Monday)
 

@@ -2088,7 +2088,7 @@ export class PayrollRunsService {
             select: { employeeId: true, startDate: true, endDate: true },
           }),
           this.prisma.visitReconciliation.findMany({
-            where: { employeeId: { in: guaranteeEmployeeIds }, approvedPayStart: { gte: from, lt: to } },
+            where: { supersededByResetId: null, employeeId: { in: guaranteeEmployeeIds }, approvedPayStart: { gte: from, lt: to } },
             select: { id: true, employeeId: true, approvedPayStart: true, payableMinutes: true, status: true },
           }),
           this.prisma.employeePayItem.findMany({
@@ -3811,6 +3811,7 @@ export class PayrollRunsService {
 
     const readyVisits = await this.prisma.visitReconciliation.updateMany({
       where: {
+        supersededByResetId: null,
         employeeId,
         includedInPayrollRunId: null,
         paidByUkPayrollRunId: null,

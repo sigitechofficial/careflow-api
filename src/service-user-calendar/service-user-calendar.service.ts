@@ -17,6 +17,7 @@ import { GlobalCalendarEventsQueryDto } from './dto/global-calendar-events-query
 import { CalendarView } from './enums/calendar-view.enum';
 import { CalendarEventStatus } from './enums/calendar-event-status.enum';
 import { ServiceUserCalendarNotificationHook } from './service-user-calendar-notification.hook';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 const eventInclude = {
   eventType: true,
@@ -280,7 +281,7 @@ export class ServiceUserCalendarService {
     }
     if (flags.notifyManager) {
       const managers = await this.prisma.userRole.findMany({
-        where: { role: { name: { in: ['Manager', 'Admin'] }, deletedAt: null } },
+        where: { role: { systemKey: { in: [SYSTEM_ROLE.MANAGER, SYSTEM_ROLE.ADMIN] }, deletedAt: null } },
         select: { userId: true },
         take: 20,
       });

@@ -32,7 +32,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { FcmPushService } from '../notifications/fcm-push.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { IDENTITY_ROLE, type OrgScope } from '../common/org-scope/org-scope.types';
+import { type OrgScope } from '../common/org-scope/org-scope.types';
 import { OrgScopeService, andWhereFragment } from '../common/org-scope/org-scope.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
@@ -232,6 +232,7 @@ import { managerCopyTeamProblemFor } from './survey-manager-copy-team';
 import { fastFlag } from './survey-quality.util';
 import { readScoring } from './survey-scoring.util';
 import { evidenceReadyForRetention, groupSummary, latestDate, isSkippedMonth, nextRunSkipping, readOptionGroups, rotatedOut } from './survey-platform.util';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 /**
  * Quality flags kept with an answer given by the person themselves (Phase 2 part 5): FAST from how long the answer
@@ -6132,7 +6133,7 @@ export class SurveysService {
       recorderIds.length
         ? (
             await this.prisma.user.findMany({
-              where: { id: { in: recorderIds }, userRoles: { some: { role: { name: INDEPENDENT_REVIEWER_ROLE } } } },
+              where: { id: { in: recorderIds }, userRoles: { some: { role: { systemKey: SYSTEM_ROLE.INDEPENDENT_REVIEWER } } } },
               select: { id: true },
             })
           ).map((u) => u.id)
@@ -8199,7 +8200,7 @@ export class SurveysService {
         select: { id: true },
       }),
       this.prisma.role.findMany({
-        where: { name: IDENTITY_ROLE.SUPER_ADMIN, deletedAt: null, isActive: true },
+        where: { systemKey: SYSTEM_ROLE.SUPER_ADMIN, deletedAt: null, isActive: true },
         select: { id: true },
       }),
     ]);

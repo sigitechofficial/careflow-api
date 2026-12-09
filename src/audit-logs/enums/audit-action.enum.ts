@@ -15,6 +15,11 @@ export enum AuditAction {
   ROLE_DELETED = 'role_deleted',
   PERMISSION_ASSIGNED = 'permission_assigned',
   PERMISSION_REMOVED = 'permission_removed',
+  /**
+   * QA-V4-001: a refused attempt to give more access than the actor holds (rename/switch off a built-in role,
+   * grant a permission or role above their own, manage a user outside their branches). Security event.
+   */
+  PRIVILEGE_ESCALATION_REFUSED = 'permission_escalation_refused',
   USER_ROLE_CHANGED = 'user_role_changed',
   /** Office login roles aligned from a staff record's RBAC level (employment save). */
   USER_ROLE_SYNCED_FROM_EMPLOYMENT = 'user_role_synced_from_employment',
@@ -172,7 +177,18 @@ export enum AuditAction {
   SERVICE_USER_VISIT_PLAN_REACTIVATED = 'service_user_visit_plan_reactivated',
   SERVICE_USER_VISIT_PLAN_ENDED = 'service_user_visit_plan_ended',
   SERVICE_USER_VISIT_PLAN_SCHEDULE_GENERATED = 'service_user_visit_plan_schedule_generated',
+  /** Historical: the removed developer reset (hard delete). Kept so older audit rows still read. */
   SERVICE_USER_VISIT_PLANS_AND_ROTA_CLEARED = 'service_user_visit_plans_and_rota_cleared',
+  /** RP-90: one person's future, unworked rota removed while Settings > Dom Care allows rota reset. */
+  SERVICE_USER_ROTA_RESET = 'service_user_rota_reset',
+  /** RP-90: the same reset by a manager while rota reset is turned off (override reason recorded). */
+  SERVICE_USER_ROTA_RESET_BY_OVERRIDE = 'service_user_rota_reset_by_override',
+  /** RP-90: Settings > Dom Care rota reset switch or notice window changed. */
+  ROTA_RESET_SETTINGS_CHANGED = 'rota_reset_settings_changed',
+  /** JRY-183: a visit reset to planned by the manager override (setting off, outside the window, or an open SOS / welfare alert). */
+  SCHEDULED_JOB_DELIVERY_RESET_BY_OVERRIDE = 'scheduled_job_delivery_reset_by_override',
+  /** JRY-183: Settings > Dom Care visit reset switched on/off or its window changed. */
+  VISIT_RESET_SETTINGS_CHANGED = 'visit_reset_settings_changed',
   SERVICE_USER_INITIAL_ASSESSMENT_UPDATED = 'service_user_initial_assessment_updated',
   INITIAL_ASSESSMENT_TEMPLATE_CREATED = 'initial_assessment_template_created',
   INITIAL_ASSESSMENT_TEMPLATE_UPDATED = 'initial_assessment_template_updated',
@@ -359,6 +375,12 @@ export enum AuditAction {
   SCHEDULED_JOB_REINSTATED = 'scheduled_job_reinstated',
   SCHEDULED_JOB_DELIVERY_RESET = 'scheduled_job_delivery_reset',
   SCHEDULED_JOB_TASK_RESET = 'scheduled_job_task_reset',
+  /** RP-93: one visit task reset by the manager override (setting off or outside the window). */
+  SCHEDULED_JOB_TASK_RESET_BY_OVERRIDE = 'scheduled_job_task_reset_by_override',
+  /** RP-94: a visit's consent-to-care record voided so consent is recorded again (kept, never deleted). */
+  VISIT_CARE_CONSENT_VOIDED = 'visit_care_consent_voided',
+  /** RP-94: the same by the manager override (setting off or outside the window). */
+  VISIT_CARE_CONSENT_VOIDED_BY_OVERRIDE = 'visit_care_consent_voided_by_override',
   CALL_OFF_VISIT_CREATED = 'call_off_visit_created',
   CALL_OFF_VISIT_UPDATED = 'call_off_visit_updated',
   CALL_OFF_VISIT_DELETED = 'call_off_visit_deleted',

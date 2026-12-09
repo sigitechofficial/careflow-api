@@ -13,13 +13,41 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
-import {
-  BRANCH_SCOPED_IDENTITY_ROLES,
-  IDENTITY_ROLE,
-  maxRolePrivilege,
-  resolveScopeType,
-} from '../common/org-scope/org-scope.types';
+import { resolveScopeType } from '../common/org-scope/org-scope.types';
 import { INDEPENDENT_REVIEWER_ROLE, SURVEY_REVIEW_PERMISSION, isReviewerOnly } from '../common/auth/independent-reviewer';
+import {
+  BRANCH_SCOPED_SYSTEM_ROLES,
+  COMPANY_WIDE_SYSTEM_ROLES,
+  SYSTEM_ROLE,
+  isSystemRoleKey,
+  maxSystemRoleRank,
+  systemKeysOf,
+} from '../common/auth/system-roles';
+import {
+  PrivilegeEscalationError,
+  assertCanAssignRoles,
+  assertCanManageUser,
+  isBranchLimited,
+  type PrivilegeActor,
+} from '../roles/role-privilege.util';
+
+/** An office user acting on another (from the signed-in RequestUser). */
+export type UserAdminActor = PrivilegeActor & { roles?: string[] };
+
+/** Roles and permissions that count for a user: active, not deleted roles and permissions only. */
+const ACTIVE_ROLE_WITH_PERMISSIONS = {
+  where: { role: { deletedAt: null, isActive: true } },
+  include: {
+    role: {
+      include: {
+        rolePermissions: {
+          where: { permission: { deletedAt: null, isActive: true } },
+          include: { permission: { select: { key: true } } },
+        },
+      },
+    },
+  },
+} as const;
 
 @Injectable()
 export class UsersService {
@@ -176,11 +204,7 @@ export class UsersService {
    * Nobody sets someone else's password: they choose it from an emailed link.
    */
   async updateOfficeUser(
-    actor: {
-      id: string;
-      roles: string[];
-      assignedLocationIds?: string[] | null;
-    },
+    actor: UserAdminActor,
     userId: string,
     data: {
       firstName?: string;
@@ -189,12 +213,8 @@ export class UsersService {
       password?: string;
     },
   ) {
-    const target = await this.prisma.user.findFirst({
-      where: { id: userId, deletedAt: null },
-      include: { userRoles: { include: { role: true } }, userLocations: true },
-    });
-    if (!target) throw new NotFoundException('User not found');
-    this.assertCanManageTarget(actor, target);
+    const target = await this.loadManagedTarget(userId);
+    await this.assertCanManageTarget(actor, target, 'users.update');
 
     const email = data.email?.trim();
     const emailChanged =
@@ -254,15 +274,8 @@ export class UsersService {
     const user = await this.prisma.user.findFirst({
       where: { id: userId, deletedAt: null, isActive: true },
       include: {
-        userRoles: {
-          include: {
-            role: {
-              include: {
-                rolePermissions: { include: { permission: true } },
-              },
-            },
-          },
-        },
+        // A switched-off or deleted role, and a deleted permission, give nothing.
+        userRoles: ACTIVE_ROLE_WITH_PERMISSIONS,
         userLocations: {
           select: {
             locationId: true,
@@ -274,6 +287,8 @@ export class UsersService {
     if (!user) return null;
 
     const roles = user.userRoles.map((ur) => ur.role.name);
+    // Privilege comes from the immutable system key of each built-in role, never from its name (QA-V4-001).
+    const roleKeys = systemKeysOf(user.userRoles.map((ur) => ur.role));
     const permissions = Array.from(
       new Set(
         user.userRoles.flatMap((ur) =>
@@ -283,7 +298,7 @@ export class UsersService {
     );
     // An independent survey reviewer (only role "Independent reviewer", no branch) may record answers
     // on the surveys granted, and only while a grant is live. A staff account never gets it.
-    if (isReviewerOnly(roles) && !user.userLocations.length) {
+    if (isReviewerOnly({ roles, roleKeys }) && !user.userLocations.length) {
       const now = new Date();
       const reviewing = await this.prisma.surveyReviewerGrant.count({
         where: { userId: user.id, revokedAt: null, validFrom: { lte: now }, validTo: { gte: now }, survey: { deletedAt: null } },
@@ -294,12 +309,12 @@ export class UsersService {
     const explicitLocationIds = user.userLocations.map((ul) => ul.locationId);
     const assignedLocationIds = await this.resolveAssignedLocationIds({
       email: user.email,
-      roles,
+      roleKeys,
       explicitLocationIds,
     });
     // If locations are restricted, expose branch scope even for legacy roles (e.g. HR).
     const scopeType =
-      assignedLocationIds !== null ? 'branch' : resolveScopeType(roles);
+      assignedLocationIds !== null ? 'branch' : resolveScopeType(roleKeys);
 
     const assignedLocations =
       assignedLocationIds === null
@@ -316,6 +331,7 @@ export class UsersService {
       lastName: user.lastName ?? undefined,
       username: user.username ?? undefined,
       roles,
+      roleKeys,
       permissions,
       accountKind: 'user' as const,
       /** null = unrestricted (all locations). Array = header picker + API ACL. */
@@ -355,15 +371,11 @@ export class UsersService {
    */
   private async resolveAssignedLocationIds(params: {
     email: string;
-    roles: string[];
+    roleKeys: string[];
     explicitLocationIds: string[];
   }): Promise<string[] | null> {
-    // Privileged company/platform roles ignore UserLocation (branch picker stays "all").
-    if (
-      params.roles.includes(IDENTITY_ROLE.SUPER_ADMIN) ||
-      params.roles.includes(IDENTITY_ROLE.ADMIN) ||
-      params.roles.includes(IDENTITY_ROLE.MASTER_STAFF_ALLOCATION)
-    ) {
+    // Company/platform built-in roles (by system key, never by name) ignore UserLocation.
+    if (COMPANY_WIDE_SYSTEM_ROLES.some((k) => params.roleKeys.includes(k))) {
       return null;
     }
 
@@ -412,30 +424,52 @@ export class UsersService {
     return ids.size ? [...ids] : null;
   }
 
-  private assertCanManageTarget(
-    actor: { roles: string[]; assignedLocationIds?: string[] | null },
-    target: {
-      userRoles: Array<{ role: { name: string } }>;
-      userLocations: Array<{ locationId: string }>;
-    },
-  ) {
-    const actorRank = maxRolePrivilege(actor.roles);
-    const targetRank = maxRolePrivilege(target.userRoles.map((ur) => ur.role.name));
-    if (targetRank > actorRank) {
-      throw new ForbiddenException('Cannot modify a user with higher privilege');
-    }
+  /** The user being changed, with the roles and permissions that count for privilege checks. */
+  private async loadManagedTarget(userId: string) {
+    const target = await this.prisma.user.findFirst({
+      where: { id: userId, deletedAt: null },
+      include: { userRoles: ACTIVE_ROLE_WITH_PERMISSIONS, userLocations: true },
+    });
+    if (!target) throw new NotFoundException('User not found');
+    return target;
+  }
 
-    if (actor.assignedLocationIds?.length) {
-      const allowed = new Set(actor.assignedLocationIds);
-      const targetLocs = target.userLocations.map((ul) => ul.locationId);
-      // Unassigned users (e.g. just created) may be claimed into the actor's branches.
-      if (targetLocs.length > 0 && !targetLocs.some((id) => allowed.has(id))) {
-        throw new ForbiddenException('User is outside your branch scope');
-      }
+  /** QA-V4-001: an office user changes only users at or below their own access, inside their branches. */
+  private async assertCanManageTarget(
+    actor: UserAdminActor,
+    target: Awaited<ReturnType<UsersService['loadManagedTarget']>>,
+    route: string,
+  ) {
+    try {
+      assertCanManageUser(actor, {
+        roleKeys: systemKeysOf(target.userRoles.map((ur) => ur.role)),
+        customRolePermissionKeys: target.userRoles
+          .filter((ur) => !isSystemRoleKey(ur.role.systemKey))
+          .flatMap((ur) => ur.role.rolePermissions.map((rp) => rp.permission.key)),
+        locationIds: target.userLocations.map((ul) => ul.locationId),
+      });
+    } catch (e) {
+      await this.auditRefusal(actor, target.id, route, e);
+      throw e;
     }
   }
 
-  async listUsers(actor?: { roles: string[]; assignedLocationIds?: string[] | null }) {
+  /** A refused escalation attempt is a security event: record who tried what. */
+  private async auditRefusal(actor: UserAdminActor, targetUserId: string, route: string, e: unknown, attempted?: unknown) {
+    if (!(e instanceof PrivilegeEscalationError)) return;
+    await this.audit.logAudit({
+      userId: actor.id,
+      module: AuditModule.USER,
+      action: AuditAction.PRIVILEGE_ESCALATION_REFUSED,
+      recordType: 'User',
+      recordId: targetUserId,
+      description: e.message,
+      newValues: attempted === undefined ? undefined : { attempted },
+      metadata: { route, code: e.code, ...e.detail, actorRoleKeys: actor.roleKeys ?? [] },
+    });
+  }
+
+  async listUsers(actor?: UserAdminActor) {
     const rows = await this.prisma.user.findMany({
       where: { deletedAt: null },
       orderBy: { createdAt: 'desc' },
@@ -448,7 +482,7 @@ export class UsersService {
         isActive: true,
         createdAt: true,
         passwordSetAt: true,
-        userRoles: { select: { role: { select: { id: true, name: true } } } },
+        userRoles: { select: { role: { select: { id: true, name: true, systemKey: true } } } },
         userLocations: {
           select: { locationId: true, location: { select: { id: true, name: true } } },
         },
@@ -467,14 +501,14 @@ export class UsersService {
       invitePending: !u.passwordSetAt,
       roles: u.userRoles.map((ur) => ur.role),
       locations: u.userLocations.map((ul) => ul.location),
-      scopeType: resolveScopeType(u.userRoles.map((ur) => ur.role.name)),
+      scopeType: resolveScopeType(systemKeysOf(u.userRoles.map((ur) => ur.role))),
     }));
 
-    if (actor?.assignedLocationIds?.length) {
-      const allowed = new Set(actor.assignedLocationIds);
-      const actorRank = maxRolePrivilege(actor.roles);
+    if (actor && isBranchLimited(actor)) {
+      const allowed = new Set(actor.assignedLocationIds ?? []);
+      const actorRank = maxSystemRoleRank(actor.roleKeys);
       mapped = mapped.filter((u) => {
-        const rank = maxRolePrivilege(u.roles.map((r) => r.name));
+        const rank = maxSystemRoleRank(systemKeysOf(u.roles));
         if (rank > actorRank) return false;
         // Show users in actor branches, or not yet assigned (so Branch Admin can finish setup).
         if (u.locations.length === 0) return rank <= actorRank;
@@ -488,18 +522,19 @@ export class UsersService {
   /**
    * Replace identity roles for a user. Enforces privilege escalation rules.
    */
-  async setUserRoles(actor: { id: string; roles: string[]; assignedLocationIds?: string[] | null }, userId: string, roleNames: string[]) {
-    const target = await this.prisma.user.findFirst({
-      where: { id: userId, deletedAt: null },
-      include: { userRoles: { include: { role: true } }, userLocations: true },
-    });
-    if (!target) throw new NotFoundException('User not found');
-
-    this.assertCanManageTarget(actor, target);
+  async setUserRoles(actor: UserAdminActor, userId: string, roleNames: string[]) {
+    const target = await this.loadManagedTarget(userId);
+    await this.assertCanManageTarget(actor, target, 'users.setRoles');
 
     const uniqueNames = [...new Set(roleNames.map((n) => n.trim()).filter(Boolean))];
     const roles = await this.prisma.role.findMany({
       where: { name: { in: uniqueNames }, deletedAt: null, isActive: true },
+      include: {
+        rolePermissions: {
+          where: { permission: { deletedAt: null, isActive: true } },
+          include: { permission: { select: { key: true } } },
+        },
+      },
     });
     if (roles.length !== uniqueNames.length) {
       const found = new Set(roles.map((r) => r.name));
@@ -507,24 +542,44 @@ export class UsersService {
       throw new BadRequestException(`Unknown role(s): ${missing.join(', ')}`);
     }
 
-    const actorRank = maxRolePrivilege(actor.roles);
-    const targetNewRank = maxRolePrivilege(uniqueNames);
-    if (targetNewRank > actorRank) {
-      throw new ForbiddenException('Cannot assign a role above your privilege level');
-    }
-    if (
-      uniqueNames.includes(IDENTITY_ROLE.SUPER_ADMIN) &&
-      !actor.roles.includes(IDENTITY_ROLE.SUPER_ADMIN)
-    ) {
-      throw new ForbiddenException('Only Super Admin can assign Super Admin');
+    // No escalation (QA-V4-001): only roles whose rank and permissions are within the actor's own, and
+    // only a Super Admin gives Super Admin, Admin or Master Staff Allocation. Decided by system key.
+    try {
+      assertCanAssignRoles(
+        actor,
+        roles.map((r) => ({
+          id: r.id,
+          name: r.name,
+          systemKey: r.systemKey,
+          permissionKeys: r.rolePermissions.map((rp) => rp.permission.key),
+        })),
+      );
+    } catch (e) {
+      await this.auditRefusal(actor, userId, 'users.setRoles', e, { roles: uniqueNames });
+      throw e;
     }
 
     const oldRoles = target.userRoles.map((ur) => ur.role.name);
+    const oldKeys = systemKeysOf(target.userRoles.map((ur) => ur.role));
+    const newKeys = systemKeysOf(roles);
+    // Never leave the organisation without an active Super Admin (lock-out).
+    if (oldKeys.includes(SYSTEM_ROLE.SUPER_ADMIN) && !newKeys.includes(SYSTEM_ROLE.SUPER_ADMIN)) {
+      const others = await this.prisma.userRole.count({
+        where: {
+          userId: { not: userId },
+          user: { deletedAt: null, isActive: true },
+          role: { systemKey: SYSTEM_ROLE.SUPER_ADMIN, deletedAt: null, isActive: true },
+        },
+      });
+      if (others === 0) {
+        throw new BadRequestException('This is the only active Super Admin. Give another person Super Admin first.');
+      }
+    }
     // Independent survey reviewer accounts stay separate from staff accounts both ways: the role is
     // never combined with another, a staff account never becomes one, and one never gets staff roles
     // (an account made by "Add a reviewer" must not become a way round who may create staff users).
-    const wasReviewer = isReviewerOnly(oldRoles);
-    const toReviewer = uniqueNames.includes(INDEPENDENT_REVIEWER_ROLE);
+    const wasReviewer = oldRoles.length === 1 && oldKeys[0] === SYSTEM_ROLE.INDEPENDENT_REVIEWER;
+    const toReviewer = newKeys.includes(SYSTEM_ROLE.INDEPENDENT_REVIEWER);
     if (toReviewer && uniqueNames.length > 1) {
       throw new BadRequestException(`The ${INDEPENDENT_REVIEWER_ROLE} role is never combined with another role.`);
     }
@@ -550,19 +605,15 @@ export class UsersService {
       action: AuditAction.USER_ROLE_CHANGED,
       recordType: 'User',
       recordId: userId,
-      oldValues: { roles: oldRoles },
-      newValues: { roles: uniqueNames },
-      metadata: { route: 'users.setRoles' },
+      oldValues: { roles: oldRoles, roleKeys: oldKeys },
+      newValues: { roles: uniqueNames, roleKeys: newKeys },
+      metadata: { route: 'users.setRoles', actorRoleKeys: actor.roleKeys ?? [] },
     });
 
     // Branch-scoped roles without locations: warn via empty ACL (Branch Admin).
     const needsBranch =
-      uniqueNames.some((n) => BRANCH_SCOPED_IDENTITY_ROLES.has(n)) &&
-      !uniqueNames.some((n) =>
-        n === IDENTITY_ROLE.ADMIN ||
-        n === IDENTITY_ROLE.SUPER_ADMIN ||
-        n === IDENTITY_ROLE.MASTER_STAFF_ALLOCATION,
-      );
+      !newKeys.some((k) => COMPANY_WIDE_SYSTEM_ROLES.includes(k)) &&
+      (newKeys.some((k) => BRANCH_SCOPED_SYSTEM_ROLES.includes(k)) || roles.some((r) => !isSystemRoleKey(r.systemKey)));
 
     return {
       message: 'Roles updated',
@@ -576,20 +627,12 @@ export class UsersService {
 
   /** Replace UserLocation rows for branch-scoped authorization. */
   async setUserLocations(
-    actor: { id: string; roles: string[]; assignedLocationIds?: string[] | null },
+    actor: UserAdminActor,
     userId: string,
     locationIds: string[],
   ) {
-    const target = await this.prisma.user.findFirst({
-      where: { id: userId, deletedAt: null },
-      include: {
-        userRoles: { include: { role: true } },
-        userLocations: true,
-      },
-    });
-    if (!target) throw new NotFoundException('User not found');
-
-    this.assertCanManageTarget(actor, target);
+    const target = await this.loadManagedTarget(userId);
+    await this.assertCanManageTarget(actor, target, 'users.setLocations');
 
     const uniqueIds = [...new Set(locationIds.filter(Boolean))];
     if (uniqueIds.length) {
@@ -603,10 +646,12 @@ export class UsersService {
     }
 
     // Branch-scoped actors may only assign branches they themselves can access.
-    if (actor.assignedLocationIds?.length) {
-      const allowed = new Set(actor.assignedLocationIds);
+    if (isBranchLimited(actor)) {
+      const allowed = new Set(actor.assignedLocationIds ?? []);
       if (uniqueIds.some((id) => !allowed.has(id))) {
-        throw new ForbiddenException('Cannot assign a branch outside your scope');
+        const err = new PrivilegeEscalationError('Cannot assign a branch outside your scope', 'BRANCH_OUTSIDE_SCOPE');
+        await this.auditRefusal(actor, userId, 'users.setLocations', err, { locationIds: uniqueIds });
+        throw err;
       }
       // Branch actors must assign at least one of their branches (no company-wide empty ACL via this path).
       if (uniqueIds.length === 0) {

@@ -20,7 +20,6 @@ import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { NotificationsService } from '../notifications/notifications.service';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
-import { IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import {
@@ -64,6 +63,7 @@ import type {
   SaveSurveyAlertRuleDto,
   UpdateSurveyFollowUpDto,
 } from './dto/survey-alerts.dto';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 const OPEN_TASK: RoleTaskStatus[] = [RoleTaskStatus.OPEN, RoleTaskStatus.IN_PROGRESS];
 
@@ -1070,7 +1070,7 @@ export class SurveyAlertsService {
   private async surveyManagerIds(scope: { surveyLocationIds: string[]; locationId: string | null }): Promise<string[]> {
     const perm = await this.prisma.permission.findFirst({ where: { key: 'surveys.manage', deletedAt: null } });
     const roleIds = perm ? (await this.prisma.rolePermission.findMany({ where: { permissionId: perm.id }, select: { roleId: true } })).map((r) => r.roleId) : [];
-    const superAdmin = await this.prisma.role.findMany({ where: { name: IDENTITY_ROLE.SUPER_ADMIN, deletedAt: null }, select: { id: true } });
+    const superAdmin = await this.prisma.role.findMany({ where: { systemKey: SYSTEM_ROLE.SUPER_ADMIN, deletedAt: null }, select: { id: true } });
     const users = await this.prisma.userRole.findMany({
       where: { roleId: { in: [...roleIds, ...superAdmin.map((r) => r.id)] }, user: { deletedAt: null, isActive: true } },
       select: { userId: true, user: { select: { userLocations: { select: { locationId: true } } } } },
@@ -1108,7 +1108,7 @@ export class SurveyAlertsService {
     // Results limited to particular people: managers told instead must be among them.
     if (!holders.length && audience.roleIds) {
       const allowedRoles = [...audience.roleIds];
-      const admins = await this.prisma.role.findMany({ where: { name: { in: [IDENTITY_ROLE.SUPER_ADMIN, IDENTITY_ROLE.ADMIN] }, deletedAt: null }, select: { id: true } });
+      const admins = await this.prisma.role.findMany({ where: { systemKey: { in: [SYSTEM_ROLE.SUPER_ADMIN, SYSTEM_ROLE.ADMIN] }, deletedAt: null }, select: { id: true } });
       const links = await this.prisma.userRole.findMany({
         where: { userId: { in: recipients }, roleId: { in: [...allowedRoles, ...admins.map((r) => r.id)] } },
         select: { userId: true },

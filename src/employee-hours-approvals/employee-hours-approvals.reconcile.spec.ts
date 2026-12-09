@@ -46,6 +46,12 @@ describe('EmployeeHoursApprovalsService.reconcileForPlan — which visits are ov
       employeePersonalDetail: {
         findFirst: jest.fn().mockResolvedValue({ firstName: 'John', lastName: 'Smith' }),
       },
+      employee: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 'john', isActive: true, deletedAt: null, personalDetail: { statusId: 'status-active' } },
+        ]),
+      },
+      employeeStatus: { findFirst: jest.fn().mockResolvedValue({ id: 'status-inactive' }) },
     };
     const carerHours = {
       count: jest.fn().mockResolvedValue({ maxMinutes: maxHours * 60, ...count }),
@@ -78,6 +84,38 @@ describe('EmployeeHoursApprovalsService.reconcileForPlan — which visits are ov
     extraMinutes: 0,
     visits,
     overVisits: visits.slice(overFrom),
+  });
+
+  it('asks no approval for a suspended (inactive) carer and cancels their open request', async () => {
+    const w = week(
+      [
+        visit('2026-11-02', 9, 120, 'plan-1', 'slot-am'),
+        visit('2026-11-02', 11, 300, 'plan-1', 'slot-mid'),
+      ],
+      1,
+    );
+    const { service, client } = build({
+      limitMinutes: 360,
+      graceMinutes: 0,
+      weeks: [w],
+      overWeeks: [w],
+      heaviestMinutes: w.minutes,
+    });
+    client.employee.findMany.mockResolvedValue([
+      { id: 'john', isActive: false, deletedAt: null, personalDetail: { statusId: 'status-inactive' } },
+    ]);
+    client.employeeHoursApproval.findMany.mockResolvedValue([
+      { id: 'req-old', employeeId: 'john', status: 'PENDING', requestPayload: {} },
+    ]);
+    const held = await service.reconcileForPlan('u', 'su', 'plan-1', client as never);
+    expect(held.size).toBe(0);
+    expect(client.employeeHoursApproval.create).not.toHaveBeenCalled();
+    expect(client.employeeHoursApproval.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: { in: ['req-old'] } },
+        data: expect.objectContaining({ status: 'CANCELLED', decisionNotes: 'Carer is not active (suspended or switched off)' }),
+      }),
+    );
   });
 
   it('makes no request when another visit (approved extra) takes the week over', async () => {

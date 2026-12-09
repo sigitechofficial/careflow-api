@@ -12,8 +12,8 @@ import { ServiceUserInitialAssessmentService } from '../service-user-initial-ass
 import { encryptPlainAccessCodes } from './key-safe-encryption.backfill';
 import { KEY_SAFE_MASK, doorCodePresentation, encryptKeySafeCode, revealKeySafeCode } from './key-safe.util';
 
-const admin: any = { id: 'admin', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
-const branchA: any = { id: 'u-a', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
+const admin: any = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+const branchA: any = { id: 'u-a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
 const stored = encryptKeySafeCode('7777');
 
 function prismaMock() {

@@ -29,10 +29,10 @@ import {
   type OutstandingAcknowledgement,
 } from './policy-acknowledgements.service';
 import { formatVersionLabel } from './policy-status';
+import { SYSTEM_ROLE, isSuperAdmin } from '../common/auth/system-roles';
 
 export const POLICY_ACKNOWLEDGEMENT_PUSH_TYPE = 'POLICY_ACKNOWLEDGEMENT';
 const MANAGE_PERMISSION = 'policies.acknowledgements.manage';
-const SUPER_ADMIN_ROLE = 'Super Admin';
 const DAY_MS = 86_400_000;
 
 export type PolicyPublishNotificationSummary = {
@@ -373,7 +373,7 @@ export class PolicyAcknowledgementNotificationsService {
             role: {
               deletedAt: null,
               OR: [
-                { name: SUPER_ADMIN_ROLE },
+                { systemKey: SYSTEM_ROLE.SUPER_ADMIN },
                 { rolePermissions: { some: { permission: { key: MANAGE_PERMISSION } } } },
               ],
             },
@@ -386,7 +386,7 @@ export class PolicyAcknowledgementNotificationsService {
     for (const candidate of candidates) {
       const ctx = await this.users.getAuthContext(candidate.id);
       if (!ctx) continue;
-      if (!ctx.permissions.includes(MANAGE_PERMISSION) && !ctx.roles.includes(SUPER_ADMIN_ROLE)) continue;
+      if (!ctx.permissions.includes(MANAGE_PERMISSION) && !isSuperAdmin(ctx)) continue;
       out.push({ userId: ctx.id, assignedLocationIds: ctx.assignedLocationIds ?? null });
     }
     return out;

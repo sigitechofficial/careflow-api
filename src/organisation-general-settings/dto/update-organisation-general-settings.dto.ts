@@ -451,6 +451,53 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Max(31)
   domMaxBackfillDays?: number;
 
+  @ApiPropertyOptional({
+    description:
+      "RP-90: allow \"Reset this person's rota\". Off by default; while off a manager with scheduling.rota.reset.override " +
+      'can still reset with an override reason. Changing it needs settings.general.update and is audited.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  domRotaResetEnabled?: boolean;
+
+  @ApiPropertyOptional({
+    minimum: 0,
+    maximum: 168,
+    description:
+      'RP-90: how close to now a rota reset may reach — visits starting within this many hours are always kept. ' +
+      'Past, started, worked, priced and invoiced visits are always kept whatever this is. Audited.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(168)
+  domRotaResetNoticeHours?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'JRY-183: allow "Reset to planned" on one visit (the earlier delivery is kept and marked superseded). On by ' +
+      'default; while off a manager with scheduling.visit.reset.override can still reset with an override reason. ' +
+      'Changing it needs settings.general.update and is audited.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  domVisitResetEnabled?: boolean;
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 720,
+    description:
+      'JRY-183: a visit whose planned start is more than this many hours ago needs the manager override to be reset ' +
+      '(default 72). Invoiced, charge-locked and paid visits can never be reset. Audited.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(720)
+  domVisitResetWindowHours?: number;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsBoolean()

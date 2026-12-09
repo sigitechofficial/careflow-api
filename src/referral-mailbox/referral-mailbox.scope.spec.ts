@@ -15,9 +15,9 @@ import {
 import { normaliseRules } from './referral-rules.util';
 import { normaliseScreening } from './referral-screening.util';
 
-const branchA: any = { id: 'u-a', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
+const branchA: any = { id: 'u-a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
 const noBranches: any = { ...branchA, id: 'u-0', assignedLocationIds: [] };
-const admin: any = { id: 'admin', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+const admin: any = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
 const SCOPE_A = {
   OR: [{ locationId: { in: ['loc-a'] } }, { locationId: null, mailbox: { defaultLocationId: { in: ['loc-a'] } } }],
 };

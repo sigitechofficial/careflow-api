@@ -671,10 +671,10 @@ export class VisitReconciliationsService implements OnModuleInit {
 
       const existing = allocation.id
         ? await db.visitReconciliation.findFirst({
-            where: { scheduledVisitId: visit.id, jobAllocationId: allocation.id },
+            where: { supersededByResetId: null, scheduledVisitId: visit.id, jobAllocationId: allocation.id },
           })
         : await db.visitReconciliation.findFirst({
-            where: { scheduledVisitId: visit.id, jobAllocationId: null },
+            where: { supersededByResetId: null, scheduledVisitId: visit.id, jobAllocationId: null },
           });
 
       if (existing) {
@@ -738,7 +738,7 @@ export class VisitReconciliationsService implements OnModuleInit {
   /** Rows of this visit split by whether their allocation is still live (not removed or cancelled). */
   private async rowsByAllocationState(db: DbClient, scheduledVisitId: string) {
     const rows = await db.visitReconciliation.findMany({
-      where: { scheduledVisitId, jobAllocationId: { not: null } },
+      where: { supersededByResetId: null, scheduledVisitId, jobAllocationId: { not: null } },
       select: {
         id: true,
         visitRef: true,
@@ -1009,6 +1009,7 @@ export class VisitReconciliationsService implements OnModuleInit {
     const sameDay = (
       await db.visitReconciliation.findMany({
         where: {
+          supersededByResetId: null,
           employeeId: row.employeeId,
           id: { not: row.id },
           actualStartDateTime: { not: null },
@@ -1445,7 +1446,10 @@ export class VisitReconciliationsService implements OnModuleInit {
   async list(query: VisitReconciliationsQueryDto) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
-    const where: Prisma.VisitReconciliationWhereInput = {};
+    // The current delivery's records only, unless SUPERSEDED is asked for: a record of a delivery that
+    // "Reset to planned" superseded (JRY-183) stays readable but never mixes with the live list.
+    const where: Prisma.VisitReconciliationWhereInput =
+      query.status === VisitReconciliationStatus.SUPERSEDED ? {} : { supersededByResetId: null };
 
     if (query.status) where.status = query.status;
     if (query.serviceUserId) where.serviceUserId = query.serviceUserId;
@@ -1558,6 +1562,7 @@ export class VisitReconciliationsService implements OnModuleInit {
     const rows = await this.prisma.$queryRaw<Array<{ scheduledVisitId: string }>>(Prisma.sql`
       SELECT "scheduledVisitId"
       FROM "billing"."VisitReconciliation"
+      WHERE "supersededByResetId" IS NULL
       GROUP BY "scheduledVisitId"
       HAVING COUNT("billableAmount") > 0
         AND ROUND(COALESCE(SUM("payableAmount"), 0) - COALESCE(SUM("billableAmount"), 0), 2) > 0
@@ -1690,6 +1695,7 @@ export class VisitReconciliationsService implements OnModuleInit {
   async reEvaluateForServiceUser(serviceUserId: string): Promise<{ reEvaluated: number }> {
     const pending = await this.prisma.visitReconciliation.findMany({
       where: {
+        supersededByResetId: null,
         serviceUserId,
         status: { not: VisitReconciliationStatus.LOCKED },
       },
@@ -2943,7 +2949,8 @@ export class VisitReconciliationsService implements OnModuleInit {
     // Visits whose pay is settled stay in scope for their charge side only: evaluateInternal never
     // reprices or rewrites the pay snapshot of a settled visit, forced or not.
     const where: Prisma.VisitReconciliationWhereInput = {
-      status: { not: VisitReconciliationStatus.LOCKED },
+      status: { notIn: [VisitReconciliationStatus.LOCKED, VisitReconciliationStatus.SUPERSEDED] },
+      supersededByResetId: null,
     };
 
     if (dto.ids?.length) {
@@ -3226,7 +3233,7 @@ export class VisitReconciliationsService implements OnModuleInit {
         },
       }),
       this.prisma.visitReconciliation.count({
-        where: { ...locationScope, exceptions: { some: { resolvedAt: null } } },
+        where: { supersededByResetId: null, ...locationScope, exceptions: { some: { resolvedAt: null } } },
       }),
       this.prisma.visitReconciliation.count({
         where: {
@@ -3559,6 +3566,7 @@ export class VisitReconciliationsService implements OnModuleInit {
     }.`;
     const rows = await this.prisma.visitReconciliation.findMany({
       where: {
+        supersededByResetId: null,
         scheduledVisitId,
         ...(jobAllocationId ? { jobAllocationId } : {}),
         status: { notIn: [VisitReconciliationStatus.REJECTED_FOR_PAY, VisitReconciliationStatus.REJECTED_FOR_INVOICE] },
@@ -3629,7 +3637,7 @@ export class VisitReconciliationsService implements OnModuleInit {
     const payBefore = new Map(
       (
         await this.prisma.visitReconciliation.findMany({
-          where: { scheduledVisitId },
+          where: { supersededByResetId: null, scheduledVisitId },
           select: {
             id: true,
             status: true,
@@ -3647,7 +3655,7 @@ export class VisitReconciliationsService implements OnModuleInit {
     const result = await this.prisma.$transaction(async (tx) => {
       // The flag of an earlier failed pay step is answered by doing the pay step now.
       await tx.visitReconciliation.updateMany({
-        where: { scheduledVisitId, evidenceChangedReason: { startsWith: PAY_STEP_FAILED } },
+        where: { supersededByResetId: null, scheduledVisitId, evidenceChangedReason: { startsWith: PAY_STEP_FAILED } },
         data: { evidenceChangedReason: null, evidenceChangedAt: null },
       });
       await tx.financeException.deleteMany({
@@ -3656,6 +3664,7 @@ export class VisitReconciliationsService implements OnModuleInit {
       await this.ensureForVisit(scheduledVisitId, tx);
       const rows = await tx.visitReconciliation.findMany({
         where: {
+          supersededByResetId: null,
           scheduledVisitId,
           ...(input.jobAllocationId ? { jobAllocationId: input.jobAllocationId } : {}),
           status: {
@@ -4282,7 +4291,7 @@ export class VisitReconciliationsService implements OnModuleInit {
       orgChargeMode?.multiCarerFunderChargeMode === 'FIXED' ? 'FIXED' : 'COMBINED';
 
     const siblingRecons = await db.visitReconciliation.findMany({
-      where: { scheduledVisitId: row.scheduledVisitId },
+      where: { supersededByResetId: null, scheduledVisitId: row.scheduledVisitId },
       select: { id: true, jobAllocationId: true, createdAt: true },
       orderBy: { createdAt: 'asc' },
     });
@@ -4546,6 +4555,7 @@ export class VisitReconciliationsService implements OnModuleInit {
     ) {
       const prev = await db.visitReconciliation.findFirst({
         where: {
+          supersededByResetId: null,
           employeeId: row.employeeId,
           id: { not: id },
           approvedPayEnd: { not: null, lte: approvedPayStart },
@@ -4750,6 +4760,7 @@ export class VisitReconciliationsService implements OnModuleInit {
   private async hasIncompleteTasks(db: DbClient, jobId: string): Promise<boolean> {
     const incomplete = await db.scheduledVisitTaskCompletion.count({
       where: {
+        supersededByResetId: null,
         scheduledJobId: jobId,
         isCompleted: false,
       },
@@ -5082,7 +5093,7 @@ export class VisitReconciliationsService implements OnModuleInit {
       visitIds.length
         ? this.prisma.visitReconciliation.groupBy({
             by: ['scheduledVisitId'],
-            where: { scheduledVisitId: { in: visitIds } },
+            where: { supersededByResetId: null, scheduledVisitId: { in: visitIds } },
             _sum: { payableAmount: true, billableAmount: true },
             _count: { billableAmount: true },
           })
@@ -5239,7 +5250,7 @@ export class VisitReconciliationsService implements OnModuleInit {
       orgChargeMode?.multiCarerFunderChargeMode === 'FIXED' ? 'FIXED' : 'COMBINED';
 
     const siblingCount = await db.visitReconciliation.count({
-      where: { scheduledVisitId: row.scheduledVisitId },
+      where: { supersededByResetId: null, scheduledVisitId: row.scheduledVisitId },
     });
     const isMultiCarer = siblingCount > 1;
     const isFunderBillingRow = Boolean(billStart && billEnd && (row.billableMinutes ?? 0) > 0);

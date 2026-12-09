@@ -816,6 +816,7 @@ export class PayCardsService {
     // Completed visits since the date that were already priced on the old card (not yet in a pay run).
     const affectedPricedVisitCount = await this.prisma.visitReconciliation.count({
       where: {
+        supersededByResetId: null,
         employeeId,
         plannedStartDateTime: { gte: operationalDayBounds(fromKey).start },
         payableAmount: { not: null },

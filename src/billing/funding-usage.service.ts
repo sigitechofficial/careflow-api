@@ -28,6 +28,7 @@ export class FundingUsageService {
     const [rows, fundingLines] = await Promise.all([
       this.prisma.visitReconciliation.findMany({
         where: {
+          supersededByResetId: null,
           serviceUserId,
           plannedStartDateTime: {
             gte: operationalDayBounds(from, timeZone).start,

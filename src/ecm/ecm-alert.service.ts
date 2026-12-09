@@ -17,17 +17,18 @@ import {
   ecmExceptionQueueHref,
   isUrgentOfficeAlertKind,
 } from './ecm-urgent-alert.util';
-import { IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
+import { SYSTEM_ROLE, type SystemRoleKey } from '../common/auth/system-roles';
 import { buildEcmAlertMessage } from './ecm-alert-message.util';
 
-const OFFICE_ALERT_ROLE_NAMES: string[] = [
-  IDENTITY_ROLE.SUPER_ADMIN,
-  IDENTITY_ROLE.ADMIN,
-  IDENTITY_ROLE.BRANCH_ADMIN,
-  IDENTITY_ROLE.MANAGER,
-  IDENTITY_ROLE.CARE_COORDINATOR,
-  IDENTITY_ROLE.STAFF_ALLOCATION,
-  IDENTITY_ROLE.MASTER_STAFF_ALLOCATION,
+/** Built-in office roles alerted about ECM exceptions (by system key, never by display name). */
+export const OFFICE_ALERT_ROLE_KEYS: SystemRoleKey[] = [
+  SYSTEM_ROLE.SUPER_ADMIN,
+  SYSTEM_ROLE.ADMIN,
+  SYSTEM_ROLE.BRANCH_ADMIN,
+  SYSTEM_ROLE.MANAGER,
+  SYSTEM_ROLE.CARE_COORDINATOR,
+  SYSTEM_ROLE.STAFF_ALLOCATION,
+  SYSTEM_ROLE.MASTER_STAFF_ALLOCATION,
 ];
 
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
@@ -291,7 +292,7 @@ export class EcmAlertService {
           recipientCount = recipients.length;
         } else {
           this.logger.warn(
-            `ECM notify skipped for ${exceptionId}: no office users found for roles ${OFFICE_ALERT_ROLE_NAMES.join(', ')}`,
+            `ECM notify skipped for ${exceptionId}: no office users found for roles ${OFFICE_ALERT_ROLE_KEYS.join(', ')}`,
           );
         }
       } catch (err) {
@@ -362,7 +363,7 @@ export class EcmAlertService {
   private async managerUserIds(): Promise<string[]> {
     const roles = await this.prisma.role.findMany({
       where: {
-        name: { in: OFFICE_ALERT_ROLE_NAMES },
+        systemKey: { in: OFFICE_ALERT_ROLE_KEYS },
         deletedAt: null,
       },
       select: { id: true },

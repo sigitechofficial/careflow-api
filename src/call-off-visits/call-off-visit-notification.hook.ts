@@ -3,6 +3,7 @@ import { CarerVisitPushKind, NotificationModule, NotificationSeverity, Notificat
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 @Injectable()
 export class CallOffVisitNotificationHook {
@@ -16,7 +17,7 @@ export class CallOffVisitNotificationHook {
 
   private async managerUserIds(): Promise<string[]> {
     const roles = await this.prisma.role.findMany({
-      where: { name: { in: ['Admin', 'Manager', 'Staff Allocation'] }, deletedAt: null },
+      where: { systemKey: { in: [SYSTEM_ROLE.ADMIN, SYSTEM_ROLE.MANAGER, SYSTEM_ROLE.STAFF_ALLOCATION] }, deletedAt: null },
       select: { id: true },
     });
     if (!roles.length) return [];

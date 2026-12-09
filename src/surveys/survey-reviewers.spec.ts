@@ -12,12 +12,12 @@ import { SurveyReviewersService, NOT_A_REVIEWER_ACCOUNT } from './survey-reviewe
 import { SurveyReviewerGrantsController, SurveyReviewsController } from './survey-reviewers.controller';
 import { SurveysController } from './surveys.controller';
 
-const admin = { id: 'admin-1', email: 'a@x', roles: ['Super Admin'], permissions: ['surveys.manage'], accountKind: 'user', assignedLocationIds: null } as any;
-const branchManager = { id: 'bm-1', email: 'bm@x', roles: ['Manager'], permissions: ['surveys.manage'], accountKind: 'user', assignedLocationIds: ['loc-1'] } as any;
+const admin = { id: 'admin-1', email: 'a@x', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: ['surveys.manage'], accountKind: 'user', assignedLocationIds: null } as any;
+const branchManager = { id: 'bm-1', email: 'bm@x', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['surveys.manage'], accountKind: 'user', assignedLocationIds: ['loc-1'] } as any;
 const reviewer = {
   id: 'rev-1',
   email: 'rita@review.example',
-  roles: [INDEPENDENT_REVIEWER_ROLE],
+  roles: [INDEPENDENT_REVIEWER_ROLE], roleKeys: ['INDEPENDENT_REVIEWER'],
   permissions: [SURVEY_REVIEW_PERMISSION],
   accountKind: 'user',
   firstName: 'Rita',
@@ -33,7 +33,7 @@ const reviewerAccount = (over: Record<string, unknown> = {}) => ({
   firstName: 'Rita',
   lastName: 'Review',
   isActive: true,
-  userRoles: [{ role: { name: INDEPENDENT_REVIEWER_ROLE } }],
+  userRoles: [{ role: { name: INDEPENDENT_REVIEWER_ROLE, systemKey: 'INDEPENDENT_REVIEWER' } }],
   userLocations: [],
   ...over,
 });
@@ -130,8 +130,8 @@ describe('SurveyReviewersService: survey managers', () => {
   it('never grants to a staff account or an account with any other role or any branch', async () => {
     const refuse = (o: Parameters<typeof setup>[0]) =>
       expect(setup(o).service.grant(admin, 's1', { userId: 'rev-1', personIds: ['su-1'], ...window })).rejects.toThrow(NOT_A_REVIEWER_ACCOUNT);
-    await refuse({ account: reviewerAccount({ userRoles: [{ role: { name: 'Care Coordinator' } }] }) });
-    await refuse({ account: reviewerAccount({ userRoles: [{ role: { name: INDEPENDENT_REVIEWER_ROLE } }, { role: { name: 'Care Coordinator' } }] }) });
+    await refuse({ account: reviewerAccount({ userRoles: [{ role: { name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' } }] }) });
+    await refuse({ account: reviewerAccount({ userRoles: [{ role: { name: INDEPENDENT_REVIEWER_ROLE, systemKey: 'INDEPENDENT_REVIEWER' } }, { role: { name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' } }] }) });
     await refuse({ account: reviewerAccount({ userRoles: [] }) });
     await refuse({ account: reviewerAccount({ userLocations: [{ locationId: 'loc-1' }] }) });
     // A member of staff's email (an employee record), even with only the reviewer role.
@@ -177,7 +177,7 @@ describe('SurveyReviewersService: survey managers', () => {
     expect(data.grants[0]!.reviewer).toMatchObject({ id: 'rev-1', name: 'Rita Review' });
     expect(prisma.user.findMany.mock.calls[0][0].where).toMatchObject({
       deletedAt: null,
-      userRoles: { some: { role: { name: INDEPENDENT_REVIEWER_ROLE } }, every: { role: { name: INDEPENDENT_REVIEWER_ROLE } } },
+      userRoles: { some: { role: { systemKey: 'INDEPENDENT_REVIEWER' } }, every: { role: { systemKey: 'INDEPENDENT_REVIEWER' } } },
       userLocations: { none: {} },
       OR: [{ createdById: 'bm-1' }, { createdBy: { userLocations: { some: { locationId: { in: ['loc-1'] } } } } }],
     });
@@ -238,7 +238,7 @@ describe('SurveyReviewersService: the reviewer', () => {
     const [actor, surveyId, dto, , opts] = (surveys.recordResponse as jest.Mock).mock.calls[0];
     expect(surveyId).toBe('s1');
     expect(dto.personId).toBe('su-1');
-    expect(actor).toMatchObject({ id: 'rev-1', permissions: ['surveys.responses.record'], roles: [INDEPENDENT_REVIEWER_ROLE], assignedLocationIds: null });
+    expect(actor).toMatchObject({ id: 'rev-1', permissions: ['surveys.responses.record'], roles: [INDEPENDENT_REVIEWER_ROLE], roleKeys: ['INDEPENDENT_REVIEWER'], assignedLocationIds: null });
     expect(opts).toEqual({ byReviewer: true });
     expect(audit.logAudit).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -262,7 +262,7 @@ describe('SurveyReviewersService: the reviewer', () => {
     // Office users, mixed-role accounts and Temporary Inspector logins never act as reviewers.
     await expect(setup().service.mine(admin)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(setup().service.mine({ ...reviewer, accountKind: 'temporary_inspector', roles: ['Temporary Inspector'] })).rejects.toBeInstanceOf(ForbiddenException);
-    await expect(setup().service.mine({ ...reviewer, roles: [INDEPENDENT_REVIEWER_ROLE, 'Care Coordinator'] })).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(setup().service.mine({ ...reviewer, roles: [INDEPENDENT_REVIEWER_ROLE, 'Care Coordinator'], roleKeys: ['INDEPENDENT_REVIEWER', 'CARE_COORDINATOR'] })).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('on an anonymous survey every answer is recorded as anonymous, never with a person, with no audit row of its own (the daily count)', async () => {
@@ -287,7 +287,7 @@ describe('reviewer accounts: the permission follows the grant', () => {
     firstName: 'Rita',
     lastName: 'Review',
     username: null,
-    userRoles: roles.map((name) => ({ role: { name, rolePermissions: [] } })),
+    userRoles: roles.map((name) => ({ role: { name, systemKey: name === INDEPENDENT_REVIEWER_ROLE ? 'INDEPENDENT_REVIEWER' : null, rolePermissions: [] } })),
     userLocations: locations.map((locationId) => ({ locationId, location: { id: locationId, name: locationId } })),
   });
   const users = (row: any, liveGrants: number) => {
@@ -369,7 +369,7 @@ describe('reviewer accounts reach only their account and "Surveys to record"', (
     }
     await expect(guard.canActivate(contextFor(admin, SurveysController, 'results'))).resolves.toBe(true);
     // An account given another role is a staff account: not locked down (and never reviewing).
-    await expect(guard.canActivate(contextFor({ ...reviewer, roles: [INDEPENDENT_REVIEWER_ROLE, 'Manager'] }, SurveysController, 'list'))).resolves.toBe(true);
+    await expect(guard.canActivate(contextFor({ ...reviewer, roles: [INDEPENDENT_REVIEWER_ROLE, 'Manager'], roleKeys: ['INDEPENDENT_REVIEWER', 'MANAGER'] }, SurveysController, 'list'))).resolves.toBe(true);
   });
 });
 
@@ -395,7 +395,7 @@ describe('SurveyReviewersService: staff who run surveys', () => {
     const res = await service.surveyStaff(admin, 's1');
     expect(res.data.staff).toEqual([{ id: 'u-1', name: 'Sam Office', email: 'sam@care.example', roles: ['Care coordinator'], branches: ['North'] }]);
     const where = prisma.user.findMany.mock.calls[0][0].where;
-    expect(where.userRoles.none).toEqual({ role: { name: INDEPENDENT_REVIEWER_ROLE } });
+    expect(where.userRoles.none).toEqual({ role: { systemKey: 'INDEPENDENT_REVIEWER' } });
     expect(JSON.stringify(where)).toContain('surveys.responses.record');
   });
 

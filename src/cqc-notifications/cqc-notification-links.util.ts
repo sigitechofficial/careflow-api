@@ -5,14 +5,16 @@ import {
   SafeguardingCategory,
 } from '@prisma/client';
 import { INCIDENT_PRIVACY_RANK } from '../incidents/incident-workflow.util';
+import { isSuperAdmin } from '../common/auth/system-roles';
 
 /** Incident privacy levels the user may see (same rule as the incidents module). */
 export function viewableIncidentPrivacy(user: {
   roles?: string[];
+  roleKeys?: string[];
   permissions?: string[];
 }): IncidentPrivacyLevel[] {
   const perms = user.permissions ?? [];
-  const rank = user.roles?.includes('Super Admin')
+  const rank = isSuperAdmin(user)
     ? 2
     : perms.includes('incidents.view_highly_confidential')
       ? 2

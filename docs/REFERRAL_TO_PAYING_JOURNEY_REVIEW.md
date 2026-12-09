@@ -104,6 +104,12 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-68 | Medium | Quote rounding and VAT vs invoices | Not started | Not scheduled (found in batch 5) | — | All of it (VAT decision) |
 | RP-69 | High | Four-weekly people never on a run | Not started | Not scheduled (found in batch 5) | — | All of it |
 | RP-70 | Medium | Test files are never type-checked | Not started | Not scheduled (found reviewing batch 5) | Batch 5 test files fixed: API `017d1607` | The rest of the code base, and a CI check |
+| RP-90 | Critical | Any coordinator could wipe every branch's rota through a dev endpoint | Fixed | Hotfix `hotfix-rota-reset` | API `ca26fe61`, `4190d8c1`, `7de36983`; admin `b6020a48`, `47075dab`, `5b81dadc` | Sibling bulk deletes listed under RP-90 (hours requests delete-all first) |
+| RP-91 | Critical | A one-branch Branch Admin could take over the company by renaming a role (QA-V4-001) | Fixed | Hotfix `hotfix-roles-visit-reset` | API `f08402ef`, `acb45170`; admin `9d61a5a6`, `9999972d` | Survey owner routing and socket rooms still use role names (routing, not privilege); decide whether role permissions must nest |
+| RP-92 | High | "Reset to planned" hard-deleted a visit's care evidence, SOS alerts and pay record (JRY-183) | Fixed | Hotfix `hotfix-roles-visit-reset` | API `8535e9aa`; admin `a9f51ad8`, `91cc7c82` | Single-task reset and consent delete: fixed in RP-93 / RP-94; confirm defaults (on, 72 h) |
+| RP-93 | High | Resetting one visit task deleted its record and soft-deleted the visit's MAR and observations; anyone with housekeeping complete could do it | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212`; admin `bea3fb73` | The carer app still learns of a reset task through job metadata `taskResets` (unchanged) |
+| RP-94 | High | "Unmark" consent hard-deleted the visit's consent-to-care record with no reason, actor, audit or branch check | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212`; admin `bea3fb73` | A carer re-recording consent on the same delivery still overwrites the record in place (next batch) |
+| RP-95 | Medium | A carer's attendance verification was overwritten by the next delivery after a visit reset | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212` | — |
 
 ---
 
@@ -1854,6 +1860,401 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - Add a `typecheck` script covering `src/**/*.spec.ts`, `test/` and `prisma/`, and run it in CI so a new error fails the build.
 - **Acceptance criteria:** `npx tsc --noEmit -p tsconfig.json` exits 0 on main, and CI fails on a new type error in a test or script.
 - **Status:** Not started. Batch 5 files are clean (API `017d1607`).
+
+#### RP-90 — Critical — Rota and visit plans for every branch could be wiped by any coordinator through a dev endpoint
+- **Where:** API `visit-plan-governance.controller.ts` (`POST /visit-plans/dev/clear-visit-plans-and-rota` → `clearAllVisitPlansAndRota` → `clear-visit-plans-and-rota.util.ts`) and `service-user-visit-plans.controller.ts` (`POST /service-users/:id/visit-plans/dev/clear-visit-plans-and-rota`); admin `ServiceUserVisitPlanPage.tsx` "Reset rota" tab and `VisitPlanDevClearRotaToolbar.tsx`.
+- **Problem:**
+  - **The organisation-wide route.** In one transaction it hard-deleted every branch's visit plans, slots, amendments, scheduled jobs and visits, allocations, call-offs, visit actions, schedule runs, batches and area statuses. Anyone with `service_users.visit_plan.write`, `service_users.update` or `scheduling.write` could call it, coordinators included. It had no environment switch, no organisation or branch scope, no reason and no audit row.
+  - **The per-person route.** It was branch-scoped and audited, but needed only the same everyday permissions and no reason. It hard-deleted completed, priced, charge-locked and invoiced visits, so billing rows (`VisitReconciliation`, invoice lines) and care records could point at visits that no longer existed.
+  - **The admin tab.** A "Reset rota" tab appeared on every person's Visit plan page in normal builds, offering "this service user" and "all service users".
+- **Fix (decision):** the organisation-wide wipe becomes a maintenance script only. One person's rota is reset by a governed manager action that never removes worked or billed data.
+  - **Organisation-wide wipe removed from HTTP.** The route, `clearAllVisitPlansAndRota` and the util are gone.
+    - `prisma/scripts/clear-visit-plans-and-rota.ts` keeps the delete code, for dev and test databases only.
+    - The script prints the database name, host and row counts first.
+    - It refuses to delete when `NODE_ENV=production` or `DATABASE_URL` is not this machine, unless it is run with `--i-understand-this-deletes-all-rota-data` (`prisma/scripts/lib/destructive-script-guard.ts`).
+  - **Per-person dev route replaced by a governed reset.** The new routes are `POST /service-users/:id/visit-plans/rota-reset` and `GET /service-users/:id/visit-plans/rota-reset/preview`.
+    - **Access:** the new permission `scheduling.rota.reset`, plus `RecordScopeGuard` and `@ServiceUserScope('id')`, so branch scope is kept.
+    - **Reason:** at least 20 characters.
+    - **Deciding what goes:** the reset first locks the person's live jobs and plans (`SELECT … FOR UPDATE`), then decides in `rota-reset.util.ts`. A visit is removed only if all of these hold:
+      - it starts in the future, outside the notice window;
+      - its job is Draft, Unallocated or Allocated, and all its visits are Planned;
+      - it has no actual times, check-ins, care records (task completions, actions, voice notes or consents), timebank entries or visit reconciliation.
+    - **What is kept**, with the reasons in the response:
+      - past visits, and visits inside the notice window;
+      - completed, checked-in or started visits;
+      - cancelled or called-off visits, and missed or needs-attention visits;
+      - visits with care recorded;
+      - priced visits (any reconciliation) and charge-locked visits (`chargeLockedByInvoiceRunId`);
+      - invoiced visits (a reconciliation on an invoice, or a cancellation on an invoice);
+      - paid visits and visits in the timebank.
+    - **Soft delete only**, consistent with deleting an extra visit before it starts (`deleteExtraVisit`):
+      - Jobs and visits get `deletedAt`, `deletedById` and `isActive=false`. The job metadata records `rotaReset {resetId, reason, override}`.
+      - Allocations become Unallocated and inactive, with `unallocationReason` "Rota reset: …".
+      - Draft plans and plans that have not started are soft-deleted, unless a kept visit belongs to them. Their pending hours requests are cancelled with the reason.
+      - Each affected plan gets an amendment row.
+      - Carers on removed visits get the Visit removed push.
+    - **Audit:** one row, written in the same transaction, with the actor, reason, counts (removed, and kept by reason), job and plan ids, and the setting.
+  - **Setting.** Settings › General › Dom Care gets `domRotaResetEnabled` (default OFF) and `domRotaResetNoticeHours` (default 24, range 0–168).
+    - Changing them needs `settings.general.update`. The settings route also admits `lookups.manage`, but that is not enough for these two fields.
+    - Every change is audited as `rota_reset_settings_changed`, with old and new values.
+  - **Override.** While the setting is off, the reset is refused with 403 `ROTA_RESET_DISABLED` and a `canOverride` flag.
+    - Someone with `scheduling.rota.reset.override` can still go ahead by giving an override reason of at least 20 characters.
+    - An override is audited as `service_user_rota_reset_by_override`. A normal reset is `service_user_rota_reset`.
+    - Decision: "Manager or higher" is a permission, as with `service_users.care_start.override`, not a list of role names, so an organisation can change it in Roles & permissions.
+  - **Permissions.** Migration `20270307000000_rota_reset_governance` and the seed grant `scheduling.rota.reset` and `scheduling.rota.reset.override` to Super Admin, Admin, Registered Manager and Manager. Coordinators get neither.
+  - **Admin.**
+    - The Reset rota tab and the all-service-users option are gone. Old `?detailsTab=dev-tools` links fall back to the summary.
+    - A "Reset this person's rota" button in the Visit plan header is shown only to people with `scheduling.rota.reset`.
+    - Its dialog previews what will be removed and what will be kept and why, requires the reason, and explains the setting. While the setting is off, a manager sees the override reason field; everyone else is told who can allow it.
+    - Dom Care settings has "Allow rota reset" and the notice hours, editable only with `settings.general.update`.
+    - The search catalogue is regenerated.
+- **Status (2026-12-07, hotfix `hotfix-rota-reset`): Fixed.**
+  - **Commits:**
+    - API `ca26fe61`: setting, permissions, migration, audited settings change.
+    - API `4190d8c1`: script guard.
+    - API `7de36983`: old routes removed, governed reset added.
+    - Admin `b6020a48`: Dom Care setting.
+    - Admin `47075dab`: reset action and dialog.
+    - Admin `5b81dadc`: the dialog shows dates in the organisation format (date display guard).
+  - **API tests:**
+    - `rota-reset.util.spec.ts` (7): what may be removed and what is kept, for visits and plans.
+    - `rota-reset.service.spec.ts` (7):
+      - a short reason is refused;
+      - with the setting OFF, a reset without an override is refused;
+      - someone without the override permission is refused;
+      - a short override reason is refused;
+      - an override goes through and is audited as by-override in the same transaction;
+      - protected visits are kept and only the removable job is soft-deleted, with rows locked first and carers told;
+      - the preview changes nothing.
+    - `rota-reset.http.spec.ts` (6, with the real PermissionsGuard):
+      - both old routes return 404;
+      - a coordinator gets 403 on reset and preview;
+      - a manager reaches the service, with branch scope checked;
+      - invalid bodies return 400;
+      - route permissions and record scope are declared.
+    - `rota-reset-settings.spec.ts` (4) and `rota-wipe-script-guard.spec.ts` (4).
+    - `dev-tools.controller.spec.ts` updated.
+    - The route meta-test passes, and its pending list stays empty.
+  - **Admin tests:** `VisitPlanRotaResetAction.test.tsx` (3).
+  - **Live checks** (API on :3700, database careadmin_hotfix):
+    - **Old routes:** both return 404, with and without `dryRun`.
+    - **Coordinator refused:** `coord.greenwich.rp90@careadmin.local` (Care Coordinator, Greenwich, created for this check) gets 403 on reset and preview, although the role holds `service_users.visit_plan.write`.
+    - **om.greenwich (Manager), setting OFF:**
+      - No override reason → 403 `ROTA_RESET_DISABLED`, with `canOverride: true`.
+      - A short reason, or a short override reason → 400.
+      - With an override reason → 200 for Nora AgentI-Test (`49fb6670-e0af-48cc-9ae2-ab5d844a1354`), reset `1a58cad6-3840-4c2d-bf51-8e516ee60644`. 18 future visits and 18 allocations were soft-deleted.
+      - Kept: the completed, priced visit `bf14db31…`, and the needs-attention visit inside the notice window `2a3c2685…`.
+      - Audit `f9cf5373-8a25-42c2-b198-460f2f8be8fc` (`service_user_rota_reset_by_override`) records the reason and the override reason.
+    - **om.greenwich, other checks:**
+      - Changing the rota reset setting → 403. om holds `lookups.manage` but not `settings.general.update`.
+      - People outside Greenwich (`6c610a51…`, `9c34d14e…`) → 404, so branch scope holds.
+    - **Admin, setting ON:**
+      - Admin turned the setting on (audit `3c5d3521-5198-4ce9-827e-ed77b293f060`).
+      - Admin then reset Rowan ReverifyB-Test (`9c34d14e-3fbe-4e18-92e9-b17be784d255`): 0 visits removed, 4 completed visits kept. Two of them, `6d20e48c…` and `fb0ed398…`, are charge-locked and on invoice run `9aa37d44-2c57-4268-90d9-213e366b26dd`.
+      - Audit `729b8fd3-4052-4ed7-a509-027727b10f82` (`service_user_rota_reset`).
+      - Admin turned the setting back off (audit `d9b8377a-7d62-4398-85eb-2464616c4218`).
+    - **Database:** every kept job still has `deletedAt` null, and the reconciliations still point at the invoice run.
+  - **Left:**
+    - A plan in force fills the rota again at the next rota extension. The dialog says so; staff amend, suspend or end the plan to stop visits.
+    - Staff who signed in before the migration see the action after their next sign-in.
+    - The same sweep found other bulk deletes; they are listed in the hotfix report:
+      - `DELETE /hours-approvals?status=…`: organisation-wide, needs only `hours_approvals.manage`, no reason, but audited.
+      - Gated financial resets with gaps: `DELETE /billing/invoice-runs` writes no audit row; the summary of `DELETE /billing/employee-payouts` claims a filter the code does not apply; `DELETE /office-alerts/test` checks the role name only.
+
+#### RP-91 — Critical — A one-branch Branch Admin could take over the company by renaming a role (QA-V4-001)
+- **Sources:**
+  - QA run V4 (access, audit and settings), finding QA-V4-001, case V4-106: `wt/qa-api/docs/qa/V4-access-audit-settings-work-log.md` on branch `qa-journey-test-logs` (section 4). As the QA Branch Admin `qa.v4.ba-g2` (Greenwich only), `PATCH /roles/b36f40e7-… {"name":"QA-V4- portal renamed by BA","isActive":false}` returned 200 and renamed and switched off the role.
+  - Hotfix brief of 7 Dec 2026, which widened the check to role create, `setPermissions`, user-role assignment and every place the app recognises a role by its name.
+- **Where** (main `ce58a8c6`):
+  - `api/roles/roles.controller.ts:33-38` (`PATCH /roles/:id`, `@Permissions('roles.manage')`) and `:26-31` (`POST /roles`) → `api/roles/roles.service.ts:47-59`. Any role could be renamed or switched off; only the Independent reviewer name was protected. Branch Admin holds `roles.manage`.
+  - Privilege by role NAME:
+    - `api/users/users.service.ts:361-368` (`resolveAssignedLocationIds`: "Super Admin", "Admin", "Master Staff Allocation" → company-wide);
+    - `api/common/guards/permissions.guard.ts:8,44` (Super Admin passes every permission);
+    - `api/common/org-scope/org-scope.types.ts:28-96` (`IDENTITY_ROLE`, `resolveScopeType`, `maxRolePrivilege`, all by name);
+    - about 60 more name checks: staff access, surveys, incidents, CQC dashboard and evidence pack, policies, safeguarding, platform costs, ECM and late-visit alert recipients, carer sign-up review, RBAC employment sync.
+  - `api/users/users.service.ts:414-432,491-576`: assignment checked rank by name only, so a custom role with any permissions ranked 10 and could be given by anyone. A branch actor with an empty branch list (`assignedLocationIds: []`) was treated as company-wide (`?.length`).
+  - `api/employee-employment/rbac-employment-sync.config.ts:6-29`: an RBAC level of "Master Staff Allocation" gave company-wide access silently. Any level matching a custom role's name gave that role.
+  - `api/role-responsibilities/role-responsibilities.service.ts:158-230`: "Give a job to roles" wrote role permissions with no check of the actor's own.
+- **Problem:**
+  - A branch-limited user could rename their own role "Admin" (company-wide access to every branch), or rename or switch off "Super Admin" (every administrator locked out).
+  - They could create a role called "Admin", and give a custom role with any permissions to anyone.
+  - Switched-off roles still granted their permissions at sign-in.
+  - None of the role or permission changes recorded old and new values.
+- **Enterprise fix:**
+  - **Immutable system key.** Migration `20270308000000_role_system_keys` adds `identity.Role.systemKey` (unique) and backfills all 16 built-in roles (SUPER_ADMIN, ADMIN, BRANCH_ADMIN, MASTER_STAFF_ALLOCATION, STAFF_ALLOCATION, REGISTERED_MANAGER, MANAGER, CARE_COORDINATOR, HR, SENIOR_CARER_NURSE, CARER_DOMESTIC, CQC_INSPECTOR, PAYROLL_APPROVER, ACCOUNTANT, PRIVACY_OFFICER, INDEPENDENT_REVIEWER).
+    - The seed sets keys on fresh databases (`prisma/seed-lib/system-role-keys.ts`, `ensureSystemRoleKeys`).
+    - Signed-in users carry `roleKeys`, and every privilege decision uses them: `isSuperAdmin()`, `holdsSystemRole()`, `role: { systemKey }` in queries.
+    - `IDENTITY_ROLE` and the name sets are removed, so code that still compares names does not compile.
+  - **Built-in roles locked, names unique.** Role names are unique ignoring case and spaces (`Role_name_ci_key`), so no role can take a built-in name.
+    - Trigger `identity.role_system_guard` refuses renaming, switching off, soft-deleting or deleting a built-in role, changing a key, and setting a key outside the migration or seed.
+    - The service refuses the same with a plain message.
+  - **No escalation.** Shared rules in `api/roles/role-privilege.util.ts`, used by roles, responsibilities, user assignment, staff access and the RBAC sync:
+    - Role definitions (create, rename, switch off, permissions, responsibilities) need company-wide scope.
+    - Nobody grants a permission they do not hold, or edits a role whose permissions exceed their own.
+    - Only a Super Admin changes or assigns Super Admin, Admin or Master Staff Allocation.
+    - Assigning or managing: a built-in role is judged by its fixed rank; a custom role (no rank) by its permissions.
+    - Self-service permissions (`notifications.*`, `*.me`) are left out of every comparison (see the Status for why).
+    - Branch-limited users manage only users wholly inside their branches; an empty branch list now means "no branches".
+    - The last active Super Admin cannot be removed.
+    - The RBAC sync never gives company-wide or custom roles, and never gives a role the person saving could not give.
+  - **Inactive roles give nothing.** Switched-off roles and deleted permissions no longer count at sign-in.
+  - **Audit.** Create, update and permission changes are audited with old and new values (`role_created`, `role_updated`, `permission_assigned` / `permission_removed`, with added and removed lists). User role changes record names and keys.
+    - Every refused attempt is a security event, `permission_escalation_refused`, with the rule code and the attempted change.
+  - **Regression guard.** `api/common/auth/system-role-name-checks.spec.ts` scans every non-test source file and fails on role-name comparisons, name queries or name constants.
+    - Two allowances are written in the spec with their reasons: the canonical names file, and survey owner task routing (reserved names make it safe).
+  - **Admin.**
+    - Roles & permissions marks built-in roles "Built-in" with a lock and a plain explanation, and disables their name and Active fields.
+    - Users limited to branches are told roles are organisation-wide and cannot add or edit roles.
+    - Server refusals show as toasts with the server's message.
+    - Office users offers only roles the person may give, by the same rule.
+    - The UI recognises Super Admin by key (`backendRoleKeys`), never by name.
+  - **Not a configurable gate.** This is a security invariant: there is no setting and no override, at any role level, that lets someone give more access than they hold. The standing "setting plus Manager+ override" rule deliberately does not apply, as the QA finding also recommends.
+- **Acceptance criteria:**
+  - A branch-limited user cannot create, rename, switch off or change the permissions of any role (403, audited).
+  - No one can rename, switch off or delete a built-in role, through the API or SQL.
+  - No role can be created or renamed to a built-in name, in any case or spacing (409).
+  - Only a Super Admin gives or changes Super Admin, Admin or Master Staff Allocation.
+  - No one grants a permission they do not hold.
+  - A role merely named "Admin" gives no Admin powers, in the API or the UI.
+  - Super Admin still creates, renames, switches off and sets permissions on custom roles, and sets permissions on built-in ones.
+  - Every change and refusal is audited.
+  - The scan spec fails if a name check is reintroduced.
+- **Status (2026-12-07, hotfix `hotfix-roles-visit-reset`): Fixed.**
+  - **Commits:**
+    - API `f08402ef`: system keys, migration and trigger, key-based checks across the app, no-escalation rules, audit, scan spec.
+    - API `acb45170`: rank for built-in roles, permissions for custom roles, after the live check below.
+    - Admin `9d61a5a6`: locked built-in roles, key-based UI checks.
+    - Admin `9999972d`: Office users offers roles by the same rule.
+  - **API tests** (new or changed):
+    - `role-privilege.util.spec.ts` (7);
+    - `roles-escalation.http.spec.ts` (11): real controllers, services and PermissionsGuard over an in-memory store. It covers every escalation path, Admin limits, Super Admin still managing roles, the last Super Admin, and the locked flags;
+    - `system-role-name-checks.spec.ts` (3);
+    - `rbac-employment-sync.service.spec.ts` (14, 3 new: Master Staff Allocation, a custom role by name, HR raising someone to Manager);
+    - `reviewer-role-separation.spec.ts` and `org-scope.types.spec.ts` rewritten to keys.
+    - About 60 spec fixtures gained `roleKeys`; a test-only helper `system-roles.test-harness.ts` maps canonical names to keys.
+  - **Full API suite (after both fixes):** 699 suites, 6,749 tests passed, 15 skipped. Two failures are not caused by this hotfix and are in files it does not touch: the `secret-fields.spec.ts` schema guard (`contentHash` columns on CqcMockInspectionTemplate and QualityAuditTemplate), and the `survey-audience-migration.spec.ts` model check.
+  - **Type checks:** `tsc -p tsconfig.build.json` is clean. Under `-p tsconfig.json` the touched files add no new errors.
+  - **Admin:** `tsc` clean; `assignable-roles.test.ts` (3) plus the settings and auth suites (60 files, 282 tests) pass.
+  - **Live checks** (API :3700, admin :5197, database careadmin_hotfix):
+    - Migration backfill: 16 roles keyed.
+    - Trigger checked in SQL, each in a rolled-back transaction:
+      - renaming Admin → `CF_ROLE_SYSTEM_LOCKED`;
+      - switching off Super Admin → `CF_ROLE_SYSTEM_LOCKED`;
+      - inserting `"admin "` → `Role_name_ci_key` violation;
+      - deleting HR → refused.
+    - Test users created by Super Admin, both Greenwich only: `qa.hotfix.ba@careadmin.local` (`6baa09b5-992f-43a7-a263-e7195626f486`, Branch Admin) and `qa.hotfix.target@careadmin.local` (`7adeb988-e206-4e3b-9fb2-bd15c714242a`). `/auth/me` for the Branch Admin shows `roleKeys ["BRANCH_ADMIN"]`.
+    - As that Branch Admin, all refused:
+      - rename own role (`7c1d4021-…`) to "Admin" → 403;
+      - rename Super Admin (`fc973b91-…`) → 403;
+      - switch off Super Admin → 403;
+      - create a role "Admin" → 403;
+      - add `permissions.manage` and `audit_logs.delete` to Branch Admin → 403 from the guard (no `permissions.manage`);
+      - give the target Admin → 403 "Only a Super Admin can give the Admin role.";
+      - give the target Super Admin → 403;
+      - move the target to Merton → 403 "Cannot assign a branch outside your scope".
+    - Refusals audited as `permission_escalation_refused`, for example `974a91e2-ee95-46a4-b34d-abb122c38df1` (Admin), `1a3134eb-8650-46eb-963c-8434831221be` (Super Admin), `990b72da-d6c6-481d-8375-1b4399ae5d5d` (branch), `5d2abe7f-5951-46a3-9fe8-43601b6eb2d6` and `baca22c4-1e67-424a-ab14-b2b2b33d5494` (role definitions).
+    - Super Admin still manages roles:
+      - created "QA Hotfix Role" (`cb3c0b7d-03f4-4329-a527-ece1a2b6e40e`, audit `2ff4db75-1d55-469f-b01b-7fe3e36c20a7`);
+      - set its permissions (audit `16dc9006-a2dd-4735-afa4-4a26f479e225`);
+      - switched it off (audit `816f065c-34a6-4bb1-bd65-a8841bc895c9`).
+    - Super Admin refusals: renaming Super Admin → 403 "built in"; creating " admin " → 409.
+    - Admin UI: Roles & permissions shows 16 "Built-in" badges. Super Admin's details show the lock note, with the name field disabled.
+    - **Found live and fixed in `acb45170`:** under a strict "all permissions" comparison, the Branch Admin could not manage the Greenwich carer. The seeded Carer/Domestic role holds `notifications.*` and `service_users.medications.administer`, which Branch Admin lacks. That is why built-in roles are now judged by rank and self-service permissions are left out. After the change, the Branch Admin could give the target Manager (rank 40, below Branch Admin 50).
+  - **Decisions to confirm:**
+    - Branch Admin may still give built-in roles below its rank (Manager, Registered Manager, coordinators, carers) whatever permissions an organisation gives those roles. Role definitions themselves can be changed only by company-wide administrators, within their own permissions.
+    - The rule could instead require full permission nesting. That needs the seeded role permission sets made hierarchical first.
+  - **Left:**
+    - Users signed in before the migration carry `roleKeys` after their next request: keys are read on every request, so nothing is cached.
+    - Survey owner and alert task routing still matches roles by their usual names (safe because names are reserved, but by name).
+    - Socket rooms are joined by role display name (`notifications.gateway.ts:99`).
+    - Both are routing, not privilege; move them to keys in a follow-up.
+
+#### RP-92 — High — "Reset to planned" on one visit hard-deleted its care evidence, SOS alerts and pay record (JRY-183)
+- **Sources:** journey item JRY-183, and the hotfix brief of 7 Dec 2026. A code inventory of every reader of the affected tables was made for the fix.
+- **Where** (main `ce58a8c6`):
+  - API `scheduled-jobs-housekeeping.controller.ts:260-273`: `POST /scheduled-jobs-housekeeping/jobs/:id/reset-delivery`, `@Permissions('scheduled_jobs_housekeeping.complete')`. Eight roles held that permission, Staff Allocation and coordinators among them.
+  - API `scheduled-jobs-housekeeping.service.ts:2149-2358` (`resetJobDelivery`).
+  - Admin `ScheduleVisitResetDeliveryButton.tsx` and `ScheduleJobResetDeliveryDialog.tsx`, on the visit workspace and the carer visit hub. The button was shown to everyone.
+- **Problem:**
+  - It took a 3-character reason, then hard-deleted:
+    - consent to care, task completions, the visit log and area locks;
+    - check-in method grants, ECM notification evidence, and ECM exceptions **including SOS alerts**;
+    - the late-visit alert log, push receipts, and attendance (clock-in/out) events;
+    - the visit reconciliation (pay and charge);
+    - medication administration events, observations with their readings, and body maps with their photos and safeguarding checks.
+  - It then reset the visit. Only payroll and invoice run lines blocked it.
+  - A visit settled by a closed UK payroll run passed that guard, and failed only at the database trigger.
+  - Care evidence that CQC, safeguarding and pay rely on could be erased by a coordinator.
+- **Enterprise fix:** nothing is deleted.
+  - **Reset record.** Migration `20270308010000_visit_delivery_reset_supersede` adds `scheduling.VisitDeliveryReset`, which is immutable (trigger). It records:
+    - the attempt number, reason, any override with its reason and the blocks it overrode;
+    - the prior job status;
+    - a snapshot of the reset state: visits, allocations, delivery metadata, the ECM evaluation, completed visit actions, and the exceptions closed;
+    - the ids of every superseded row, and what was kept.
+  - **Superseded marker.** `supersededByResetId` and `supersededAt` are added to the 11 delivery tables. Trigger `superseded_marker_guard` stops a marker being removed or changed.
+  - **Uniqueness.** The unique indexes that blocked a second delivery are now partial (current rows only):
+    - consent per visit;
+    - task completion per assignment;
+    - timeline source key;
+    - late alert kind;
+    - push receipt;
+    - reconciliation per visit and carer;
+    - attendance client event id.
+    - The three code paths keyed on them now find the current row first.
+  - **Pay and charge.** A superseded reconciliation gets the new status `SUPERSEDED`. Its open finance exceptions are resolved, and open pay-evaluation failures for the visit are dismissed as `SUPERSEDED_BY_VISIT_RESET`.
+  - **What a reset never touches:**
+    - **SOS and welfare-on-arrival alerts:** never superseded or closed, nor their notification evidence. Other open exceptions are closed with the note "Superseded: the visit was reset…".
+    - **MAR, observations and body maps:** clinical records, never changed. They are corrected one by one through their own flows.
+  - **Readers** (current delivery only):
+    - carer app task, consent and progress reads;
+    - clock events in the ECM evaluation, live board, visit detail and check-in method;
+    - area locks and check-in grants, and the late-alert and push dedupe;
+    - the office task save and the ad-hoc task prune;
+    - consent lists and privacy counts, previous-visit notes, the handover report and the employee activity report;
+    - ECM analytics;
+    - reconciliation: `ensureForVisit`, siblings, the pay-over-charge SQL, the list (superseded only when that status is asked for), recalculation, carry-into-pay, funding usage, hours and timebank (carer and service user), billing card impact, pay item suggestions, guarantee weeks, earnings reset and travel intervals.
+    - Pay and invoice runs select by approved statuses, so they exclude SUPERSEDED.
+    - The office visit log (`GET …/timeline`) lists superseded entries marked; the carer app sees the current delivery only. The job detail history lists clock events with `supersededByResetId`.
+  - **Hard holds** (never overridable; no setting exists for them, because they protect money already committed):
+    - cancelled or called-off visit;
+    - nothing to reset;
+    - pay in a run or paid (`includedInPayrollRunId`, run lines, `paidByUkPayrollRunId`);
+    - charge in a run, claimed, or charge-locked;
+    - reconciliation `LOCKED`;
+    - time-bank charge invoiced.
+  - **Setting (Settings › General › Dom Care):**
+    - `domVisitResetEnabled`, **default on**;
+    - `domVisitResetWindowHours`, **default 72**, range 1–720;
+    - changing them needs `settings.general.update` and is audited as `visit_reset_settings_changed`.
+  - **Override.** The setting off, a planned start older than the window, or an open SOS / welfare alert can be passed only with `scheduling.visit.reset.override` and an override reason of at least 20 characters. It is audited as `scheduled_job_delivery_reset_by_override`; a normal reset is `scheduled_job_delivery_reset`.
+  - **Permissions.** New `scheduling.visit.reset` and `scheduling.visit.reset.override`, granted by migration (by system key) and the seed to Super Admin, Admin, Registered Manager and Manager. The route no longer accepts `scheduled_jobs_housekeeping.complete`, so the other roles lose the action.
+  - **Reason and audit.** The reason needs 20 characters (same as RP-90). The audit row carries the counts and ids of every superseded row, the closed exceptions, what was kept, the setting and any override.
+  - **Preview.** `GET …/reset-delivery/preview` (same permission and branch scope) lists:
+    - what will be superseded, by kind with counts;
+    - what is never changed;
+    - holds and overridable blocks;
+    - earlier resets of the visit;
+    - whether the user can override.
+  - **Notices.** Carers on the visit get a carer-app "Visit reset" notice (`VISIT_CHANGE`). The branch's managers get an in-app notification (warning level for an override).
+  - **Admin:**
+    - the button is shown only with `scheduling.visit.reset`;
+    - the dialog loads the preview, needs the reason, and shows the override field only to people who may override;
+    - the visit log tags superseded entries "Superseded by reset";
+    - Dom Care settings has the switch and the window.
+- **Acceptance criteria:**
+  - A reset deletes no row. Every earlier delivery row stays, points at the reset record, and cannot be un-marked.
+  - The visit is planned again and can be delivered again, with both deliveries kept.
+  - SOS and welfare alerts and clinical records are untouched. An open SOS needs the manager override with a reason.
+  - Invoiced, paid, charge-locked and run-held visits can never be reset.
+  - No superseded row counts in pay, charge, hours, alerts or dashboards.
+  - Staff Allocation and coordinators can neither see nor call the reset.
+  - The setting and the override work, and both are audited.
+- **Status (2026-12-07, hotfix `hotfix-roles-visit-reset`): Fixed.**
+  - **Commits:** API `8535e9aa`; admin `a9f51ad8`, `91cc7c82` (search catalogue).
+  - **API tests:**
+    - `visit-delivery-reset.service.spec.ts` (8):
+      - nothing deleted, everything marked, snapshot kept;
+      - SOS and its notices untouched, other exceptions closed;
+      - clinical records kept;
+      - an open SOS needs the override, audited as override;
+      - the setting and window are overridable by a manager only;
+      - five financial holds refuse even with an override;
+      - short reason and cancelled visit refused;
+      - the preview.
+    - `visit-delivery-reset.http.spec.ts` (4): Staff Allocation 403 on reset and preview; a manager reaches it; bad bodies 400; route permissions.
+    - `visit-reset-settings.util.spec.ts` (2), and `rota-reset-settings.spec.ts` (+1: only General settings editors change visit reset, audited).
+    - `visit-timeline.service.spec.ts` (7: current-only key, the history lists superseded rows marked).
+  - **Full API suite:** 6,749 passed; the same 2 failures as under RP-91, in files this hotfix does not touch.
+  - **Admin:** `ScheduleVisitResetDeliveryButton.test.tsx` (2: hidden for Staff Allocation, shown with the permission); scheduling and settings suites pass; `tsc` clean. The search catalogue is regenerated for the new settings (admin `91cc7c82`).
+  - **Live checks** (API :3700, admin :5197, careadmin_hotfix). Visit `8faf26bb-f9bc-4c08-96c8-658d0332b9c6` (Q2 — Margaret, Greenwich, planned 6 Dec 17:00):
+    - **Setup:** carer1.greenwich allocated; one task recorded by the office; the visit completed by the office (clock-in/out `0a1ebded-…` and `1df21b3e-…`); a test SOS raised (`cd41b7d8-0d4e-4087-85fb-78ccaf9446ac`).
+    - **Staff Allocation** `sa.greenwich`: 403 on preview and on reset. In the admin UI, signed in as sa.greenwich, the visit hub shows no "Reset to planned".
+    - **Manager** `om.greenwich`, preview: `canReset` true, `requiresOverride` true (`OPEN_SAFEGUARDING_ALERT`), `canOverride` true. It lists, to be superseded: 2 attendance events, 1 task, 5 log entries, 2 exceptions, 1 late alert, 1 reconciliation. Kept: 1 SOS alert.
+    - **Setting off:** Super Admin turned visit reset off (audit `7d437e83-d052-4675-965b-fda218ebe271`). The manager's reset without an override → 403, naming both blocks.
+    - **Reset by override:** with an override reason → 201. Reset `cf9b6835-e0de-451c-8435-8a79341e23b4`, attempt 1, overridden blocks `{SETTING_OFF, OPEN_SAFEGUARDING_ALERT}`. Audit `57c97f75-68e0-4b5e-8adb-6678f51406fc` (`scheduled_job_delivery_reset_by_override`). The job went back to ALLOCATED.
+    - **Setting back on:** audit `270e5ec2-e852-4477-92d8-b3c0559142b6`.
+    - **Database after the reset:**
+      - attendance 0 current / 2 superseded; tasks 0/1; timeline 0/5;
+      - reconciliation `a1c478fb-ae21-4b17-a46c-bc4b0835296d` is SUPERSEDED;
+      - POTENTIAL_MISSED and MANUAL_ATTENDANCE are closed and superseded;
+      - the SOS `cd41b7d8-…` is still open and current.
+      - Re-running the evaluation raised a new current POTENTIAL_MISSED, which is correct.
+    - **Delivered again:** the office recorded the task and completed the visit. There are new current clock-in/out (`be439f96-…`, `572000c1-…`) and a new current reconciliation `40be1f43-85a1-46f2-ac04-07bc9cca2c94` (PENDING_REVIEW), with every superseded row still there.
+    - **Office history:** the office timeline lists the 5 superseded entries marked.
+    - **Marker guard:** un-marking a superseded attendance event in SQL → `CF_SUPERSEDED_LOCKED`.
+    - **Financial hold:** visit `bbfa652f-6c05-4d76-b730-a7218074f9c1`, whose charge is in an invoice run. The preview shows `IN_INVOICE_RUN`; a reset with an override reason → 400.
+    - **Admin:** the Dom Care settings show "Allow visit reset" (Yes) and 72 hours. As Super Admin, the reset dialog on the visit shows the kept / never-changed sections and "Reset visit by override".
+  - **Decisions to confirm:**
+    - **Default on, 72-hour window.** The reset is now non-destructive and manager-only, and is used for carer-app mistakes found the same day or after a weekend; turning it off by default would push every correction through the override.
+    - **An open SOS / welfare alert blocks the reset** (Manager+ override with a reason); a closed one does not.
+    - **MAR, observations and body maps are never reset with the visit** (a medicine really given stays recorded, which prevents double dosing). Correct them individually if they were entered in error. The carer app may therefore show an eMAR-prompt task's medicine as already given after a reset.
+    - **Financial holds have no override.**
+  - **Left (found, not fixed):**
+    - `POST /scheduled-jobs-housekeeping/jobs/:id/tasks/:assignmentId/reset` (`resetJobTask`, `scheduled-jobs-housekeeping.service.ts` after `resetJobDelivery`) still hard-deletes the task completion, linked MAR events and observations, and timeline rows. It accepts `scheduled_jobs_housekeeping.complete` and a 3-character reason. It needs the same supersede treatment and permission.
+    - `DELETE /scheduled-jobs/:id/care-consents` (`scheduled-jobs.controller.ts:37-41`, `scheduled_jobs.update`, no reason, no branch scope check) hard-deletes consent records. It now deletes current rows only.
+    - `VisitAttendanceVerification` (one row per job × carer) is overwritten by the next delivery, as before. It is not superseded.
+    - The reset record and history are shown in the log and audit; a CQC evidence-pack view of superseded deliveries is not built.
+
+#### RP-93 — High — Resetting one visit task deleted its record and soft-deleted the visit's MAR and observations
+- **Sources:** found while fixing RP-92 (the JRY-183 hotfix report of 7 Dec 2026, "found but not fixed").
+- **Where** (main `57c5c109`):
+  - API `scheduled-jobs-housekeeping.controller.ts:294-310`: `POST /scheduled-jobs-housekeeping/jobs/:id/tasks/:assignmentId/reset`, `@Permissions('scheduled_jobs_housekeeping.complete')` (Staff Allocation and coordinators hold it). DTO `reset-job-task.dto.ts`: a 3-character reason.
+  - API `scheduled-jobs-housekeeping.service.ts:2181-2378` (`resetJobTask`).
+  - Admin `ScheduleJobResetTaskDialog.tsx` ("This wipes this task's completion…"), shown to everyone on the visit Tasks tab.
+- **Problem:**
+  - It hard-deleted the task's `ScheduledVisitTaskCompletion` and its visit log rows (`deleteMany`).
+  - For a medication-prompt task it soft-deleted **every** MAR administration on the visit (`deletedAt`, `isActive = false`). Medicine given disappears from the MAR, which can lead to a second dose.
+  - For an observation-linked task it soft-deleted the person's observations recorded on the visit; for a body-map task it unlinked body map entries from the visit.
+  - No setting, no window, no override, no preview; the audit row held only the task name and reason.
+- **Root cause:** the task reset returned a task to its start state by removing rows, the pattern RP-92 removed from the whole-visit reset, and it treated the clinical records hanging on a task as part of the task.
+- **Enterprise fix** (nothing is deleted; clinical records are never changed by a reset):
+  - **Reset record:** a task reset is a `VisitDeliveryReset` with `scope = 'TASK'`, `taskKey` and `taskName` (migration `20270309000000_task_reset_consent_void_verification_history`; check constraint `VisitDeliveryReset_scope_check`). Attempts are numbered per task (`VisitDeliveryReset_task_attempt_key`) and visit attempts per visit (`VisitDeliveryReset_visit_attempt_key`, scope VISIT).
+  - **Supersede:** the task's completion and its visit log entries are marked `supersededByResetId` / `supersededAt` (trigger `superseded_marker_guard` keeps them so). The prior completion is kept in the reset's `priorSnapshot`.
+  - **Hard holds (no override):** the visit is cancelled; nothing is recorded on the task; the visit's pay and charge record is locked; **medicine given on the visit is on the MAR** (prompt task); **an observation recorded from the task** is on the person's record; **a body map entry from the task**. Each hold names the record's own correction flow (the MAR correction keeps the original; observation removal is audited there; body map).
+  - **Gate:** Manager and above (`scheduling.visit.reset`, the permission for resetting the whole visit: both change delivery evidence and belong to the same roles). The Settings › General › Dom Care switch and window (`domVisitResetEnabled`, `domVisitResetWindowHours`) apply; a manager with `scheduling.visit.reset.override` passes them with an override reason. Reasons are 20+ characters. The holds are integrity rules and are not configurable.
+  - **Preview:** `GET …/tasks/:assignmentId/reset/preview` lists what is superseded, the holds, the blocks, earlier resets of the task and whether the user can override.
+  - **Audit:** `scheduled_job_task_reset` or `scheduled_job_task_reset_by_override` with the reset id, reason, override reason, blocks overridden, setting and superseded ids. Office row in the visit log; branch managers are notified of an override.
+  - **Admin:** the Reset task button is shown only with `scheduling.visit.reset`; the dialog shows the preview, holds, what is kept, the reason and the override.
+- **Acceptance criteria:** no row is deleted by a task reset; MAR, observations and body maps are never changed by it; Staff Allocation is refused; the switch and window need a manager override with a reason; superseded rows cannot be un-marked.
+- **Status (2026-12-08, hotfix `hotfix-task-reset-consent`): Fixed.** API `4131a212`; admin `bea3fb73`. Migration `20270309000000_task_reset_consent_void_verification_history`.
+  - Tests: `visit-task-reset.service.spec.ts` (11: superseded not deleted; attempts per task; reason length; the five holds, MAR and observation included, refused even with an override reason; MAR, observations and body maps never written; outside the window refused, then the override reason asked for, then audited as an override; the setting-off preview). Admin `VisitCorrectionButtons.rp93.test.tsx` (button hidden from Staff Allocation, shown with `scheduling.visit.reset`).
+  - **Live (2026-12-08, API :3700 / admin :5197 on careadmin_hotfix):** visit `17a901fa-c182-4df0-9aba-a37ca730b916` ("Q1 — Margaret", Margaret Okafor-Test).
+    - `sa.greenwich` (Staff Allocation): preview and reset → 403. `om.greenwich` (Manager): an 11-character reason → 400.
+    - "Strip wash" (`13d12c48…`): held, `OBSERVATION_RECORDED` (an observation was recorded from it), also with an override reason.
+    - "Teeth / denture cleaning" (`f7dd1268…`): the preview allows it; with the setting switched off the preview shows `SETTING_OFF`, a reset without override → 403 and with an override → 201: reset `103cbd3b-9551-4a9f-94dd-ea84262a6863` (TASK, attempt 1, override, `{SETTING_OFF}`); completion `c1433e38-d4d7-4362-9d08-d6140d0f4a2e` kept and superseded; audit `eda107ae-0be7-41c0-9d68-c7fa5987c78b` `scheduled_job_task_reset_by_override`; un-marking it in SQL → `CF_SUPERSEDED_LOCKED`; the task shows as not completed again. The setting was switched back on.
+    - MAR: administration `9f00f96a-9ee8-4cf1-8893-03043f651fa1` recorded on the visit and "Medication prompt" completed → preview `MEDICATION_RECORDED`; reset with an override → 400; the MAR record stays.
+    - Admin, visit `8faf26bb…`: the dialog shows the preview, "Kept in the visit history as superseded" and the 20-character reason. The count wording ("1 the task's recorded completion") was corrected to "1 recorded completion of this task" after this check.
+
+#### RP-94 — High — "Unmark" consent hard-deleted the visit's consent-to-care record
+- **Sources:** found while fixing RP-92.
+- **Where** (main `57c5c109`): API `scheduled-jobs.controller.ts:37-41` `DELETE /scheduled-jobs/:id/care-consents` ("testing / office override"), `@Permissions('scheduled_jobs.update')`, no branch scope check; `scheduled-jobs.service.ts:227-257` (`clearCareConsents`, `deleteMany`). Admin `VisitCareConsentSection.tsx`: "Unmark" behind a browser confirm.
+- **Problem:** consent to care is legal evidence. Anyone with `scheduled_jobs.update` could delete it on any branch's visit with no reason, no actor and no audit row.
+- **Root cause:** an office testing convenience shipped as a production route, and consent had no "set aside" state: only present or deleted.
+- **Enterprise fix:**
+  - `VisitCareConsent` gets `voidedAt`, `voidedById`, `voidReason`, `voidOverrideReason` (all or none: `VisitCareConsent_void_complete`). Trigger `visit_care_consent_void_guard`: a voided record never changes again. The one-consent-per-visit index covers current, not voided records.
+  - `POST /scheduled-jobs-housekeeping/jobs/:id/care-consents/void` (and `…/void/preview`): new permission `scheduling.visit.consent.void` (Super Admin, Admin, Registered Manager, Manager by system key; seed too), branch scope check, reason 20+, the Dom Care switch and window with the manager override and reason. Audit `visit_care_consent_voided` / `…_by_override` with the old record. The carer app's cached consent is cleared so the lead carer records it again. Office row in the visit log (as a task-type entry: the carer app takes timeline types as they are, and a note would show in the next visit's previous notes).
+  - Voiding is not the person withdrawing consent; the dialog says the carer records that as declined.
+  - The `DELETE` route and `clearCareConsents` are removed. Every reader of the current consent (office list, carer app read and save, privacy counts) ignores voided records; a visit reset does not supersede an already voided record again.
+  - Admin: "Unmark" is replaced by "Void record…" (only with the permission) and a dialog with the reason and override.
+- **Acceptance criteria:** no consent row is ever deleted; voiding needs the permission, a reason and branch scope; a voided record cannot be changed; consent can then be recorded again.
+- **Status (2026-12-08): Fixed.** API `4131a212`; admin `bea3fb73`.
+  - Tests: `visit-consent-void.service.spec.ts` (4); admin `VisitCorrectionButtons.rp93.test.tsx` (no void action without the permission; "Void record…" with it; no "Unmark").
+  - **Live (2026-12-08):** test consent `5b07cdc6-3ce6-471e-8551-d1c49a1d9fc2` (labelled qa.hotfix2) on visit `17a901fa…`. `sa.greenwich` preview → 403; `om.greenwich` with a 7-character reason → 400; the preview allows it; void → 201; the row is kept `GRANTED`, voided, with the reason; the office list shows no current consent; `DELETE /scheduled-jobs/:id/care-consents` → 404; changing the voided row in SQL → `CF_CONSENT_VOIDED`; audit `779bb916-fe92-4e8b-a9eb-51ec5d1f0995` `visit_care_consent_voided`; a new consent for the visit could then be recorded (`5f53c737…`). Admin visit `8faf26bb…`: "Void record…" opens the dialog with the explanation and the 20-character reason.
+  - Left (not fixed here): when the lead carer records consent again on the same delivery, `saveCareConsent` updates the current record in place, so a change from granted to declined overwrites the earlier answer. Recommended: keep each answer (supersede the previous one).
+
+#### RP-95 — Medium — A carer's attendance verification was overwritten by the next delivery after a visit reset
+- **Sources:** found while fixing RP-92.
+- **Where:** `VisitAttendanceVerification` `@@unique([scheduledJobId, employeeId])`; `visit-attendance-verification.store.ts` (`findAttendanceVerification`, `changeInTransaction`) read and locked that one row.
+- **Problem:** after "Reset to planned" the next delivery's completion and office times were merged into the earlier delivery's verification row; the earlier server, device and office times and who verified them were lost.
+- **Enterprise fix:** the table gets `supersededByResetId` / `supersededAt` (foreign key to the reset, trigger `superseded_marker_guard`); the unique index covers current rows only; the visit reset supersedes the row with the rest of the delivery (preview: "attendance time checks"); the store reads, creates and locks the current row only. The legacy copy in job metadata cannot come back: the reset clears `employeeApp`.
+- **Status (2026-12-08): Fixed.** API `4131a212`.
+  - Tests: `visit-attendance-verification.store.rp95.spec.ts` (2); `visit-delivery-reset.service.spec.ts` (verification superseded).
+  - **Live (2026-12-08):** a verification row on visit `17a901fa…` was superseded by visit reset `cdb3be35-e3a0-4e9a-be88-f311d74db500`; a new current row for the same visit and carer could then be created (`bbda6f95…`); the visit now has one superseded and one current row.
+
+**RP-92 follow-ups in the same hotfix (2026-12-08):**
+- The visit reset preview warns when a "potential missed visit" alert will follow (the planned start is past the visit's missed-visit time and nobody is clocked in after the reset) and who receives it; the admin dialog shows it under "After the reset". Raised by the main-branch session on visit `4970cb05…`. Live: on visit `8faf26bb…` the dialog shows "The visit was due to start 22 hours ago … a "potential missed visit" alert will be raised for it straight away…".
+- Visit attempts are numbered from visit resets only, so a task reset does not change a visit's attempt number.
+- Test runs: full API jest 6,766 passed; the failures are `secret-fields.spec.ts` and `survey-audience-migration.spec.ts` (already failing on main) and `medication-openapi.contract.spec.ts`, which times out at 5 s on this machine on this branch and on `qa-journey-test-logs` alike. Admin vitest 2,570 passed; five survey tests timed out only in the full parallel run and pass on their own (30/30).
 
 ## 3. Recommended order of work (by capability, not by phase)
 

@@ -5,9 +5,9 @@ import { OrgScopeService } from '../org-scope/org-scope.service';
 import { RecordScopeGuard } from './record-scope.guard';
 import { RECORD_SCOPE_KEY, type RecordScopeRule } from './record-scope.decorator';
 
-const companyUser: any = { id: 'admin', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
-const branchUser: any = { id: 'u-a', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
-const noBranchUser: any = { id: 'u-0', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: [] };
+const companyUser: any = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+const branchUser: any = { id: 'u-a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
+const noBranchUser: any = { id: 'u-0', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: [] };
 
 function prismaMock() {
   return {

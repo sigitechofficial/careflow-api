@@ -60,8 +60,8 @@ function setup(opts: { row?: Record<string, unknown>; restrictedResponses?: bool
   const orgScope = { fromRequestUser: () => ({ locationIds: null }) };
   return { prisma, audit, service: new SurveyRecipientLinksService(prisma, audit as any, orgScope as any) };
 }
-const manager: any = { id: 'u1', roles: ['Admin'], permissions: ['surveys.manage', 'surveys.read'] };
-const officeManager: any = { id: 'u9', roles: ['Registered Manager'], permissions: ['surveys.manage', 'surveys.read'] };
+const manager: any = { id: 'u1', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: ['surveys.manage', 'surveys.read'] };
+const officeManager: any = { id: 'u9', roles: ['Registered Manager'], roleKeys: ['REGISTERED_MANAGER'], permissions: ['surveys.manage', 'surveys.read'] };
 
 describe('SurveyRecipientLinksService (people’s own links)', () => {
   it('copies everyone’s links by name, with who has answered, and audits it without the links', async () => {
