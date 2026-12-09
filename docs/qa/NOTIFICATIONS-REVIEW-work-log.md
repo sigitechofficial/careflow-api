@@ -773,3 +773,54 @@ The four failures not caused by this work should go to the owners of those areas
 Found during the live check and fixed before commit: "Visit has no carer" declared email and text but the job did not send them. It now uses the same Dom Care switches and personal choices as the other visit alerts, with a test.
 
 **Not run live:** the survey, calendar, incident, policy, learning, compliance and supervision paths need people, courses, policies and surveys that the empty test database does not have. They are covered by unit tests only (listed per finding in §7).
+
+## 9. NTF-034 medication, and JRY-229 (9 Dec 2026)
+
+**Queueing.** The "Project repositories" session finished and released `medication-notification.hook.ts` on `fix-mar-append-only` (commit `4381ee4f`, MAR append-only corrections, dose timing, CD stock ledger).
+- This branch was rebased onto that commit: `git rebase --onto 4381ee4f 57c5c109`, with no conflicts. A backup of the pre-rebase head is kept as `backup/notif-review-before-stack`.
+- **Merge order:** `fix-mar-append-only` must be merged first, then this branch.
+- The rebased commits are `f2e032d8`, `d2129dd5`, `96587215` and `c2c5ff81`. They replace `dca4211a`, `507b79b9`, `dab7b105` and `710112ae`.
+
+**NTF-034: medication alerts. Fixed.**
+- **Text:** the client is named once, in the title (`clientDisplayName`). The body says what, when and why, for example "Codeine 30mg given at 10:05 on 09/12/2026. Given 1 h after the last dose (minimum gap 4 h)." It no longer repeats the name ("— Doris Clarke").
+- **Kinds:** each can be switched in Settings › Alerts and muted per person.
+
+  | Kind | Safety-critical |
+  |---|---|
+  | `medication.missed` | yes |
+  | `medication.refused` | yes |
+  | `medication.not_given` | yes |
+  | `medication.off_window` | yes |
+  | `medication.prn_over_limit` | yes |
+  | `medication.stock_discrepancy` | yes |
+  | `medication.controlled_given` | no (information) |
+
+- **Severity:**
+  - A routine controlled-drug "given" is **INFO**. It is a record to see, and the CD register is where it is recorded.
+  - Missed, refused, not given and off-window doses are WARNING, or CRITICAL when the dose is time-critical (unchanged from that branch).
+  - A **controlled** PRN dose over its limit is CRITICAL.
+- **De-duplication:** one alert per MAR record (`mar-event:<id>`). The stock discrepancy keeps one open alert per medication, updated in place with the latest balance (`cd-stock:<medicationId>`, `refreshOpen`).
+- **Corrections:** when a MAR record is corrected (the old one is superseded, JRY-78), the alert about the replaced record is resolved with "The record was corrected". The bell then never shows "missed" for a dose that was in fact given. The check runs inside the hook on the next MAR event for that client, so their MAR files did not need changing.
+
+**JRY-229: three controlled PRN doses, one "Controlled medication given".** Not a de-duplication bug.
+- The hook had no de-duplication at all.
+- Each of the three doses raised exactly one alert, titled by its most serious part: one "Controlled medication given" and two "PRN given over limit".
+- The real defect was that the over-limit titles did not say the drug was controlled. Every medication title now says "(controlled drug)" when it applies, and over-limit controlled doses are CRITICAL.
+- One alert per dose remains the design; the CD register holds every dose.
+
+**Tests.**
+- New `src/medications/medication-notification.hook.spec.ts` (4 tests), including the three-dose case.
+- Medication, medication-administration, employee-app and notifications suites: 60 suites, **386 tests pass**.
+- Full suite on the rebased branch: in §10.
+
+## 10. Full suite on the stacked branch (9 Dec 2026)
+
+Full API run (`jest`, 714 suites) on this branch stacked on `fix-mar-append-only` `4381ee4f`, with NTF-034: **6,832 passed, 6 failed, 15 skipped**.
+
+The 6 failures are the four older issues listed in §8:
+- survey_audience migration regex;
+- outside-people date-dependent test;
+- secret-column guard on `contentHash`;
+- Medication OpenAPI contract, 3 tests, which time out only under full-suite load. The "Project repositories" session is checking this one.
+
+None comes from this work.

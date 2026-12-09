@@ -393,6 +393,22 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     safetyCritical: false,
     defaultEnabled: true,
   },
+  ...([
+    ['medication.missed', 'Medication missed', 'A dose was recorded as missed.', true],
+    ['medication.refused', 'Medication refused', 'The client refused a dose.', true],
+    ['medication.not_given', 'Required medication not given', 'A scheduled dose was recorded as not given, held or cancelled (also needs Settings › Alerts › "Required medication not given").', true],
+    ['medication.off_window', 'Medication given outside its time window', 'A scheduled dose was given early or late.', true],
+    ['medication.prn_over_limit', 'PRN given over its limit', 'An as-needed dose inside the minimum gap or over the daily maximum.', true],
+    ['medication.stock_discrepancy', 'Controlled drug stock discrepancy', 'More recorded as given than received; one open alert per medication, kept up to date.', true],
+    ['medication.controlled_given', 'Controlled drug given', 'A routine controlled-drug dose (also in the CD register). Information only; can be switched off.', false],
+  ] as const).map<NotificationKindDef>(([key, label, description, safety]) => ({
+    key,
+    label,
+    group: 'Care records',
+    description,
+    safetyCritical: safety,
+    defaultEnabled: true,
+  })),
   {
     key: VISIT_RESET_KIND,
     label: 'Visit reset to planned',
