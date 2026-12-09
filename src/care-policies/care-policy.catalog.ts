@@ -10,6 +10,11 @@ import {
   DEFAULT_INCIDENT_VISIT_LOOKBACK,
   type IncidentVisitLookback,
 } from '../employee-app/incident-visit-lookback.policy';
+import {
+  DEFAULT_LEAVING_CHECK_REQUIREMENT,
+  DEFAULT_MISSING_LEAVING_CHECKS_POLICY,
+  LEAVING_CHECK_ITEMS,
+} from '../employee-app/leaving-checks.policy';
 
 /**
  * RC14 care-policy catalogue: every admin-configurable care rule, its options, default and the
@@ -75,7 +80,17 @@ export type IncidentLookbackRule = RuleBase<IncidentVisitLookback> & {
   modeOptions: CarePolicyOption[];
 };
 
-export type CarePolicyRule = AlertRouteRule | NumberRule | IncidentLookbackRule;
+/** One of a fixed list of values. */
+export type ChoiceRule = RuleBase<string> & {
+  kind: 'choice';
+  options: CarePolicyOption[];
+};
+
+export type CarePolicyRule =
+  | AlertRouteRule
+  | NumberRule
+  | IncidentLookbackRule
+  | ChoiceRule;
 
 export class CarePolicyValueError extends Error {}
 
@@ -147,6 +162,16 @@ const ALERT_LABELS: Record<
     label: 'Urgent handover',
     description: 'A handover the carer marked Urgent or High.',
   },
+  LEAVING_SAFETY_CONCERN: {
+    label: 'Leaving check answered No',
+    description:
+      'The carer answered No to "Person safe & comfortable" or "Home secure" when clocking out.',
+  },
+  LEAVING_CHECKS_MISSING: {
+    label: 'Clock-out without leaving checks',
+    description:
+      'The app sent no leaving checks (an older app). Only raised when "Clock-out without leaving checks" is set to flag, and Settings › Alerts › "Required check not ticked" is on.',
+  },
 };
 
 /** Kinds that can never be switched below a bell (safety floor, D17). */
@@ -155,6 +180,7 @@ const SAFETY_FLOOR_KINDS: readonly CareAlertKind[] = [
   'NEWS2_URGENT',
   'NEWS2_EMERGENCY',
   'BODY_MAP_SAFEGUARDING',
+  'LEAVING_SAFETY_CONCERN',
 ];
 
 function alertRouteRule(kind: CareAlertKind): AlertRouteRule {
@@ -256,10 +282,88 @@ const unsyncedReminder: NumberRule = {
   },
 };
 
+function choiceRule(
+  base: Omit<ChoiceRule, 'kind' | 'parse'>,
+  invalid: string,
+): ChoiceRule {
+  return {
+    ...base,
+    kind: 'choice',
+    parse(raw) {
+      if (
+        typeof raw !== 'string' ||
+        !base.options.some((o) => o.value === raw)
+      ) {
+        throw new CarePolicyValueError(invalid);
+      }
+      return raw;
+    },
+  };
+}
+
+export const LEAVING_CHECK_REQUIREMENT_OPTIONS: CarePolicyOption[] = [
+  { value: 'OFF', label: 'Off: not asked' },
+  { value: 'OPTIONAL', label: 'Optional: the carer may skip it' },
+  {
+    value: 'REQUIRED',
+    label: 'Required: must be confirmed (No only when care was not delivered)',
+  },
+  {
+    value: 'REQUIRED_NO_WITH_NOTE',
+    label: 'Required: Yes, or No with a note',
+  },
+];
+
+const leavingCheckRules: ChoiceRule[] = LEAVING_CHECK_ITEMS.map((item) =>
+  choiceRule(
+    {
+      key: item.ruleKey,
+      group: 'CARER_APP',
+      label: `Leaving check: ${item.label}`,
+      description:
+        'Asked when the carer clocks out. A No alerts the office (see Alerts: "Leaving check answered No"). It is never ticked in advance.',
+      levels: CARE_POLICY_LEVEL_ORDER,
+      default: DEFAULT_LEAVING_CHECK_REQUIREMENT,
+      decision: 'D13 / D18 / D23 (X18)',
+      options: LEAVING_CHECK_REQUIREMENT_OPTIONS,
+    },
+    'Choose how this check is asked.',
+  ),
+);
+
+export const MISSING_LEAVING_CHECKS_OPTIONS: CarePolicyOption[] = [
+  { value: 'ACCEPT', label: 'Accept the clock-out' },
+  {
+    value: 'ACCEPT_AND_FLAG',
+    label: 'Accept and flag it for the office',
+  },
+  {
+    value: 'REJECT',
+    label: 'Refuse: the carer must update the app (can strand carers)',
+  },
+];
+
+const missingLeavingChecks = choiceRule(
+  {
+    key: 'CLOCK_OUT_WITHOUT_LEAVING_CHECKS',
+    group: 'CARER_APP',
+    label: 'Clock-out without leaving checks (older app)',
+    description:
+      'What happens when the app sends no leaving checks while some are required. The current app does not send them yet.',
+    levels: ['ORGANISATION'],
+    default: DEFAULT_MISSING_LEAVING_CHECKS_POLICY,
+    decision: 'D13 / D18 (X18)',
+    options: MISSING_LEAVING_CHECKS_OPTIONS,
+  },
+  'Choose what happens.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
   unsyncedReminder,
+  ...leavingCheckRules,
+  missingLeavingChecks,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

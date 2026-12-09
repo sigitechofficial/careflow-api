@@ -6,6 +6,11 @@ import {
 } from '@nestjs/common';
 import { CarePolicyLevel, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  LEAVING_CHECK_ITEMS,
+  type LeavingCheckRequirements,
+  type MissingLeavingChecksPolicy,
+} from '../employee-app/leaving-checks.policy';
 import type {
   CareAlertKind,
   CareAlertRoute,
@@ -150,6 +155,40 @@ export class CarePolicyService {
 
   incidentVisitLookback(): Promise<IncidentVisitLookback> {
     return this.value<IncidentVisitLookback>('INCIDENT_VISIT_LOOKBACK');
+  }
+
+  /**
+   * X18: how each leaving check is asked for this client, and what happens when an older app
+   * sends none. One read for all of them; any failure falls back to the defaults.
+   */
+  async leavingCheckPolicy(scope: CarePolicyScope): Promise<{
+    requirements: LeavingCheckRequirements;
+    missingPolicy: MissingLeavingChecksPolicy;
+  }> {
+    const keys = [
+      ...LEAVING_CHECK_ITEMS.map((i) => i.ruleKey),
+      'CLOCK_OUT_WITHOUT_LEAVING_CHECKS',
+    ];
+    const rules = keys.map((k) => carePolicyRule(k)!);
+    let rows: CarePolicyStoredRow[] = [];
+    let locationId: string | null = null;
+    try {
+      locationId = await this.locationFor(scope);
+      rows = await this.rowsFor(keys, locationId, scope.serviceUserId);
+    } catch (err) {
+      this.logger.warn(
+        `Leaving-check policies fell back to defaults: ${String(err)}`,
+      );
+    }
+    const at = { locationId, serviceUserId: scope.serviceUserId };
+    const value = (i: number) => resolveFromRows(rules[i], rows, at).value;
+    const requirements = Object.fromEntries(
+      LEAVING_CHECK_ITEMS.map((item, i) => [item.key, value(i)]),
+    ) as LeavingCheckRequirements;
+    return {
+      requirements,
+      missingPolicy: value(keys.length - 1) as MissingLeavingChecksPolicy,
+    };
   }
 
   carerUnsyncedReminderMinutes(): Promise<number | null> {

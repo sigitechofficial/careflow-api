@@ -1329,16 +1329,25 @@ export class ScheduledJobsHousekeepingService {
                 }
               : {}),
           ...(completing && dto.deliveryOutcome !== undefined
+            ? { deliveryOutcome: dto.deliveryOutcome, deliveryOutcomeNotes }
+            : reopeningFromCompleted || markingStarted
+              ? { deliveryOutcome: null, deliveryOutcomeNotes: null }
+              : {}),
+          // The leaving checks are stored whenever they were answered, with or without an outcome (X18).
+          ...(completing &&
+          (dto.deliveryOutcome !== undefined || dto.leavingSafeChecks !== undefined)
             ? {
-                deliveryOutcome: dto.deliveryOutcome,
-                deliveryOutcomeNotes,
                 leavingSafeChecks:
                   dto.leavingSafeChecks != null
                     ? (dto.leavingSafeChecks as Prisma.InputJsonValue)
                     : Prisma.DbNull,
+                leavingSafeCheckNotes:
+                  dto.leavingSafeCheckNotes && Object.keys(dto.leavingSafeCheckNotes).length
+                    ? (dto.leavingSafeCheckNotes as Prisma.InputJsonValue)
+                    : Prisma.DbNull,
               }
             : reopeningFromCompleted || markingStarted
-              ? { deliveryOutcome: null, deliveryOutcomeNotes: null, leavingSafeChecks: Prisma.DbNull }
+              ? { leavingSafeChecks: Prisma.DbNull, leavingSafeCheckNotes: Prisma.DbNull }
               : {}),
           ...(actualStart
             ? { actualStartDateTime: actualStart }

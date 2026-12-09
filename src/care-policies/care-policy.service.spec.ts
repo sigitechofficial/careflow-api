@@ -250,3 +250,78 @@ describe('CarePolicyService (RC14)', () => {
     expect(prisma.$transaction).toHaveBeenCalledWith(['delete-op', 'audit-op']);
   });
 });
+
+describe('leaving-check policies (X18)', () => {
+  it('resolves each check for the client, most specific level first, in one read', async () => {
+    const findMany = jest.fn().mockResolvedValue([
+      {
+        ruleKey: 'LEAVING_CHECK_HOME_SECURE',
+        level: 'ORGANISATION',
+        scopeKey: ORGANISATION_SCOPE,
+        value: 'OPTIONAL',
+      },
+      {
+        ruleKey: 'LEAVING_CHECK_HOME_SECURE',
+        level: 'SERVICE_USER',
+        scopeKey: SU,
+        value: 'REQUIRED',
+      },
+      {
+        ruleKey: 'CLOCK_OUT_WITHOUT_LEAVING_CHECKS',
+        level: 'ORGANISATION',
+        scopeKey: ORGANISATION_SCOPE,
+        value: 'REJECT',
+      },
+    ]);
+    const prisma = {
+      serviceUser: {
+        findFirst: jest.fn().mockResolvedValue({ id: SU, locationId: BRANCH }),
+      },
+      carePolicySetting: { findMany },
+    };
+    const svc = new CarePolicyService(prisma as never);
+    await expect(
+      svc.leavingCheckPolicy({ serviceUserId: SU }),
+    ).resolves.toEqual({
+      requirements: {
+        personSafeComfortable: 'REQUIRED_NO_WITH_NOTE',
+        homeSecure: 'REQUIRED',
+      },
+      missingPolicy: 'REJECT',
+    });
+    expect(findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the defaults when settings cannot be read', async () => {
+    const prisma = {
+      serviceUser: {
+        findFirst: jest.fn().mockRejectedValue(new Error('db down')),
+      },
+      carePolicySetting: { findMany: jest.fn() },
+    };
+    const svc = new CarePolicyService(prisma as never);
+    await expect(
+      svc.leavingCheckPolicy({ serviceUserId: SU }),
+    ).resolves.toEqual({
+      requirements: {
+        personSafeComfortable: 'REQUIRED_NO_WITH_NOTE',
+        homeSecure: 'REQUIRED_NO_WITH_NOTE',
+      },
+      missingPolicy: 'ACCEPT_AND_FLAG',
+    });
+  });
+
+  it('a "No" on a leaving check is a safety alert: never below a bell', () => {
+    expect(() =>
+      carePolicyRule('ALERT_ROUTING_LEAVING_SAFETY_CONCERN')!.parse(
+        route('DIGEST'),
+      ),
+    ).toThrow(/at least as a bell/);
+    expect(
+      carePolicyRule('ALERT_ROUTING_LEAVING_CHECKS_MISSING')!.default,
+    ).toEqual(route('DIGEST'));
+    expect(() =>
+      carePolicyRule('LEAVING_CHECK_PERSON_SAFE')!.parse('SOMETIMES'),
+    ).toThrow();
+  });
+});

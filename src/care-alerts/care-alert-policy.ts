@@ -14,6 +14,8 @@ export const CARE_ALERT_KINDS = [
   'BODY_MAP_SAFEGUARDING',
   'BODY_MAP_HIGH_RISK',
   'HANDOVER_URGENT',
+  'LEAVING_SAFETY_CONCERN',
+  'LEAVING_CHECKS_MISSING',
 ] as const;
 
 export type CareAlertKind = (typeof CARE_ALERT_KINDS)[number];
@@ -54,6 +56,18 @@ export const DEFAULT_CARE_ALERT_ROUTES: Record<CareAlertKind, CareAlertRoute> =
     },
     BODY_MAP_HIGH_RISK: { tier: 'BELL', carerAction: 'NONE', dialog: false },
     HANDOVER_URGENT: { tier: 'URGENT', carerAction: 'NONE', dialog: false },
+    // D13: a "No" on person safe / home secure is urgent.
+    LEAVING_SAFETY_CONCERN: {
+      tier: 'URGENT',
+      carerAction: 'CALL_OFFICE',
+      dialog: true,
+    },
+    // D27: board and digest, not a bell: until the app sends checks, every visit would ring.
+    LEAVING_CHECKS_MISSING: {
+      tier: 'DIGEST',
+      carerAction: 'NONE',
+      dialog: false,
+    },
   };
 
 /** Response-time target for the office, by tier (feeds the existing ECM SLA timers). */

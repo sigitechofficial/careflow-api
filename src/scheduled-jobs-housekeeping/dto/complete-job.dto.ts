@@ -185,6 +185,9 @@ export class CompleteJobDto {
   @IsObject()
   leavingSafeChecks?: Record<string, boolean>;
 
+  /** Set by the carer-app flow: the note for each leaving check answered "No" (X18). */
+  leavingSafeCheckNotes?: Record<string, string>;
+
   /** Set by the carer-app flow: who recorded care as not delivered (not a client field). */
   notDeliveredByEmployeeId?: string;
 }

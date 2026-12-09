@@ -38,6 +38,21 @@ export class EmployeeAppLeavingSafeChecksDto {
   homeSecure?: boolean;
 }
 
+/** X18: what is wrong, for each leaving check answered "No". */
+export class EmployeeAppLeavingSafeCheckNotesDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  personSafeComfortable?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  homeSecure?: string;
+}
+
 export class EmployeeAppVisitCompleteDto {
   @ApiPropertyOptional({
     enum: [
@@ -143,6 +158,16 @@ export class EmployeeAppVisitCompleteDto {
   @ValidateNested()
   @Type(() => EmployeeAppLeavingSafeChecksDto)
   leavingSafeChecks?: EmployeeAppLeavingSafeChecksDto;
+
+  @ApiPropertyOptional({
+    type: EmployeeAppLeavingSafeCheckNotesDto,
+    description: 'Required for each safety check answered "No" when the policy says so (X18).',
+  })
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => EmployeeAppLeavingSafeCheckNotesDto)
+  leavingSafeCheckNotes?: EmployeeAppLeavingSafeCheckNotesDto;
 
   @ApiPropertyOptional()
   @IsOptional()

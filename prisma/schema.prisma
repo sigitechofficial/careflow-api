@@ -8735,6 +8735,8 @@ model ScheduledVisit {
   deliveryOutcomeNotes     String?
   /// "Before you leave" confirmations exactly as answered ({ key: boolean }).
   leavingSafeChecks        Json?
+  /// The carer's note for each check answered "No" ({ key: note }) (X18).
+  leavingSafeCheckNotes    Json?
   /// Set when status is NOT_DELIVERED (D1).
   notDeliveredReasonCode   String?               @db.VarChar(64)
   notDeliveredNotes        String?
@@ -9596,6 +9598,10 @@ enum EcmExceptionKind {
   BODY_MAP_HIGH_RISK
   /// RC4: handover marked urgent.
   HANDOVER_URGENT
+  /// X18: a "No" on a leaving safety check (person safe, home secure).
+  LEAVING_SAFETY_CONCERN
+  /// X18: a clock-out that sent no leaving checks (older app), when the office flags those.
+  LEAVING_CHECKS_MISSING
   OTHER
 
   @@schema("scheduling")

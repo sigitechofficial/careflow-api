@@ -164,6 +164,18 @@ import { formatNfcTagUid, normalizeNfcTagUid } from '../service-user-nfc-tags/nf
 import type { EmployeeAppNfcTagMismatchDto } from './dto/employee-app-nfc-tag-mismatch.dto';
 import type { EmployeeAppCheckInMethodRequestDto } from './dto/employee-app-check-in-method-request.dto';
 import type { EmployeeAppVisitCompleteDto } from './dto/employee-app-visit-complete.dto';
+import { CareAlertService } from '../care-alerts/care-alert.service';
+import { loadOrganisationAlertsSettings } from '../organisation-general-settings/alerts-settings.util';
+import {
+  DEFAULT_LEAVING_CHECK_REQUIREMENT,
+  DEFAULT_MISSING_LEAVING_CHECKS_POLICY,
+  LEAVING_CHECK_ITEMS,
+  evaluateLeavingChecks,
+  type LeavingCheckConcern,
+  type LeavingCheckKey,
+  type LeavingCheckRequirements,
+  type MissingLeavingChecksPolicy,
+} from './leaving-checks.policy';
 import type {
   EmployeeAppHandoverAcknowledgeDto,
   EmployeeAppIdentityDto,
@@ -489,6 +501,7 @@ export class EmployeeAppVisitsService {
     private readonly auditLogs: AuditLogsService,
     private readonly obsEscalation: ObservationEscalationService,
     @Optional() private readonly carePolicies?: CarePolicyService,
+    @Optional() private readonly careAlerts?: CareAlertService,
   ) {}
 
   /** INCIDENT_VISIT_LOOKBACK as the office set it (RC14); the D21 default without the service. */
@@ -809,7 +822,11 @@ export class EmployeeAppVisitsService {
           checkInMethodRequests: methodGrants,
           ...(await this.getClockInArrivalReasons()),
         },
-        clockOutSettings: await this.getClockOutEndReasons(),
+        clockOutSettings: {
+          ...(await this.getClockOutEndReasons()),
+          // X18: which leaving checks to ask and how (the office's care policies for this client).
+          leavingChecks: await this.leavingChecksForApp(ctx.job.serviceUserId),
+        },
         visitOutcomes: await this.getVisitOutcomesCatalog(),
         officeContact,
         emergencyProtocols,
@@ -2795,6 +2812,9 @@ export class EmployeeAppVisitsService {
       await this.assertFullDeliveryGates(ctx, dto);
     }
 
+    // X18: the leaving checks, as the office's care policies ask for them (D27).
+    const leaving = await this.assertLeavingChecks(ctx, status, dto);
+
     const outcome = EMPLOYEE_APP_COMPLETION_OUTCOMES.find((o) => o.status === status)!;
     const notes = dto.handoverNote?.trim() || dto.notes?.trim() || undefined;
     // X24: the clock-out sheet's "what was not delivered" note answers the notes requirement.
@@ -2863,6 +2883,9 @@ export class EmployeeAppVisitsService {
       deliveryOutcome: deliveryOutcomeFromContract(dto.visitOutcome),
       deliveryOutcomeNotes: outcomeNotes,
       leavingSafeChecks: leavingSafeChecksRecord(dto.leavingSafeChecks),
+      ...(leaving && Object.keys(leaving.notes).length
+        ? { leavingSafeCheckNotes: leaving.notes }
+        : {}),
       // "Not met" closes as care not delivered (D1); the carer's note is the reason detail.
       ...(status === LocalVisitStatus.NOT_DELIVERED
         ? {
@@ -2925,6 +2948,8 @@ export class EmployeeAppVisitsService {
         status,
         visitOutcome: dto.visitOutcome ?? null,
         leavingSafeChecks: dto.leavingSafeChecks ?? null,
+        leavingSafeCheckNotes: leaving?.notes ?? null,
+        leavingChecksMissing: leaving?.flagMissing ?? false,
         outsideGeofence: !geofence.withinArea,
         role: role ?? 'lead',
       },
@@ -2975,6 +3000,7 @@ export class EmployeeAppVisitsService {
 
     await this.logMockLocationAtClockOut(jobId, ctx.primaryVisit.id, employeeId, dto.isMockedLocation ?? dto.isMockLocation ?? false, endDate);
     await this.recordClockOutHandover(employeeId, jobId, ctx, dto);
+    const leavingChecks = await this.raiseLeavingCheckAlerts(employeeId, jobId, ctx, leaving);
 
     await this.ecmEvaluation.evaluateJobSafe(jobId);
 
@@ -2987,13 +3013,126 @@ export class EmployeeAppVisitsService {
       serviceUserId: ctx.job.serviceUserId,
     });
 
-    return this.buildCompleteResponse(employeeId, jobId, ctx, {
+    const response = await this.buildCompleteResponse(employeeId, jobId, ctx, {
       status,
       message: result.message,
       actualStartDateTime: dto.actualStartDateTime,
       actualEndDateTime: dto.actualEndDateTime,
       job: result.data,
     });
+    return leavingChecks ? { ...response, leavingChecks } : response;
+  }
+
+  /** X18: the leaving-check rules for a client (defaults when the policy service is absent). */
+  private async leavingCheckPolicyFor(serviceUserId: string): Promise<{
+    requirements: LeavingCheckRequirements;
+    missingPolicy: MissingLeavingChecksPolicy;
+  }> {
+    if (this.carePolicies) return this.carePolicies.leavingCheckPolicy({ serviceUserId });
+    return {
+      requirements: Object.fromEntries(
+        LEAVING_CHECK_ITEMS.map((i) => [i.key, DEFAULT_LEAVING_CHECK_REQUIREMENT]),
+      ) as LeavingCheckRequirements,
+      missingPolicy: DEFAULT_MISSING_LEAVING_CHECKS_POLICY,
+    };
+  }
+
+  /** What the app shows at clock-out: each check that is asked, and how. Never pre-ticked (X23). */
+  private async leavingChecksForApp(serviceUserId: string) {
+    const { requirements } = await this.leavingCheckPolicyFor(serviceUserId);
+    return LEAVING_CHECK_ITEMS.filter((i) => requirements[i.key] !== 'OFF').map((i) => ({
+      key: i.key,
+      label: i.label,
+      requirement: requirements[i.key],
+      required: requirements[i.key] !== 'OPTIONAL',
+      noAllowed: requirements[i.key] !== 'REQUIRED',
+      noNeedsNote: requirements[i.key] !== 'OPTIONAL',
+    }));
+  }
+
+  /**
+   * X18 / D13: refuse a clock-out whose leaving checks the office's policy doesn't accept.
+   * Only for visits the carer attended and is leaving (completed, partly met, not delivered).
+   */
+  private async assertLeavingChecks(
+    ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
+    status: LocalVisitStatus,
+    dto: EmployeeAppVisitCompleteDto,
+  ): Promise<{
+    concerns: LeavingCheckConcern[];
+    flagMissing: boolean;
+    notes: Partial<Record<LeavingCheckKey, string>>;
+  } | null> {
+    if (!isClosedAfterAttendanceStatus(status)) return null;
+    const policy = await this.leavingCheckPolicyFor(ctx.job.serviceUserId);
+    const verdict = evaluateLeavingChecks({
+      requirements: policy.requirements,
+      // Sent but empty still counts as sent (every check unanswered), not as an older app.
+      checks:
+        dto.leavingSafeChecks == null
+          ? undefined
+          : (leavingSafeChecksRecord(dto.leavingSafeChecks) ?? {}),
+      notes: dto.leavingSafeCheckNotes ? { ...dto.leavingSafeCheckNotes } : undefined,
+      missingPolicy: policy.missingPolicy,
+      careNotDelivered: status === LocalVisitStatus.NOT_DELIVERED,
+    });
+    if (!verdict.ok) {
+      throw new BadRequestException({ code: verdict.code, message: verdict.message });
+    }
+    return verdict;
+  }
+
+  /**
+   * X18: a "No" on a safety check reaches the office (LEAVING_SAFETY_CONCERN, urgent by default);
+   * a clock-out without checks is flagged when the office asks for that and its
+   * "Required check not ticked" alert is on (S1). The carer is told whether the office knows.
+   */
+  private async raiseLeavingCheckAlerts(
+    employeeId: string,
+    jobId: string,
+    ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
+    leaving: { concerns: LeavingCheckConcern[]; flagMissing: boolean } | null,
+  ): Promise<{ concerns: string[]; officeAlerted: boolean; escalationMessage: string | null } | null> {
+    if (!leaving || !this.careAlerts) return null;
+    const base = {
+      serviceUserId: ctx.job.serviceUserId,
+      scheduledJobId: jobId,
+      sourceType: 'ScheduledVisit',
+      sourceId: ctx.primaryVisit.id,
+      employeeId,
+    };
+    if (leaving.concerns.length) {
+      const labels = leaving.concerns.map((c) => c.label);
+      const alert = await this.careAlerts.raise({
+        ...base,
+        kind: 'LEAVING_SAFETY_CONCERN',
+        title: `Leaving check answered No: ${labels.join(', ')}`,
+        detail: leaving.concerns
+          .map((c) => `${c.label}: ${c.note || 'no note given'}`)
+          .join('\n'),
+        context: { concerns: leaving.concerns },
+      });
+      return {
+        concerns: labels,
+        officeAlerted: alert.officeAlerted,
+        escalationMessage: alert.officeAlerted
+          ? 'The office has been told.'
+          : 'The office could not be told automatically. Call the office now.',
+      };
+    }
+    if (leaving.flagMissing) {
+      const alerts = await loadOrganisationAlertsSettings(this.prisma);
+      if (alerts.requiredCheckNotTicked) {
+        await this.careAlerts.raise({
+          ...base,
+          kind: 'LEAVING_CHECKS_MISSING',
+          title: 'Clocked out without leaving checks',
+          detail:
+            'The app sent no leaving checks (older app version). Check with the carer that the person was safe and the home secure.',
+        });
+      }
+    }
+    return null;
   }
 
   /**
