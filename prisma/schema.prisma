@@ -1253,6 +1253,8 @@ model OrganisationGeneralSettings {
   marAllergyConflictMode               String                     @default("BLOCK") @db.VarChar(16)
   /// JRY-144: a regular medicine whose dose times no visit covers. BLOCK (needs a resolution) or WARN.
   marUncoveredDoseMode                 String                     @default("BLOCK") @db.VarChar(16)
+  /// JRY-145: pausing, stopping, cancelling or restarting a medicine needs a reason and who authorised it.
+  marStatusChangeDetailsRequired       Boolean                    @default(true)
   alertScheduleJobsBeforeHours         Int                        @default(24)
   alertBeepOnNewAlert                  Boolean                    @default(true)
   alertFluidAlertsEnabled              Boolean                    @default(false)
@@ -7215,6 +7217,33 @@ model MedicationPackItem {
   @@schema("service_users")
 }
 
+/// Every pause, stop, cancel or restart of a medicine, with the clinical reason and who authorised it (JRY-145).
+/// Append-only: corrections are a new change.
+model MedicationStatusChange {
+  id                      String                 @id @default(uuid()) @db.Uuid
+  serviceUserMedicationId String                 @db.Uuid
+  serviceUserId           String                 @db.Uuid
+  fromStatus              MedicationRecordStatus
+  toStatus                MedicationRecordStatus
+  /// COURSE_COMPLETED, PRESCRIBER_STOPPED, ADVERSE_REACTION, HOSPITAL_CHANGE, MEDICATION_REVIEW, REPLACED, PERSON_DECLINED, ENTERED_IN_ERROR, OTHER
+  reasonCode              String?                @db.VarChar(32)
+  reasonNotes             String?                @db.VarChar(1000)
+  /// GP, PHARMACIST, HOSPITAL, NURSE_PRESCRIBER, OTHER_PRESCRIBER
+  authorisedByRole        String?                @db.VarChar(32)
+  authorisedByName        String?                @db.VarChar(200)
+  /// Where the instruction came from, e.g. "GP letter 3 Dec", "discharge summary".
+  sourceReference         String?                @db.VarChar(300)
+  effectiveAt             DateTime
+  recordedByUserId        String?                @db.Uuid
+  createdAt               DateTime               @default(now())
+
+  medication ServiceUserMedication @relation(fields: [serviceUserMedicationId], references: [id])
+
+  @@index([serviceUserMedicationId, createdAt])
+  @@index([serviceUserId])
+  @@schema("service_users")
+}
+
 model ServiceUserMedication {
   id                       String                     @id @default(uuid()) @db.Uuid
   serviceUserId            String                     @db.Uuid
@@ -7260,6 +7289,9 @@ model ServiceUserMedication {
   /// JRY-144: how dose times that no visit covers are given (FAMILY_OR_SELF, VISIT_TO_BE_ADDED) and why.
   doseCoverageResolution   String?                    @db.VarChar(24)
   doseCoverageNote         String?                    @db.VarChar(500)
+  /// JRY-145: on the start date, doses due before this time (HH:mm, organisation time) are not due.
+  /// Set to the prescribing time when a medicine starts the day it is added.
+  firstDoseTime            String?                    @db.VarChar(5)
   isActive                 Boolean                    @default(true)
   createdAt                DateTime                   @default(now())
   updatedAt                DateTime                   @updatedAt
@@ -7277,6 +7309,7 @@ model ServiceUserMedication {
   frequency              MedicationFrequency?            @relation(fields: [frequencyId], references: [id])
   schedules              MedicationSchedule[]
   events                 MedicationAdministrationEvent[]
+  statusChanges          MedicationStatusChange[]
   stockRecords           MedicationStockRecord[]
   supplyProfile          MedicationSupplyProfile?
   supplyDeliveries       MedicationSupplyDelivery[]

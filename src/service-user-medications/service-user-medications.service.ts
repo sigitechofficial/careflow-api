@@ -1,5 +1,23 @@
 import { describeAllergyMatches, matchMedicationAllergies } from '../medications/medication-allergy-match.util';
-import { assertDosesCovered } from '../medication-schedules/medication-visit-coverage.util';
+import {
+  dayKeyInTimeZone,
+  formatHmInTimeZone,
+  getOperationalTimeZone,
+  operationalDayBounds,
+} from '../common/utils/operational-day.util';
+import { CURRENT_MAR_EVENT } from '../medications/mar-record.util';
+import {
+  assertDosesCovered,
+  doseOnAVisit,
+  loadVisitWindowsByDay,
+} from '../medication-schedules/medication-visit-coverage.util';
+import {
+  MEDICATION_CHANGE_AUTHORISERS,
+  MEDICATION_STATUS_CHANGE_REASON_LABELS,
+  MEDICATION_STATUS_CHANGE_REASONS,
+  type MedicationStatusChangeReason,
+  validateStatusChange,
+} from './medication-status-change.util';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   MedicationKind,
@@ -353,6 +371,24 @@ export class ServiceUserMedicationsService {
    * recording › "Medicine conflicts with a recorded allergy": BLOCK (default) refuses unless a user
    * with service_users.medications.allergy_override gives a reason; WARN saves and returns the warning.
    */
+  /**
+   * JRY-145: a new medicine starts today when no start date is given, and on its start date the
+   * doses before the time it was prescribed are not due (unless a first-dose time is given).
+   */
+  private async resolveFirstDose(dto: { startDate?: string; firstDoseTime?: string; medicationKind?: string }) {
+    const tz = getOperationalTimeZone(
+      (await this.prisma.organisationGeneralSettings.findFirst({ select: { timezone: true } }))?.timezone,
+    );
+    const now = new Date();
+    const today = dayKeyInTimeZone(now, tz);
+    const startKey = dto.startDate ? dto.startDate.slice(0, 10) : today;
+    const firstDoseTime =
+      dto.medicationKind === MedicationKind.PRN
+        ? null
+        : (dto.firstDoseTime ?? (startKey === today ? formatHmInTimeZone(now, tz) : null));
+    return { startDate: new Date(`${startKey}T00:00:00.000Z`), firstDoseTime };
+  }
+
   /** The edit form sends times only; weekly medicines keep the weekdays already saved. */
   private async dosesForCoverage(
     medicationId: string,
@@ -450,6 +486,7 @@ export class ServiceUserMedicationsService {
         ? null
         : (dto.schedulePattern ?? MedicationSchedulePattern.DAILY);
 
+    const firstDose = await this.resolveFirstDose(dto);
     const created = await this.prisma.$transaction(async (tx) => {
       const med = await tx.serviceUserMedication.create({
         data: {
@@ -458,7 +495,8 @@ export class ServiceUserMedicationsService {
           medicationName: dto.medicationName,
           dose: dto.dose,
           strength: dto.strength,
-          startDate: dto.startDate ? new Date(dto.startDate) : undefined,
+          startDate: firstDose.startDate,
+          firstDoseTime: firstDose.firstDoseTime,
           endDate: dto.endDate ? new Date(dto.endDate) : undefined,
           expiryDate: dto.expiryDate ? new Date(dto.expiryDate) : undefined,
           howAssisted: dto.howAssisted,
@@ -728,6 +766,7 @@ export class ServiceUserMedicationsService {
       ...prnLimitColumns(nextKind, dto),
       timeCritical: dto.timeCritical,
       timeToleranceMinutes: dto.timeToleranceMinutes,
+      ...(dto.firstDoseTime !== undefined ? { firstDoseTime: dto.firstDoseTime || null } : {}),
       ...(coverage ? { doseCoverageResolution: coverage.resolution, doseCoverageNote: coverage.note } : {}),
       medicationKind: dto.medicationKind,
       ...(convertingToPrn
@@ -917,9 +956,17 @@ export class ServiceUserMedicationsService {
       where: { id: medicationId, serviceUserId, deletedAt: null },
     });
     if (!existing) throw new NotFoundException('Medication not found');
-    const now = new Date();
+    if (existing.status === dto.status) {
+      throw new BadRequestException(`This medicine is already ${dto.status.toLowerCase()}`);
+    }
+    // JRY-145: a clinical action with a reason, who authorised it and when it took effect.
+    const settings = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { marStatusChangeDetailsRequired: true },
+    });
+    const change = validateStatusChange(dto.status, dto, settings?.marStatusChangeDetailsRequired ?? true);
+    const now = change.effectiveAt;
     const endDatePatch =
-      dto.status === MedicationRecordStatus.ENDED && !existing.endDate
+      dto.status === MedicationRecordStatus.ENDED && (!existing.endDate || existing.endDate > now)
         ? { endDate: now }
         : {};
     const terminal =
@@ -933,15 +980,28 @@ export class ServiceUserMedicationsService {
       : reactivated
         ? clearStatusEndTracking()
         : {};
-    const updated = await this.prisma.serviceUserMedication.update({
-      where: { id: medicationId },
-      data: {
-        status: dto.status,
-        updatedById: userId,
-        ...endDatePatch,
-        ...endTrackingPatch,
-      },
-      include: medInclude,
+    const { updated, statusChange } = await this.prisma.$transaction(async (tx) => {
+      const med = await tx.serviceUserMedication.update({
+        where: { id: medicationId },
+        data: {
+          status: dto.status,
+          updatedById: userId,
+          ...endDatePatch,
+          ...endTrackingPatch,
+        },
+        include: medInclude,
+      });
+      const row = await tx.medicationStatusChange.create({
+        data: {
+          serviceUserMedicationId: medicationId,
+          serviceUserId,
+          fromStatus: existing.status,
+          toStatus: dto.status,
+          ...change,
+          recordedByUserId: userId,
+        },
+      });
+      return { updated: med, statusChange: row };
     });
     await this.audit.logAudit({
       userId,
@@ -956,11 +1016,82 @@ export class ServiceUserMedicationsService {
       newValues: {
         status: dto.status,
         statusEndReason: updated.statusEndReason,
+        reasonCode: change.reasonCode,
+        reasonNotes: change.reasonNotes,
+        authorisedByRole: change.authorisedByRole,
+        authorisedByName: change.authorisedByName,
+        sourceReference: change.sourceReference,
+        effectiveAt: change.effectiveAt.toISOString(),
       },
-      metadata: { serviceUserId },
+      metadata: { serviceUserId, statusChangeId: statusChange.id },
       ...meta,
     });
     return updated;
+  }
+
+  /** JRY-145: every pause, stop, cancel and restart of a medicine, newest first. */
+  async listStatusChanges(serviceUserId: string, medicationId: string) {
+    const med = await this.prisma.serviceUserMedication.findFirst({
+      where: { id: medicationId, serviceUserId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!med) throw new NotFoundException('Medication not found');
+    const rows = await this.prisma.medicationStatusChange.findMany({
+      where: { serviceUserMedicationId: medicationId },
+      orderBy: { createdAt: 'desc' },
+    });
+    return rows.map((r) => ({
+      ...r,
+      reasonLabel: r.reasonCode ? MEDICATION_STATUS_CHANGE_REASON_LABELS[r.reasonCode as MedicationStatusChangeReason] ?? r.reasonCode : null,
+    }));
+  }
+
+  /**
+   * JRY-145: what stopping or pausing a medicine now affects, shown before the user confirms:
+   * doses on the next 7 days' visits, the blister pack it is in, and doses already recorded today.
+   */
+  async statusChangeImpact(serviceUserId: string, medicationId: string) {
+    const med = await this.prisma.serviceUserMedication.findFirst({
+      where: { id: medicationId, serviceUserId, deletedAt: null },
+      select: {
+        id: true,
+        medicationName: true,
+        medicationKind: true,
+        status: true,
+        medicationPack: { select: { id: true, name: true } },
+        schedules: { where: { deletedAt: null, isActive: true }, select: { dueTime: true } },
+      },
+    });
+    if (!med) throw new NotFoundException('Medication not found');
+    const tz = getOperationalTimeZone(
+      (await this.prisma.organisationGeneralSettings.findFirst({ select: { timezone: true } }))?.timezone,
+    );
+    const today = dayKeyInTimeZone(new Date(), tz);
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(`${today}T12:00:00.000Z`);
+      d.setUTCDate(d.getUTCDate() + i);
+      return d.toISOString().slice(0, 10);
+    });
+    const windows = await loadVisitWindowsByDay(this.prisma, serviceUserId, days[0], days[days.length - 1]);
+    const dueTimes = med.schedules.map((s) => (s.dueTime ? String(s.dueTime).slice(0, 5) : null)).filter((t): t is string => !!t);
+    const upcomingVisitDoses = days.flatMap((day) =>
+      dueTimes.filter((t) => doseOnAVisit(t, windows.byDay.get(day) ?? [])).map((dueTime) => ({ date: day, dueTime })),
+    );
+    const { start } = operationalDayBounds(today, tz);
+    const recordedToday = await this.prisma.medicationAdministrationEvent.count({
+      where: { ...CURRENT_MAR_EVENT, serviceUserMedicationId: med.id, actualDateTime: { gte: start } },
+    });
+    return {
+      medicationId: med.id,
+      medicationName: med.medicationName,
+      status: med.status,
+      upcomingVisitDoses,
+      upcomingVisitDoseCount: upcomingVisitDoses.length,
+      pack: med.medicationPack ? { id: med.medicationPack.id, name: med.medicationPack.name } : null,
+      recordedToday,
+      reasons: MEDICATION_STATUS_CHANGE_REASONS.map((code) => ({ code, label: MEDICATION_STATUS_CHANGE_REASON_LABELS[code] })),
+      authorisers: MEDICATION_CHANGE_AUTHORISERS,
+    };
   }
 
   async medicationActivityLog(

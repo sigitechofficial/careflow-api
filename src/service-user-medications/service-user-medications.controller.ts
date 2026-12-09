@@ -80,6 +80,28 @@ export class ServiceUserMedicationsController {
     return this.service.medicationActivityLog(user.id, serviceUserId, query, getRequestAuditMeta(req));
   }
 
+  @Get(':medicationId/status-changes')
+  @AnyPermission('service_users.medications.read', 'service_users.read')
+  @ApiOperation({ summary: 'Every pause, stop, cancel and restart of a medicine, with reason and authoriser (JRY-145)' })
+  @ApiParam({ name: 'id', description: 'Service user UUID' })
+  @ApiParam({ name: 'medicationId', description: 'Medication UUID' })
+  @ApiMedicationStandardResponses()
+  async listStatusChanges(@Param('id') serviceUserId: string, @Param('medicationId') medicationId: string) {
+    return { data: await this.service.listStatusChanges(serviceUserId, medicationId) };
+  }
+
+  @Get(':medicationId/status-impact')
+  @AnyPermission('service_users.medications.read', 'service_users.read')
+  @ApiOperation({
+    summary: 'What stopping or pausing a medicine affects: next 7 days of visit doses, its pack, doses recorded today (JRY-145)',
+  })
+  @ApiParam({ name: 'id', description: 'Service user UUID' })
+  @ApiParam({ name: 'medicationId', description: 'Medication UUID' })
+  @ApiMedicationStandardResponses()
+  async statusChangeImpact(@Param('id') serviceUserId: string, @Param('medicationId') medicationId: string) {
+    return { data: await this.service.statusChangeImpact(serviceUserId, medicationId) };
+  }
+
   @Get(':medicationId')
   @AnyPermission('service_users.medications.read', 'service_users.read')
   @ApiOperation({ summary: 'Get a single medication' })

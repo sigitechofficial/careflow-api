@@ -139,10 +139,37 @@ Where a choice would normally need the user, the decision is taken here and reco
 **D20: An uncovered dose shows "No visit" (NV) on the MAR, or "Family / self" (FS) when that is the recorded arrangement.**
 - It is not counted as due, missed or in MAR completion.
 - Today's NV count is in the chart summary (`notOnVisit`). The office can still record an outcome on such a cell, for example F (given by family).
-- An alert to the office for "a visit to be added" is not built here. Medication alerts now belong to the notification session's branch, so it is logged for them rather than added to the hook.
+- The office alert is built by the notification session: commit `14b57e10` on `claude/bold-pike-e6c330`, stacked on this branch. It runs hourly, is a safety kind (`medication.dose_no_visit`), goes to branch managers, and is resolved when the times are covered or FAMILY_OR_SELF is recorded.
 
 *Why:* counting doses nobody will give as due made compliance figures false (JRY-145 saw 25%). Hiding them would lose the record of the gap, so they stay visible.
 
 **D21: The schedule preview reuses the save form's schedule item, so the dialog sends one payload shape to both.**
 
 *Why:* the root cause of the "property dose should not exist" 400 was a second, narrower copy of the item DTO.
+
+## Stopping a medicine (JRY-145)
+
+**D22: Every pause, stop, cancel or restart is kept as a row in `MedicationStatusChange`.**
+- Each row holds the reason code, notes, who authorised it (role and name), the source reference and the effective time.
+- The table is append-only: a database trigger refuses updates and deletes.
+- The setting `marStatusChangeDetailsRequired` (default on) requires a reason and a named prescriber. "Entered in error" and "the person declined" are not prescribing decisions, so they need no prescriber. "Other" needs notes.
+- Restarting needs the same details as stopping.
+
+*Why:* NICE SC1 expects the reason and the authorising clinician for every change, and a medicine can be paused and restarted many times. Columns on the medicine would keep only the last change. The reason and authoriser lists are kept in code, as the drug classes are (D13), until clinical terminology is managed.
+
+**D23: The effective time may be now or up to 7 days back, never in the future.**
+- A stop planned for later uses the medicine's end date, which already ends it on that day.
+- A stop dated earlier sets the end date to that time. Doses recorded after it stay on the MAR (append-only); they are not removed.
+
+*Why:* one way to schedule a future stop avoids two competing mechanisms. Seven days covers "the GP stopped it on Monday" without allowing history to be rewritten.
+
+**D24: A dose already recorded on a visit keeps its medicine on that visit's list after the medicine is stopped.**
+- The carer sees it tagged "Stopped" (`medicationStatus`), can still correct that record, and cannot record a new dose: 409 `MEDICATION_NOT_ACTIVE`.
+- A medicine added today starts today, and its doses before the time it was added are not due (`firstDoseTime`; the user can give a first-dose time instead).
+
+*Why:* a carer who no longer sees a dose they gave may record it again elsewhere. Before this change, recording a new dose on a stopped medicine was accepted. Doses that fell before the prescription existed counted as missed and lowered MAR completion.
+
+## Carer mobile app contract (batch 2)
+
+- 409 `MEDICATION_NOT_ACTIVE` when recording a new dose on a medicine that is not active.
+- Items carry `medicationStatus` and a "Stopped" or "Paused" tag.

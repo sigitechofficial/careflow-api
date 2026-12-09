@@ -16,6 +16,7 @@ import {
   Min,
   ValidateNested,
   IsIn,
+  Matches,
 } from 'class-validator';
 import {
   DOSE_COVERAGE_RESOLUTIONS,
@@ -252,4 +253,14 @@ export class CreateServiceUserMedicationDto {
   @IsString()
   @MaxLength(500)
   doseCoverageNote?: string;
+
+  @ApiPropertyOptional({
+    example: '22:00',
+    description:
+      'JRY-145: on the start date, doses due before this time (HH:mm) are not due. Defaults to the time the medicine is added when it starts today.',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'firstDoseTime must be HH:mm' })
+  firstDoseTime?: string;
 }

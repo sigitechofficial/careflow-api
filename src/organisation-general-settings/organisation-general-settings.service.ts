@@ -175,6 +175,7 @@ type SettingsRow = {
   marPrnLimitsRequired: boolean;
   marAllergyConflictMode: 'BLOCK' | 'WARN';
   marUncoveredDoseMode: 'BLOCK' | 'WARN';
+  marStatusChangeDetailsRequired: boolean;
   domShowWeeklyHours: boolean;
   domShowServiceUserName: boolean;
   domShowBlockedCarersInSchedule: boolean;
@@ -335,6 +336,7 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     marPrnLimitsRequired: row.marPrnLimitsRequired ?? true,
     marAllergyConflictMode: row.marAllergyConflictMode === 'WARN' ? 'WARN' : 'BLOCK',
     marUncoveredDoseMode: row.marUncoveredDoseMode === 'WARN' ? 'WARN' : 'BLOCK',
+    marStatusChangeDetailsRequired: row.marStatusChangeDetailsRequired ?? true,
     domShowWeeklyHours: row.domShowWeeklyHours,
     domShowServiceUserName: row.domShowServiceUserName,
     domShowBlockedCarersInSchedule: row.domShowBlockedCarersInSchedule,
@@ -485,6 +487,7 @@ function buildUpdateData(
   set('marPrnLimitsRequired', dto.marPrnLimitsRequired);
   set('marAllergyConflictMode', dto.marAllergyConflictMode);
   set('marUncoveredDoseMode', dto.marUncoveredDoseMode);
+  set('marStatusChangeDetailsRequired', dto.marStatusChangeDetailsRequired);
   set('domShowWeeklyHours', dto.domShowWeeklyHours);
   set('domShowServiceUserName', dto.domShowServiceUserName);
   set('domShowBlockedCarersInSchedule', dto.domShowBlockedCarersInSchedule);

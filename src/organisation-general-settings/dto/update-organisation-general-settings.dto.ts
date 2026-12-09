@@ -525,6 +525,14 @@ export class UpdateOrganisationGeneralSettingsDto {
 
   @ApiPropertyOptional({
     description:
+      'JRY-145: pausing, stopping, cancelling or restarting a medicine needs a reason and who authorised it (default true).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  marStatusChangeDetailsRequired?: boolean;
+
+  @ApiPropertyOptional({
+    description:
       'JRY-183: allow "Reset to planned" on one visit (the earlier delivery is kept and marked superseded). On by ' +
       'default; while off a manager with scheduling.visit.reset.override can still reset with an override reason. ' +
       'Changing it needs settings.general.update and is audited.',

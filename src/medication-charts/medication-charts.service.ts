@@ -51,6 +51,7 @@ import {
 } from './medication-chart-rounds.util';
 import { groupMedicationsByName } from '../medications/medication-name-dedupe.util';
 import { scheduleAppliesOnDay } from '../medications/medication-schedule-applies.util';
+import { doseBeforeFirstDose } from '../medications/medication-visit-due.util';
 import {
   doseOnAVisitOnDay,
   loadActivePlanSlots,
@@ -582,7 +583,7 @@ export class MedicationChartsService {
               textColor: display.textColor,
               requiresReview: eventPendingManagerReview(display, event),
             };
-          } else if (!activeOnDay || !scheduleApplies) {
+          } else if (!activeOnDay || !scheduleApplies || doseBeforeFirstDose(med, date, slot.dueTime)) {
             const na = displayForCode('N/A', statusByCode);
             cell = {
               day: d,

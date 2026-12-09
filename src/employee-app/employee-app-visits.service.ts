@@ -3983,6 +3983,14 @@ export class EmployeeAppVisitsService {
       if (previous && sameRecordedDose(previous, doseFields)) {
         return { saved: previous, previous: null, unchanged: true };
       }
+      // JRY-145: a stopped, paused or cancelled medicine takes no new doses. A dose already
+      // recorded on this visit can still be corrected.
+      if (!previous && med.status !== MedicationRecordStatus.ACTIVE) {
+        contractError(
+          'MEDICATION_NOT_ACTIVE',
+          `${med.medicationName} is ${med.status.toLowerCase()}; no new dose can be recorded. Contact the office if it was given.`,
+        );
+      }
       const correctionReason = previous ? requireMarCorrectionReason(dto.correctionReason) : null;
       // A PRN dose given inside the minimum gap or over the 24-hour maximum is still
       // saved; it is marked so the office is told and can review it.
@@ -6607,7 +6615,11 @@ export class EmployeeAppVisitsService {
         serviceUserId: input.serviceUserId,
         deletedAt: null,
         isActive: true,
-        status: MedicationRecordStatus.ACTIVE,
+        // JRY-145: a dose recorded on this visit still counts after the medicine is stopped.
+        OR: [
+          { status: MedicationRecordStatus.ACTIVE },
+          { events: { some: { ...CURRENT_MAR_EVENT, visitId: input.visitId } } },
+        ],
         medicationKind: { not: MedicationKind.PRN },
         schedules: {
           some: {
@@ -6785,7 +6797,10 @@ export class EmployeeAppVisitsService {
         serviceUserId: ctx.job.serviceUserId,
         deletedAt: null,
         isActive: true,
-        status: MedicationRecordStatus.ACTIVE,
+        OR: [
+          { status: MedicationRecordStatus.ACTIVE },
+          { events: { some: { ...CURRENT_MAR_EVENT, visitId: ctx.primaryVisit.id } } },
+        ],
         medicationKind: { not: MedicationKind.PRN },
         schedules: {
           some: {
@@ -7062,7 +7077,11 @@ export class EmployeeAppVisitsService {
           serviceUserId: ctx.job.serviceUserId,
           deletedAt: null,
           isActive: true,
-          status: MedicationRecordStatus.ACTIVE,
+          // JRY-145: a medicine stopped after a dose was recorded on this visit stays listed.
+          OR: [
+            { status: MedicationRecordStatus.ACTIVE },
+            { events: { some: { ...CURRENT_MAR_EVENT, visitId: ctx.primaryVisit.id } } },
+          ],
           medicationKind: { not: MedicationKind.PRN },
           schedules: {
             some: {
@@ -7084,6 +7103,7 @@ export class EmployeeAppVisitsService {
           isControlledMedication: true,
           timeCritical: true,
           medicationPackId: true,
+          status: true,
           ...VISIT_DUE_MEDICATION_SELECT,
           route: { select: { name: true } },
           schedules: {
@@ -7103,12 +7123,16 @@ export class EmployeeAppVisitsService {
           serviceUserId: ctx.job.serviceUserId,
           deletedAt: null,
           isActive: true,
-          status: MedicationRecordStatus.ACTIVE,
+          OR: [
+            { status: MedicationRecordStatus.ACTIVE },
+            { events: { some: { ...CURRENT_MAR_EVENT, visitId: ctx.primaryVisit.id } } },
+          ],
           medicationKind: MedicationKind.PRN,
         },
         orderBy: { medicationName: 'asc' },
         select: {
           id: true,
+          status: true,
           medicationName: true,
           dose: true,
           strength: true,
@@ -7390,6 +7414,11 @@ export class EmployeeAppVisitsService {
       const tags: Array<{ id: string; label: string; tone: Tone }> = [];
       if (allergyHit) tags.push({ id: 'allergy', label: 'Allergy', tone: 'danger' });
       if (m.isControlledMedication) tags.push({ id: 'cd', label: 'CD', tone: 'warning' });
+      // JRY-145: listed only because a dose was recorded on this visit before it was stopped.
+      const medicationStatus = 'status' in m ? m.status : MedicationRecordStatus.ACTIVE;
+      if (medicationStatus !== MedicationRecordStatus.ACTIVE) {
+        tags.push({ id: 'stopped', label: medicationStatus === MedicationRecordStatus.PAUSED ? 'Paused' : 'Stopped', tone: 'neutral' });
+      }
       if (Boolean(m.timeCritical) || Boolean(adminRules.timeCritical)) {
         tags.push({ id: 'time_critical', label: 'Time-critical', tone: 'warning' });
       }
@@ -7420,6 +7449,8 @@ export class EmployeeAppVisitsService {
         allergyWarningMessage: allergyHit ? `Allergy: ${describeAllergyMatches(allergyMatches)}` : null,
         relatedAllergy,
         dueStatus: isPrn ? (echo.done ? 'recorded' : 'prn') : echo.done ? 'recorded' : 'due',
+        /** JRY-145: not ACTIVE means no new dose can be recorded; the recorded one can be corrected. */
+        medicationStatus,
         countsTowardScheduledProgress: !isPrn,
         prnInfo,
         // Flat copies of the PRN lines the carer app shows on the row and the dose sheet.
