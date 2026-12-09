@@ -5,8 +5,9 @@ describe('invoice lock messages', () => {
   it('a frozen charge names the invoice and sends the correction to finance, not to a missing feature', () => {
     const m = chargeFrozenMessage({ invoiceNumber: 'INV-1042', periodLabel: 'Week ending 06 Dec 2026' });
     expect(m).toContain('invoice INV-1042 (Week ending 06 Dec 2026)');
-    expect(m).toContain('ask your finance team to correct invoice INV-1042');
-    expect(m).toContain('CareAdmin cannot raise credit notes yet');
+    expect(m).toContain('correct invoice INV-1042 (Week ending 06 Dec 2026) on its invoice run page');
+    // RP-27: the next step exists in CareAdmin now (credit note, supplementary charge).
+    expect(m).toContain('a credit note (a full credit can send this visit to the next run');
     expect(m).not.toMatch(/unlock|credit note instead|delete or re-run/i);
   });
 

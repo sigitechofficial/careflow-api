@@ -62,7 +62,7 @@ export class VisitCheckInMethodGrantService {
     now = new Date(),
   ): Promise<VisitCheckInMethodGrantDto[]> {
     const rows = await this.prisma.visitCheckInMethodGrant.findMany({
-      where: { scheduledJobId, employeeId },
+      where: { supersededByResetId: null, scheduledJobId, employeeId },
       orderBy: { requestedAt: 'desc' },
     });
     if (rows.length === 0) return [];
@@ -79,7 +79,7 @@ export class VisitCheckInMethodGrantService {
   ): Promise<VisitCheckInMethodGrantDto | null> {
     const operationalDay = dayKeyInTimeZone(visitStart, timeZone);
     const row = await this.prisma.visitCheckInMethodGrant.findFirst({
-      where: { scheduledJobId, employeeId, operationalDay },
+      where: { supersededByResetId: null, scheduledJobId, employeeId, operationalDay },
       orderBy: { requestedAt: 'desc' },
     });
     if (!row) return null;
@@ -94,6 +94,7 @@ export class VisitCheckInMethodGrantService {
   ) {
     const row = await this.prisma.visitCheckInMethodGrant.findFirst({
       where: {
+        supersededByResetId: null,
         scheduledJobId,
         employeeId,
         status: VisitCheckInMethodGrantStatus.AUTHORISED,
@@ -107,7 +108,7 @@ export class VisitCheckInMethodGrantService {
 
   async listForJob(scheduledJobId: string, now = new Date()): Promise<VisitCheckInMethodGrantDto[]> {
     const rows = await this.prisma.visitCheckInMethodGrant.findMany({
-      where: { scheduledJobId },
+      where: { supersededByResetId: null, scheduledJobId },
       orderBy: { requestedAt: 'desc' },
     });
     const names = await this.employeeNames(rows.map((row) => row.employeeId));
@@ -178,6 +179,7 @@ export class VisitCheckInMethodGrantService {
 
     const existing = await this.prisma.visitCheckInMethodGrant.findFirst({
       where: {
+        supersededByResetId: null,
         scheduledJobId: input.scheduledJobId,
         employeeId: input.employeeId,
         operationalDay,
@@ -477,6 +479,7 @@ export class VisitCheckInMethodGrantService {
     const now = new Date();
     const open = await this.prisma.visitCheckInMethodGrant.findMany({
       where: {
+        supersededByResetId: null,
         scheduledJobId,
         employeeId,
         status: VisitCheckInMethodGrantStatus.AUTHORISED,
@@ -519,7 +522,7 @@ export class VisitCheckInMethodGrantService {
 
   private async requireGrant(scheduledJobId: string, grantId: string) {
     const grant = await this.prisma.visitCheckInMethodGrant.findFirst({
-      where: { id: grantId, scheduledJobId },
+      where: { supersededByResetId: null, id: grantId, scheduledJobId },
     });
     if (!grant) throw new NotFoundException('Check-in method request not found');
     return grant;

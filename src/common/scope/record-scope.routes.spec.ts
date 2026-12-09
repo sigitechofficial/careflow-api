@@ -103,9 +103,10 @@ const label = (r: Route) => `${r.method} ${r.path}  (${r.controller}.${r.handler
 
 /**
  * Path prefixes of the referral → paying service user journey held to the full rule set. `/funders` is
- * included since private payer accounts (RP-19) made some funders a person's personal data (RP-58).
+ * included since private payer accounts (RP-19) made some funders a person's personal data (RP-58);
+ * `/approvals` since an approval request carries the money and the person it is about (RP-37).
  */
-const JOURNEY_PREFIXES = ['/service-users', '/crm', '/referral-mailbox', '/billing', '/funders'];
+const JOURNEY_PREFIXES = ['/service-users', '/crm', '/referral-mailbox', '/billing', '/funders', '/approvals'];
 /** Route parameters that name a branch-owned record. */
 const RECORD_PARAMS = [':id', ':serviceUserId', ':enquiryId'];
 
@@ -220,7 +221,7 @@ describe('RP-45 route authorisation meta-test', () => {
       'POST /billing/invoice-runs/:id/email-service-user',
       'GET /billing/payments/:id',
       'POST /billing/payments/:id/allocations',
-      'DELETE /billing/payments/:id/allocations/:allocationId',
+      'POST /billing/payments/:id/allocations/:allocationId/reverse',
     ]) {
       expect([k, rule(k)]).toEqual([k, [expect.objectContaining({ kind: 'organisation', permission: 'billing.scope.organisation' })]]);
     }
@@ -231,6 +232,19 @@ describe('RP-45 route authorisation meta-test', () => {
       { kind: 'serviceUser', key: 'serviceUserId' },
     ]);
     expect(rule('GET /billing/charge-cards/resolve/:serviceUserId')).toEqual([{ kind: 'serviceUser', key: 'serviceUserId' }]);
+  });
+
+  it('RP-37: every approval request route follows the request (person / branch / organisation); lists filter in the service', () => {
+    const rule = (k: string) => journey.find((r) => key(r) === k)?.recordScope;
+    for (const k of ['GET /approvals/:id', 'POST /approvals/:id/approve', 'POST /approvals/:id/reject', 'POST /approvals/:id/cancel']) {
+      expect([k, rule(k)]).toEqual([k, [{ kind: 'approvalRequest', key: 'id' }]]);
+    }
+    for (const k of ['GET /approvals', 'GET /approvals/summary']) {
+      expect([k, rule(k)]).toEqual([k, [expect.objectContaining({ kind: 'filteredInService' })]]);
+    }
+    expect(rule('GET /billing/invoice-runs/:id/approval')).toEqual([
+      expect.objectContaining({ kind: 'organisation', permission: 'billing.scope.organisation' }),
+    ]);
   });
 
   it('RP-40 pending list holds only billing routes that still exist and still lack a rule', () => {

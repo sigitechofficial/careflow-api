@@ -68,7 +68,7 @@ import { CompleteJobDto } from './dto/complete-job.dto';
 import { CancelJobDto, ChangeCancellationBillingDto } from './dto/cancel-job.dto';
 import { ReinstateJobDto } from './dto/reinstate-job.dto';
 import { ResetJobDeliveryDto } from './dto/reset-job-delivery.dto';
-import { ResetJobTaskDto } from './dto/reset-job-task.dto';
+import { ResetJobTaskDto, VoidCareConsentDto } from './dto/reset-job-task.dto';
 import {
   applyVisitDeliveryResetMetadata,
   jobHasDeliveryToReset,
@@ -84,6 +84,9 @@ import { VisitObservationsCatalogService } from '../service-user-observations/vi
 import { EcmEvaluationService } from '../ecm/ecm-evaluation.service';
 import { VisitAttendanceService } from '../visit-attendance/visit-attendance.service';
 import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
+import { VisitDeliveryResetService } from './visit-delivery-reset.service';
+import { VisitTaskResetService } from './visit-task-reset.service';
+import { VisitConsentVoidService } from './visit-consent-void.service';
 import {
   AUTHORED_LOG_TYPES,
   logEntryRolesById,
@@ -195,6 +198,9 @@ export class ScheduledJobsHousekeepingService {
     private readonly visitTimeline: VisitTimelineService,
     private readonly carerPush: CarerVisitPushHook,
     private readonly orgSettings: OrganisationGeneralSettingsService,
+    private readonly visitReset: VisitDeliveryResetService,
+    private readonly taskReset: VisitTaskResetService,
+    private readonly consentVoid: VisitConsentVoidService,
   ) {}
 
   /** Staff JWT actors get branch scope checks; employee-app may pass a userId string. */
@@ -232,7 +238,8 @@ export class ScheduledJobsHousekeepingService {
       select: { id: true, metadata: true },
     });
     if (!job) throw new NotFoundException('Scheduled job not found');
-    const timeline = await this.visitTimeline.listForJob(jobId);
+    // The office history shows every delivery: rows superseded by "Reset to planned" are marked (JRY-183).
+    const timeline = await this.visitTimeline.listForJob(jobId, { includeSuperseded: true });
     const jobMeta = this.parseJobMetadata(job.metadata);
     const incidentPhotos = incidentPhotosBySourceId(jobMeta);
 
@@ -394,7 +401,7 @@ export class ScheduledJobsHousekeepingService {
         where: { scheduledJobId: jobId, clientVoiceNoteId: { in: allIds }, deletedAt: null },
       }),
       this.prisma.visitTimelineEvent.findMany({
-        where: { scheduledJobId: jobId, isDraft: false },
+        where: { supersededByResetId: null, scheduledJobId: jobId, isDraft: false },
         select: { id: true, sourceType: true, sourceId: true, logEntryId: true },
       }),
     ]);
@@ -527,7 +534,7 @@ export class ScheduledJobsHousekeepingService {
     allocations: Array<{ id: string; employeeId: string; status: AllocationStatus }>;
   }): Promise<void> {
     const events = await this.prisma.visitAttendanceEvent.findMany({
-      where: { scheduledJobId: input.jobId },
+      where: { supersededByResetId: null, scheduledJobId: input.jobId },
       select: {
         eventType: true,
         verificationMethod: true,
@@ -2147,219 +2154,43 @@ export class ScheduledJobsHousekeepingService {
   }
 
   /**
-   * Wipe clock-in and this-visit care writes so the carer app shows the
-   * initial Clock-in screen again. Hard-deletes attendance events (incl. SOS),
-   * tasks, MAR, observations, body maps and the visit reconciliation (pay/charge)
-   * for this job. Allocations and planned times stay. Works whether or not the
-   * visit was completed, but is blocked once the visit is in a payroll or
-   * invoice run (remove it from that run first).
+   * JRY-183: "Reset to planned" — the visit can be delivered again while the earlier delivery is kept as
+   * superseded evidence (VisitDeliveryResetService). Nothing is deleted.
    */
+  async resetJobDeliveryPreview(user: RequestUser, id: string) {
+    await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), id);
+    return this.visitReset.preview(user, id);
+  }
+
   async resetJobDelivery(
     user: RequestUser,
     id: string,
     dto: ResetJobDeliveryDto,
     meta?: RequestAuditMeta,
   ) {
-    const userId = user.id;
     await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), id);
-    const existing = await this.prisma.scheduledJob.findFirst({
-      where: { id, deletedAt: null, isActive: true },
+    const outcome = await this.visitReset.reset(user, id, dto, meta);
+    await this.ecmEvaluation.evaluateJobSafe(id);
+    const updated = await this.prisma.scheduledJob.findFirst({
+      where: { id, deletedAt: null },
       include: housekeepingInclude,
     });
-    if (!existing) throw new NotFoundException('Scheduled job not found');
-    if (
-      existing.status === PrismaJobStatus.CANCELLED ||
-      existing.status === PrismaJobStatus.CALLED_OFF
-    ) {
-      throw new BadRequestException('Reinstate a cancelled visit before resetting delivery');
-    }
-
-    const visits = existing.visits ?? [];
-    const employeeApp = jsonObject(this.parseJobMetadata(existing.metadata).employeeApp);
-    const checkIns = jsonObject(employeeApp?.checkIns);
-    const eligible = jobHasDeliveryToReset({
-      status: existing.status,
-      allocations: existing.allocations,
-      visits,
-      checkIn: employeeApp?.checkIn ?? (checkIns && Object.keys(checkIns).length > 0 ? checkIns : null),
-    });
-    if (!eligible) {
-      throw new BadRequestException('This visit has no clock-in or delivery to reset');
-    }
-
-    // Financial guard — once a visit's reconciliation is pulled into a payroll
-    // or invoice run those lines hold it with onDelete: Restrict, and the run
-    // may already be paid or invoiced. Block the reset and make the office
-    // remove the visit from that run first, rather than silently unwinding
-    // committed pay/billing.
-    const [payrollLine, invoiceLine] = await Promise.all([
-      this.prisma.payrollRunLine.findFirst({
-        where: { visitReconciliation: { scheduledJobId: id } },
-        select: { id: true },
-      }),
-      this.prisma.invoiceRunLine.findFirst({
-        where: { visitReconciliation: { scheduledJobId: id } },
-        select: { id: true },
-      }),
-    ]);
-    if (payrollLine || invoiceLine) {
-      throw new BadRequestException(
-        'This visit is already in a payroll or invoice run. Remove it from that run before resetting.',
-      );
-    }
-
-    const reason = dto.reason.trim();
-    const resetAt = new Date();
-    const resetAtIso = resetAt.toISOString();
-    const visitIds = visits.map((visit) => visit.id);
-
-    const resetResult = await this.prisma.$transaction(async (tx) => {
-      await tx.scheduledVisit.updateMany({
-        where: { scheduledJobId: id, deletedAt: null, isActive: true },
-        data: {
-          status: PrismaVisitStatus.PLANNED,
-          actualStartDateTime: null,
-          actualEndDateTime: null,
-          updatedById: userId,
-        },
-      });
-
-      await tx.jobAllocation.updateMany({
-        where: { scheduledJobId: id, deletedAt: null, isActive: true },
-        data: { actualStartDateTime: null, actualEndDateTime: null },
-      });
-
-      await tx.visitCareConsent.deleteMany({ where: { scheduledJobId: id } });
-      await tx.scheduledVisitTaskCompletion.deleteMany({ where: { scheduledJobId: id } });
-      await tx.visitTimelineEvent.deleteMany({ where: { scheduledJobId: id } });
-      await tx.visitAreaLock.deleteMany({ where: { scheduledJobId: id } });
-      await tx.visitCheckInMethodGrant.deleteMany({ where: { scheduledJobId: id } });
-      await tx.ecmNotificationEvidence.deleteMany({ where: { scheduledJobId: id } });
-      await tx.lateVisitAlertLog.deleteMany({ where: { scheduledJobId: id } });
-      await tx.carerVisitPushReceipt.deleteMany({ where: { scheduledJobId: id } });
-      await tx.ecmException.deleteMany({ where: { scheduledJobId: id } });
-      // Clock-in/out + SOS live here (VisitAttendanceEventType.CARER_SOS), not
-      // just in metadata — wipe them so nothing reappears after refresh.
-      await tx.visitAttendanceEvent.deleteMany({ where: { scheduledJobId: id } });
-      // Pay/charge outcome for this visit — safe to delete now the payroll /
-      // invoice guard above has confirmed the visit is in no financial run.
-      await tx.visitReconciliation.deleteMany({ where: { scheduledJobId: id } });
-      await tx.ecmVisitEvaluation.updateMany({
-        where: { scheduledJobId: id },
-        data: {
-          actualCheckInAt: null,
-          actualCheckOutAt: null,
-          actualDurationMinutes: null,
-          startVarianceMinutes: null,
-          endVarianceMinutes: null,
-          durationVarianceMinutes: null,
-        },
-      });
-
-      await tx.visitAction.updateMany({
-        where: { scheduledJobId: id, deletedAt: null },
-        data: { completedAt: null, completedById: null, status: null },
-      });
-
-      if (visitIds.length > 0) {
-        await tx.medicationAdministrationEvent.deleteMany({
-          where: { visitId: { in: visitIds } },
-        });
-      }
-
-      const observations = await tx.serviceUserObservation.findMany({
-        where: { serviceUserId: existing.serviceUserId, deletedAt: null },
-        select: { id: true, payload: true },
-      });
-      const observationIds = observations
-        .filter((row) => observationPayloadJobId(row.payload) === id)
-        .map((row) => row.id);
-      if (observationIds.length > 0) {
-        // Hard delete — child readings cascade (onDelete: Cascade).
-        await tx.serviceUserObservation.deleteMany({
-          where: { id: { in: observationIds } },
-        });
-      }
-
-      const bodyMapRows = await tx.bodyMapRecord.findMany({
-        where: { serviceUserId: existing.serviceUserId },
-        select: { id: true, observationDetails: true },
-      });
-      const bodyMapIds = bodyMapRows
-        .filter((row) => jsonObject(row.observationDetails)?.scheduledJobId === id)
-        .map((row) => row.id);
-      if (bodyMapIds.length > 0) {
-        // Hard delete the visit's body maps — markers, photos, wound/pressure
-        // assessments, reviews, safeguarding checks and alerts all cascade
-        // (onDelete: Cascade), so the visit returns to its initial state.
-        await tx.bodyMapRecord.deleteMany({ where: { id: { in: bodyMapIds } } });
-      }
-
-      const activeAllocations = await tx.jobAllocation.count({
-        where: {
-          scheduledJobId: id,
-          deletedAt: null,
-          isActive: true,
-          status: { in: ACTIVE_ALLOCATION },
-        },
-      });
-      let nextJobStatus: PrismaJobStatus = PrismaJobStatus.UNALLOCATED;
-      if (activeAllocations >= existing.requiredCarers) {
-        nextJobStatus = PrismaJobStatus.ALLOCATED;
-      } else if (activeAllocations > 0) {
-        nextJobStatus = PrismaJobStatus.NEEDS_ATTENTION;
-      }
-
-      const metadata = applyVisitDeliveryResetMetadata(this.parseJobMetadata(existing.metadata), {
-        resetAt: resetAtIso,
-        reason,
-        resetById: userId,
-      });
-
-      const updated = await tx.scheduledJob.update({
-        where: { id },
-        data: {
-          status: nextJobStatus,
-          metadata: metadata as Prisma.InputJsonValue,
-          updatedById: userId,
-        },
-        include: housekeepingInclude,
-      });
-
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.SCHEDULING,
-        action: AuditAction.SCHEDULED_JOB_DELIVERY_RESET,
-        recordType: 'ScheduledJob',
-        recordId: id,
-        oldValues: auditSnapshot({
-          status: existing.status,
-          visitStatuses: visits.map((visit) => visit.status),
-        }),
-        newValues: auditSnapshot({
-          status: updated.status,
-          deliveryResetAt: resetAtIso,
-          reason,
-        }),
-        ipAddress: meta?.ipAddress,
-        userAgent: meta?.userAgent,
-      });
-
-      return {
-        message: 'Visit reset to planned',
-        data: this.mapDayJob(updated),
-      };
-    });
-
-    await this.ecmEvaluation.evaluateJobSafe(id);
-    return resetResult;
+    if (!updated) throw new NotFoundException('Scheduled job not found');
+    return {
+      message: outcome.override ? 'Visit reset to planned by override' : 'Visit reset to planned',
+      data: { ...this.mapDayJob(updated), reset: outcome },
+    };
   }
 
   /**
-   * Wipe one task completion (and linked this-visit MAR / obs) so the carer
-   * sees that task at its initial state. Clock-in and other tasks stay.
+   * RP-93: reset one task so the carer records it again. The earlier record is kept and marked superseded
+   * (VisitTaskResetService); MAR, observations and body maps are never changed by it.
    */
+  async resetJobTaskPreview(user: RequestUser, jobId: string, assignmentKey: string) {
+    await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), jobId);
+    return this.taskReset.preview(user, jobId, assignmentKey);
+  }
+
   async resetJobTask(
     user: RequestUser,
     jobId: string,
@@ -2367,194 +2198,22 @@ export class ScheduledJobsHousekeepingService {
     dto: ResetJobTaskDto,
     meta?: RequestAuditMeta,
   ) {
-    const userId = user.id;
     await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), jobId);
-    const parsed = parseVisitTaskAssignmentKey(assignmentKey);
-    if (!parsed.stampKey || (parsed.kind === 'planned' && !parsed.assignmentId) || (parsed.kind === 'extra' && !parsed.taskCatalogueTaskId)) {
-      throw new BadRequestException('Task id is required');
-    }
+    const outcome = await this.taskReset.reset(user, jobId, assignmentKey, dto, meta);
+    const tasks = await this.getVisitJobTasks(user, jobId, meta);
+    return { ...tasks, reset: outcome };
+  }
 
-    const existing = await this.prisma.scheduledJob.findFirst({
-      where: { id: jobId, deletedAt: null, isActive: true },
-      include: housekeepingInclude,
-    });
-    if (!existing) throw new NotFoundException('Scheduled job not found');
-    if (
-      existing.status === PrismaJobStatus.CANCELLED ||
-      existing.status === PrismaJobStatus.CALLED_OFF
-    ) {
-      throw new BadRequestException('Reinstate a cancelled visit before resetting a task');
-    }
+  /** RP-94: void a visit's consent-to-care record (kept with who, when and why) so consent is recorded again. */
+  async voidCareConsentPreview(user: RequestUser, jobId: string) {
+    await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), jobId);
+    return this.consentVoid.preview(user, jobId);
+  }
 
-    const completion = parsed.kind === 'planned'
-      ? await this.prisma.scheduledVisitTaskCompletion.findFirst({
-          where: { scheduledJobId: jobId, assignmentId: parsed.assignmentId! },
-        })
-      : await this.prisma.scheduledVisitTaskCompletion.findFirst({
-          where: {
-            scheduledJobId: jobId,
-            assignmentId: null,
-            taskCatalogueTaskId: parsed.taskCatalogueTaskId!,
-          },
-        });
-    if (!completion || !taskCompletionHasDeliveryToReset(completion)) {
-      throw new BadRequestException('This task has nothing to reset');
-    }
-
-    const catalogueTaskId = completion.taskCatalogueTaskId;
-    const assignment = parsed.assignmentId
-      ? await this.prisma.serviceUserVisitTaskAssignment.findFirst({
-          where: { id: parsed.assignmentId, deletedAt: null },
-          include: { task: { include: { category: { include: { group: true } } } } },
-        })
-      : null;
-    const catalogueTask = assignment
-      ? assignment.task
-      : catalogueTaskId
-        ? await this.prisma.taskCatalogueTask.findFirst({
-            where: { id: catalogueTaskId, deletedAt: null },
-            include: { category: { include: { group: true } } },
-          })
-        : null;
-    if (!catalogueTask) throw new NotFoundException('Visit task not found');
-
-    const flagsJson =
-      catalogueTask.flagsJson && typeof catalogueTask.flagsJson === 'object'
-        ? (catalogueTask.flagsJson as Record<string, unknown>)
-        : null;
-    const taskName = catalogueTask.name;
-    const groupCode = catalogueTask.category?.group?.code ?? null;
-    const wipeMar = isEmarMedicationPromptTask({ name: taskName, flagsJson });
-    const obsLink = resolveTaskObsLink({ name: taskName, groupCode, flagsJson });
-    const wipeBodyMap =
-      catalogueFeedsBodyMap(flagsJson) || obsLink?.observationTypeCode === 'BODY_MAP';
-
-    const reason = dto.reason.trim();
-    const resetAt = new Date();
-    const resetAtIso = resetAt.toISOString();
-    const visitIds = (existing.visits ?? []).map((visit) => visit.id);
-    const timelineSourceIds = [parsed.stampKey, parsed.assignmentId, catalogueTaskId].filter(
-      (value): value is string => Boolean(value),
-    );
-
-    await this.prisma.$transaction(async (tx) => {
-      await tx.scheduledVisitTaskCompletion.delete({ where: { id: completion.id } });
-
-      if (timelineSourceIds.length > 0) {
-        await tx.visitTimelineEvent.deleteMany({
-          where: {
-            scheduledJobId: jobId,
-            sourceType: 'task',
-            sourceId: { in: timelineSourceIds },
-          },
-        });
-      }
-
-      if (wipeMar && visitIds.length > 0) {
-        await tx.medicationAdministrationEvent.updateMany({
-          where: { visitId: { in: visitIds }, deletedAt: null },
-          data: { deletedAt: resetAt, isActive: false, deletedById: userId },
-        });
-      }
-
-      if (obsLink) {
-        const type = await tx.observationType.findFirst({
-          where: { code: obsLink.observationTypeCode, isActive: true },
-          select: { id: true },
-        });
-        if (type) {
-          const observations = await tx.serviceUserObservation.findMany({
-            where: {
-              serviceUserId: existing.serviceUserId,
-              observationTypeId: type.id,
-              deletedAt: null,
-            },
-            select: { id: true, payload: true },
-          });
-          const observationIds = observations
-            .filter((row) => observationPayloadJobId(row.payload) === jobId)
-            .map((row) => row.id);
-          if (observationIds.length > 0) {
-            await tx.serviceUserObservation.updateMany({
-              where: { id: { in: observationIds } },
-              data: { deletedAt: resetAt, isActive: false, deletedById: userId },
-            });
-          }
-        }
-      }
-
-      if (wipeBodyMap) {
-        const bodyMapRows = await tx.bodyMapRecord.findMany({
-          where: { serviceUserId: existing.serviceUserId },
-          select: { id: true, observationDetails: true },
-        });
-        for (const row of bodyMapRows) {
-          const details = jsonObject(row.observationDetails);
-          if (!details || details.scheduledJobId !== jobId) continue;
-          const next = { ...details };
-          delete next.scheduledJobId;
-          delete next.scheduledVisitId;
-          await tx.bodyMapRecord.update({
-            where: { id: row.id },
-            data: { observationDetails: next as Prisma.InputJsonValue, updatedById: userId },
-          });
-        }
-      }
-
-      const metadata = applyVisitTaskResetMetadata(this.parseJobMetadata(existing.metadata), {
-        assignmentId: parsed.stampKey,
-        resetAt: resetAtIso,
-        reason,
-        resetById: userId,
-      });
-      await tx.scheduledJob.update({
-        where: { id: jobId },
-        data: {
-          metadata: metadata as Prisma.InputJsonValue,
-          updatedById: userId,
-        },
-      });
-
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.SCHEDULING,
-        action: AuditAction.SCHEDULED_JOB_TASK_RESET,
-        recordType: 'ScheduledVisitTaskCompletion',
-        recordId: completion.id,
-        oldValues: auditSnapshot({
-          assignmentId: parsed.stampKey,
-          taskName,
-          isCompleted: completion.isCompleted,
-        }),
-        newValues: auditSnapshot({
-          assignmentId: parsed.stampKey,
-          taskResetAt: resetAtIso,
-          reason,
-          wipedMar: wipeMar,
-          wipedObservationType: obsLink?.observationTypeCode ?? null,
-        }),
-        ipAddress: meta?.ipAddress,
-        userAgent: meta?.userAgent,
-      });
-    });
-
-    // Office row in the visit Log so the reset (and why) shows with the Office tag and who.
-    await this.visitTimeline.upsertEvent({
-      scheduledJobId: jobId,
-      scheduledVisitId: visitIds[0] ?? null,
-      eventType: 'task',
-      sourceType: 'task',
-      sourceId: `office_reset:${parsed.stampKey}:${resetAt.getTime()}`,
-      title: `${taskName} — reset`,
-      detail: `Reason: ${reason}`,
-      tone: 'warning',
-      occurredAt: resetAt,
-      actorKind: 'office',
-      createdByUserId: userId,
-    });
-
-    return this.getVisitJobTasks(user, jobId, meta);
+  async voidCareConsent(user: RequestUser, jobId: string, dto: VoidCareConsentDto, meta?: RequestAuditMeta) {
+    await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), jobId);
+    const outcome = await this.consentVoid.void(user, jobId, dto, meta);
+    return { message: outcome.override ? 'Consent record voided by override' : 'Consent record voided', data: outcome };
   }
 
   /**
@@ -2674,7 +2333,7 @@ export class ScheduledJobsHousekeepingService {
         },
       }),
       this.prisma.scheduledVisitTaskCompletion.findMany({
-        where: { scheduledJobId: job.id },
+        where: { supersededByResetId: null, scheduledJobId: job.id },
         include: {
           completedBy: {
             select: {
@@ -2936,7 +2595,7 @@ export class ScheduledJobsHousekeepingService {
       const recorded = new Set(
         (
           await this.prisma.scheduledVisitTaskCompletion.findMany({
-            where: { scheduledJobId: job.id, assignmentId: { in: assignmentIds } },
+            where: { supersededByResetId: null, scheduledJobId: job.id, assignmentId: { in: assignmentIds } },
             select: { assignmentId: true },
           })
         ).map((row) => row.assignmentId),
@@ -3083,7 +2742,7 @@ export class ScheduledJobsHousekeepingService {
     // Office saves: remember each task's state before saving, so the visit Log can show what changed.
     const tasksBeforeSave = userId
       ? await this.prisma.scheduledVisitTaskCompletion.findMany({
-          where: { scheduledJobId: job.id },
+          where: { supersededByResetId: null, scheduledJobId: job.id },
           select: {
             assignmentId: true,
             taskCatalogueTaskId: true,
@@ -3098,13 +2757,13 @@ export class ScheduledJobsHousekeepingService {
       for (const item of plannedNormalized) {
         const assignment = assignmentById.get(item.assignmentId!);
         if (!assignment) continue;
+        // Current delivery only: a completion superseded by "Reset to planned" (JRY-183) is kept as evidence.
+        const currentCompletion = await tx.scheduledVisitTaskCompletion.findFirst({
+          where: { scheduledJobId: job.id, assignmentId: assignment.id, supersededByResetId: null },
+          select: { id: true },
+        });
         await tx.scheduledVisitTaskCompletion.upsert({
-          where: {
-            scheduledJobId_assignmentId: {
-              scheduledJobId: job.id,
-              assignmentId: assignment.id,
-            },
-          },
+          where: { id: currentCompletion?.id ?? '00000000-0000-0000-0000-000000000000' },
           create: {
             scheduledJobId: job.id,
             assignmentId: assignment.id,
@@ -3130,6 +2789,7 @@ export class ScheduledJobsHousekeepingService {
         if (!task) continue;
         const existing = await tx.scheduledVisitTaskCompletion.findFirst({
           where: {
+            supersededByResetId: null,
             scheduledJobId: job.id,
             taskCatalogueTaskId: task.id,
             assignmentId: null,
@@ -3168,6 +2828,7 @@ export class ScheduledJobsHousekeepingService {
       if (options?.pruneMissingExtras !== false) {
         await tx.scheduledVisitTaskCompletion.deleteMany({
           where: {
+            supersededByResetId: null,
             scheduledJobId: job.id,
             assignmentId: null,
             ...(retainedExtraTaskIds.length > 0

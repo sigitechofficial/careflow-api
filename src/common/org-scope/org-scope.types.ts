@@ -1,3 +1,10 @@
+import {
+  BRANCH_SCOPED_SYSTEM_ROLES,
+  COMPANY_WIDE_SYSTEM_ROLES,
+  SYSTEM_ROLE,
+  maxSystemRoleRank,
+} from '../auth/system-roles';
+
 /**
  * Approach A organizational scope (single-tenant company per deployment).
  *
@@ -18,83 +25,35 @@ export type OrgScope = {
    */
   locationIds: string[] | null;
   scopeType: OrgScopeType;
+  /** Display names of the roles held (for messages only, never for privilege). */
   roles: string[];
+  /** System keys of the built-in roles held: the only role identity used for privilege. */
+  roleKeys: string[];
   permissions: string[];
   /** The signed-in office user (set by `fromRequestUser`); used for "staff I added" visibility. */
   userId?: string;
 };
 
-/** Identity role names (must match `identity.Role.name`). */
-export const IDENTITY_ROLE = {
-  SUPER_ADMIN: 'Super Admin',
-  ADMIN: 'Admin',
-  BRANCH_ADMIN: 'Branch Admin',
-  MASTER_STAFF_ALLOCATION: 'Master Staff Allocation',
-  STAFF_ALLOCATION: 'Staff Allocation',
-  MANAGER: 'Manager',
-  CARE_COORDINATOR: 'Care Coordinator',
-  HR: 'HR',
-} as const;
-
 /**
- * Roles that always see the whole company (ignore UserLocation).
- * All other identity roles are branch-restricted via UserLocation / employment.
+ * Identity roles are recognised by their immutable system key, never by their editable display name
+ * (QA-V4-001). See `src/common/auth/system-roles.ts`.
  */
-export const COMPANY_WIDE_IDENTITY_ROLES = new Set<string>([
-  IDENTITY_ROLE.SUPER_ADMIN,
-  IDENTITY_ROLE.ADMIN,
-  IDENTITY_ROLE.MASTER_STAFF_ALLOCATION,
-]);
-
-/**
- * Roles that default to branch ACL (UserLocation / employment).
- * Manager / HR / Care Coordinator also use UserLocation when assigned — see UsersService.
- */
-export const BRANCH_SCOPED_IDENTITY_ROLES = new Set<string>([
-  IDENTITY_ROLE.BRANCH_ADMIN,
-  IDENTITY_ROLE.STAFF_ALLOCATION,
-  IDENTITY_ROLE.MANAGER,
-  IDENTITY_ROLE.CARE_COORDINATOR,
-  IDENTITY_ROLE.HR,
-]);
-
-/** Roles an actor may never assign above their own privilege. */
-export const ROLE_PRIVILEGE_RANK: Record<string, number> = {
-  [IDENTITY_ROLE.SUPER_ADMIN]: 100,
-  [IDENTITY_ROLE.ADMIN]: 80,
-  [IDENTITY_ROLE.MASTER_STAFF_ALLOCATION]: 60,
-  [IDENTITY_ROLE.BRANCH_ADMIN]: 50,
-  [IDENTITY_ROLE.MANAGER]: 40,
-  [IDENTITY_ROLE.CARE_COORDINATOR]: 30,
-  [IDENTITY_ROLE.HR]: 30,
-  [IDENTITY_ROLE.STAFF_ALLOCATION]: 20,
-};
-
-export function maxRolePrivilege(roles: string[]): number {
-  let max = 0;
-  for (const role of roles) {
-    const rank = ROLE_PRIVILEGE_RANK[role] ?? 10;
-    if (rank > max) max = rank;
-  }
-  return max;
+/** Highest built-in role rank among the given system keys (custom roles are judged by their permissions). */
+export function maxRolePrivilege(roleKeys: readonly string[] | null | undefined): number {
+  return maxSystemRoleRank(roleKeys);
 }
 
-export function resolveScopeType(roles: string[]): OrgScopeType {
-  if (roles.includes(IDENTITY_ROLE.SUPER_ADMIN)) return 'platform';
-  if (
-    roles.includes(IDENTITY_ROLE.ADMIN) ||
-    roles.includes(IDENTITY_ROLE.MASTER_STAFF_ALLOCATION)
-  ) {
-    return 'company';
-  }
-  // Manager / HR / Coordinator / Branch Admin / Staff Allocation → branch ACL.
-  if (roles.some((r) => BRANCH_SCOPED_IDENTITY_ROLES.has(r))) {
-    return 'branch';
-  }
-  // Unknown legacy roles: treat as branch-scoped (must assign UserLocation).
+/** Scope type from the system keys of the roles held. */
+export function resolveScopeType(roleKeys: readonly string[] | null | undefined): OrgScopeType {
+  const keys = roleKeys ?? [];
+  if (keys.includes(SYSTEM_ROLE.SUPER_ADMIN)) return 'platform';
+  if (COMPANY_WIDE_SYSTEM_ROLES.some((k) => keys.includes(k))) return 'company';
+  // Manager / HR / Coordinator / Branch Admin / Staff Allocation, custom and unknown roles → branch ACL.
+  if (BRANCH_SCOPED_SYSTEM_ROLES.some((k) => keys.includes(k))) return 'branch';
   return 'branch';
 }
 
-export function isCompanyWideRoles(roles: string[]): boolean {
-  return resolveScopeType(roles) === 'platform' || resolveScopeType(roles) === 'company';
+export function isCompanyWideRoles(roleKeys: readonly string[] | null | undefined): boolean {
+  const t = resolveScopeType(roleKeys);
+  return t === 'platform' || t === 'company';
 }

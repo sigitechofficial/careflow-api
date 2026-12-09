@@ -1,3 +1,4 @@
+import { chargeRulesInForce } from './charge-card-version.util';
 import { FundingStatus, Prisma } from '@prisma/client';
 import { type FundingSplitLine, buildFundingSplits } from './billing-run.util';
 import { calculateBillableAmount } from './visit-reconciliation.util';
@@ -217,7 +218,8 @@ export async function loadPerFunderChargeCalculation(
     let cardGrossAmount: number | null = null;
     if (chargeCardId) {
       const [rules, card] = await Promise.all([
-        db.chargeCardRule.findMany({ where: { chargeCardId } }),
+        // RP-07: the rates in force on the visit's day.
+        chargeRulesInForce(db as never, chargeCardId, params.approvedBillStart ?? params.billRateAnchor, params.timeZone),
         db.chargeCard.findUnique({
           where: { id: chargeCardId },
           select: { defaultChargeMethod: true },

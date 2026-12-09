@@ -25,8 +25,8 @@ describe('audit log: survey entries limited to people with results access', () =
     };
     return { prisma, service: new AuditLogsService(prisma) };
   }
-  const coordinator = { id: 'u1', email: 'u1@x', roles: ['Care Coordinator'], permissions: ['audit_logs.read', 'surveys.read'], accountKind: 'user', assignedLocationIds: null } as any;
-  const admin = { ...coordinator, roles: ['Admin'] };
+  const coordinator = { id: 'u1', email: 'u1@x', roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'], permissions: ['audit_logs.read', 'surveys.read'], accountKind: 'user', assignedLocationIds: null } as any;
+  const admin = { ...coordinator, roles: ['Admin'], roleKeys: ['ADMIN'] };
   const inspector = { ...coordinator, roles: ['Temporary Inspector'], permissions: ['audit_logs.read'] };
 
   it('finds the survey an entry is about', () => {

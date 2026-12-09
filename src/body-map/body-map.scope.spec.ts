@@ -14,8 +14,8 @@ import { RecordScopeGuard } from '../common/scope/record-scope.guard';
 import { Reflector } from '@nestjs/core';
 import { RECORD_SCOPE_KEY } from '../common/scope/record-scope.decorator';
 
-const branchA: any = { id: 'u-a', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
-const admin: any = { id: 'admin', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+const branchA: any = { id: 'u-a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
+const admin: any = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
 const AUDIENCE_A = {
   OR: [{ locationId: { in: ['loc-a'] } }, { assignments: { some: { deletedAt: null, locationId: { in: ['loc-a'] } } } }],
 };

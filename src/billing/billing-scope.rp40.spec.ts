@@ -17,8 +17,8 @@ import { FundingContractsService } from './funding-contracts.service';
  * - Charge / pay cards belong to what they are attached to; organisation configuration is read by every
  *   branch and changed organisation-wide.
  */
-const companyUser: any = { id: 'admin', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
-const greenwich: any = { id: 'om-g', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-g'] };
+const companyUser: any = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+const greenwich: any = { id: 'om-g', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-g'] };
 const greenwichFinance: any = { ...greenwich, permissions: ['billing.scope.organisation'] };
 
 function ctx(rules: RecordScopeRule[], req: Record<string, unknown>): ExecutionContext {
@@ -216,7 +216,7 @@ describe('RP-40 billing branch scope', () => {
         invoiceRun: { findMany: jest.fn(() => Promise.resolve([revive(run)])) },
         user: { findMany: jest.fn(() => Promise.resolve([])) },
       });
-      const s = new InvoiceRunsService(prisma, {} as never, {} as never, {} as never, {} as never, new OrgScopeService(prisma));
+      const s = new InvoiceRunsService(prisma, {} as never, {} as never, {} as never, {} as never, new OrgScopeService(prisma), {} as never);
       return { s, prisma };
     }
     const revive = (r: any) => ({

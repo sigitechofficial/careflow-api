@@ -6,6 +6,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 @Injectable()
 export class FlashMessageNotificationHook {
@@ -32,7 +33,7 @@ export class FlashMessageNotificationHook {
 
   private async managerUserIds(): Promise<string[]> {
     const roles = await this.prisma.role.findMany({
-      where: { name: { in: ['Admin', 'Manager'] }, deletedAt: null },
+      where: { systemKey: { in: [SYSTEM_ROLE.ADMIN, SYSTEM_ROLE.MANAGER] }, deletedAt: null },
       select: { id: true },
     });
     if (!roles.length) return [];

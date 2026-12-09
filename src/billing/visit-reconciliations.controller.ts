@@ -189,7 +189,7 @@ export class VisitReconciliationsController {
     @Body() dto: SetVisitBillableAmountDto,
     @Req() req: Request,
   ) {
-    return this.service.setBillableAmount(user.id, id, dto, getRequestAuditMeta(req));
+    return this.service.setBillableAmount(user, id, dto, getRequestAuditMeta(req));
   }
 
   @Post(':id/approve')

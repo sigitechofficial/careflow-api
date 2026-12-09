@@ -9,13 +9,13 @@ const NOW = new Date('2026-11-23T10:00:00.000Z');
 const day = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const ADMIN = {
   id: 'u-1',
-  roles: ['Super Admin'],
+  roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'],
   permissions: [],
   assignedLocationIds: null,
 } as any;
 const EVIDENCE_ONLY = {
   id: 'u-2',
-  roles: ['Care Coordinator'],
+  roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'],
   permissions: ['cqc_evidence.read'],
   assignedLocationIds: ['loc-a'],
 } as any;

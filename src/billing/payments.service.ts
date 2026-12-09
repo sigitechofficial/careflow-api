@@ -1,9 +1,14 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AuditModule } from '../audit-logs/enums/audit-module.enum';
+import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import {
+  InvoiceDocumentStatus,
   InvoiceRunAuditAction,
   InvoiceRunStatus,
   PaymentMatchStatus,
@@ -17,7 +22,7 @@ import {
   CreatePaymentDto,
   PaymentsQueryDto,
 } from './dto/payments.dto';
-import { formatMoney, parseBillingDateOnly } from './billing-run.util';
+import { parseBillingDateOnly } from './billing-run.util';
 import { serviceUserIdsForLocation } from './billing-location-scope.util';
 import { recordInvoiceRunAuditEvent } from './invoice-run-audit.util';
 import { transitionInvoiceRun } from './invoice-run-state.util';
@@ -86,9 +91,55 @@ export type OutstandingInvoiceRun = {
   dueDate: string;
 };
 
+const ZERO = new Prisma.Decimal(0);
+
+/** RP-35: money from the API (at most 2 decimal places) as an exact decimal — never a float. */
+function money(v: number | string | Prisma.Decimal): Prisma.Decimal {
+  return new Prisma.Decimal(typeof v === 'number' ? v.toFixed(2) : v).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+}
+
+function sumAmounts(rows: Array<{ amount: Prisma.Decimal | number | string }>): Prisma.Decimal {
+  return rows.reduce((sum, r) => sum.plus(new Prisma.Decimal(r.amount as Prisma.Decimal.Value)), ZERO);
+}
+
+/** RP-34: what is still owed on one payer's invoice (total less credits and live payments). */
+function documentOutstanding(d: { total: Prisma.Decimal; creditedAmount: Prisma.Decimal; paidAmount: Prisma.Decimal; allocations?: Array<{ amount: Prisma.Decimal }> }): Prisma.Decimal {
+  const paid = d.allocations ? sumAmounts(d.allocations) : new Prisma.Decimal(d.paidAmount);
+  return Prisma.Decimal.max(ZERO, new Prisma.Decimal(d.total).minus(d.creditedAmount).minus(paid));
+}
+
+/** £1,234.50: exact, two decimals, thousands grouped (L5 money format). */
+function gbp(v: Prisma.Decimal | number | string): string {
+  const fixed = new Prisma.Decimal(v as Prisma.Decimal.Value).toFixed(2);
+  const neg = fixed.startsWith('-');
+  const [whole, pence] = (neg ? fixed.slice(1) : fixed).split('.');
+  return `${neg ? '-' : ''}£${whole!.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${pence}`;
+}
+
+/** Locks rows in id order (a fixed order, so two transactions never wait on each other in a cycle). */
+async function lockRowsInOrder(tx: Prisma.TransactionClient, rows: Array<{ table: string; id: string }>) {
+  for (const r of [...rows].sort((a, b) => a.id.localeCompare(b.id))) {
+    await tx.$queryRawUnsafe(`SELECT "id" FROM ${r.table} WHERE "id" = $1::uuid FOR UPDATE`, r.id);
+  }
+}
+
+/** The database's over-allocation guard, as a readable 409. */
+function overAllocationError(e: unknown): unknown {
+  const text = e instanceof Error ? e.message : String(e);
+  const m = /OVER_ALLOCATION: ([^\n"]+)/.exec(text);
+  if (m) return new ConflictException(`Not allocated: ${m[1]!.trim()}. Someone may have allocated money at the same time — reload and check.`);
+  if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+    return new ConflictException('This invoice is already linked to the payment');
+  }
+  return e;
+}
+
 @Injectable()
 export class PaymentsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit?: AuditLogsService,
+  ) {}
 
   async list(query?: PaymentsQueryDto) {
     const where: Prisma.PaymentWhereInput = {};
@@ -128,13 +179,13 @@ export class PaymentsService {
       .reduce((sum, b) => sum + b.count, 0);
     const overdueAmount = agedDebt
       .filter((b) => b.key !== '0-7')
-      .reduce((sum, b) => sum + this.parseMoney(b.amount), 0);
+      .reduce((sum, b) => sum.plus(b.amountDecimal), ZERO);
 
     return {
       data: {
         unmatchedPayments,
         overdueInvoices,
-        overdueAmount: formatMoney(overdueAmount),
+        overdueAmount: gbp(overdueAmount),
         agedDebt: agedDebt.map(({ bucket, count, amount }) => ({
           bucket,
           count,
@@ -151,12 +202,14 @@ export class PaymentsService {
     };
   }
 
+  /** RP-34: invoices (one payer each) with money outstanding, oldest due first. */
   async listOutstandingInvoiceRuns(locationId?: string) {
-    const rows = await this.loadReceivableInvoiceRuns(locationId);
+    const docs = await this.loadReceivableInvoices(locationId);
     return {
-      data: rows
-        .map((row) => this.mapOutstandingInvoiceRun(row))
-        .filter((row) => this.parseMoney(row.outstanding) > 0),
+      data: docs
+        .map((d) => this.mapOutstandingInvoice(d))
+        .filter((row) => row.outstandingValue.gt(0))
+        .map(({ outstandingValue: _v, ...row }) => row),
     };
   }
 
@@ -176,12 +229,18 @@ export class PaymentsService {
         ...this.mapRow(row),
         notes: row.notes,
         funderId: row.funderId,
+        // RP-35: reversed allocations stay on the record (who, when, why); only live ones count.
         allocations: row.allocations.map((a) => ({
           id: a.id,
           invoiceRunId: a.invoiceRunId,
           period: a.invoiceRun.periodLabel,
-          amount: formatMoney(Number(a.amount)),
+          amount: gbp(a.amount),
           notes: a.notes,
+          createdAt: a.createdAt.toISOString(),
+          reversed: a.reversedAt != null,
+          reversedAt: a.reversedAt?.toISOString() ?? null,
+          reversedById: a.reversedById,
+          reversalReason: a.reversalReason,
         })),
       },
     };
@@ -189,32 +248,32 @@ export class PaymentsService {
 
   async create(userId: string, dto: CreatePaymentDto) {
     const recordStatus = dto.recordStatus ?? PaymentRecordStatus.RECEIVED;
-    if (recordStatus === PaymentRecordStatus.FAILED && dto.amount > 0) {
+    const amount = money(dto.amount);
+    if (recordStatus === PaymentRecordStatus.FAILED && amount.gt(0)) {
       throw new BadRequestException('Failed payments must have zero amount');
     }
-    if (recordStatus !== PaymentRecordStatus.FAILED && dto.amount <= 0) {
+    if (recordStatus !== PaymentRecordStatus.FAILED && amount.lte(0)) {
       throw new BadRequestException('Payment amount must be greater than zero');
     }
 
-    const receivedDate = dto.receivedDate
-      ? parseBillingDateOnly(dto.receivedDate)
-      : null;
+    const receivedDate = dto.receivedDate ? parseBillingDateOnly(dto.receivedDate) : null;
     if (recordStatus === PaymentRecordStatus.RECEIVED && !receivedDate) {
       throw new BadRequestException('Received date is required for received payments');
     }
 
-    const allocations = dto.allocations ?? [];
+    const allocations = (dto.allocations ?? []).map((a) => ({ ...a, amount: money(a.amount) }));
     if (recordStatus === PaymentRecordStatus.FAILED && allocations.length > 0) {
       throw new BadRequestException('Failed payments cannot be allocated');
     }
-    this.validateAllocationTotal(dto.amount, allocations);
+    const total = allocations.reduce((sum, a) => sum.plus(a.amount), ZERO);
+    if (total.gt(amount)) throw new BadRequestException('Allocations exceed payment amount');
 
     const created = await this.prisma.$transaction(async (tx) => {
       const payment = await tx.payment.create({
         data: {
           reference: dto.reference.trim(),
           paymentType: dto.paymentType,
-          amount: dto.amount,
+          amount,
           receivedDate,
           recordStatus,
           currency: 'GBP',
@@ -222,144 +281,162 @@ export class PaymentsService {
           serviceUserId: dto.serviceUserId ?? null,
           notes: dto.notes?.trim() || null,
           createdById: userId,
-          matchStatus:
-            recordStatus === PaymentRecordStatus.FAILED
-              ? PaymentMatchStatus.UNMATCHED
-              : allocations.length === 0
-                ? PaymentMatchStatus.UNMATCHED
-                : PaymentMatchStatus.PARTIALLY_MATCHED,
-          matchedAmount: 0,
+          matchStatus: PaymentMatchStatus.UNMATCHED,
+          matchedAmount: ZERO,
         },
       });
-
-      let matchedAmount = 0;
       for (const allocation of allocations) {
-        await this.assertAllocatableInvoiceRun(tx, allocation.invoiceRunId, allocation.amount);
-        await tx.paymentAllocation.create({
-          data: {
-            paymentId: payment.id,
-            invoiceRunId: allocation.invoiceRunId,
-            amount: allocation.amount,
-            notes: allocation.notes?.trim() || null,
-            createdById: userId,
-          },
-        });
-        matchedAmount += allocation.amount;
-        await recordInvoiceRunAuditEvent(tx, {
-          invoiceRunId: allocation.invoiceRunId,
-          action: InvoiceRunAuditAction.PAYMENT_ALLOCATED,
-          actorUserId: userId,
-          detail: `${formatMoney(allocation.amount)} · ${dto.reference.trim()}`,
-          metadata: {
-            paymentId: payment.id,
-            amount: allocation.amount,
-            reference: dto.reference.trim(),
-          },
-        });
+        await this.allocateInTx(tx, userId, payment.id, allocation.invoiceDocumentId, allocation.amount, allocation.notes);
       }
-
-      if (matchedAmount > 0) {
-        for (const allocation of allocations) {
-          await this.syncInvoiceRunPaymentStatus(tx, allocation.invoiceRunId);
-        }
-        return tx.payment.update({
-          where: { id: payment.id },
-          data: {
-            matchedAmount,
-            matchStatus: this.resolveMatchStatus(dto.amount, matchedAmount),
-          },
-        });
-      }
-
-      return payment;
+      return tx.payment.findUniqueOrThrow({ where: { id: payment.id } });
     });
 
     return { message: 'Payment recorded', data: this.mapRow(created) };
   }
 
   async addAllocation(userId: string, paymentId: string, dto: AddPaymentAllocationDto) {
-    const payment = await this.prisma.payment.findUnique({
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await this.allocateInTx(tx, userId, paymentId, dto.invoiceDocumentId, money(dto.amount), dto.notes);
+      return tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
+    });
+    return { message: 'Allocation added', data: this.mapRow(updated) };
+  }
+
+  /**
+   * RP-35: one allocation, concurrency-safe. Inside the caller's transaction the payment and the invoice
+   * run rows are locked in id order (so two allocations queue instead of both passing their checks),
+   * the live allocations are re-read and both balances checked in exact decimals. The database trigger
+   * `guard_payment_allocation` repeats the check under the same locks, and keeps matchedAmount equal to
+   * the sum of live allocations.
+   */
+  private async allocateInTx(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    paymentId: string,
+    invoiceDocumentId: string,
+    amount: Prisma.Decimal,
+    notes?: string | null,
+  ) {
+    if (amount.lte(0)) throw new BadRequestException('Allocation amount must be greater than zero');
+    const target = await tx.invoiceDocument.findUnique({ where: { id: invoiceDocumentId }, select: { invoiceRunId: true } });
+    if (!target) throw new BadRequestException('Invoice not found');
+    // RP-35 / RP-34: payment, invoice and its run locked in id order; balances re-read under the locks.
+    await lockRowsInOrder(tx, [
+      { table: '"billing"."Payment"', id: paymentId },
+      { table: '"billing"."InvoiceDocument"', id: invoiceDocumentId },
+      { table: '"billing"."InvoiceRun"', id: target.invoiceRunId },
+    ]);
+    const payment = await tx.payment.findUnique({
       where: { id: paymentId },
-      include: { allocations: true },
+      include: { allocations: { where: { reversedAt: null } } },
     });
     if (!payment) throw new NotFoundException('Payment not found');
     if (payment.recordStatus !== PaymentRecordStatus.RECEIVED) {
       throw new BadRequestException('Only received payments can be allocated');
     }
-
-    const existing = payment.allocations.find((a) => a.invoiceRunId === dto.invoiceRunId);
-    if (existing) {
-      throw new BadRequestException('This invoice run is already linked to the payment');
+    if (payment.allocations.some((a) => a.invoiceDocumentId === invoiceDocumentId)) {
+      throw new BadRequestException('This invoice is already linked to the payment');
     }
-
-    const newMatched = Number(payment.matchedAmount) + dto.amount;
-    if (newMatched > Number(payment.amount) + 0.001) {
-      throw new BadRequestException('Allocation exceeds payment amount');
+    const paymentLeft = new Prisma.Decimal(payment.amount).minus(sumAmounts(payment.allocations));
+    if (amount.gt(paymentLeft)) {
+      throw new BadRequestException(`Allocation exceeds what is left of the payment (${gbp(paymentLeft)})`);
     }
-
-    const updated = await this.prisma.$transaction(async (tx) => {
-      await this.assertAllocatableInvoiceRun(tx, dto.invoiceRunId, dto.amount);
-      await tx.paymentAllocation.create({
+    const doc = await tx.invoiceDocument.findUniqueOrThrow({
+      where: { id: invoiceDocumentId },
+      include: { invoiceRun: { select: { status: true } }, allocations: { where: { reversedAt: null } } },
+    });
+    if (!RECEIVABLE_STATUSES.includes(doc.invoiceRun.status)) {
+      throw new BadRequestException('The invoice run must be approved before payment can be recorded');
+    }
+    if (doc.status === InvoiceDocumentStatus.VOID) throw new BadRequestException('This invoice is void');
+    const outstanding = documentOutstanding(doc);
+    if (amount.gt(outstanding)) {
+      throw new BadRequestException(`Allocation exceeds the outstanding balance of invoice ${doc.invoiceNumber} (${gbp(outstanding)})`);
+    }
+    const allocation = await tx.paymentAllocation
+      .create({
         data: {
           paymentId,
-          invoiceRunId: dto.invoiceRunId,
-          amount: dto.amount,
-          notes: dto.notes?.trim() || null,
+          invoiceRunId: doc.invoiceRunId,
+          invoiceDocumentId,
+          amount,
+          notes: notes?.trim() || null,
           createdById: userId,
         },
+      })
+      .catch((e: unknown) => {
+        throw overAllocationError(e);
       });
-      await recordInvoiceRunAuditEvent(tx, {
-        invoiceRunId: dto.invoiceRunId,
-        action: InvoiceRunAuditAction.PAYMENT_ALLOCATED,
-        actorUserId: userId,
-        detail: `${formatMoney(dto.amount)} · ${payment.reference}`,
-        metadata: {
-          paymentId,
-          amount: dto.amount,
-          reference: payment.reference,
-        },
-      });
-      await this.syncInvoiceRunPaymentStatus(tx, dto.invoiceRunId);
-      return tx.payment.update({
-        where: { id: paymentId },
-        data: {
-          matchedAmount: newMatched,
-          matchStatus: this.resolveMatchStatus(Number(payment.amount), newMatched),
-        },
-      });
+    await recordInvoiceRunAuditEvent(tx, {
+      invoiceRunId: doc.invoiceRunId,
+      action: InvoiceRunAuditAction.PAYMENT_ALLOCATED,
+      actorUserId: userId,
+      detail: `${gbp(amount)} · ${payment.reference} → ${doc.invoiceNumber}`,
+      metadata: {
+        paymentId,
+        allocationId: allocation.id,
+        invoiceDocumentId,
+        invoiceNumber: doc.invoiceNumber,
+        amount: amount.toFixed(2),
+        reference: payment.reference,
+      },
     });
-
-    return { message: 'Allocation added', data: this.mapRow(updated) };
+    await this.audit?.logAudit({
+      tx,
+      userId,
+      module: AuditModule.BILLING,
+      action: AuditAction.PAYMENT_ALLOCATED,
+      recordType: 'PaymentAllocation',
+      recordId: allocation.id,
+      newValues: { paymentId, invoiceDocumentId, invoiceNumber: doc.invoiceNumber, amount: amount.toFixed(2), reference: payment.reference },
+    });
+    await this.syncInvoiceRunPaymentStatus(tx, doc.invoiceRunId);
+    return allocation;
   }
 
-  async removeAllocation(paymentId: string, allocationId: string) {
-    const payment = await this.prisma.payment.findUnique({
-      where: { id: paymentId },
-      include: { allocations: true },
-    });
-    if (!payment) throw new NotFoundException('Payment not found');
-
-    const allocation = payment.allocations.find((a) => a.id === allocationId);
-    if (!allocation) throw new NotFoundException('Allocation not found');
-
-    const newMatched = Number(payment.matchedAmount) - Number(allocation.amount);
-    const invoiceRunId = allocation.invoiceRunId;
+  /**
+   * RP-35: taking an allocation off a payment is a reversal, never a delete: the row stays with who
+   * reversed it, when and why; the payment and the invoice balances follow; both are audited.
+   */
+  async reverseAllocation(userId: string, paymentId: string, allocationId: string, reason: string) {
+    const why = reason?.trim() ?? '';
+    if (why.length < 5) throw new BadRequestException('Say why the allocation is reversed (at least 5 characters)');
     const updated = await this.prisma.$transaction(async (tx) => {
-      await tx.paymentAllocation.delete({ where: { id: allocationId } });
-      await this.syncInvoiceRunPaymentStatus(tx, invoiceRunId);
-      return tx.payment.update({
-        where: { id: paymentId },
-        data: {
-          matchedAmount: Math.max(0, newMatched),
-          matchStatus: this.resolveMatchStatus(
-            Number(payment.amount),
-            Math.max(0, newMatched),
-          ),
-        },
+      const allocation = await tx.paymentAllocation.findFirst({ where: { id: allocationId, paymentId } });
+      if (!allocation) throw new NotFoundException('Allocation not found');
+      await lockRowsInOrder(tx, [
+        { table: '"billing"."Payment"', id: paymentId },
+        { table: '"billing"."InvoiceRun"', id: allocation.invoiceRunId },
+        ...(allocation.invoiceDocumentId ? [{ table: '"billing"."InvoiceDocument"', id: allocation.invoiceDocumentId }] : []),
+      ]);
+      const at = new Date();
+      const done = await tx.paymentAllocation.updateMany({
+        where: { id: allocationId, reversedAt: null },
+        data: { reversedAt: at, reversedById: userId, reversalReason: why },
       });
+      if (!done.count) throw new ConflictException('This allocation was already reversed');
+      const payment = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
+      await recordInvoiceRunAuditEvent(tx, {
+        invoiceRunId: allocation.invoiceRunId,
+        action: InvoiceRunAuditAction.PAYMENT_ALLOCATION_REVERSED,
+        actorUserId: userId,
+        detail: `${gbp(allocation.amount)} · ${payment.reference} reversed: ${why}`,
+        metadata: { paymentId, allocationId, amount: new Prisma.Decimal(allocation.amount).toFixed(2), reason: why },
+      });
+      await this.audit?.logAudit({
+        tx,
+        userId,
+        module: AuditModule.BILLING,
+        action: AuditAction.PAYMENT_ALLOCATION_REVERSED,
+        recordType: 'PaymentAllocation',
+        recordId: allocationId,
+        oldValues: { reversedAt: null },
+        newValues: { reversedAt: at.toISOString(), reason: why, amount: new Prisma.Decimal(allocation.amount).toFixed(2) },
+      });
+      await this.syncInvoiceRunPaymentStatus(tx, allocation.invoiceRunId);
+      return tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
     });
-
-    return { message: 'Allocation removed', data: this.mapRow(updated) };
+    return { message: 'Allocation reversed', data: this.mapRow(updated) };
   }
 
   private mapRow(row: {
@@ -373,9 +450,9 @@ export class PaymentsService {
     matchedAmount: Prisma.Decimal | number;
     currency: string;
   }): PaymentRow {
-    const amount = Number(row.amount);
-    const matched = Number(row.matchedAmount);
-    const unmatched = Math.max(0, amount - matched);
+    const amount = new Prisma.Decimal(row.amount);
+    const matched = new Prisma.Decimal(row.matchedAmount);
+    const unmatched = Prisma.Decimal.max(ZERO, amount.minus(matched));
 
     const status =
       row.recordStatus === PaymentRecordStatus.FAILED
@@ -388,11 +465,10 @@ export class PaymentsService {
       id: row.id,
       reference: row.reference,
       type: PAYMENT_TYPE_LABELS[row.paymentType],
-      amount: formatMoney(amount, row.currency),
+      amount: row.currency === 'GBP' ? gbp(amount) : `${row.currency} ${amount.toFixed(2)}`,
       received: row.receivedDate ? this.formatDateOnly(row.receivedDate) : '—',
-      matched: row.recordStatus === PaymentRecordStatus.FAILED ? '—' : formatMoney(matched),
-      unmatched:
-        row.recordStatus === PaymentRecordStatus.FAILED ? '—' : formatMoney(unmatched),
+      matched: row.recordStatus === PaymentRecordStatus.FAILED ? '—' : gbp(matched),
+      unmatched: row.recordStatus === PaymentRecordStatus.FAILED ? '—' : gbp(unmatched),
       status,
       recordStatus: row.recordStatus,
       matchStatus: row.matchStatus,
@@ -406,85 +482,32 @@ export class PaymentsService {
     return `${y}-${m}-${d}`;
   }
 
-  private parseMoney(value: string): number {
-    return Number(value.replace(/[£,\s]/g, '')) || 0;
-  }
-
-  private resolveMatchStatus(amount: number, matched: number): PaymentMatchStatus {
-    if (matched <= 0) return PaymentMatchStatus.UNMATCHED;
-    if (matched + 0.001 >= amount) return PaymentMatchStatus.FULLY_MATCHED;
-    return PaymentMatchStatus.PARTIALLY_MATCHED;
-  }
-
-  private validateAllocationTotal(
-    paymentAmount: number,
-    allocations: Array<{ amount: number }>,
-  ) {
-    const total = allocations.reduce((sum, a) => sum + a.amount, 0);
-    if (total > paymentAmount + 0.001) {
-      throw new BadRequestException('Allocations exceed payment amount');
-    }
-  }
-
+  /**
+   * RP-34: a run's payment status is derived from its invoices: Paid when no invoice has anything
+   * outstanding (after payments and credits), Part paid when money has been received, else Sent.
+   */
   private async syncInvoiceRunPaymentStatus(
     tx: Prisma.TransactionClient,
     invoiceRunId: string,
   ) {
     const invoiceRun = await tx.invoiceRun.findUnique({
       where: { id: invoiceRunId },
-      include: { paymentAllocations: true },
+      include: { documents: { where: { status: { not: InvoiceDocumentStatus.VOID } } } },
     });
     if (!invoiceRun) return;
     if (!PAYMENT_PROGRESS_STATUSES.includes(invoiceRun.status)) return;
 
-    const paid = invoiceRun.paymentAllocations.reduce(
-      (sum, a) => sum + Number(a.amount),
-      0,
-    );
-    const outstanding = Math.max(0, Number(invoiceRun.netTotal) - paid);
-    const nextStatus: InvoiceRunStatus =
-      paid <= 0.001
-        ? InvoiceRunStatus.SENT
-        : outstanding <= 0.001
-          ? InvoiceRunStatus.PAID
-          : InvoiceRunStatus.PART_PAID;
+    const paid = invoiceRun.documents.reduce((sum, d) => sum.plus(d.paidAmount).plus(d.creditedAmount), ZERO);
+    const outstanding = invoiceRun.documents.reduce((sum, d) => sum.plus(documentOutstanding(d)), ZERO);
+    const nextStatus: InvoiceRunStatus = paid.lte(0)
+      ? InvoiceRunStatus.SENT
+      : outstanding.lte(0)
+        ? InvoiceRunStatus.PAID
+        : InvoiceRunStatus.PART_PAID;
 
     if (nextStatus === invoiceRun.status) return;
-    // RP-25: guarded on the status read, so a concurrent change to the run gives a 409 rather than
-    // being overwritten.
-    await transitionInvoiceRun(tx, {
-      id: invoiceRunId,
-      from: invoiceRun.status,
-      to: nextStatus,
-    });
-  }
-
-  private async assertAllocatableInvoiceRun(
-    tx: Prisma.TransactionClient,
-    invoiceRunId: string,
-    amount: number,
-  ) {
-    const invoiceRun = await tx.invoiceRun.findUnique({
-      where: { id: invoiceRunId },
-      include: { paymentAllocations: true },
-    });
-    if (!invoiceRun) throw new BadRequestException('Invoice run not found');
-    if (!RECEIVABLE_STATUSES.includes(invoiceRun.status)) {
-      throw new BadRequestException(
-        'Invoice run must be approved before payment can be recorded',
-      );
-    }
-
-    const paid = invoiceRun.paymentAllocations.reduce(
-      (sum, a) => sum + Number(a.amount),
-      0,
-    );
-    const outstanding = Number(invoiceRun.netTotal) - paid;
-    if (amount > outstanding + 0.001) {
-      throw new BadRequestException(
-        `Allocation exceeds outstanding invoice balance (${formatMoney(outstanding)})`,
-      );
-    }
+    // RP-25: guarded on the status read, so a concurrent change to the run gives a 409.
+    await transitionInvoiceRun(tx, { id: invoiceRunId, from: invoiceRun.status, to: nextStatus });
   }
 
   private async countUnmatchedPayments(): Promise<number> {
@@ -498,117 +521,154 @@ export class PaymentsService {
     });
   }
 
-  private async loadReceivableInvoiceRuns(locationId?: string) {
-    const where: Prisma.InvoiceRunWhereInput = {
-      status: { in: RECEIVABLE_STATUSES },
+  private async loadReceivableInvoices(locationId?: string) {
+    const where: Prisma.InvoiceDocumentWhereInput = {
+      status: { not: InvoiceDocumentStatus.VOID },
+      invoiceRun: { status: { in: RECEIVABLE_STATUSES } },
     };
     if (locationId) {
       const suIds = await serviceUserIdsForLocation(this.prisma, locationId);
-      where.OR = [
-        { lines: { none: {} } },
-        ...(suIds.length
-          ? [{ lines: { some: { serviceUserId: { in: suIds } } } }]
-          : []),
-      ];
+      where.serviceUserId = { in: suIds };
     }
-    const invoiceRuns = await this.prisma.invoiceRun.findMany({
+    const docs = await this.prisma.invoiceDocument.findMany({
       where,
-      include: {
-        paymentAllocations: true,
-        documents: {
-          select: { dueDate: true, serviceUserId: true },
-        },
-      },
-      orderBy: [{ periodEnd: 'desc' }, { createdAt: 'desc' }],
+      include: { invoiceRun: { select: { id: true, periodLabel: true, sentAt: true, lockedAt: true, periodEnd: true } } },
+      orderBy: [{ dueDate: 'asc' }, { invoiceNumber: 'asc' }],
     });
-    return invoiceRuns;
+    const suIds = [...new Set(docs.map((d) => d.serviceUserId))];
+    const funderIds = [...new Set(docs.map((d) => d.funderId).filter((v): v is string => Boolean(v)))];
+    const [people, funders] = await Promise.all([
+      suIds.length
+        ? this.prisma.serviceUser.findMany({ where: { id: { in: suIds } }, select: { id: true, firstName: true, lastName: true } })
+        : [],
+      funderIds.length ? this.prisma.funder.findMany({ where: { id: { in: funderIds } }, select: { id: true, name: true } }) : [],
+    ]);
+    const personName = new Map(people.map((p) => [p.id, [p.firstName, p.lastName].filter(Boolean).join(' ')]));
+    const funderName = new Map(funders.map((f) => [f.id, f.name]));
+    return docs.map((d) => ({
+      ...d,
+      personName: personName.get(d.serviceUserId) ?? 'Service user',
+      payerName: d.funderId ? (funderName.get(d.funderId) ?? 'Funder') : 'Client / family',
+    }));
   }
 
-  private resolveRunDueDate(row: {
-    sentAt: Date | null;
-    lockedAt: Date | null;
-    periodEnd: Date;
-    documents?: Array<{ dueDate: Date | null }>;
-  }): Date {
-    const docDues = (row.documents ?? [])
-      .map((d) => d.dueDate)
-      .filter((d): d is Date => Boolean(d));
-    if (docDues.length) {
-      return docDues.reduce((earliest, d) =>
-        d.getTime() < earliest.getTime() ? d : earliest,
-      );
-    }
-    return row.sentAt ?? row.lockedAt ?? row.periodEnd;
-  }
-
-  private mapOutstandingInvoiceRun(row: {
-    id: string;
-    periodLabel: string;
-    netTotal: Prisma.Decimal | number;
-    sentAt: Date | null;
-    lockedAt: Date | null;
-    periodEnd: Date;
-    paymentAllocations: Array<{ amount: Prisma.Decimal | number }>;
-    documents?: Array<{ dueDate: Date | null }>;
-  }): OutstandingInvoiceRun {
-    const paid = row.paymentAllocations.reduce((sum, a) => sum + Number(a.amount), 0);
-    const netTotal = Number(row.netTotal);
-    const outstanding = Math.max(0, netTotal - paid);
-    const dueDate = this.resolveRunDueDate(row);
+  private mapOutstandingInvoice(d: Awaited<ReturnType<PaymentsService['loadReceivableInvoices']>>[number]) {
+    const outstanding = documentOutstanding(d);
+    const due = d.dueDate ?? d.invoiceRun.sentAt ?? d.invoiceRun.lockedAt ?? d.invoiceRun.periodEnd;
     return {
-      id: row.id,
-      period: row.periodLabel,
-      netTotal: formatMoney(netTotal),
-      paidAmount: formatMoney(paid),
-      outstanding: formatMoney(outstanding),
-      dueDate: this.formatDateOnly(dueDate),
+      id: d.id,
+      invoiceDocumentId: d.id,
+      invoiceRunId: d.invoiceRunId,
+      invoiceNumber: d.invoiceNumber,
+      issuedAsNumber: d.issuedAsNumber,
+      serviceUserId: d.serviceUserId,
+      serviceUserName: d.personName,
+      funderId: d.funderId,
+      payerName: d.payerName,
+      period: d.invoiceRun.periodLabel,
+      netTotal: gbp(d.total),
+      paidAmount: gbp(d.paidAmount),
+      creditedAmount: gbp(d.creditedAmount),
+      outstanding: gbp(outstanding),
+      outstandingValue: outstanding,
+      status: d.status,
+      dueDate: this.formatDateOnly(due),
     };
   }
 
   private async computeAgedDebt(): Promise<
-    Array<AgedDebtBucket & { key: string }>
+    Array<AgedDebtBucket & { key: string; amountDecimal: Prisma.Decimal }>
   > {
-    const invoiceRuns = await this.loadReceivableInvoiceRuns();
+    const docs = await this.loadReceivableInvoices();
     const today = new Date();
-    const todayUtc = Date.UTC(
-      today.getUTCFullYear(),
-      today.getUTCMonth(),
-      today.getUTCDate(),
-    );
-
-    const buckets = AGED_DEBT_BUCKETS.map((b) => ({
-      ...b,
-      count: 0,
-      amount: 0,
-    }));
-
-    for (const run of invoiceRuns) {
-      const outstandingRow = this.mapOutstandingInvoiceRun(run);
-      const outstanding = this.parseMoney(outstandingRow.outstanding);
-      if (outstanding <= 0) continue;
-
-      const due = this.resolveRunDueDate(run);
-      const dueUtc = Date.UTC(
-        due.getUTCFullYear(),
-        due.getUTCMonth(),
-        due.getUTCDate(),
-      );
-      const daysOverdue = Math.max(0, Math.floor((todayUtc - dueUtc) / 86400000));
-
+    const todayUtc = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+    const buckets = AGED_DEBT_BUCKETS.map((b) => ({ ...b, count: 0, amount: ZERO }));
+    for (const d of docs) {
+      const row = this.mapOutstandingInvoice(d);
+      if (row.outstandingValue.lte(0)) continue;
+      const due = new Date(`${row.dueDate}T00:00:00.000Z`);
+      const daysOverdue = Math.max(0, Math.floor((todayUtc - due.getTime()) / 86400000));
       const bucket =
-        buckets.find((b) =>
-          b.maxDays == null ? daysOverdue >= b.minDays : daysOverdue >= b.minDays && daysOverdue <= b.maxDays,
-        ) ?? buckets[buckets.length - 1];
-
+        buckets.find((b) => (b.maxDays == null ? daysOverdue >= b.minDays : daysOverdue >= b.minDays && daysOverdue <= b.maxDays)) ??
+        buckets[buckets.length - 1];
       bucket.count += 1;
-      bucket.amount += outstanding;
+      bucket.amount = bucket.amount.plus(row.outstandingValue);
     }
+    return buckets.map((b) => ({ key: b.key, bucket: b.label, count: b.count, amount: gbp(b.amount), amountDecimal: b.amount }));
+  }
 
-    return buckets.map((b) => ({
-      key: b.key,
-      bucket: b.label,
-      count: b.count,
-      amount: formatMoney(b.amount),
-    }));
+  /** RP-34: aged debt per payer (funder or client), from the per-invoice balances. */
+  async getAgedDebtByPayer() {
+    const docs = await this.loadReceivableInvoices();
+    const byPayer = new Map<string, { payerKey: string; payerName: string; invoices: number; outstanding: Prisma.Decimal }>();
+    for (const d of docs) {
+      const outstanding = documentOutstanding(d);
+      if (outstanding.lte(0)) continue;
+      const key = d.funderId ?? `direct:${d.serviceUserId}`;
+      const row = byPayer.get(key) ?? { payerKey: key, payerName: d.funderId ? d.payerName : `${d.personName} (client / family)`, invoices: 0, outstanding: ZERO };
+      row.invoices += 1;
+      row.outstanding = row.outstanding.plus(outstanding);
+      byPayer.set(key, row);
+    }
+    return {
+      data: [...byPayer.values()]
+        .sort((a, b) => b.outstanding.comparedTo(a.outstanding))
+        .map((r) => ({ ...r, outstanding: gbp(r.outstanding) })),
+    };
+  }
+
+  /**
+   * RP-34: statement of account for one person: each payer's invoices (total, payments, credits,
+   * outstanding), the payments allocated to them, and the balance per payer and overall.
+   */
+  async statementForServiceUser(serviceUserId: string) {
+    const docs = await this.prisma.invoiceDocument.findMany({
+      where: { serviceUserId, invoiceRun: { status: { in: [...RECEIVABLE_STATUSES, InvoiceRunStatus.PAID] } } },
+      include: {
+        invoiceRun: { select: { periodLabel: true, periodStart: true, periodEnd: true, status: true } },
+        allocations: { include: { payment: { select: { reference: true, receivedDate: true, paymentType: true } } }, orderBy: { createdAt: 'asc' } },
+        // RP-27: issued credit notes appear on the statement with their own numbers.
+        creditNotes: { where: { status: 'ISSUED' }, orderBy: { issuedAt: 'asc' } },
+      },
+      orderBy: [{ invoiceDate: 'asc' }, { invoiceNumber: 'asc' }],
+    });
+    const funderIds = [...new Set(docs.map((d) => d.funderId).filter((v): v is string => Boolean(v)))];
+    const funders = funderIds.length ? await this.prisma.funder.findMany({ where: { id: { in: funderIds } }, select: { id: true, name: true } }) : [];
+    const funderName = new Map(funders.map((f) => [f.id, f.name]));
+    let balance = ZERO;
+    const invoices = docs.map((d) => {
+      const outstanding = d.status === InvoiceDocumentStatus.VOID ? ZERO : documentOutstanding(d);
+      balance = balance.plus(outstanding);
+      return {
+        invoiceDocumentId: d.id,
+        invoiceNumber: d.invoiceNumber,
+        issuedAsNumber: d.issuedAsNumber,
+        period: d.invoiceRun.periodLabel,
+        invoiceDate: d.invoiceDate.toISOString().slice(0, 10),
+        dueDate: d.dueDate?.toISOString().slice(0, 10) ?? null,
+        payerKey: d.payerKey,
+        payerName: d.funderId ? (funderName.get(d.funderId) ?? 'Funder') : 'Client / family',
+        status: d.status,
+        total: gbp(d.total),
+        paid: gbp(d.paidAmount),
+        credited: gbp(d.creditedAmount),
+        outstanding: gbp(outstanding),
+        payments: d.allocations.map((a) => ({
+          allocationId: a.id,
+          reference: a.payment.reference,
+          receivedDate: a.payment.receivedDate?.toISOString().slice(0, 10) ?? null,
+          amount: gbp(a.amount),
+          reversed: a.reversedAt != null,
+          reversalReason: a.reversalReason,
+        })),
+        creditNotes: d.creditNotes.map((c) => ({
+          creditNumber: c.creditNumber,
+          issuedAt: c.issuedAt?.toISOString().slice(0, 10) ?? null,
+          amount: gbp(c.amount),
+          reason: c.reason,
+        })),
+      };
+    });
+    return { data: { serviceUserId, invoices, balance: gbp(balance) } };
   }
 }

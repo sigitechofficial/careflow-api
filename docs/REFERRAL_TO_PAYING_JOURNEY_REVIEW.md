@@ -40,7 +40,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-04 | Medium | Referral automation duplicates and unaudited sends | Not started | Not scheduled | — | All of it |
 | RP-05 | High | Enquiry stage free-form | Fixed | Batch 4 (`journey-readiness`) | API `93aba9c8`; admin `7a60e4d8` | — |
 | RP-06 | High | More than one accepted quote | Fixed | Batch 4 | API `9ad32766`; admin `597e0255` | Billing a re-quote for a person already billed from an earlier version (amendment flow; see RP-19) |
-| RP-07 | High | Quote approval self-service; rates unversioned | Not started | Batch 5 (financial controls) | — | All of it |
+| RP-07 | High | Quote approval self-service; rates unversioned | Fixed | Batch 5 (`journey-financial-controls`) | API `872d2a88`; admin `71c67d25` | — |
 | RP-08 | Medium | Quote expiry, legacy quote writes, client-confirmed funding | Not started | Not scheduled | — | All of it |
 | RP-09 | Medium | Booked assessment counted as assessed | Fixed | Batch 4 | API `9c8beee6`; admin `53d64667` | — |
 | RP-10 | High | Five ways to convert | Fixed | Batch 4 | API `a029d92`, `4315fa53`; admin `d5fe1780`, `89836235` | — |
@@ -53,24 +53,24 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-17 | Low | Same things named differently | Not started | Batch 8 | — | All of it |
 | RP-18 | Critical | Invoices use today's funding | Fixed | `journey-fixes` | API `e655cc4`, `a548503`, `f471ab5` | — |
 | RP-19 | Critical | Accepted quote never reaches billing | Partly fixed | `journey-pricing` + integration | API `19d7872`, `2db2c07`, `72bb0b6`, `72607aa`, `6eb639a`; admin `9d7be114`, `0708fb57` | See "Current status" under RP-19 |
-| RP-20 | High | Funding status set directly; status changed directly | Not started | Batch 5 | — | All of it (service user status changes are guarded since RP-12 / RP-60 / RP-63) |
+| RP-20 | High | Funding status set directly; status changed directly | Fixed | Batch 5 (`journey-financial-controls`) | API `bcce2767`; admin `35003647` | Approved lines' terms still editable without approval (RP-65) |
 | RP-21 | Medium | Split percentages | Fixed | `journey-pricing` + integration | API `3b0c807`, `9b7dccc`, `2aefe66`; admin `83187195` | — |
 | RP-22 | Critical | Same visit invoiced twice | Fixed | `journey-fixes` | API `55bfcdb`, `7c64e9d` | — |
 | RP-23 | Critical | Exception lines become £0 lines | Fixed | `journey-fixes` | API `d16375d`; admin `be3f968f` | — |
-| RP-24 | High | Invoiced visits can be re-priced | Fixed | `journey-fixes` | API `0815bce`, `58a7021`, `9ffbcd5` | — |
+| RP-24 | High | Invoiced visits can be re-priced | Fixed | `journey-fixes`; batch 5 backfill | API `0815bce`, `58a7021`, `9ffbcd5`, `aed07805` | — |
 | RP-25 | High | Run status changes not atomic | Fixed | `journey-fixes` | API `24b7810`; admin `4414f117` | — |
 | RP-26 | High | Runs sent unlocked; resend broken | Fixed | `journey-fixes` | API `24b7810`, `4387763`, `fc756eb`; admin `c2f7abd9` | — |
-| RP-27 | High | Invoices cannot be corrected | Not started | Batch 5 | — | All of it |
+| RP-27 | High | Invoices cannot be corrected | Fixed | Batch 5 (`journey-financial-controls`) | API `c2157a53`; admin `0f6d7491` | Refunds of money already paid |
 | RP-28 | High | Multi-funder split by name | Fixed | Integration | API `2aefe66` | — |
 | RP-29 | Medium | Run silently leaves out other cadences | Partly fixed | `journey-pricing` + integration | API `6796a37`, `9a0eed8`, `0022ae8`; admin `4d0fbb74`, `fe344c23` | See "Current status" under RP-29 |
 | RP-30 | Medium | Private client invoices as CSV | Not started | Batch 8 | — | All of it |
 | RP-31 | Medium | Billing exceptions not fixable | Not started | Batch 8 | — | All of it |
 | RP-32 | Medium | Invoice reads write; dates fixed at draft | Not started | Not scheduled | — | All of it |
 | RP-33 | Low | Invoice run tidy-ups | Not started | Batch 8 | — | All of it |
-| RP-34 | High | Payments allocated to a whole run | Not started | Batch 5 | — | All of it |
-| RP-35 | High | Payment allocation race; hard delete | Not started | Batch 5 | — | All of it |
+| RP-34 | High | Payments allocated to a whole run | Fixed | Batch 5 (`journey-financial-controls`) | API `7b625529`; admin `dd080547` | Reminders; per-payer payment terms |
+| RP-35 | High | Payment allocation race; hard delete | Fixed | Batch 5 (`journey-financial-controls`) | API `4cd4eb31`; admin `d75914fe` | — |
 | RP-36 | Medium | Payments pages not in navigation | Not started | Batch 8 | — | All of it |
-| RP-37 | High | No maker/checker on money | Not started | Batch 5 | — | All of it |
+| RP-37 | High | No maker/checker on money | Fixed | Batch 5 (`journey-financial-controls`) | API `4eccec05`; admin `eb64dbaf` | — |
 | RP-38 | Critical | IA not branch-scoped | Fixed | `journey-access` | API `ad4e356` | Other per-person modules rely on the route guard only; two-branch e2e (RP-45) |
 | RP-39 | High | Service user writes and funding not branch-limited | Fixed | `journey-access` | API `a79f2d5` | Key worker / named nurse targets not branch-checked; two-branch e2e (portal-accounts list now filtered in the service) |
 | RP-40 | High | Billing has no branch scope | Fixed | Integration | API `d3b29ba`, `780c38f`; admin `1d4fcab3` | — |
@@ -98,6 +98,19 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-62 | High | Charge card check passed on an organisation default | Fixed | Batch 4 | API `76796856` | Whether billing should refuse a lapsed or draft explicit card |
 | RP-63 | High | Managers could not start care from the record | Fixed | Batch 4 | API `b3a9ef79`; admin `91106243` | — |
 | RP-64 | Low | Professional contacts table missing fields | Fixed | Batch 4 | admin `d3c7565e` | — |
+| RP-65 | High | Approved funding terms editable without approval | Not started | Not scheduled (found in batch 5) | — | All of it |
+| RP-66 | High | Visit override reason, false success, bill-window charge changes | Not started | Not scheduled (found in batch 5) | — | All of it |
+| RP-67 | Medium | Overlapping runs; invoice numbers at draft | Not started | Not scheduled (found in batch 5) | — | All of it |
+| RP-68 | Medium | Quote rounding and VAT vs invoices | Not started | Not scheduled (found in batch 5) | — | All of it (VAT decision) |
+| RP-69 | High | Four-weekly people never on a run | Not started | Not scheduled (found in batch 5) | — | All of it |
+| RP-70 | Medium | Test files are never type-checked | Not started | Not scheduled (found reviewing batch 5) | Batch 5 test files fixed: API `017d1607` | The rest of the code base, and a CI check |
+| RP-90 | Critical | Any coordinator could wipe every branch's rota through a dev endpoint | Fixed | Hotfix `hotfix-rota-reset` | API `ca26fe61`, `4190d8c1`, `7de36983`; admin `b6020a48`, `47075dab`, `5b81dadc` | Sibling bulk deletes listed under RP-90 (hours requests delete-all first) |
+| RP-91 | Critical | A one-branch Branch Admin could take over the company by renaming a role (QA-V4-001) | Fixed | Hotfix `hotfix-roles-visit-reset` | API `f08402ef`, `acb45170`; admin `9d61a5a6`, `9999972d` | Survey owner routing and socket rooms still use role names (routing, not privilege); decide whether role permissions must nest |
+| RP-92 | High | "Reset to planned" hard-deleted a visit's care evidence, SOS alerts and pay record (JRY-183) | Fixed | Hotfix `hotfix-roles-visit-reset` | API `8535e9aa`; admin `a9f51ad8`, `91cc7c82` | Single-task reset and consent delete: fixed in RP-93 / RP-94; confirm defaults (on, 72 h) |
+| RP-93 | High | Resetting one visit task deleted its record and soft-deleted the visit's MAR and observations; anyone with housekeeping complete could do it | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212`; admin `bea3fb73` | The carer app still learns of a reset task through job metadata `taskResets` (unchanged) |
+| RP-94 | High | "Unmark" consent hard-deleted the visit's consent-to-care record with no reason, actor, audit or branch check | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212`; admin `bea3fb73` | A carer re-recording consent on the same delivery still overwrites the record in place (next batch) |
+| RP-95 | Medium | A carer's attendance verification was overwritten by the next delivery after a visit reset | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212` | — |
+| RP-96 | High | Tests that should have caught batch 5 and journey regressions were not running or checked behaviour that no longer exists | Fixed | Batch 5 merge | API and admin: see the RP-96 entry | `pay-card-conflicts.int-spec.ts` (payroll, already failing on main) |
 
 ---
 
@@ -414,6 +427,22 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - Self-approval returns 403.
   - DRAFT→APPROVED needs the approver permission and the policy check.
   - A rate change is a new version that takes effect only after approval, and is audited.
+- **Status (2026-12-07, batch 5): Fixed.** API `872d2a88`; admin `71c67d25`. Migration `20270306010000_quote_and_rate_approvals`.
+  - **Quote approval through RP-37** (kind QUOTE, permission `crm.quotes.approve`, given by the migration to every role holding `crm.manage` that is a manager role — Super Admin, Admin, Registered Manager, Manager, or any role that also holds the care-start override; coordinators keep drafting and submitting):
+    - DRAFT → APPROVED is gone from the transition table; a draft is submitted (priced and frozen) and approved by someone else.
+    - Preparers who can never approve: the submitter, whoever issued (priced and froze) it, every user who created or edited the version (from the audit log) and the quotation's creator. Pressing Approve as one of them leaves it Pending approval; someone else with the permission approves it at once. "Return to draft" is a rejection with a reason by an approver, or a withdrawal by the person who asked (the version goes back to draft, snapshot cleared).
+    - Snapshot: quotation number, version, frozen weekly / one-off / client liability, hourly rate, typed rates and a fingerprint of the issued pricing snapshot. Measure for the threshold: the discount below the standard rates in force for the branch (hourly rate below standard, % discount extras, £ discount extras as a share of the week); a hand-typed weekly total has no measure, so it always needs a second person when quotes do.
+    - Automatic quotes from the referral inbox are submitted by the system and approved as SYSTEM **only when the policy needs no second person** for their discount; otherwise they wait in Approvals and are not attached to the automatic reply (the reply check says "waiting for approval in Finance › Approvals; not attached to the reply").
+    - Cancelling a version, or another version being accepted, supersedes its waiting approval.
+  - **Standard quote rates are versions** (`QuoteStandardRatesService`): version, effective date, status (ACTIVE / PENDING_APPROVAL / REJECTED / WITHDRAWN / SUPERSEDED), maker, approver, request. Saving changed rates in Referral settings creates a new version waiting for approval (RP-37 RATE_CHANGE, permission `billing.rates.approve`, measure = largest change of any rate in %); an empty rate asks to withdraw the version in force; unchanged rates change nothing. New rates take effect today or later. Readers (automatic quotes, the price answer in replies, the quote discount measure) take the version in force today: the branch's, else the all-branches one. A trigger refuses any change to a version's rates, date, branch or number, and any delete. Existing active rows became version 1 from the day they were last changed; switched-off rows became WITHDRAWN.
+  - **Charge card rates are versioned like pay cards:** `ChargeCardVersion` (version, effective date, note, maker, approver, request) and `ChargeCardRule.version` / `supersededAt`; every existing card got version 1 from its own effective date. Changing the rates of a card that is not a draft or has priced anything (a visit, a payer share or an invoice line) never edits them: it asks for a new version (RP-37 RATE_CHANGE, measure = largest change of any rate in %, effective today or later and not before the current version) and the card keeps its rates until approved. On approval the current rates are marked superseded (kept) and the new ones become the next version. Only a draft card that has priced nothing has its rates replaced directly. A trigger refuses any change to, or delete of, superseded rates. Card field changes are now audited (`charge_card_updated`).
+  - **Pricing reads the rates in force on the visit's day** (`chargeRulesInForce`): visit charge pricing, per-funder charge pricing and the calculation preview pick the version whose effective date is the latest on or before the visit's day (organisation timezone), so a rate change never re-prices earlier visits that are still open. GET `/billing/charge-cards/:id/versions` lists versions with their rates and any waiting change.
+  - **Admin:** quote page — "Submit for approval" on a draft (plus "Approve" for a quote approver), the approval panel with who asked, Approve / Reject (reason) / Withdraw and the history, and toasts that say whether it was approved or is waiting. Charge card edit — on a card in use, "New rates take effect from" and "Why the rates change", with the explanation that the rates are never changed in place; the card shows its rate history and any change waiting for approval. Referral settings › standard rates — the date changed rates take effect and the list of changes waiting for approval or starting later.
+  - Tests: `src/billing/rate-versions.rp07.spec.ts` (13: rates in force by visit day, current rates with no day, change size for card and standard rates; a card that priced visits keeps its rates and asks for a version with date, size and note; no back-dated rates; a draft card that never priced is replaced directly; a standard rate change is a new pending version and the version in force is untouched; same rates change nothing; empty asks to withdraw; DRAFT → APPROVED refused; approve asks with every preparer and the discount; a sent quote cannot be approved; an automatic quote asks as the system). `approval-db-guards.race.spec.ts` (+1, `CAREFLOW_DB_RACE=1`: a standard rate version cannot be edited or deleted but can be approved; superseded charge card rates cannot be changed or deleted). Existing CRM, referral and billing suites pass unchanged except the referral scope spec, which now passes the standard rates service.
+  - Left: notes on a standard rate version cannot be changed on their own (a note change alone is not a new version); a hand-typed weekly total on a quote always counts as "no measure" (always needs the second person when quotes do).
+  - **Journey work log cross-reference:** Covers JMAP-13 (quote preparation separated from approval). Covers JMAP-11 under the default policy: automatic quotes are no longer approved or sent on their own (they wait for a person unless the organisation's policy allows them within a discount threshold) and the standard rates they use are approved versions; the wider referral-automation auto-send rules in `REFERRAL_AUTOMATION_REVIEW.md` are not changed here.
+  - **Live (2026-12-07):** quote EQ-2026-0002 V1 (`f5f08e23-7a4e-4f74-901f-5287dd9f21ce`, enquiry ENQ-2026-0005) drafted by admin: admin Approve → Pending approval, request `dc79e20b-7c19-4405-a1b0-55b3d42643b2`, admin approving it → 403; approved in Finance › Approvals by the test approver (clicked Approve; History shows "Approved by a second person · Batch5 Approver").
+  - **QA lens (L4-M2-019/020):** quote % discounts are rounded in floating point while invoices round in Decimal (1p differences), and quote VAT is never charged on invoices. Not changed here: logged as **RP-68** with the decision needed.
 
 #### RP-08 — Medium — Quote expiry inconsistent; legacy CareQuotation writes not atomic; third-party funding can be saved as CONFIRMED by the client
 - **Sources:** BE-19, BE-20, SEC-6(2).
@@ -862,6 +891,26 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Acceptance criteria:**
   - Sending `status` / `statusId` on create or patch returns 400.
   - Funding reaches ACTIVE only via `/approve`, and the approver differs from the creator.
+- **Status (2026-12-07, batch 5): Fixed.** API `bcce2767`; admin `35003647`. No migration (uses RP-37's `20270306000000_financial_approvals`).
+  - **Service user status** was already closed in batch 4 and re-checked here: `UpdateServiceUserDto` refuses a different `statusId` with 400 `STATUS_CHANGE_SEPARATE` (RP-60); status moves through `PATCH /service-users/:id/status` (`service_users.status.update`), `POST …/activate` and `POST …/readmit` (`service_users.care_start.activate`, care-start checks, RP-63). The edit form sends the unchanged status back, which is accepted. Recording a date of death still sets Deceased in the same save (one fact, audited); that is deliberate and not a bypass of the status permission's purpose.
+  - **Funding status is no longer a field.** `status` is gone from `CreateServiceUserFundingDto` (so from the update DTO too); with the global `forbidNonWhitelisted` pipe, sending it on create or PATCH is a 400. A new line always starts **Pending** (it was Unknown, or whatever the client sent).
+  - **`PATCH …/funding/:id/status` (set any status) is removed.** Status moves only through commands with a transition table (`src/service-user-funding/funding-transitions.util.ts`):
+    - approve (RP-37 maker / checker): Pending / Unknown → Approved (starts later) or Active; an Ended, Rejected, Active or Suspended line cannot be "approved" (409);
+    - reject (`PATCH …/reject`, reason ≥ 5 characters, `service_users.funding.status.update`): Pending / Unknown → Rejected, no longer primary;
+    - suspend (`PATCH …/suspend`, reason, same permission): Approved / Active → Suspended (not billable);
+    - resume (`PATCH …/resume`): Suspended → Approved / Active **through RP-37 approval** (it makes the line billable again, so whoever suspended or last changed it cannot resume it alone);
+    - end (`PATCH …/end`): anything not Ended or Rejected → Ended (an Ended line can no longer be ended again).
+    - Each command is a guarded write (`updateMany where status = what was read`, 409 if someone changed it), writes the reason on the line, supersedes any waiting approval for the line, and is audited with from / to / reason. Editing or deleting a line supersedes its waiting approval too (the RP-37 snapshot check would refuse it anyway; this shows it at once).
+  - **Funding carried over from an accepted quote** (`QuoteBillingCarryOverService`) no longer starts third-party lines Approved / Active on the converter's say-so. A council / NHS / other third-party line confirmed on the quote is created Pending and asked for approval in the same transaction (maker = the person converting); under the default policy someone else approves it in Approvals or on the Funding tab, and if the organisation turns the funding kind off it is applied as a single-person approval. The client's own share starts in force as before, recorded as approved by the quote version's approver (quote approval is itself maker / checker from RP-07).
+  - **Admin:** the funding form no longer has a Status picker (it shows the status and says how to change it). Lines show Approve (Pending / Unknown), Reject, Suspend, Resume, End according to their status, with a reason dialog; a line waiting for approval shows "Waiting for approval (asked by …)" with Approve / Reject / Withdraw for whoever may decide. A line dropped from a mixed-funding edit is ended through End (it used to be PATCHed to ENDED). Add Service User no longer creates the first funding line as Active: it starts Pending and is approved on the Funding tab.
+  - Tests: `src/service-user-funding/funding-status.rp20.spec.ts` (9: status on create / update is a 400 through the real validation pipe; the transition table for approve, reject, suspend, resume, end; the refusal wording; suspend writes the reason, audits from / to and supersedes a waiting approval; reject of an Active line is 409 with nothing written; approve of an Ended line is 409 before anything is asked; approve of a Pending line is asked with the line's preparers and the snapshot; resume is asked for approval and never written directly; the snapshot changes with any approved field). `service-users.scope.spec.ts` covers reject / suspend / resume for another branch's person (404). `quote-to-billing.rp19.e2e.spec.ts`: the council share of a mixed quote is Pending and asked for approval with the converter as maker; the client share is Approved.
+  - Live data to review (not changed by any migration): funding lines that are Approved / Active with no approver recorded were made so through the removed status route or the old create path. They stay as they are (they bill today); the list for the main database is in the batch 5 report so an approver can confirm them.
+  - **Live (2026-12-07, API :3500 on careadmin_integration, checked in review):** funding line `6f3f9530-62e7-4863-8056-4580c102bc4d` (Grace Okafor paying for Margaret Okafor-Test, Approved). `PATCH …/funding/:id` with `status` → 400 (the field is not accepted); `PATCH …/suspend` with no reason → 400; with a reason → Suspended. `PATCH …/resume` as admin@careadmin.local → 200 with the line still Suspended and approval request `b8c81fd6-d570-430f-b4fe-dbd0be2f94e8` (FUNDING, "Resume funding …"); admin approving it → 403 "You asked for this approval. Someone else must approve it."; approver.batch5@careadmin.local approving → APPROVED and the line back to Approved.
+  - Left: changing the billing terms of a line that is already Approved / Active (funder, dates, amounts, split, card) still takes effect without approval — new item **RP-65**.
+  - **Journey work log cross-reference:** SSOT-14 (accepted quote's funding split becomes funding lines) was already closed by RP-19's carry-over; the part that waited on RP-20 — council funding confirmed on the quote being approved by the converting user — is closed here (Pending + approval by someone else).
+- **Status update (2026-12-07, batch 5, QA lenses):** API `5209e4db`. Migration `20270306060000_one_primary_funding`.
+  - Covers L4-M5-013: the invoicing funding resolver (`invoiceFundingOn`) no longer bills a Pending or Unknown line; a visit paid by one is an exception "Funding on <day> is waiting for approval (…)", left for the next run, until someone other than the maker approves the line (consistent with the care-start rule). Suspended stays "unclear"; Rejected never bills. Spec `funding-status.rp20.spec.ts` (+2). On the main database 1 line is Pending today.
+  - Covers L4-M5-006: setting the primary line now takes the person's funding lock, and a partial unique index allows one primary line per person (the migration stops with a list if anyone already has two; none on either database). `approval-db-guards.race.spec.ts` (+1).
 
 #### RP-21 — Medium — Split percentages: totals below 100% allowed, dates ignored, the last funder absorbs any difference
 - **Sources:** BE-15.
@@ -975,6 +1024,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
     - a claim clash while calculating says to calculate again;
     - a clash at lock says nothing changed and to contact CareAdmin support quoting the run and visits.
   - These refusals are 409s. Spec: `invoice-lock-messages.spec.ts` (3).
+- **Status update (2026-12-07, batch 5):** JRY-100 re-check: visits billed on runs approved by older code after the first backfill had `includedInInvoiceRunId` but no charge lock, so their bill window could still be edited (200 on PAID INV-1002). Migration `20270306050000_charge_lock_backfill_issued_runs` locks every such visit to the run that already claims or included it (0 rows on careadmin_integration; 2 rows on the main database, fixed when it migrates). API `aed07805`.
 
 #### RP-25 — High — Invoice run status changes are not atomic, and CALCULATING has no way out
 - **Sources:** BE-5, SEC-9 (part).
@@ -1045,6 +1095,21 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Acceptance criteria:**
   - A locked line can be corrected with a credit plus a re-bill, linked in the audit trail.
   - Totals per person and per funder net correctly.
+- **Status (2026-12-07, batch 5): Fixed.** API `c2157a53`; admin `0f6d7491`. Migration `20270306040000_invoice_corrections`. Covers JRY-101 and the screen half of JRY-47.
+  - **A sent invoice is never edited in place.** Every correction names one payer's invoice (RP-34) through `InvoiceCorrectionsService` (`/billing/invoices`, organisation finance scope like invoice runs):
+    - **Void** (`POST /billing/invoices/:id/void`, reason ≥ 5, `billing.invoices.correct`): only on a locked run, before the invoice is emailed or the run recorded as sent, and with nothing paid or credited; otherwise 409 with the reason ("This invoice has been sent, so it cannot be voided. Issue a credit note instead."). The invoice becomes VOID with who / when / why; its visits and charged cancellations go to the next run when no other standing invoice on the run bills them (claim removed, RP-24 charge lock released through the guarded release path).
+    - **Credit note** (`POST /billing/invoices/:id/credit-notes`, FULL or PARTIAL, reason): created waiting for approval and asked through RP-37 (kind CREDIT_NOTE, permission `billing.invoices.credit_approve`, threshold on the amount). The checker's approval numbers it in its own sequence (`CN-1001`, …), issues it and records approver and maker. Issued credits reduce the invoice balance through the same balance as payments (`creditedAmount`, trigger), so outstanding = total − credited − paid; credits plus payments can never exceed the total (service check and trigger `OVER_CREDIT`). A full credit with "re-bill the visits" releases their charge lock and claim so the next run bills them again at the corrected price (credit + re-bill). A credit note is never deleted or changed once decided (trigger `CREDIT_HISTORY`).
+    - **Supplementary charge** (`POST …/supplementary-charges`, amount, description): a one-off agreed charge for that person and payer's funding line, linked to the original invoice (`adjustmentOfInvoiceDocumentId`), billed on the next run.
+    - **Dispute** (`POST …/dispute` with reason and owner; `POST …/resolve-dispute` with how it was resolved).
+    - Each is audited on the run's trail (`INVOICE_VOIDED`, `CREDIT_NOTE_ISSUED`, `INVOICE_ADJUSTED`, `INVOICE_DISPUTE`) and in the central log (`invoice_voided`, `credit_note_issued`, `invoice_adjusted`, `invoice_disputed`, `invoice_dispute_resolved`). A run's Paid / Part paid status counts credits like payments.
+  - **Statements and exports:** the statement of account (RP-34) lists each invoice's issued credit notes with their numbers; `GET /billing/invoices/credit-notes/export` gives issued credit notes as CSV for the accounts system.
+  - **Messages:** the frozen-charge refusal now points to the correction that exists ("correct invoice … on its invoice run page: a credit note … or a supplementary charge") instead of "CareAdmin cannot raise credit notes yet".
+  - **Permissions:** `billing.invoices.correct` (every role holding `billing.invoice_runs.manage`) and `billing.invoices.credit_approve` (every role holding `billing.invoice_runs.approve`), on the Invoices and Approve money jobs.
+  - **Admin:** invoice run page › "Invoices by payer and corrections": each payer's invoice with total, paid, credited, outstanding and status, its credit notes (waiting / issued with CN number), supplementary charges, void and dispute, and Credit note / Add charge / Void / Dispute / Resolve dispute buttons with plain-English explanations ("Sent: cannot be voided" when it was sent). JRY-47: the invoice run and visit reconciliation "Delete all" buttons show only in builds made for testing (`VITE_ALLOW_FINANCIAL_TEST_RESET=true`); the API was already refused outside test environments. (The pay-side "Delete all periods" on employee payouts is payroll, outside this batch.)
+  - Tests: `src/billing/invoice-corrections.race.spec.ts` (3, `CAREFLOW_DB_RACE=1`): a void is refused after sending and recorded with the reason before sending; a partial credit waits, the maker cannot approve it, the checker's approval gives a `CN-` number and reduces the balance, a payment over the remaining balance is refused, paying the rest makes the invoice and run Paid; a credit over what is owed is refused, an issued credit cannot be deleted, a full credit settles the invoice. `invoice-lock-messages.spec.ts` updated.
+  - Left: refunds of money already paid (a credit can only cover what is still owed; reverse the allocation first); voiding on an approved but not yet locked run (lock first).
+  - **Live (2026-12-07):** void of sent INV-1001 → 409 "This invoice has been sent, so it cannot be voided. Issue a credit note instead." (the run page shows "Sent: cannot be voided"). Credit of £15.20 on INV-1002 asked by admin → waiting; approved in Finance › Approvals by the test approver (note "Checked against the visit log") → issued as **CN-1005**; INV-1002 now £115.20 total, £15.20 credited, £100.00 outstanding.
+  - **UX lens (L5-M6-001/002):** Calculate, Approve / Send for approval, Lock, Record as sent and New invoice run now always show a success message or the server's refusal reason (list and run page).
 
 #### RP-28 — High — Multi-funder invoice split matches funders by display name and parses formatted money strings
 - **Sources:** BE-14.
@@ -1206,6 +1271,21 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - A council remittance marks only that council's documents as paid.
   - Allocating more than a document's outstanding amount fails.
   - Aged debt per payer matches the per-document balances.
+- **Status (2026-12-07, batch 5): Fixed.** API `7b625529`; admin `dd080547`. Migration `20270306030000_invoice_per_payer`.
+  - **One invoice per (run, person, payer):** `InvoiceDocument` has `funderId` / `payerKey` (funder id, or `direct`), its own `total` (exact sum of that payer's billable lines), and a balance derived by trigger from live allocations: `paidAmount`, `creditedAmount` (credit notes, RP-27) and `status` OPEN / PART_PAID / PAID / VOID. Unique key (run, person, payer). Each payer has its own invoice number. `syncInvoiceDocuments` keeps documents in step with the lines on a run not yet issued (new payers numbered from the sequence, vanished payers removed when nothing was paid), and never renumbers or re-totals an issued run. Approving with exceptions re-syncs documents per payer.
+  - **Allocations go to one payer's invoice:** `PaymentAllocation.invoiceDocumentId` (required for a live allocation, check constraint); the API takes `invoiceDocumentId` (no longer `invoiceRunId`). A payment can pay several invoices of one run (a council remittance for several people); one live allocation per payment and invoice. The over-allocation trigger now locks the payment and that invoice and checks the invoice's outstanding (total − credited − paid); a void invoice cannot be paid. The service locks payment, invoice and run in id order.
+  - **Run status derived from its invoices:** Paid when no invoice has anything outstanding, Part paid when money has been received, else Sent.
+  - **Receivables per invoice:** `GET /billing/payments/outstanding-invoices` lists each payer's invoice (number, person, payer, total, paid, credited, outstanding, due date); aged debt is computed per invoice by its own due date; new `GET /billing/payments/aged-debt/by-payer` (organisation scope); new `GET /billing/payments/statement/:serviceUserId` (statement of account: each payer's invoices, payments, credits, balance; follows the person's branch scope). The run page gives each person's `payerInvoices` and shows every number.
+  - **Migration:** existing documents were split per payer. Where one number covered several payers on a run not yet issued, the first payer kept it and the others got new numbers; on an issued run every payer had received that number, so each payer's document is `<number>-<n>` and records `issuedAsNumber` (shown as "issued as …"). Existing allocations are placed only when the invoice is certain (the run has one invoice, or the payment names the funder, and person, of exactly one invoice); otherwise, or when the allocations would exceed that invoice's total, the migration stops with the list (see the batch 5 report for the main database rows).
+  - **Admin:** payment dialogs list and link to one payer's invoice ("INV-1002 · person · payer — £x due"); the funder payment dialog on a run finds that payer's invoice; the payment's links show the invoice number; the profile Invoices tab has a Statement of account (each payer's invoices, payments, credits, outstanding, status, balance).
+  - Tests: `payment-allocation.race.spec.ts` now allocates to invoices and adds (`CAREFLOW_DB_RACE=1`): a council remittance pays only the council's invoice (Part paid) while the family invoice stays Open; more than the council invoice's outstanding is refused even with money left on the payment; both paid → invoices and run Paid. `invoice-run-exceptions.rp23.spec.ts` updated for per-payer documents.
+  - Left: payment reminders by invoice; payment terms per payer (terms still come from the person's card, not the funder).
+  - **Journey work log cross-reference:** Covers JRY-102 (one invoice per payer, unique key changed) and JRY-103 (council remittance pays only the council's invoice; aged debt from invoice balances). JRY-103's overpayment: money beyond an invoice's balance cannot be allocated and stays on the payment as unlinked credit ("Still to link"); a credit ledger for overpayments is not built. JRY-114 (overlapping runs, numbers taken at draft) is outside financial controls: logged as **RP-67**.
+  - **QA lens (L4-M7-003):** allocations to approved or locked runs left the run Sent with nothing outstanding once recorded as sent. Invoice balances and statuses come from allocations at every allocation (trigger), and recording a run as sent now re-derives Sent / Part paid / Paid from its invoices. API `5209e4db`.
+  - **Live (2026-12-07):** run `104954c4-1f65-4465-a462-5641c02b9cc8` (week ending 06 Dec, sent): INV-1001 (Croydon Council, £108) paid in full by payment `9dffcafb-74e3-4d52-bdbc-ebdd8deaaa7e` → Paid; a £50 council remittance (`50e76aa9-7614-4343-bd09-add371b97584`) on INV-1002-2 (Croydon Council's share, "issued as INV-1002") → Part paid, £79.60 outstanding, while the family's INV-1002 stayed Open; the run shows Partial paid. Seen on the run page "Invoices by payer and corrections".
+  - **UX lens:** money on the payment, statement and correction screens is shown as £1,234.50 (API strings grouped; corrections section formats the same way); the Record payment dialog no longer loses what was typed on an outside click (Esc asks first).
+  - **Migrating a database that already has run-level allocations (found 2026-12-07 rehearsing the main database):** the migration stops, correctly, when an allocation cannot be placed on one payer's invoice without guessing. Its message says to reverse them with `POST /billing/payments/:id/allocations/:allocationId/reverse`, but that cannot be done: the batch 5 API reads `PaymentAllocation.invoiceDocumentId`, which this same migration adds, and code before batch 5 has no reversal. The applied migration is not edited (that would change its checksum on databases that have it); instead the reversal step is a reviewed, audited script, `prisma/scripts/rp34-reverse-unplaceable-allocations.sql`, which does exactly what `reverseAllocation` does: marks each listed allocation reversed (who, when, reason; never deleted), lets the payment's matched amount follow by trigger, writes `PAYMENT_ALLOCATION_REVERSED` to the run's audit trail and to `audit.AuditLog`, and moves the run's payment status to what its live allocations give. It refuses an unknown operator, a reason under 20 characters, an id that is not a live allocation, and running once RP-34 is applied. The procedure is in the script header: back up; `migrate deploy` (stops); `migrate resolve --rolled-back 20270306030000_invoice_per_payer`; run the script with the listed ids; `migrate deploy`; allocate again per payer's invoice in Billing › Payments.
+  - **Rehearsal on a copy of the main database (`careadmin_b5rehearsal`, 2026-12-07; the product owner approved the correction for the main database):** the migration stopped on exactly the three test allocations found in the batch 5 report — `3f3ca901-633c-4a69-a418-2b3f7594c804` (£20.00, AgentB-Test REM-001) and `63421aaa-fd80-4e69-92bd-f63f332457d8` (£29.20, AgentB-Test REM-002) on INV-1002 (£38.40), and `ec770367-f69e-4043-8891-abd3e2efc898` (£20.84, ReverifyB-Test REM-001) on INV-1003 (£13.44). The script reversed them (operator admin@careadmin.local), both runs went Paid → Sent, every remaining migration applied. INV-1002 split into INV-1002 (funder `0fcf0732…`, £38.40) and INV-1002-2 (a second funder `80f6d6b3…`, £10.80); INV-1003 into INV-1003 (funder `67e1a960…`, £13.44) and INV-1003-2 (direct, £7.40). Reallocated through the batch 5 API (:3510 on the copy) by each payment's own funder: REM-002 £29.20 and REM-001 £9.20 → INV-1002 (Paid); ReverifyB REM-001 £13.44 → INV-1003 (Paid). The other funder's and the family's invoices stay Open and both runs are Part paid. What the councils paid beyond their own invoice (£10.80 on AgentB REM-001, £7.40 on ReverifyB REM-001) stays on those payments as unallocated money (Partial match): it is not that payer's debt to settle, so it is refunded or held as credit by finance, never moved to another payer's invoice. A second allocation of the same payment to INV-1002 is refused (400).
 
 #### RP-35 — High — Payment allocation race over-allocates; removal is a hard delete with no audit; money handled as floats
 - **Sources:** BE-10, BE-16, SEC-11.
@@ -1226,6 +1306,17 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - A concurrent test never ends with SUM(allocations) above the payment or the invoice.
   - `matchedAmount` equals SUM(allocations).
   - `netTotal` equals SUM(lines) exactly.
+- **Status (2026-12-07, batch 5): Fixed.** API `4cd4eb31`; admin `d75914fe`. Migration `20270306020000_payment_allocation_integrity`.
+  - **Concurrency-safe allocation** (`PaymentsService.allocateInTx`, used by recording a payment with allocations and by adding one): in one transaction the payment and the invoice rows are locked in id order (`SELECT … FOR UPDATE`), the live allocations are re-read and both balances are checked in exact decimals; `matchedAmount` is no longer written by the service.
+  - **Database guarantees** (trigger `guard_payment_allocation`): before every new allocation it locks the payment and the invoice and refuses (`OVER_ALLOCATION`, mapped to a readable 409) anything that would take the payment past its amount or the invoice past its total, or allocate a payment that is not Received; amounts must be positive (check constraint). Trigger `sync_payment_matched_amount` keeps `Payment.matchedAmount` and `matchStatus` equal to the sum of live allocations after every insert, reversal or (test-reset) delete. The migration recomputed both for existing payments.
+  - **Reversal, never delete:** `DELETE /billing/payments/:id/allocations/:allocationId` is replaced by `POST …/allocations/:allocationId/reverse` with a reason (≥ 5 characters). The allocation keeps its row with `reversedAt` / `reversedById` / `reversalReason`; an allocation cannot be changed, a reversed one cannot be changed again, and deleting is refused by the database (`ALLOCATION_HISTORY`) except under the test-reset switch. Only one live allocation per payment and invoice (partial unique index), so the same pair can be allocated again after a reversal. Both directions are audited: `PAYMENT_ALLOCATED` / new `PAYMENT_ALLOCATION_REVERSED` on the run's audit trail, and `payment_allocated` / `payment_allocation_reversed` in the central audit log, in the same transaction.
+  - **Exact money:** every amount in the payment and receivables code (allocation, run status sync, outstanding, aged debt, summaries) is `Prisma.Decimal`; a run is Paid only when nothing at all is outstanding (no 0.001 tolerance). A guard spec fails if `Number(`, `parseFloat(` or `.toNumber()` appears in `payments.service.ts`. The legacy enquiry quote amounts (`Enquiry.quoteWeeklyAmount`, `quoteHourlyRate`) are now `DECIMAL(12,2)` / `DECIMAL(10,2)` and are returned as exact strings ("540.00"); the migration stops with a list if any stored value has more than 2 decimal places.
+  - **Migration refusals:** it stops with a clear list (nothing changed) for a payment already allocated beyond its amount, an invoice run already allocated beyond its net total, an allocation of zero or less, or an enquiry amount with more than 2 decimal places.
+  - **Admin:** the payment link dialog shows "Reverse" instead of the bin, asks for the reason, and keeps reversed links on the payment (struck through, with the reason); the enquiry quote fields are typed as exact strings.
+  - Tests: `src/billing/payment-allocation.race.spec.ts` (4, `CAREFLOW_DB_RACE=1`, real Postgres, cleans up with the test-reset switch): £1,000 allocated at the same moment to £700 and £600 invoices — exactly one succeeds, six rounds, `matchedAmount` = SUM every time; two £500 payments to one £700 invoice at the same moment — never over-paid, run Part paid; the database refuses an over-allocation written around the service; a reversal keeps the row, frees both balances (Paid → Sent, payment Unmatched), the row cannot be deleted, and the pair can be allocated again. `src/billing/payments.money.rp35.spec.ts` (float guard). Route meta-test pins the new reverse route as organisation-wide.
+  - Left: aged debt and statements per payer are RP-34 (allocations move to one payer's invoice there).
+  - **QA lens:** Covers L4-M7-001, -002 and -006 (payment read outside the transaction and an absolute `matchedAmount` written; concurrent over-allocation) and L4-M7-004 (hard delete with no actor or audit).
+  - **Live (2026-12-07):** INV-1003 (`b6bf372a-f6dd-406f-b841-2c916594f54d`, £50): two payments of £50 (`12380df4-…`, `bffe65dc-…`) allocated at the same moment → one 201, the other 400 "Allocation exceeds the outstanding balance of invoice INV-1003 (£0.00)".
 
 #### RP-36 — Medium — Payments and service user invoices pages cannot be found from the navigation
 - **Sources:** UX-18.
@@ -1257,6 +1348,27 @@ This table summarises the dated Status entries under each item in section 2. Tho
   - Self-approval returns 403 in each flow (the Super Admin exception is documented).
   - An override leaves the visit awaiting approval.
   - A database UPDATE or DELETE on a LOCKED or SENT run or line is refused.
+- **Status (2026-12-07, batch 5): Fixed.** API `4eccec05`; admin `eb64dbaf`. Migration `20270306000000_financial_approvals`. Branch `journey-financial-controls`.
+  - **One mechanism for every kind of money approval** (`src/approvals/`), reused by RP-20, RP-07 and RP-27:
+    - `billing.ApprovalRequest`: kind (INVOICE_RUN, FUNDING, BILLABLE_OVERRIDE, QUOTE, RATE_CHANGE, CREDIT_NOTE), the record (subject type and id), a one-line title, the amount at stake, the measure compared with the policy, a canonical snapshot of exactly what is asked for with its SHA-256, the policy line in force, the branch / person it belongs to, maker (`requestedById`) and everyone who prepared the record (`preparedByIds`), checker, decision mode (SECOND_PERSON, POLICY_SINGLE_PERSON, SYSTEM), decision reason and timestamps.
+    - Database rules: at most one PENDING request per kind and record (partial unique index); a decided request names its checker, mode and time (check constraint); a second-person approval is never by the maker or anyone who prepared the record (check constraint `ApprovalRequest_checker_not_maker_check`); requests are never deleted and a decided one, or what was asked for, never changes (trigger `protect_approval_request`, open only to the test-reset switch).
+    - `ApprovalsService.request()` is called inside the feature's own transaction. If the organisation's policy needs no second person for that kind and amount, the change is applied and recorded as POLICY_SINGLE_PERSON. If the actor pressed Approve, holds the kind's approve permission and prepared nothing, it is applied as SECOND_PERSON (maker = whoever prepared the record). Otherwise a PENDING request is made and the record waits. Asking again with the same values keeps the open request; changed values supersede it.
+    - Deciding (`POST /approvals/:id/approve|reject|cancel`): row lock, kind permission, branch scope, checker is not the maker or a preparer (**no Super Admin exception**: an organisation with one approver turns the kind off in the policy, which is audited), and the record must still hash to the snapshot. A changed record gives 409 and the request is marked SUPERSEDED. The feature's change, the decision and the audit entries are one transaction. Follow-up work (re-pricing visits after funding) runs after commit.
+    - Audit: `financial_approval_requested / _approved / _rejected / _cancelled / _superseded` in the central AuditLog (module BILLING) with the snapshot, maker, checker, mode and reason; `financial_approval_policy_updated` (module SETTINGS) with old and new policy.
+    - Permissions, one per kind: `billing.invoice_runs.approve` and `billing.visit_reconciliations.override_approve` (new; given by the migration to every role that holds the matching `.manage` today, so no one who could approve before loses it, only self-approval is gone), `service_users.funding.approve` (existing). Quote, rate and credit-note permissions are added with RP-07 and RP-27. The "Approve money (second person)" job in Roles & responsibilities carries them.
+    - Organisation setting `OrganisationGeneralSettings.financialApprovalPolicy`: per kind, "second person needed" and a threshold (£ for runs, funding, charge changes and credit notes; % for quotes and rate changes; empty = any amount). Default: every kind, any amount. `GET/PUT /settings/financial-approvals` (company-wide administrators, audited).
+    - Branch scope through RecordScope: new kind `approvalRequest` (`OrgScopeService.assertApprovalRequestInScope`): a person's request follows the person (404 outside), a branch's follows the branch, an organisation-wide one (invoice run, rate, credit note) needs the kind's organisation permission (403). The queue and summary filter in the service. The route meta-test now covers `/approvals` (new test pins every rule); the RP-40 pending list stays empty.
+  - **Invoice runs:** pressing Approve goes through the mechanism. The preparers are whoever calculated the run last and whoever created it. The snapshot is number, period, status, total, counts, a fingerprint of every line (id, amount, exception) and the reason for leaving exception lines off. Recalculating supersedes a waiting request. The approval itself (`approveRun`: exception lines off, charges frozen, one-off agreed charges invoiced, `APPROVED` run audit with the request id) runs inside the decision's transaction, with `approvedById` = the checker. `POST /billing/invoice-runs/:id/approve` accepts `.manage` (send for approval) or `.approve`; `GET /billing/invoice-runs/:id/approval` gives the requests, whether you prepared the run and whether you may approve.
+  - **Issued invoices frozen in the database:** triggers `protect_issued_invoice_run` / `_line` (mirroring payroll): a LOCKED, SENT, PART_PAID, PAID or DISPUTED run cannot be deleted, reopened, or have its period, totals, counts, approval, lock or number changed; its lines cannot be added, changed or deleted. Payment progress, the sent stamp and the export status stay writable. The test reset (`DELETE /billing/invoice-runs`) now opens the reset switch inside its transaction.
+  - **Funding approval:** `PATCH …/funding/:id/approve` goes through the mechanism; preparers are the line's last editor and creator. Only a Pending or Unknown line can be approved (an Ended line can no longer be "approved", 409). The snapshot is who pays, dates, amounts, split, card, reference and note; any later edit makes it stale.
+  - **Visit charge changes (billable overrides):** `POST /billing/visit-reconciliations/:id/billable-amount` is a request by the person setting it. Under the default policy the visit keeps its current charge and a request waits; the checker's approval writes the amount, re-shares it between payers and (when asked) accepts the visit for invoice in the checker's name. The audit entry names maker, checker, mode and request. A conditional write refuses if the visit changed meanwhile. An invoice run treats a visit with a waiting change as an exception ("A change to this visit's charge is waiting for approval"), so it is never billed at either amount until decided.
+  - **Admin:** Finance › Billing › **Approvals** (`/billing/approvals`): pending / asked by me / history, kind filter, header branch picker, amount, who asked, status and decision mode, Approve / Reject (reason of at least 5 characters) / Withdraw, and the reason you cannot approve (e.g. "You asked for this approval. Someone else must approve it."). Settings › General › **Financial approvals**: per kind, second person needed and threshold. Invoice run page: the button says "Send for approval" to someone who prepared the run (or lacks the approve permission), the approval panel shows the waiting request with Approve / Reject for a checker and the history. Visit reconciliation dialog: the charge-change request and history. Funding tab and runs list: the toast says whether it was approved or sent for approval. Search catalogue regenerated.
+  - Tests: `src/approvals/approvals.service.spec.ts` (22: defaults, thresholds, validation; preparer only asks, Super Admin included; another approver applies at once; no permission only asks; no known preparer means the actor is the maker; policy off is single-person; threshold below / at; system approval only within policy; same values keep the request, changed values supersede; approver on a waiting record decides it; maker and preparer 403 on decide; permission needed; checker approves with audit and follow-up; stale record 409 and superseded; decided cannot be decided again; reject needs a reason and a checker; withdraw rules; canonical hash). `src/approvals/approval-db-guards.race.spec.ts` (4, `CAREFLOW_DB_RACE=1`, rolled back: checker = maker / preparer refused by the database, one pending per record, history cannot be deleted or rewritten, an issued run and its lines are frozen while payment progress is allowed and the reset switch opens it). Route meta-test (+1). Updated `invoice-run-exceptions.rp23.spec.ts`, `charge-lock.rp24.spec.ts`, `invoice-run-lifecycle.rp25.spec.ts` for the approval running inside the decision. Admin `ApprovalStatusPanel.test.tsx` (4).
+  - Live checks: see "Batch 5 live checks" under RP-27.
+  - Left: none for this item. Funding status commands are RP-20, quote approval RP-07, credit notes RP-27.
+  - **Journey work log cross-reference (batch 5):** Covers JMAP-28 (maker / checker on invoice run approval; the atomic-claim half was RP-22 / RP-25). JRY-46, JRY-69 and JRY-104 are confirmed in code but go past this fix (the per-visit manager override's optional reason and false success, and bill-window edits that change the charge without approval or charge-side audit): logged as **RP-66**.
+  - **QA lens (L4-M6-011):** a visit charge or payer share changed between Calculate and Approve was frozen at an amount the invoice did not show. Approval now checks every billed visit line against the visit's current payer share inside the approval transaction and refuses (409, "calculate the run again") on any difference, so the checker can never freeze a different amount. Spec `invoice-run-exceptions.rp23.spec.ts` (+1). API `5209e4db`.
+  - **Live (2026-12-07, API :3510 / admin :5187 on careadmin_integration):** run INV-1005 `1fdf556b-e1bd-4a70-9a36-42ee9bfc09b1` (5 Dec, calculated by admin@careadmin.local, Super Admin): Approve gave "Sent for approval…", request `197eb626-0ad6-4ca0-9635-51e86c383800`, `canApprove=false` "You asked for this approval. Someone else must approve it."; admin's `POST /approvals/:id/approve` → 403 with the same text; the test approver `approver.batch5@careadmin.local` (Admin role, created in careadmin_integration only for this check) approved → APPROVED, SECOND_PERSON. om.greenwich: `/approvals` 200 with no requests (organisation-wide kinds hidden), run approval state 403. The visit override `POST /billing/visit-reconciliations/:id/approve` with `managerOverride` returned 201 while the visits stayed Pending review — the JRY-69 false success, logged in RP-66.
 
 ### H. Access control and data protection
 
@@ -1701,6 +1813,483 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Fix:** the professional layout now has Name, Organisation, Role (falls back to the relationship type), Their reference, Phone, Other Phone, Portal Access and Action. GP stays compact. The personal layout's third column is now "Notes" (it only ever showed notes for family). The empty row spans the right number of columns.
 - **Status (2026-12-06, batch 4): Fixed.** Admin `d3c7565e`. Tests: `ServiceUserContactsTab.table.test.tsx` (3: headers and values for a referrer; role falls back to the relationship, dash when not recorded; empty row spans 8). Live: Margaret Okafor-Test (`f433af6b-5960-4701-b0cb-2a34ce46aacc`) › Contacts shows Priya Shah with RBG Adult Social Care / Social worker / ASC-77812.
 
+#### RP-65 — High — The billing terms of an approved funding line can be changed without approval
+- **Found:** batch 5, while closing RP-20.
+- **Where:** `service-user-funding.service.ts` `updateForServiceUser` (`PATCH /service-users/:id/funding/:fundingId`, `service_users.funding.update`); `funding-splits.service.ts` (`PUT …/funding-splits`).
+- **Problem:** RP-20 and RP-37 put the status of a funding line behind maker / checker approval, but once a line is Approved or Active, one person can still change what it bills: the funder, start and end dates, weekly budget, hourly rate, contribution, split percentage and default charge card. The change re-prices unlocked visits at once (`reEvaluateForServiceUser`). Approval of the original terms therefore does not cover what is billed later.
+- **Fix:** treat a change to the billing terms of an Approved / Active line as an amendment: an RP-37 FUNDING request (snapshot = the proposed terms and the date they take effect) that a second person approves; until then the line keeps its approved terms. Non-billing fields (contact, notes, references) stay directly editable. Splits changed together across lines (RP-21) go as one request. Apply the same policy threshold (weekly budget).
+- **Acceptance:** an edit of the weekly budget, split, dates, funder or card on an Active line by its preparer leaves the line unchanged and creates a pending request; the checker's approval applies it with an audit entry naming both; a contact or note edit applies at once.
+- **Status:** Not started (found in batch 5; outside this batch's brief).
+
+#### RP-66 — High — Per-visit manager override: optional reason, false success, and charge changes through the bill window without approval or audit
+- **Found:** batch 5, from the journey work log (JRY-46, JRY-69, JRY-104), confirmed in code.
+- **Where:** admin `BillingVisitReconciliationPanel.tsx` (override dialog: "You can confirm without a reason"); `visit-reconciliations.service.ts` `approve` (manager override path) and `update` (bill window fields), `evaluateInternal` (re-stamps approval evidence).
+- **Problem:** the manager override on a visit can be confirmed without a reason; when the visit cannot move it still returns 201 and writes an "approved" audit row while the visit stays Pending review (also for pay-only approval); changing the billable window changes the charge (e.g. 60 minutes at £8.17) with no reason, no second person and only pay fields in the audit, and a later re-evaluation re-stamps manager approvals as AUTO_VERIFIED. RP-37 put the manual billable amount (`setBillableAmount`) behind maker / checker but not these paths.
+- **Fix:** a mandatory reason on every override; the override either moves the visit or fails with 409 (and audits nothing); a bill-window change that changes the charge goes through the RP-37 BILLABLE_OVERRIDE request like a manual amount; charge-side old / new values in the audit; re-evaluation keeps a manager's approval evidence.
+- **Repro:** open a visit in Pending review › Approve with override without a reason (accepted); PATCH `approvedBillEnd` on an unlocked visit (charge changes, audit shows pay fields only).
+- **Status:** Not started (outside this batch's scope).
+
+#### RP-67 — Medium — Overlapping invoice runs can be created, and invoice numbers are taken at draft and on read
+- **Found:** batch 5, from the journey work log (JRY-114).
+- **Where:** `invoice-runs.service.ts` `create` (number at create), `getById` / `list` (numbers allocated on read), invoice date = calculation date.
+- **Problem:** a second run for an overlapping period and cadence is created with no warning (RP-22 stops double billing, not the duplicate run); draft runs consume invoice numbers; reads write numbers (RP-32).
+- **Fix:** one open run per period, cadence and scope; numbers and invoice dates assigned when the run is issued (lock); reads never write.
+- **Status:** Not started (outside financial controls).
+
+#### RP-68 — Medium — Quote rounding and VAT do not match invoicing
+- **Found:** batch 5, QA integrity lens (L4-M2-019, L4-M2-020).
+- **Where:** `crm/quotations/quote-pricing.util.ts` (percentage discounts in floating point, `round2`); invoice runs (Decimal rounding; no VAT line).
+- **Problem:** a % discount can differ by 1p between the quote and the invoice; a quote that shows VAT (`vatWeekly`) bills without it, silently.
+- **Fix:** price quotes in Decimal with the same rounding rule as invoicing (round per line, half up); decide the VAT rule (care services are usually VAT-exempt; where VAT applies, carry the rate on the charge card and bill a VAT line) and show it on both, never drop it silently.
+- **Status:** Not started (needs the VAT decision).
+
+#### RP-69 — High — People invoiced four-weekly are never on a normal invoice run
+- **Found:** batch 5, QA functional lens (L1-M6-012); confirmed in `invoice-runs.service.ts` (`periodCadence` treats 6–8 days as weekly and 28–31 as monthly; people whose frequency does not match are left out and only listed in the RP-29 notice).
+- **Problem:** conversion can set FOUR_WEEKLY from a council invoice template, but no run cadence includes it, so those people are never billed by a normal run.
+- **Fix:** a four-weekly cadence for runs, with periods anchored to the person's billing start (or the template), and every frequency the system lets you set included by some run; tests per cadence.
+- **Status:** Not started (cadence design, RP-29 area; outside financial controls).
+
+#### RP-70 — Medium — Test files are never type-checked, so tests drift from the code they test
+- **Found:** 2026-12-07, by the coordinator re-running batch 5 (`npx tsc --noEmit -p tsconfig.json`). Jest compiles specs without type checking, and the build config (`tsconfig.build.json`) excludes specs and `prisma/`, so nothing checks them.
+- **Evidence:**
+  - On main (`1cec66e2`): about 130 type errors in 41 `src/**/*.spec.ts` files, plus errors in `prisma/scripts/` and `prisma/seeds/` (for example `persona-schedule.seed.ts:274` uses a visit status `ALLOCATED` that no longer exists).
+  - `src/billing/quote-to-billing.rp19.e2e.spec.ts`: 24 errors (`result.billing.summary` no longer exists on `QuoteBillingCarryOverResult`). The suite is skipped without a database, so it has drifted unnoticed.
+  - Batch 5 added 7 more: two scope specs built services with too few constructor arguments (`referral-mailbox.scope.spec.ts:87,196`, `service-users.scope.spec.ts:122`), so a test that reaches the new dependency would fail on `undefined`; approval handler mocks did not match the handler signature. Fixed in API `017d1607`.
+- **Why it matters:** a test that no longer matches the code can pass while proving nothing, and a missing constructor argument hides until a test reaches it.
+- **Fix:**
+  - Fix every existing error (specs, `prisma/scripts`, `prisma/seeds`); delete scripts that are no longer used rather than patching them.
+  - Add a `typecheck` script covering `src/**/*.spec.ts`, `test/` and `prisma/`, and run it in CI so a new error fails the build.
+- **Acceptance criteria:** `npx tsc --noEmit -p tsconfig.json` exits 0 on main, and CI fails on a new type error in a test or script.
+- **Status:** Not started. Batch 5 files are clean (API `017d1607`).
+
+#### RP-90 — Critical — Rota and visit plans for every branch could be wiped by any coordinator through a dev endpoint
+- **Where:** API `visit-plan-governance.controller.ts` (`POST /visit-plans/dev/clear-visit-plans-and-rota` → `clearAllVisitPlansAndRota` → `clear-visit-plans-and-rota.util.ts`) and `service-user-visit-plans.controller.ts` (`POST /service-users/:id/visit-plans/dev/clear-visit-plans-and-rota`); admin `ServiceUserVisitPlanPage.tsx` "Reset rota" tab and `VisitPlanDevClearRotaToolbar.tsx`.
+- **Problem:**
+  - **The organisation-wide route.** In one transaction it hard-deleted every branch's visit plans, slots, amendments, scheduled jobs and visits, allocations, call-offs, visit actions, schedule runs, batches and area statuses. Anyone with `service_users.visit_plan.write`, `service_users.update` or `scheduling.write` could call it, coordinators included. It had no environment switch, no organisation or branch scope, no reason and no audit row.
+  - **The per-person route.** It was branch-scoped and audited, but needed only the same everyday permissions and no reason. It hard-deleted completed, priced, charge-locked and invoiced visits, so billing rows (`VisitReconciliation`, invoice lines) and care records could point at visits that no longer existed.
+  - **The admin tab.** A "Reset rota" tab appeared on every person's Visit plan page in normal builds, offering "this service user" and "all service users".
+- **Fix (decision):** the organisation-wide wipe becomes a maintenance script only. One person's rota is reset by a governed manager action that never removes worked or billed data.
+  - **Organisation-wide wipe removed from HTTP.** The route, `clearAllVisitPlansAndRota` and the util are gone.
+    - `prisma/scripts/clear-visit-plans-and-rota.ts` keeps the delete code, for dev and test databases only.
+    - The script prints the database name, host and row counts first.
+    - It refuses to delete when `NODE_ENV=production` or `DATABASE_URL` is not this machine, unless it is run with `--i-understand-this-deletes-all-rota-data` (`prisma/scripts/lib/destructive-script-guard.ts`).
+  - **Per-person dev route replaced by a governed reset.** The new routes are `POST /service-users/:id/visit-plans/rota-reset` and `GET /service-users/:id/visit-plans/rota-reset/preview`.
+    - **Access:** the new permission `scheduling.rota.reset`, plus `RecordScopeGuard` and `@ServiceUserScope('id')`, so branch scope is kept.
+    - **Reason:** at least 20 characters.
+    - **Deciding what goes:** the reset first locks the person's live jobs and plans (`SELECT … FOR UPDATE`), then decides in `rota-reset.util.ts`. A visit is removed only if all of these hold:
+      - it starts in the future, outside the notice window;
+      - its job is Draft, Unallocated or Allocated, and all its visits are Planned;
+      - it has no actual times, check-ins, care records (task completions, actions, voice notes or consents), timebank entries or visit reconciliation.
+    - **What is kept**, with the reasons in the response:
+      - past visits, and visits inside the notice window;
+      - completed, checked-in or started visits;
+      - cancelled or called-off visits, and missed or needs-attention visits;
+      - visits with care recorded;
+      - priced visits (any reconciliation) and charge-locked visits (`chargeLockedByInvoiceRunId`);
+      - invoiced visits (a reconciliation on an invoice, or a cancellation on an invoice);
+      - paid visits and visits in the timebank.
+    - **Soft delete only**, consistent with deleting an extra visit before it starts (`deleteExtraVisit`):
+      - Jobs and visits get `deletedAt`, `deletedById` and `isActive=false`. The job metadata records `rotaReset {resetId, reason, override}`.
+      - Allocations become Unallocated and inactive, with `unallocationReason` "Rota reset: …".
+      - Draft plans and plans that have not started are soft-deleted, unless a kept visit belongs to them. Their pending hours requests are cancelled with the reason.
+      - Each affected plan gets an amendment row.
+      - Carers on removed visits get the Visit removed push.
+    - **Audit:** one row, written in the same transaction, with the actor, reason, counts (removed, and kept by reason), job and plan ids, and the setting.
+  - **Setting.** Settings › General › Dom Care gets `domRotaResetEnabled` (default OFF) and `domRotaResetNoticeHours` (default 24, range 0–168).
+    - Changing them needs `settings.general.update`. The settings route also admits `lookups.manage`, but that is not enough for these two fields.
+    - Every change is audited as `rota_reset_settings_changed`, with old and new values.
+  - **Override.** While the setting is off, the reset is refused with 403 `ROTA_RESET_DISABLED` and a `canOverride` flag.
+    - Someone with `scheduling.rota.reset.override` can still go ahead by giving an override reason of at least 20 characters.
+    - An override is audited as `service_user_rota_reset_by_override`. A normal reset is `service_user_rota_reset`.
+    - Decision: "Manager or higher" is a permission, as with `service_users.care_start.override`, not a list of role names, so an organisation can change it in Roles & permissions.
+  - **Permissions.** Migration `20270307000000_rota_reset_governance` and the seed grant `scheduling.rota.reset` and `scheduling.rota.reset.override` to Super Admin, Admin, Registered Manager and Manager. Coordinators get neither.
+  - **Admin.**
+    - The Reset rota tab and the all-service-users option are gone. Old `?detailsTab=dev-tools` links fall back to the summary.
+    - A "Reset this person's rota" button in the Visit plan header is shown only to people with `scheduling.rota.reset`.
+    - Its dialog previews what will be removed and what will be kept and why, requires the reason, and explains the setting. While the setting is off, a manager sees the override reason field; everyone else is told who can allow it.
+    - Dom Care settings has "Allow rota reset" and the notice hours, editable only with `settings.general.update`.
+    - The search catalogue is regenerated.
+- **Status (2026-12-07, hotfix `hotfix-rota-reset`): Fixed.**
+  - **Commits:**
+    - API `ca26fe61`: setting, permissions, migration, audited settings change.
+    - API `4190d8c1`: script guard.
+    - API `7de36983`: old routes removed, governed reset added.
+    - Admin `b6020a48`: Dom Care setting.
+    - Admin `47075dab`: reset action and dialog.
+    - Admin `5b81dadc`: the dialog shows dates in the organisation format (date display guard).
+  - **API tests:**
+    - `rota-reset.util.spec.ts` (7): what may be removed and what is kept, for visits and plans.
+    - `rota-reset.service.spec.ts` (7):
+      - a short reason is refused;
+      - with the setting OFF, a reset without an override is refused;
+      - someone without the override permission is refused;
+      - a short override reason is refused;
+      - an override goes through and is audited as by-override in the same transaction;
+      - protected visits are kept and only the removable job is soft-deleted, with rows locked first and carers told;
+      - the preview changes nothing.
+    - `rota-reset.http.spec.ts` (6, with the real PermissionsGuard):
+      - both old routes return 404;
+      - a coordinator gets 403 on reset and preview;
+      - a manager reaches the service, with branch scope checked;
+      - invalid bodies return 400;
+      - route permissions and record scope are declared.
+    - `rota-reset-settings.spec.ts` (4) and `rota-wipe-script-guard.spec.ts` (4).
+    - `dev-tools.controller.spec.ts` updated.
+    - The route meta-test passes, and its pending list stays empty.
+  - **Admin tests:** `VisitPlanRotaResetAction.test.tsx` (3).
+  - **Live checks** (API on :3700, database careadmin_hotfix):
+    - **Old routes:** both return 404, with and without `dryRun`.
+    - **Coordinator refused:** `coord.greenwich.rp90@careadmin.local` (Care Coordinator, Greenwich, created for this check) gets 403 on reset and preview, although the role holds `service_users.visit_plan.write`.
+    - **om.greenwich (Manager), setting OFF:**
+      - No override reason → 403 `ROTA_RESET_DISABLED`, with `canOverride: true`.
+      - A short reason, or a short override reason → 400.
+      - With an override reason → 200 for Nora AgentI-Test (`49fb6670-e0af-48cc-9ae2-ab5d844a1354`), reset `1a58cad6-3840-4c2d-bf51-8e516ee60644`. 18 future visits and 18 allocations were soft-deleted.
+      - Kept: the completed, priced visit `bf14db31…`, and the needs-attention visit inside the notice window `2a3c2685…`.
+      - Audit `f9cf5373-8a25-42c2-b198-460f2f8be8fc` (`service_user_rota_reset_by_override`) records the reason and the override reason.
+    - **om.greenwich, other checks:**
+      - Changing the rota reset setting → 403. om holds `lookups.manage` but not `settings.general.update`.
+      - People outside Greenwich (`6c610a51…`, `9c34d14e…`) → 404, so branch scope holds.
+    - **Admin, setting ON:**
+      - Admin turned the setting on (audit `3c5d3521-5198-4ce9-827e-ed77b293f060`).
+      - Admin then reset Rowan ReverifyB-Test (`9c34d14e-3fbe-4e18-92e9-b17be784d255`): 0 visits removed, 4 completed visits kept. Two of them, `6d20e48c…` and `fb0ed398…`, are charge-locked and on invoice run `9aa37d44-2c57-4268-90d9-213e366b26dd`.
+      - Audit `729b8fd3-4052-4ed7-a509-027727b10f82` (`service_user_rota_reset`).
+      - Admin turned the setting back off (audit `d9b8377a-7d62-4398-85eb-2464616c4218`).
+    - **Database:** every kept job still has `deletedAt` null, and the reconciliations still point at the invoice run.
+  - **Left:**
+    - A plan in force fills the rota again at the next rota extension. The dialog says so; staff amend, suspend or end the plan to stop visits.
+    - Staff who signed in before the migration see the action after their next sign-in.
+    - The same sweep found other bulk deletes; they are listed in the hotfix report:
+      - `DELETE /hours-approvals?status=…`: organisation-wide, needs only `hours_approvals.manage`, no reason, but audited.
+      - Gated financial resets with gaps: `DELETE /billing/invoice-runs` writes no audit row; the summary of `DELETE /billing/employee-payouts` claims a filter the code does not apply; `DELETE /office-alerts/test` checks the role name only.
+
+#### RP-91 — Critical — A one-branch Branch Admin could take over the company by renaming a role (QA-V4-001)
+- **Sources:**
+  - QA run V4 (access, audit and settings), finding QA-V4-001, case V4-106: `wt/qa-api/docs/qa/V4-access-audit-settings-work-log.md` on branch `qa-journey-test-logs` (section 4). As the QA Branch Admin `qa.v4.ba-g2` (Greenwich only), `PATCH /roles/b36f40e7-… {"name":"QA-V4- portal renamed by BA","isActive":false}` returned 200 and renamed and switched off the role.
+  - Hotfix brief of 7 Dec 2026, which widened the check to role create, `setPermissions`, user-role assignment and every place the app recognises a role by its name.
+- **Where** (main `ce58a8c6`):
+  - `api/roles/roles.controller.ts:33-38` (`PATCH /roles/:id`, `@Permissions('roles.manage')`) and `:26-31` (`POST /roles`) → `api/roles/roles.service.ts:47-59`. Any role could be renamed or switched off; only the Independent reviewer name was protected. Branch Admin holds `roles.manage`.
+  - Privilege by role NAME:
+    - `api/users/users.service.ts:361-368` (`resolveAssignedLocationIds`: "Super Admin", "Admin", "Master Staff Allocation" → company-wide);
+    - `api/common/guards/permissions.guard.ts:8,44` (Super Admin passes every permission);
+    - `api/common/org-scope/org-scope.types.ts:28-96` (`IDENTITY_ROLE`, `resolveScopeType`, `maxRolePrivilege`, all by name);
+    - about 60 more name checks: staff access, surveys, incidents, CQC dashboard and evidence pack, policies, safeguarding, platform costs, ECM and late-visit alert recipients, carer sign-up review, RBAC employment sync.
+  - `api/users/users.service.ts:414-432,491-576`: assignment checked rank by name only, so a custom role with any permissions ranked 10 and could be given by anyone. A branch actor with an empty branch list (`assignedLocationIds: []`) was treated as company-wide (`?.length`).
+  - `api/employee-employment/rbac-employment-sync.config.ts:6-29`: an RBAC level of "Master Staff Allocation" gave company-wide access silently. Any level matching a custom role's name gave that role.
+  - `api/role-responsibilities/role-responsibilities.service.ts:158-230`: "Give a job to roles" wrote role permissions with no check of the actor's own.
+- **Problem:**
+  - A branch-limited user could rename their own role "Admin" (company-wide access to every branch), or rename or switch off "Super Admin" (every administrator locked out).
+  - They could create a role called "Admin", and give a custom role with any permissions to anyone.
+  - Switched-off roles still granted their permissions at sign-in.
+  - None of the role or permission changes recorded old and new values.
+- **Enterprise fix:**
+  - **Immutable system key.** Migration `20270308000000_role_system_keys` adds `identity.Role.systemKey` (unique) and backfills all 16 built-in roles (SUPER_ADMIN, ADMIN, BRANCH_ADMIN, MASTER_STAFF_ALLOCATION, STAFF_ALLOCATION, REGISTERED_MANAGER, MANAGER, CARE_COORDINATOR, HR, SENIOR_CARER_NURSE, CARER_DOMESTIC, CQC_INSPECTOR, PAYROLL_APPROVER, ACCOUNTANT, PRIVACY_OFFICER, INDEPENDENT_REVIEWER).
+    - The seed sets keys on fresh databases (`prisma/seed-lib/system-role-keys.ts`, `ensureSystemRoleKeys`).
+    - Signed-in users carry `roleKeys`, and every privilege decision uses them: `isSuperAdmin()`, `holdsSystemRole()`, `role: { systemKey }` in queries.
+    - `IDENTITY_ROLE` and the name sets are removed, so code that still compares names does not compile.
+  - **Built-in roles locked, names unique.** Role names are unique ignoring case and spaces (`Role_name_ci_key`), so no role can take a built-in name.
+    - Trigger `identity.role_system_guard` refuses renaming, switching off, soft-deleting or deleting a built-in role, changing a key, and setting a key outside the migration or seed.
+    - The service refuses the same with a plain message.
+  - **No escalation.** Shared rules in `api/roles/role-privilege.util.ts`, used by roles, responsibilities, user assignment, staff access and the RBAC sync:
+    - Role definitions (create, rename, switch off, permissions, responsibilities) need company-wide scope.
+    - Nobody grants a permission they do not hold, or edits a role whose permissions exceed their own.
+    - Only a Super Admin changes or assigns Super Admin, Admin or Master Staff Allocation.
+    - Assigning or managing: a built-in role is judged by its fixed rank; a custom role (no rank) by its permissions.
+    - Self-service permissions (`notifications.*`, `*.me`) are left out of every comparison (see the Status for why).
+    - Branch-limited users manage only users wholly inside their branches; an empty branch list now means "no branches".
+    - The last active Super Admin cannot be removed.
+    - The RBAC sync never gives company-wide or custom roles, and never gives a role the person saving could not give.
+  - **Inactive roles give nothing.** Switched-off roles and deleted permissions no longer count at sign-in.
+  - **Audit.** Create, update and permission changes are audited with old and new values (`role_created`, `role_updated`, `permission_assigned` / `permission_removed`, with added and removed lists). User role changes record names and keys.
+    - Every refused attempt is a security event, `permission_escalation_refused`, with the rule code and the attempted change.
+  - **Regression guard.** `api/common/auth/system-role-name-checks.spec.ts` scans every non-test source file and fails on role-name comparisons, name queries or name constants.
+    - Two allowances are written in the spec with their reasons: the canonical names file, and survey owner task routing (reserved names make it safe).
+  - **Admin.**
+    - Roles & permissions marks built-in roles "Built-in" with a lock and a plain explanation, and disables their name and Active fields.
+    - Users limited to branches are told roles are organisation-wide and cannot add or edit roles.
+    - Server refusals show as toasts with the server's message.
+    - Office users offers only roles the person may give, by the same rule.
+    - The UI recognises Super Admin by key (`backendRoleKeys`), never by name.
+  - **Not a configurable gate.** This is a security invariant: there is no setting and no override, at any role level, that lets someone give more access than they hold. The standing "setting plus Manager+ override" rule deliberately does not apply, as the QA finding also recommends.
+- **Acceptance criteria:**
+  - A branch-limited user cannot create, rename, switch off or change the permissions of any role (403, audited).
+  - No one can rename, switch off or delete a built-in role, through the API or SQL.
+  - No role can be created or renamed to a built-in name, in any case or spacing (409).
+  - Only a Super Admin gives or changes Super Admin, Admin or Master Staff Allocation.
+  - No one grants a permission they do not hold.
+  - A role merely named "Admin" gives no Admin powers, in the API or the UI.
+  - Super Admin still creates, renames, switches off and sets permissions on custom roles, and sets permissions on built-in ones.
+  - Every change and refusal is audited.
+  - The scan spec fails if a name check is reintroduced.
+- **Status (2026-12-07, hotfix `hotfix-roles-visit-reset`): Fixed.**
+  - **Commits:**
+    - API `f08402ef`: system keys, migration and trigger, key-based checks across the app, no-escalation rules, audit, scan spec.
+    - API `acb45170`: rank for built-in roles, permissions for custom roles, after the live check below.
+    - Admin `9d61a5a6`: locked built-in roles, key-based UI checks.
+    - Admin `9999972d`: Office users offers roles by the same rule.
+  - **API tests** (new or changed):
+    - `role-privilege.util.spec.ts` (7);
+    - `roles-escalation.http.spec.ts` (11): real controllers, services and PermissionsGuard over an in-memory store. It covers every escalation path, Admin limits, Super Admin still managing roles, the last Super Admin, and the locked flags;
+    - `system-role-name-checks.spec.ts` (3);
+    - `rbac-employment-sync.service.spec.ts` (14, 3 new: Master Staff Allocation, a custom role by name, HR raising someone to Manager);
+    - `reviewer-role-separation.spec.ts` and `org-scope.types.spec.ts` rewritten to keys.
+    - About 60 spec fixtures gained `roleKeys`; a test-only helper `system-roles.test-harness.ts` maps canonical names to keys.
+  - **Full API suite (after both fixes):** 699 suites, 6,749 tests passed, 15 skipped. Two failures are not caused by this hotfix and are in files it does not touch: the `secret-fields.spec.ts` schema guard (`contentHash` columns on CqcMockInspectionTemplate and QualityAuditTemplate), and the `survey-audience-migration.spec.ts` model check.
+  - **Type checks:** `tsc -p tsconfig.build.json` is clean. Under `-p tsconfig.json` the touched files add no new errors.
+  - **Admin:** `tsc` clean; `assignable-roles.test.ts` (3) plus the settings and auth suites (60 files, 282 tests) pass.
+  - **Live checks** (API :3700, admin :5197, database careadmin_hotfix):
+    - Migration backfill: 16 roles keyed.
+    - Trigger checked in SQL, each in a rolled-back transaction:
+      - renaming Admin → `CF_ROLE_SYSTEM_LOCKED`;
+      - switching off Super Admin → `CF_ROLE_SYSTEM_LOCKED`;
+      - inserting `"admin "` → `Role_name_ci_key` violation;
+      - deleting HR → refused.
+    - Test users created by Super Admin, both Greenwich only: `qa.hotfix.ba@careadmin.local` (`6baa09b5-992f-43a7-a263-e7195626f486`, Branch Admin) and `qa.hotfix.target@careadmin.local` (`7adeb988-e206-4e3b-9fb2-bd15c714242a`). `/auth/me` for the Branch Admin shows `roleKeys ["BRANCH_ADMIN"]`.
+    - As that Branch Admin, all refused:
+      - rename own role (`7c1d4021-…`) to "Admin" → 403;
+      - rename Super Admin (`fc973b91-…`) → 403;
+      - switch off Super Admin → 403;
+      - create a role "Admin" → 403;
+      - add `permissions.manage` and `audit_logs.delete` to Branch Admin → 403 from the guard (no `permissions.manage`);
+      - give the target Admin → 403 "Only a Super Admin can give the Admin role.";
+      - give the target Super Admin → 403;
+      - move the target to Merton → 403 "Cannot assign a branch outside your scope".
+    - Refusals audited as `permission_escalation_refused`, for example `974a91e2-ee95-46a4-b34d-abb122c38df1` (Admin), `1a3134eb-8650-46eb-963c-8434831221be` (Super Admin), `990b72da-d6c6-481d-8375-1b4399ae5d5d` (branch), `5d2abe7f-5951-46a3-9fe8-43601b6eb2d6` and `baca22c4-1e67-424a-ab14-b2b2b33d5494` (role definitions).
+    - Super Admin still manages roles:
+      - created "QA Hotfix Role" (`cb3c0b7d-03f4-4329-a527-ece1a2b6e40e`, audit `2ff4db75-1d55-469f-b01b-7fe3e36c20a7`);
+      - set its permissions (audit `16dc9006-a2dd-4735-afa4-4a26f479e225`);
+      - switched it off (audit `816f065c-34a6-4bb1-bd65-a8841bc895c9`).
+    - Super Admin refusals: renaming Super Admin → 403 "built in"; creating " admin " → 409.
+    - Admin UI: Roles & permissions shows 16 "Built-in" badges. Super Admin's details show the lock note, with the name field disabled.
+    - **Found live and fixed in `acb45170`:** under a strict "all permissions" comparison, the Branch Admin could not manage the Greenwich carer. The seeded Carer/Domestic role holds `notifications.*` and `service_users.medications.administer`, which Branch Admin lacks. That is why built-in roles are now judged by rank and self-service permissions are left out. After the change, the Branch Admin could give the target Manager (rank 40, below Branch Admin 50).
+  - **Decisions to confirm:**
+    - Branch Admin may still give built-in roles below its rank (Manager, Registered Manager, coordinators, carers) whatever permissions an organisation gives those roles. Role definitions themselves can be changed only by company-wide administrators, within their own permissions.
+    - The rule could instead require full permission nesting. That needs the seeded role permission sets made hierarchical first.
+  - **Left:**
+    - Users signed in before the migration carry `roleKeys` after their next request: keys are read on every request, so nothing is cached.
+    - Survey owner and alert task routing still matches roles by their usual names (safe because names are reserved, but by name).
+    - Socket rooms are joined by role display name (`notifications.gateway.ts:99`).
+    - Both are routing, not privilege; move them to keys in a follow-up.
+
+#### RP-92 — High — "Reset to planned" on one visit hard-deleted its care evidence, SOS alerts and pay record (JRY-183)
+- **Sources:** journey item JRY-183, and the hotfix brief of 7 Dec 2026. A code inventory of every reader of the affected tables was made for the fix.
+- **Where** (main `ce58a8c6`):
+  - API `scheduled-jobs-housekeeping.controller.ts:260-273`: `POST /scheduled-jobs-housekeeping/jobs/:id/reset-delivery`, `@Permissions('scheduled_jobs_housekeeping.complete')`. Eight roles held that permission, Staff Allocation and coordinators among them.
+  - API `scheduled-jobs-housekeeping.service.ts:2149-2358` (`resetJobDelivery`).
+  - Admin `ScheduleVisitResetDeliveryButton.tsx` and `ScheduleJobResetDeliveryDialog.tsx`, on the visit workspace and the carer visit hub. The button was shown to everyone.
+- **Problem:**
+  - It took a 3-character reason, then hard-deleted:
+    - consent to care, task completions, the visit log and area locks;
+    - check-in method grants, ECM notification evidence, and ECM exceptions **including SOS alerts**;
+    - the late-visit alert log, push receipts, and attendance (clock-in/out) events;
+    - the visit reconciliation (pay and charge);
+    - medication administration events, observations with their readings, and body maps with their photos and safeguarding checks.
+  - It then reset the visit. Only payroll and invoice run lines blocked it.
+  - A visit settled by a closed UK payroll run passed that guard, and failed only at the database trigger.
+  - Care evidence that CQC, safeguarding and pay rely on could be erased by a coordinator.
+- **Enterprise fix:** nothing is deleted.
+  - **Reset record.** Migration `20270308010000_visit_delivery_reset_supersede` adds `scheduling.VisitDeliveryReset`, which is immutable (trigger). It records:
+    - the attempt number, reason, any override with its reason and the blocks it overrode;
+    - the prior job status;
+    - a snapshot of the reset state: visits, allocations, delivery metadata, the ECM evaluation, completed visit actions, and the exceptions closed;
+    - the ids of every superseded row, and what was kept.
+  - **Superseded marker.** `supersededByResetId` and `supersededAt` are added to the 11 delivery tables. Trigger `superseded_marker_guard` stops a marker being removed or changed.
+  - **Uniqueness.** The unique indexes that blocked a second delivery are now partial (current rows only):
+    - consent per visit;
+    - task completion per assignment;
+    - timeline source key;
+    - late alert kind;
+    - push receipt;
+    - reconciliation per visit and carer;
+    - attendance client event id.
+    - The three code paths keyed on them now find the current row first.
+  - **Pay and charge.** A superseded reconciliation gets the new status `SUPERSEDED`. Its open finance exceptions are resolved, and open pay-evaluation failures for the visit are dismissed as `SUPERSEDED_BY_VISIT_RESET`.
+  - **What a reset never touches:**
+    - **SOS and welfare-on-arrival alerts:** never superseded or closed, nor their notification evidence. Other open exceptions are closed with the note "Superseded: the visit was reset…".
+    - **MAR, observations and body maps:** clinical records, never changed. They are corrected one by one through their own flows.
+  - **Readers** (current delivery only):
+    - carer app task, consent and progress reads;
+    - clock events in the ECM evaluation, live board, visit detail and check-in method;
+    - area locks and check-in grants, and the late-alert and push dedupe;
+    - the office task save and the ad-hoc task prune;
+    - consent lists and privacy counts, previous-visit notes, the handover report and the employee activity report;
+    - ECM analytics;
+    - reconciliation: `ensureForVisit`, siblings, the pay-over-charge SQL, the list (superseded only when that status is asked for), recalculation, carry-into-pay, funding usage, hours and timebank (carer and service user), billing card impact, pay item suggestions, guarantee weeks, earnings reset and travel intervals.
+    - Pay and invoice runs select by approved statuses, so they exclude SUPERSEDED.
+    - The office visit log (`GET …/timeline`) lists superseded entries marked; the carer app sees the current delivery only. The job detail history lists clock events with `supersededByResetId`.
+  - **Hard holds** (never overridable; no setting exists for them, because they protect money already committed):
+    - cancelled or called-off visit;
+    - nothing to reset;
+    - pay in a run or paid (`includedInPayrollRunId`, run lines, `paidByUkPayrollRunId`);
+    - charge in a run, claimed, or charge-locked;
+    - reconciliation `LOCKED`;
+    - time-bank charge invoiced.
+  - **Setting (Settings › General › Dom Care):**
+    - `domVisitResetEnabled`, **default on**;
+    - `domVisitResetWindowHours`, **default 72**, range 1–720;
+    - changing them needs `settings.general.update` and is audited as `visit_reset_settings_changed`.
+  - **Override.** The setting off, a planned start older than the window, or an open SOS / welfare alert can be passed only with `scheduling.visit.reset.override` and an override reason of at least 20 characters. It is audited as `scheduled_job_delivery_reset_by_override`; a normal reset is `scheduled_job_delivery_reset`.
+  - **Permissions.** New `scheduling.visit.reset` and `scheduling.visit.reset.override`, granted by migration (by system key) and the seed to Super Admin, Admin, Registered Manager and Manager. The route no longer accepts `scheduled_jobs_housekeeping.complete`, so the other roles lose the action.
+  - **Reason and audit.** The reason needs 20 characters (same as RP-90). The audit row carries the counts and ids of every superseded row, the closed exceptions, what was kept, the setting and any override.
+  - **Preview.** `GET …/reset-delivery/preview` (same permission and branch scope) lists:
+    - what will be superseded, by kind with counts;
+    - what is never changed;
+    - holds and overridable blocks;
+    - earlier resets of the visit;
+    - whether the user can override.
+  - **Notices.** Carers on the visit get a carer-app "Visit reset" notice (`VISIT_CHANGE`). The branch's managers get an in-app notification (warning level for an override).
+  - **Admin:**
+    - the button is shown only with `scheduling.visit.reset`;
+    - the dialog loads the preview, needs the reason, and shows the override field only to people who may override;
+    - the visit log tags superseded entries "Superseded by reset";
+    - Dom Care settings has the switch and the window.
+- **Acceptance criteria:**
+  - A reset deletes no row. Every earlier delivery row stays, points at the reset record, and cannot be un-marked.
+  - The visit is planned again and can be delivered again, with both deliveries kept.
+  - SOS and welfare alerts and clinical records are untouched. An open SOS needs the manager override with a reason.
+  - Invoiced, paid, charge-locked and run-held visits can never be reset.
+  - No superseded row counts in pay, charge, hours, alerts or dashboards.
+  - Staff Allocation and coordinators can neither see nor call the reset.
+  - The setting and the override work, and both are audited.
+- **Status (2026-12-07, hotfix `hotfix-roles-visit-reset`): Fixed.**
+  - **Commits:** API `8535e9aa`; admin `a9f51ad8`, `91cc7c82` (search catalogue).
+  - **API tests:**
+    - `visit-delivery-reset.service.spec.ts` (8):
+      - nothing deleted, everything marked, snapshot kept;
+      - SOS and its notices untouched, other exceptions closed;
+      - clinical records kept;
+      - an open SOS needs the override, audited as override;
+      - the setting and window are overridable by a manager only;
+      - five financial holds refuse even with an override;
+      - short reason and cancelled visit refused;
+      - the preview.
+    - `visit-delivery-reset.http.spec.ts` (4): Staff Allocation 403 on reset and preview; a manager reaches it; bad bodies 400; route permissions.
+    - `visit-reset-settings.util.spec.ts` (2), and `rota-reset-settings.spec.ts` (+1: only General settings editors change visit reset, audited).
+    - `visit-timeline.service.spec.ts` (7: current-only key, the history lists superseded rows marked).
+  - **Full API suite:** 6,749 passed; the same 2 failures as under RP-91, in files this hotfix does not touch.
+  - **Admin:** `ScheduleVisitResetDeliveryButton.test.tsx` (2: hidden for Staff Allocation, shown with the permission); scheduling and settings suites pass; `tsc` clean. The search catalogue is regenerated for the new settings (admin `91cc7c82`).
+  - **Live checks** (API :3700, admin :5197, careadmin_hotfix). Visit `8faf26bb-f9bc-4c08-96c8-658d0332b9c6` (Q2 — Margaret, Greenwich, planned 6 Dec 17:00):
+    - **Setup:** carer1.greenwich allocated; one task recorded by the office; the visit completed by the office (clock-in/out `0a1ebded-…` and `1df21b3e-…`); a test SOS raised (`cd41b7d8-0d4e-4087-85fb-78ccaf9446ac`).
+    - **Staff Allocation** `sa.greenwich`: 403 on preview and on reset. In the admin UI, signed in as sa.greenwich, the visit hub shows no "Reset to planned".
+    - **Manager** `om.greenwich`, preview: `canReset` true, `requiresOverride` true (`OPEN_SAFEGUARDING_ALERT`), `canOverride` true. It lists, to be superseded: 2 attendance events, 1 task, 5 log entries, 2 exceptions, 1 late alert, 1 reconciliation. Kept: 1 SOS alert.
+    - **Setting off:** Super Admin turned visit reset off (audit `7d437e83-d052-4675-965b-fda218ebe271`). The manager's reset without an override → 403, naming both blocks.
+    - **Reset by override:** with an override reason → 201. Reset `cf9b6835-e0de-451c-8435-8a79341e23b4`, attempt 1, overridden blocks `{SETTING_OFF, OPEN_SAFEGUARDING_ALERT}`. Audit `57c97f75-68e0-4b5e-8adb-6678f51406fc` (`scheduled_job_delivery_reset_by_override`). The job went back to ALLOCATED.
+    - **Setting back on:** audit `270e5ec2-e852-4477-92d8-b3c0559142b6`.
+    - **Database after the reset:**
+      - attendance 0 current / 2 superseded; tasks 0/1; timeline 0/5;
+      - reconciliation `a1c478fb-ae21-4b17-a46c-bc4b0835296d` is SUPERSEDED;
+      - POTENTIAL_MISSED and MANUAL_ATTENDANCE are closed and superseded;
+      - the SOS `cd41b7d8-…` is still open and current.
+      - Re-running the evaluation raised a new current POTENTIAL_MISSED, which is correct.
+    - **Delivered again:** the office recorded the task and completed the visit. There are new current clock-in/out (`be439f96-…`, `572000c1-…`) and a new current reconciliation `40be1f43-85a1-46f2-ac04-07bc9cca2c94` (PENDING_REVIEW), with every superseded row still there.
+    - **Office history:** the office timeline lists the 5 superseded entries marked.
+    - **Marker guard:** un-marking a superseded attendance event in SQL → `CF_SUPERSEDED_LOCKED`.
+    - **Financial hold:** visit `bbfa652f-6c05-4d76-b730-a7218074f9c1`, whose charge is in an invoice run. The preview shows `IN_INVOICE_RUN`; a reset with an override reason → 400.
+    - **Admin:** the Dom Care settings show "Allow visit reset" (Yes) and 72 hours. As Super Admin, the reset dialog on the visit shows the kept / never-changed sections and "Reset visit by override".
+  - **Decisions to confirm:**
+    - **Default on, 72-hour window.** The reset is now non-destructive and manager-only, and is used for carer-app mistakes found the same day or after a weekend; turning it off by default would push every correction through the override.
+    - **An open SOS / welfare alert blocks the reset** (Manager+ override with a reason); a closed one does not.
+    - **MAR, observations and body maps are never reset with the visit** (a medicine really given stays recorded, which prevents double dosing). Correct them individually if they were entered in error. The carer app may therefore show an eMAR-prompt task's medicine as already given after a reset.
+    - **Financial holds have no override.**
+  - **Left (found, not fixed):**
+    - `POST /scheduled-jobs-housekeeping/jobs/:id/tasks/:assignmentId/reset` (`resetJobTask`, `scheduled-jobs-housekeeping.service.ts` after `resetJobDelivery`) still hard-deletes the task completion, linked MAR events and observations, and timeline rows. It accepts `scheduled_jobs_housekeeping.complete` and a 3-character reason. It needs the same supersede treatment and permission.
+    - `DELETE /scheduled-jobs/:id/care-consents` (`scheduled-jobs.controller.ts:37-41`, `scheduled_jobs.update`, no reason, no branch scope check) hard-deletes consent records. It now deletes current rows only.
+    - `VisitAttendanceVerification` (one row per job × carer) is overwritten by the next delivery, as before. It is not superseded.
+    - The reset record and history are shown in the log and audit; a CQC evidence-pack view of superseded deliveries is not built.
+
+#### RP-93 — High — Resetting one visit task deleted its record and soft-deleted the visit's MAR and observations
+- **Sources:** found while fixing RP-92 (the JRY-183 hotfix report of 7 Dec 2026, "found but not fixed").
+- **Where** (main `57c5c109`):
+  - API `scheduled-jobs-housekeeping.controller.ts:294-310`: `POST /scheduled-jobs-housekeeping/jobs/:id/tasks/:assignmentId/reset`, `@Permissions('scheduled_jobs_housekeeping.complete')` (Staff Allocation and coordinators hold it). DTO `reset-job-task.dto.ts`: a 3-character reason.
+  - API `scheduled-jobs-housekeeping.service.ts:2181-2378` (`resetJobTask`).
+  - Admin `ScheduleJobResetTaskDialog.tsx` ("This wipes this task's completion…"), shown to everyone on the visit Tasks tab.
+- **Problem:**
+  - It hard-deleted the task's `ScheduledVisitTaskCompletion` and its visit log rows (`deleteMany`).
+  - For a medication-prompt task it soft-deleted **every** MAR administration on the visit (`deletedAt`, `isActive = false`). Medicine given disappears from the MAR, which can lead to a second dose.
+  - For an observation-linked task it soft-deleted the person's observations recorded on the visit; for a body-map task it unlinked body map entries from the visit.
+  - No setting, no window, no override, no preview; the audit row held only the task name and reason.
+- **Root cause:** the task reset returned a task to its start state by removing rows, the pattern RP-92 removed from the whole-visit reset, and it treated the clinical records hanging on a task as part of the task.
+- **Enterprise fix** (nothing is deleted; clinical records are never changed by a reset):
+  - **Reset record:** a task reset is a `VisitDeliveryReset` with `scope = 'TASK'`, `taskKey` and `taskName` (migration `20270309000000_task_reset_consent_void_verification_history`; check constraint `VisitDeliveryReset_scope_check`). Attempts are numbered per task (`VisitDeliveryReset_task_attempt_key`) and visit attempts per visit (`VisitDeliveryReset_visit_attempt_key`, scope VISIT).
+  - **Supersede:** the task's completion and its visit log entries are marked `supersededByResetId` / `supersededAt` (trigger `superseded_marker_guard` keeps them so). The prior completion is kept in the reset's `priorSnapshot`.
+  - **Hard holds (no override):** the visit is cancelled; nothing is recorded on the task; the visit's pay and charge record is locked; **medicine given on the visit is on the MAR** (prompt task); **an observation recorded from the task** is on the person's record; **a body map entry from the task**. Each hold names the record's own correction flow (the MAR correction keeps the original; observation removal is audited there; body map).
+  - **Gate:** Manager and above (`scheduling.visit.reset`, the permission for resetting the whole visit: both change delivery evidence and belong to the same roles). The Settings › General › Dom Care switch and window (`domVisitResetEnabled`, `domVisitResetWindowHours`) apply; a manager with `scheduling.visit.reset.override` passes them with an override reason. Reasons are 20+ characters. The holds are integrity rules and are not configurable.
+  - **Preview:** `GET …/tasks/:assignmentId/reset/preview` lists what is superseded, the holds, the blocks, earlier resets of the task and whether the user can override.
+  - **Audit:** `scheduled_job_task_reset` or `scheduled_job_task_reset_by_override` with the reset id, reason, override reason, blocks overridden, setting and superseded ids. Office row in the visit log; branch managers are notified of an override.
+  - **Admin:** the Reset task button is shown only with `scheduling.visit.reset`; the dialog shows the preview, holds, what is kept, the reason and the override.
+- **Acceptance criteria:** no row is deleted by a task reset; MAR, observations and body maps are never changed by it; Staff Allocation is refused; the switch and window need a manager override with a reason; superseded rows cannot be un-marked.
+- **Status (2026-12-08, hotfix `hotfix-task-reset-consent`): Fixed.** API `4131a212`; admin `bea3fb73`. Migration `20270309000000_task_reset_consent_void_verification_history`.
+  - Tests: `visit-task-reset.service.spec.ts` (11: superseded not deleted; attempts per task; reason length; the five holds, MAR and observation included, refused even with an override reason; MAR, observations and body maps never written; outside the window refused, then the override reason asked for, then audited as an override; the setting-off preview). Admin `VisitCorrectionButtons.rp93.test.tsx` (button hidden from Staff Allocation, shown with `scheduling.visit.reset`).
+  - **Live (2026-12-08, API :3700 / admin :5197 on careadmin_hotfix):** visit `17a901fa-c182-4df0-9aba-a37ca730b916` ("Q1 — Margaret", Margaret Okafor-Test).
+    - `sa.greenwich` (Staff Allocation): preview and reset → 403. `om.greenwich` (Manager): an 11-character reason → 400.
+    - "Strip wash" (`13d12c48…`): held, `OBSERVATION_RECORDED` (an observation was recorded from it), also with an override reason.
+    - "Teeth / denture cleaning" (`f7dd1268…`): the preview allows it; with the setting switched off the preview shows `SETTING_OFF`, a reset without override → 403 and with an override → 201: reset `103cbd3b-9551-4a9f-94dd-ea84262a6863` (TASK, attempt 1, override, `{SETTING_OFF}`); completion `c1433e38-d4d7-4362-9d08-d6140d0f4a2e` kept and superseded; audit `eda107ae-0be7-41c0-9d68-c7fa5987c78b` `scheduled_job_task_reset_by_override`; un-marking it in SQL → `CF_SUPERSEDED_LOCKED`; the task shows as not completed again. The setting was switched back on.
+    - MAR: administration `9f00f96a-9ee8-4cf1-8893-03043f651fa1` recorded on the visit and "Medication prompt" completed → preview `MEDICATION_RECORDED`; reset with an override → 400; the MAR record stays.
+    - Admin, visit `8faf26bb…`: the dialog shows the preview, "Kept in the visit history as superseded" and the 20-character reason. The count wording ("1 the task's recorded completion") was corrected to "1 recorded completion of this task" after this check.
+
+#### RP-94 — High — "Unmark" consent hard-deleted the visit's consent-to-care record
+- **Sources:** found while fixing RP-92.
+- **Where** (main `57c5c109`): API `scheduled-jobs.controller.ts:37-41` `DELETE /scheduled-jobs/:id/care-consents` ("testing / office override"), `@Permissions('scheduled_jobs.update')`, no branch scope check; `scheduled-jobs.service.ts:227-257` (`clearCareConsents`, `deleteMany`). Admin `VisitCareConsentSection.tsx`: "Unmark" behind a browser confirm.
+- **Problem:** consent to care is legal evidence. Anyone with `scheduled_jobs.update` could delete it on any branch's visit with no reason, no actor and no audit row.
+- **Root cause:** an office testing convenience shipped as a production route, and consent had no "set aside" state: only present or deleted.
+- **Enterprise fix:**
+  - `VisitCareConsent` gets `voidedAt`, `voidedById`, `voidReason`, `voidOverrideReason` (all or none: `VisitCareConsent_void_complete`). Trigger `visit_care_consent_void_guard`: a voided record never changes again. The one-consent-per-visit index covers current, not voided records.
+  - `POST /scheduled-jobs-housekeeping/jobs/:id/care-consents/void` (and `…/void/preview`): new permission `scheduling.visit.consent.void` (Super Admin, Admin, Registered Manager, Manager by system key; seed too), branch scope check, reason 20+, the Dom Care switch and window with the manager override and reason. Audit `visit_care_consent_voided` / `…_by_override` with the old record. The carer app's cached consent is cleared so the lead carer records it again. Office row in the visit log (as a task-type entry: the carer app takes timeline types as they are, and a note would show in the next visit's previous notes).
+  - Voiding is not the person withdrawing consent; the dialog says the carer records that as declined.
+  - The `DELETE` route and `clearCareConsents` are removed. Every reader of the current consent (office list, carer app read and save, privacy counts) ignores voided records; a visit reset does not supersede an already voided record again.
+  - Admin: "Unmark" is replaced by "Void record…" (only with the permission) and a dialog with the reason and override.
+- **Acceptance criteria:** no consent row is ever deleted; voiding needs the permission, a reason and branch scope; a voided record cannot be changed; consent can then be recorded again.
+- **Status (2026-12-08): Fixed.** API `4131a212`; admin `bea3fb73`.
+  - Tests: `visit-consent-void.service.spec.ts` (4); admin `VisitCorrectionButtons.rp93.test.tsx` (no void action without the permission; "Void record…" with it; no "Unmark").
+  - **Live (2026-12-08):** test consent `5b07cdc6-3ce6-471e-8551-d1c49a1d9fc2` (labelled qa.hotfix2) on visit `17a901fa…`. `sa.greenwich` preview → 403; `om.greenwich` with a 7-character reason → 400; the preview allows it; void → 201; the row is kept `GRANTED`, voided, with the reason; the office list shows no current consent; `DELETE /scheduled-jobs/:id/care-consents` → 404; changing the voided row in SQL → `CF_CONSENT_VOIDED`; audit `779bb916-fe92-4e8b-a9eb-51ec5d1f0995` `visit_care_consent_voided`; a new consent for the visit could then be recorded (`5f53c737…`). Admin visit `8faf26bb…`: "Void record…" opens the dialog with the explanation and the 20-character reason.
+  - Left (not fixed here): when the lead carer records consent again on the same delivery, `saveCareConsent` updates the current record in place, so a change from granted to declined overwrites the earlier answer. Recommended: keep each answer (supersede the previous one).
+
+#### RP-95 — Medium — A carer's attendance verification was overwritten by the next delivery after a visit reset
+- **Sources:** found while fixing RP-92.
+- **Where:** `VisitAttendanceVerification` `@@unique([scheduledJobId, employeeId])`; `visit-attendance-verification.store.ts` (`findAttendanceVerification`, `changeInTransaction`) read and locked that one row.
+- **Problem:** after "Reset to planned" the next delivery's completion and office times were merged into the earlier delivery's verification row; the earlier server, device and office times and who verified them were lost.
+- **Enterprise fix:** the table gets `supersededByResetId` / `supersededAt` (foreign key to the reset, trigger `superseded_marker_guard`); the unique index covers current rows only; the visit reset supersedes the row with the rest of the delivery (preview: "attendance time checks"); the store reads, creates and locks the current row only. The legacy copy in job metadata cannot come back: the reset clears `employeeApp`.
+- **Status (2026-12-08): Fixed.** API `4131a212`.
+  - Tests: `visit-attendance-verification.store.rp95.spec.ts` (2); `visit-delivery-reset.service.spec.ts` (verification superseded).
+  - **Live (2026-12-08):** a verification row on visit `17a901fa…` was superseded by visit reset `cdb3be35-e3a0-4e9a-be88-f311d74db500`; a new current row for the same visit and carer could then be created (`bbda6f95…`); the visit now has one superseded and one current row.
+
+#### RP-96 — High — Tests that should have caught batch 5 and journey regressions were not running or checked behaviour that no longer exists
+- **Found:** 2026-12-09, merging main into batch 5 (`journey-financial-controls`) and running every suite, including the payroll integration suite (`npm run test:payroll-int`, its own `<db>_payroll_test` database).
+- **Problem:**
+  - Batch 5 added an `approvals` argument to `InvoiceRunsService`, `ServiceUserFundingService`, `VisitReconciliationsService` and `QuotationsService`, and changed `setBillableAmount` to take the signed-in user. Seven specs and two payroll integration specs still built the services the old way. Jest does not type-check specs (RP-70), so nothing failed.
+  - `test/payroll-int/enquiry-quotations.int-spec.ts` (20 tests) had drifted across three earlier journey changes and was failing on main (5 tests):
+    - it called `crm.linkServiceUser` and `quotations.createServiceUserFromQuote`, both removed when conversion became one flow (RP-10, `a029d927`, `55b1e366`);
+    - the drafter approved their own quote, which batch 5's maker / checker (RP-07 / RP-37) refuses;
+    - it expected the old contact notes and care-package result (RP-56, RP-13).
+  - Five `http-payroll-api.int-spec.ts` tests (Super Admin and pay-authorisation powers) were failing on main since the roles hotfix (RP-91): the test harness made "Super Admin" by name only, and the application now recognises built-in roles by system key.
+  - The enquiry legacy-quote panel returned the weekly amount and hourly rate as strings after batch 5 made those columns Decimal; every other amount in the quotation API is a number.
+  - `survey-outside-people.service.spec.ts` hard-coded a survey sent on 10 Nov 2026 against the real clock, so the 4-week rule test started failing on 8 Dec 2026.
+  - The admin referral inbox and the survey delete dialog still decided "Super Admin" / "Admin" from role names (RP-91 left these two in the admin).
+  - **Product defect found by the tests:** every batch 5 change that can wait for a second person (visit charge, invoice run, credit note, funding approve / resume, quote approve) returned `{ data, message, approval }`, but the global `ResponseInterceptor` dropped `approval`. The admin reads `res.approval.outcome` to tell the user a change is waiting, so a change waiting for approval was reported as done (for example "Billable amount saved" while the visit kept its old charge).
+  - The payroll test harness built `VisitReconciliationsService` with 6 of its 8 constructor arguments behind a cast, so any batch 5 approval path through it would crash.
+- **Fix:**
+  - `response.interceptor.ts`: the envelope carries `approval` at the top level next to `message` (`response.interceptor.spec.ts` +2: kept with the record's own `data.approval` untouched; absent when there is none).
+  - `test/payroll-int/harness.ts`: the reconciliation service gets a real `ApprovalsService` and registers its approval handler; `charge-audit-pay-time.int-spec.ts` and `pay-charge-separation.int-spec.ts` follow the RP-37 flow (the manager asks, the response says PENDING with the request id, a company-wide Admin with `billing.visit_reconciliations.override_approve` approves, the audit entry is written by the approver and names who asked); a charge on an approved invoice is refused with 409 and where to correct it.
+  - `approvals.service.ts`: Super Admin is `isSuperAdmin(actor)` (system key), not the role name; `ApprovalActor` carries `roleKeys`.
+  - Specs pass the new constructor arguments: `billing-scope.rp40`, `funding-split-coverage.rp21`, `visit-reconciliations.travel-fill`, `one-accepted-quote.db`, `quotation-client-payer`, and the payroll-int specs `charge-audit-pay-time`, `pay-charge-separation` (a full `RequestUser`).
+  - `enquiry-quotations.int-spec.ts` uses the current flows with real services:
+    - quotes are submitted by the drafter and approved by a second person (`approveQuote`: PENDING, then APPLIED);
+    - conversion goes through `EnquiryConversionService.fromQuote` (the quote page's "Create service user") with the real `CrmService`, `CareStartReadinessService` and `ConversionSideEffectsService`, and starts care with a recorded manager override (readiness has its own specs);
+    - the acting users are real user rows (funding lines record their approver), and the reference data conversion needs (Pre-admission / Active statuses, the Private funding type) is created in setup;
+    - expectations follow the current behaviour: the family payer becomes a contact, a referrer keeps their role, and repeating a conversion reports the same single care package;
+    - cleanup removes the care-start override and always disconnects and closes the shared PDF browser, so the run no longer hangs.
+  - `test/payroll-int/http-harness.ts`: a built-in role made by the harness gets its system key.
+  - `quotations.service.ts`: the legacy panel returns numbers (`num()`).
+  - `survey-outside-people.service.spec.ts`: the sending tests pin the clock to the fixtures' date.
+  - Admin: `ReferralInboxPage.tsx` and `SurveyDeleteDialog.tsx` use the signed-in user's role (from system keys). `SurveyDeleteDialog.test.tsx` adds a custom role named "Admin" that is not offered delete-anyway.
+- **Left (outside this journey, already failing on main `f8a57cce`):** the payroll integration suite fails on main in 17 or more files (`e2e-gate-a`, `carer-app-attendance`, `mileage-settlement`, `mileage-corrections`, `attendance*`, `approval-evidence`, `non-visit-holds`, `calendar-holds`, `lock-attendance-failures`, `audit-atomic-*`, `pay-card-conflicts`, and the pay-run steps of `charge-audit-pay-time` / `pay-charge-separation`). The common symptoms: a completed visit stays Pending review instead of being approved, so `PayrollRunsService.approve` refuses with "Only runs ready for review can be approved"; and a re-evaluation on read withdraws a manual invoice approval. `http-payroll-api` SI-15 / R-12 still expect Super Admin to have no financial powers, which commit `1cb8d954` deliberately gave it. Recorded for the payroll owner. The remaining type errors in specs and scripts are RP-70.
+- **Status (2026-12-09): Fixed** in the batch 5 merge.
+  - Test runs (batch 5 with main merged): API jest 6,819 passed before these fixes, with 4 failures (2 already failing on main, the medication contract time-out, and the survey date); `enquiry-quotations.int-spec.ts` 20/20 (was 5 failing on main); admin vitest 2,583/2,583 (400 files).
+
+**RP-92 follow-ups in the same hotfix (2026-12-08):**
+- The visit reset preview warns when a "potential missed visit" alert will follow (the planned start is past the visit's missed-visit time and nobody is clocked in after the reset) and who receives it; the admin dialog shows it under "After the reset". Raised by the main-branch session on visit `4970cb05…`. Live: on visit `8faf26bb…` the dialog shows "The visit was due to start 22 hours ago … a "potential missed visit" alert will be raised for it straight away…".
+- Visit attempts are numbered from visit resets only, so a task reset does not change a visit's attempt number.
+- Test runs: full API jest 6,766 passed; the failures are `secret-fields.spec.ts` and `survey-audience-migration.spec.ts` (already failing on main) and `medication-openapi.contract.spec.ts`, which times out at 5 s on this machine on this branch and on `qa-journey-test-logs` alike. Admin vitest 2,570 passed; five survey tests timed out only in the full parallel run and pass on their own (30/30).
+
 ## 3. Recommended order of work (by capability, not by phase)
 
 Progress on 7 Dec 2026 (detail in "Status at a glance" and each item's Status entries):
@@ -1709,7 +2298,7 @@ Progress on 7 Dec 2026 (detail in "Status at a glance" and each item's Status en
 2. **Close cross-branch data exposure** (RP-38, RP-39, RP-40, RP-02, RP-42, RP-41, with RP-45): **mostly done**. Left: staff and recruitment files (RP-42), the two-branch e2e fixture (RP-45), and the follow-ups listed under RP-38 / RP-39 / RP-41.
 3. **Bill the right payer at the agreed price** (RP-19, RP-28, RP-21, RP-29): **mostly done**. RP-28 and RP-21 are fixed. Left: the RP-19 re-quote amendment and discount scope, and the RP-29 quote frequency field.
 4. **One conversion and readiness model** (RP-12, RP-10, RP-11, RP-05, RP-06, RP-16, with RP-09, RP-13, RP-14, RP-56 and the verification items RP-59 to RP-64): **done** (batch 4).
-5. **Financial controls and receivables** (RP-37, RP-20, RP-07, RP-34, RP-35, RP-27): **to do, next** (batch 5).
+5. **Financial controls and receivables** (RP-37, RP-20, RP-07, RP-34, RP-35, RP-27): **done** (batch 5). Follow-ups found: RP-65 to RP-69.
 6. **One referral model** (RP-01): **to do** (batch 6).
 7. **Audit and data protection** (RP-49, RP-50, RP-51, RP-43, RP-44): **to do** (batch 7).
 8. **Findability and polish** (RP-36, RP-31, RP-30, RP-15, RP-17, RP-33, RP-48, RP-52, RP-53, RP-54): **to do** (batch 8).

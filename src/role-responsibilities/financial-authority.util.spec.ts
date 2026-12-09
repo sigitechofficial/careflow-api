@@ -4,12 +4,13 @@ import {
   userHoldsPower,
   type AuthorityUser,
 } from './financial-authority.util';
+import { roleKeysForNames } from '../common/auth/system-roles.test-harness';
 
 const power = (key: string) => FINANCIAL_POWERS.find((p) => p.key === key)!;
 const user = (name: string, ...roles: Array<[string, string[]]>): AuthorityUser => ({
   id: name,
   name,
-  roles: roles.map(([roleName, permissions]) => ({ name: roleName, permissions })),
+  roles: roles.map(([roleName, permissions]) => ({ name: roleName, systemKey: roleKeysForNames([roleName])[0] ?? null, permissions })),
 });
 const ORG = 'payroll.scope.organisation';
 const PREPARE = ['billing.payroll_runs.manage', 'payroll.runs.manage', 'billing.employee_payouts.manage'];

@@ -14,6 +14,8 @@ import { PayrollRunsService } from '../../src/billing/payroll-runs.service';
 import { EmployeePayoutsService } from '../../src/billing/employee-payouts.service';
 import { PayItemsService } from '../../src/billing/pay-items.service';
 import { VisitReconciliationsService } from '../../src/billing/visit-reconciliations.service';
+import { ApprovalsService } from '../../src/approvals/approvals.service';
+import { OrgScopeService } from '../../src/common/org-scope/org-scope.service';
 import { PayrollRunsService as UkPayrollRunsService } from '../../src/payroll/payroll-runs.service';
 
 config({ path: join(__dirname, '..', '..', '.env') });
@@ -341,10 +343,23 @@ export async function buildReconciliationService(
     resolveForServiceUser: async () => ({ data: { source: 'TEST_CARD', chargeCard } }),
   };
   const payItems = buildPayItemsService(prisma, audit).service;
+  // RP-37: visit charge changes go through maker / checker approval, as in the application.
+  const approvals = new ApprovalsService(prisma, audit.service as never, new OrgScopeService(prisma));
   const service = new (VisitReconciliationsService as unknown as new (
     ...args: unknown[]
-  ) => VisitReconciliationsService)(prisma, payCards, chargeCards, stubOrgSettings, audit.service, payItems);
-  return { service, audit, card, chargeCard, payItems };
+  ) => VisitReconciliationsService)(
+    prisma,
+    payCards,
+    chargeCards,
+    stubOrgSettings,
+    audit.service,
+    payItems,
+    undefined, // driving distances: not used by these tests
+    approvals,
+  );
+  // Nest calls this at start-up: it registers the visit charge-change approval handler (RP-37).
+  service.onModuleInit();
+  return { service, audit, card, chargeCard, payItems, approvals };
 }
 
 /**

@@ -361,6 +361,8 @@ export class EcmGraphAnalyticsService {
         },
         // Analytics path: do not truncate exception rows (reason ranking).
         exceptions: {
+          // An exception of a delivery that "Reset to planned" superseded is not counted again (JRY-183).
+          where: { supersededByResetId: null },
           select: { reasonCode: true, kind: true },
         },
       },

@@ -91,6 +91,8 @@ const jobDetailInclude = {
       outsideGeofence: true,
       outsideGeofenceReason: true,
       distanceMeters: true,
+      // History: clock events of an earlier delivery that "Reset to planned" superseded stay listed, marked.
+      supersededByResetId: true,
     },
   },
 } satisfies Prisma.ScheduledJobInclude;
@@ -185,7 +187,8 @@ export class ScheduledJobsService {
     if (!job) throw new NotFoundException('Scheduled job not found');
 
     const rows = await this.prisma.visitCareConsent.findMany({
-      where: { scheduledJobId: jobId },
+      // RP-94: a voided record is kept as evidence but is not the visit's consent.
+      where: { supersededByResetId: null, voidedAt: null, scheduledJobId: jobId },
       orderBy: { createdAt: 'asc' },
       select: {
         id: true,
@@ -220,40 +223,6 @@ export class ScheduledJobsService {
         }),
       },
     };
-  }
-
-  async clearCareConsents(jobId: string) {
-    const job = await this.prisma.scheduledJob.findFirst({
-      where: { id: jobId, deletedAt: null },
-      select: { id: true, metadata: true },
-    });
-    if (!job) throw new NotFoundException('Scheduled job not found');
-
-    await this.prisma.visitCareConsent.deleteMany({
-      where: { scheduledJobId: jobId },
-    });
-
-    const previousMeta =
-      job.metadata && typeof job.metadata === 'object' && !Array.isArray(job.metadata)
-        ? { ...(job.metadata as Record<string, unknown>) }
-        : {};
-    const previousEa =
-      previousMeta.employeeApp &&
-      typeof previousMeta.employeeApp === 'object' &&
-      !Array.isArray(previousMeta.employeeApp)
-        ? { ...(previousMeta.employeeApp as Record<string, unknown>) }
-        : {};
-    if ('careConsent' in previousEa) {
-      delete previousEa.careConsent;
-      await this.prisma.scheduledJob.update({
-        where: { id: jobId },
-        data: {
-          metadata: { ...previousMeta, employeeApp: previousEa } as Prisma.InputJsonValue,
-        },
-      });
-    }
-
-    return { data: { required: true, consents: [] as const } };
   }
 
   private jobDataFromDto(
@@ -837,6 +806,7 @@ export class ScheduledJobsService {
         outsideGeofence: e.outsideGeofence,
         outsideGeofenceReason: e.outsideGeofenceReason,
         distanceMeters: e.distanceMeters,
+        supersededByResetId: e.supersededByResetId,
       })),
       timingException: timingExceptionReasonCode
         ? {

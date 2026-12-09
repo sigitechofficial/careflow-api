@@ -19,20 +19,20 @@ import {
   formatHmInTimeZone,
   getOperationalTimeZone,
 } from '../common/utils/operational-day.util';
-import { IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
+import { SYSTEM_ROLE, type SystemRoleKey } from '../common/auth/system-roles';
 import { JobHandler } from '../jobs/job-handler.registry';
 import { JobRunner, runCronTick } from '../jobs/job-runner.service';
 import { jobSkipped, jobSuccess, type JobOutcome } from '../jobs/job-run.types';
 
 /** Same office audience as ECM alerts. */
-const LATE_ALERT_ROLE_NAMES: string[] = [
-  IDENTITY_ROLE.SUPER_ADMIN,
-  IDENTITY_ROLE.ADMIN,
-  IDENTITY_ROLE.BRANCH_ADMIN,
-  IDENTITY_ROLE.MANAGER,
-  IDENTITY_ROLE.CARE_COORDINATOR,
-  IDENTITY_ROLE.STAFF_ALLOCATION,
-  IDENTITY_ROLE.MASTER_STAFF_ALLOCATION,
+const LATE_ALERT_ROLE_KEYS: SystemRoleKey[] = [
+  SYSTEM_ROLE.SUPER_ADMIN,
+  SYSTEM_ROLE.ADMIN,
+  SYSTEM_ROLE.BRANCH_ADMIN,
+  SYSTEM_ROLE.MANAGER,
+  SYSTEM_ROLE.CARE_COORDINATOR,
+  SYSTEM_ROLE.STAFF_ALLOCATION,
+  SYSTEM_ROLE.MASTER_STAFF_ALLOCATION,
 ];
 
 const CLOSED_JOB: ScheduledJobStatus[] = [
@@ -112,7 +112,8 @@ export class LateVisitAlertJob {
           },
         },
         lateVisitAlerts: {
-          none: { alertKind: LateVisitAlertKind.LATE_START },
+          // A late alert sent for a delivery that was reset (JRY-183) does not stop one for the new delivery.
+          none: { alertKind: LateVisitAlertKind.LATE_START, supersededByResetId: null },
         },
       },
       take: 100,
@@ -273,7 +274,7 @@ export class LateVisitAlertJob {
   private async managerUserIds(): Promise<string[]> {
     const roles = await this.prisma.role.findMany({
       where: {
-        name: { in: LATE_ALERT_ROLE_NAMES },
+        systemKey: { in: LATE_ALERT_ROLE_KEYS },
         deletedAt: null,
       },
       select: { id: true },

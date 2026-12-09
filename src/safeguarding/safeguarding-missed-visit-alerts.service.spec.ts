@@ -32,9 +32,9 @@ describe('SafeguardingMissedVisitAlertsService', () => {
     prisma.user.findMany.mockResolvedValue([{ id: 'mgr-all' }, { id: 'mgr-a' }, { id: 'mgr-b' }, { id: 'no-perm' }]);
     users.getAuthContext.mockImplementation(async (id: string) => {
       const ctx: Record<string, any> = {
-        'mgr-all': { id: 'mgr-all', roles: ['Super Admin'], permissions: [], assignedLocationIds: null },
-        'mgr-a': { id: 'mgr-a', roles: ['Manager'], permissions: ['safeguarding.manage'], assignedLocationIds: ['loc-a'] },
-        'mgr-b': { id: 'mgr-b', roles: ['Manager'], permissions: ['safeguarding.manage'], assignedLocationIds: ['loc-b'] },
+        'mgr-all': { id: 'mgr-all', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null },
+        'mgr-a': { id: 'mgr-a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['safeguarding.manage'], assignedLocationIds: ['loc-a'] },
+        'mgr-b': { id: 'mgr-b', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['safeguarding.manage'], assignedLocationIds: ['loc-b'] },
         'no-perm': { id: 'no-perm', roles: ['Carer'], permissions: [], assignedLocationIds: null },
       };
       return ctx[id];

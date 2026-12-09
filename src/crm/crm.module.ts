@@ -1,3 +1,4 @@
+import { QuoteStandardRatesService } from './quotations/quote-standard-rates.service';
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module';
@@ -16,7 +17,7 @@ import { CareStartReadinessModule } from '../care-start-readiness/care-start-rea
 @Module({
   imports: [PrismaModule, AuditLogsModule, OrganisationGeneralSettingsModule, ServiceUserVisitPlansModule, InitialAssessmentsModule, ServiceUserBillingSetupModule, CareStartReadinessModule],
   controllers: [CrmController, QuotationsController],
-  providers: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService],
-  exports: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService],
+  providers: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService, QuoteStandardRatesService],
+  exports: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService, QuoteStandardRatesService],
 })
 export class CrmModule {}

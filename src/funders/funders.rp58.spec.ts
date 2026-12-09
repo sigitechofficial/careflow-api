@@ -13,8 +13,8 @@ import { FundersService } from './funders.service';
  * DELETE, in the route guard and again in the service. Organisation funders stay readable by every branch
  * and are changed only organisation-wide (company-wide users or `billing.scope.organisation`).
  */
-const companyUser: any = { id: 'admin', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
-const greenwich: any = { id: 'om-g', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-g'] };
+const companyUser: any = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+const greenwich: any = { id: 'om-g', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-g'] };
 const greenwichWithOrgBilling: any = { ...greenwich, permissions: ['billing.scope.organisation'] };
 
 const PAYER_G = 'funder-payer-g'; // paying for su-g (Greenwich)

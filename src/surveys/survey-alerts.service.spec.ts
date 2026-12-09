@@ -380,7 +380,7 @@ describe('SurveyAlertsService', () => {
       const { prisma } = makePrisma();
       const rated = survey({ accessPolicy: { excludeUserIds: ['cc-user'] } });
       const base = { id: 'al-1', surveyId: 's1', roleId: 'role-rm', roleTaskId: 'task-1', ruleId: 'rule-1', contactRequest: false, unlinked: true, matchCount: 2, outcomeKind: null, outcome: null, ownerUserId: null, locationId: null, linkedRecordId: null, title: 'x', details: 'x', dueDate: new Date('2026-11-06'), urgent: false };
-      const actor: any = { id: 'admin-1', permissions: ['surveys.manage'], roles: ['Admin'], accountKind: 'user' };
+      const actor: any = { id: 'admin-1', permissions: ['surveys.manage'], roles: ['Admin'], roleKeys: ['ADMIN'], accountKind: 'user' };
       prisma.surveyAlert.findUnique.mockResolvedValue({ ...base, survey: rated });
       prisma.survey.findUnique.mockResolvedValue(rated);
       prisma.role.findFirst.mockResolvedValue({ id: 'role-cc', name: 'Care Coordinator' });
@@ -446,7 +446,7 @@ describe('SurveyAlertsService', () => {
       prisma.surveyAlert.findUnique.mockResolvedValue(alertRow());
       prisma.role.findMany.mockResolvedValue([{ id: 'role-other' }]);
       const { service } = makeService(prisma);
-      const actor: any = { id: 'u2', permissions: ['surveys.read'], roles: ['Accountant'], accountKind: 'user' };
+      const actor: any = { id: 'u2', permissions: ['surveys.read'], roles: ['Accountant'], roleKeys: ['ACCOUNTANT'], accountKind: 'user' };
       await expect(service.updateFollowUp(actor, 'al-1', { outcome: 'x' })).rejects.toBeInstanceOf(ForbiddenException);
     });
 

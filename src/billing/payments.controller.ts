@@ -1,18 +1,18 @@
-import { Body, Controller, Delete, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
-import { OrganisationScope } from '../common/scope/record-scope.decorator';
+import { OrganisationScope, ServiceUserScope } from '../common/scope/record-scope.decorator';
 import {
   BILLING_ORGANISATION_RECORD_MESSAGE,
   BILLING_ORGANISATION_SCOPE_PERMISSION,
 } from '../common/scope/organisation-scope-permissions';
-import { Permissions } from '../common/decorators/permissions.decorator';
+import { AnyPermission, Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { PaymentsService } from './payments.service';
-import { AddPaymentAllocationDto, CreatePaymentDto, PaymentsQueryDto } from './dto/payments.dto';
+import { AddPaymentAllocationDto, CreatePaymentDto, PaymentsQueryDto, ReversePaymentAllocationDto } from './dto/payments.dto';
 
 @ApiTags('Billing — Payments')
 @ApiBearerAuth()
@@ -37,6 +37,22 @@ export class PaymentsController {
   @ApiOperation({ summary: 'Aged receivables buckets' })
   agedDebt() {
     return this.service.getAgedDebt();
+  }
+
+  @Get('aged-debt/by-payer')
+  @Permissions('billing.payments.read')
+  @ApiOperation({ summary: 'RP-34: aged debt per payer (funder or client), from each invoice balance' })
+  agedDebtByPayer() {
+    return this.service.getAgedDebtByPayer();
+  }
+
+  @Get('statement/:serviceUserId')
+  @AnyPermission('billing.payments.read', 'billing.invoice_runs.read')
+  // A person's statement follows the person (branch users reach their own people; 404 otherwise).
+  @ServiceUserScope('serviceUserId')
+  @ApiOperation({ summary: "RP-34: statement of account for a person: each payer's invoices, payments, credits and balance" })
+  statement(@Param('serviceUserId') serviceUserId: string) {
+    return this.service.statementForServiceUser(serviceUserId);
   }
 
   @Get('outstanding-invoices')
@@ -78,10 +94,16 @@ export class PaymentsController {
     return this.service.addAllocation(user.id, id, dto);
   }
 
-  @Delete(':id/allocations/:allocationId')
+  @Post(':id/allocations/:allocationId/reverse')
   @Permissions('billing.payments.manage')
-  @ApiOperation({ summary: 'Remove a payment allocation' })
-  removeAllocation(@Param('id') id: string, @Param('allocationId') allocationId: string) {
-    return this.service.removeAllocation(id, allocationId);
+  @ApiOperation({ summary: 'RP-35: reverse an allocation (never deleted; reason required; audited)' })
+  reverseAllocation(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Param('allocationId') allocationId: string,
+    @Body() dto: ReversePaymentAllocationDto,
+  ) {
+    return this.service.reverseAllocation(user.id, id, allocationId, dto.reason);
   }
+
 }

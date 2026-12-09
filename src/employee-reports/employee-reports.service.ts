@@ -298,6 +298,7 @@ export class EmployeeReportsService {
         this.prisma.scheduledVisitTaskCompletion.groupBy({
           by: ['completedById'],
           where: {
+            supersededByResetId: null,
             completedById: { in: ids },
             isCompleted: true,
             completedAt: { gte: range.from, lte: range.to },
@@ -307,6 +308,7 @@ export class EmployeeReportsService {
         this.prisma.scheduledVisitTaskCompletion.groupBy({
           by: ['completedById'],
           where: {
+            supersededByResetId: null,
             completedById: { in: ids },
             completedAt: { gte: range.from, lte: range.to },
             AND: [{ notes: { not: null } }, { notes: { not: '' } }],

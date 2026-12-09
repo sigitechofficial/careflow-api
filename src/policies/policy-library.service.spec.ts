@@ -2,7 +2,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PolicyStatus } from '@prisma/client';
 import { PolicyLibraryService } from './policy-library.service';
 
-const user = { id: 'u1', roles: ['Admin'] } as never;
+const user = { id: 'u1', roles: ['Admin'], roleKeys: ['ADMIN'] } as never;
 
 const catalogueDoc = {
   id: 'lib-1',

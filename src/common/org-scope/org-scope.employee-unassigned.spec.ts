@@ -29,7 +29,7 @@ const branchA: OrgScope = {
   companyWide: false,
   locationIds: ['loc-a'],
   scopeType: 'branch',
-  roles: ['Manager'],
+  roles: ['Manager'], roleKeys: ['MANAGER'],
   permissions: [],
   userId: 'u-manager-a',
 };

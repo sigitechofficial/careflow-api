@@ -37,15 +37,13 @@ describe('DevToolsController authorization', () => {
     expect([...classGuards, ...methodGuards]).not.toContain(DevToolsGuard);
   });
 
-  it('does not attach IaQaDemoGuard to unrelated /dev endpoints (visit-plans/dev stays independent)', () => {
+  it('does not attach IaQaDemoGuard to the visit plan governance controller, which has no /dev routes left (RP-90)', () => {
     const classGuards =
       (Reflect.getMetadata(GUARDS_METADATA, VisitPlanGovernanceController) as unknown[]) ?? [];
-    const methodGuards =
-      (Reflect.getMetadata(
-        GUARDS_METADATA,
-        VisitPlanGovernanceController.prototype.clearVisitPlansAndRota,
-      ) as unknown[]) ?? [];
-    expect([...classGuards, ...methodGuards]).not.toContain(IaQaDemoGuard);
+    expect(classGuards).not.toContain(IaQaDemoGuard);
+    expect(
+      (VisitPlanGovernanceController.prototype as unknown as Record<string, unknown>).clearVisitPlansAndRota,
+    ).toBeUndefined();
   });
 
   it('keeps Critical / Moderate / Stable API values unchanged', () => {

@@ -3,6 +3,7 @@ import { NotificationModule, NotificationSeverity, NotificationType } from '@pri
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import type { ScheduleImpactSource } from './schedule-lifecycle-impact.util';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 @Injectable()
 export class ScheduleLifecycleNotificationHook {
@@ -16,7 +17,7 @@ export class ScheduleLifecycleNotificationHook {
   private async coordinatorUserIds(): Promise<string[]> {
     const roles = await this.prisma.role.findMany({
       where: {
-        name: { in: ['Staff Allocation', 'Manager', 'Admin'] },
+        systemKey: { in: [SYSTEM_ROLE.STAFF_ALLOCATION, SYSTEM_ROLE.MANAGER, SYSTEM_ROLE.ADMIN] },
         deletedAt: null,
       },
       select: { id: true },

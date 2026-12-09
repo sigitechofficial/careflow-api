@@ -1181,6 +1181,7 @@ export class EcmExceptionsService {
     if (unique.length === 0) return map;
     const events = await this.prisma.visitAttendanceEvent.findMany({
       where: {
+        supersededByResetId: null,
         scheduledJobId: { in: unique },
         eventType: VisitAttendanceEventType.CHECK_IN,
       },
@@ -1221,6 +1222,7 @@ export class EcmExceptionsService {
     if (unique.length === 0) return new Set();
     const events = await this.prisma.visitAttendanceEvent.findMany({
       where: {
+        supersededByResetId: null,
         scheduledJobId: { in: unique },
         isMockLocation: true,
       },

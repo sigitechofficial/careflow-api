@@ -165,7 +165,7 @@ describe('RP-25 concurrent requests on one run', () => {
     const calc = service.calculate('u1', 'run-1');
     await new Promise((r) => setImmediate(r));
     expect(row.status).toBe(InvoiceRunStatus.CALCULATING);
-    await expect(service.approve('u2', 'run-1')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.approve({ id: 'u2' } as any, 'run-1')).rejects.toBeInstanceOf(BadRequestException);
     // Even if the approve read happened before the calculation started, its guarded update fails.
     await expect(
       transitionInvoiceRun(db, {

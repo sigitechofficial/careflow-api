@@ -88,4 +88,9 @@ export type VisitTimelineApiItem = {
   voiceNotes?: VisitVoiceNoteApiItem[];
   /** Present only when the office recorded this row (Office tag + who). */
   actor?: VisitTimelineOfficeActor;
+  /**
+   * JRY-183: set on rows of an earlier delivery that "Reset to planned" superseded. Only the office history
+   * (includeSuperseded) lists them; the carer app sees the current delivery only.
+   */
+  superseded?: { resetId: string; at: string | null };
 };

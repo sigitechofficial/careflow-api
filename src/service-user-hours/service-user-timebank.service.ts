@@ -417,6 +417,7 @@ export class ServiceUserTimebankService {
       }),
       this.prisma.visitReconciliation.findMany({
         where: {
+          supersededByResetId: null,
           serviceUserId: { in: ids },
           plannedStartDateTime: { gte: from },
           status: {

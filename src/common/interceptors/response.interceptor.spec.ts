@@ -95,3 +95,21 @@ describe('HttpExceptionFilter: secret stripping', () => {
     expect(body.carers[0]).toMatchObject({ id: 'c', firstName: 'Sam' });
   });
 });
+
+describe('ResponseInterceptor: maker / checker outcome (RP-37, RP-96)', () => {
+  it('keeps the approval outcome next to the message, so a change waiting for approval is not reported as done', async () => {
+    const body = await run({ data: { id: 'v1', approval: { source: 'MANUAL' } }, message: 'The new charge is waiting for approval', approval: { outcome: 'PENDING', requestId: 'r1' } });
+    expect(body).toMatchObject({
+      success: true,
+      message: 'The new charge is waiting for approval',
+      approval: { outcome: 'PENDING', requestId: 'r1' },
+      // The record's own fields (here its evidence approval) are untouched.
+      data: { id: 'v1', approval: { source: 'MANUAL' } },
+    });
+  });
+
+  it('adds nothing when the result has no approval outcome', async () => {
+    const body = await run({ data: { id: 'v1' }, message: 'ok' });
+    expect(body).not.toHaveProperty('approval');
+  });
+});

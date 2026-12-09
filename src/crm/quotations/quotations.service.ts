@@ -4,9 +4,11 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  ApprovalKind,
   AuditEventType,
   EnquiryLostReason,
   EnquiryQuoteStatus,
@@ -15,6 +17,9 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { createHash } from 'crypto';
+import { ApprovalsService } from '../../approvals/approvals.service';
+import { QuoteStandardRatesService } from './quote-standard-rates.service';
 import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 import { AuditModule } from '../../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../../audit-logs/enums/audit-action.enum';
@@ -181,7 +186,7 @@ const FOLLOW_UP_PREFIX = 'Quote follow-up';
 const trimOrNull = (v: string | null | undefined) => v?.trim() || null;
 
 @Injectable()
-export class QuotationsService {
+export class QuotationsService implements OnModuleInit {
   private readonly logger = new Logger(QuotationsService.name);
 
   constructor(
@@ -193,6 +198,8 @@ export class QuotationsService {
     private readonly config: ConfigService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
     private readonly visitPlans: ServiceUserVisitPlansService,
+    private readonly approvals: ApprovalsService,
+    private readonly standardRates?: QuoteStandardRatesService,
   ) {}
 
   /* ─── scope + loading ───────────────────────────────────────────────── */
@@ -829,8 +836,8 @@ export class QuotationsService {
             (enquiry.stage === EnquiryStage.OFFER || hasLegacyFields) &&
             !enquiry.legacyQuoteReconciledAt,
           hasLegacyFields,
-          weeklyAmount: enquiry.quoteWeeklyAmount,
-          hourlyRate: enquiry.quoteHourlyRate,
+          weeklyAmount: num(enquiry.quoteWeeklyAmount),
+          hourlyRate: num(enquiry.quoteHourlyRate),
           sentAt: enquiry.quoteSentAt?.toISOString() ?? null,
           notes: enquiry.quoteNotes,
           reconciledAt: enquiry.legacyQuoteReconciledAt?.toISOString() ?? null,
@@ -1501,6 +1508,11 @@ export class QuotationsService {
     };
   }
 
+  /**
+   * RP-07 / RP-37: price, freeze and submit a draft for approval. The submitter asks; someone else with
+   * crm.quotes.approve approves (unless the organisation's policy lets a quote with this discount
+   * through as a single-person approval).
+   */
   async submitForApproval(
     actor: RequestUser,
     enquiryId: string,
@@ -1508,33 +1520,26 @@ export class QuotationsService {
     versionId: string,
     meta?: RequestAuditMeta,
   ) {
-    return this.statusChange(
-      actor,
-      enquiryId,
-      quotationId,
-      versionId,
-      meta,
-      async (tx, v, enquiry) => {
-        const issued = await this.issue(
-          tx,
-          v,
-          enquiry.convertedServiceUserId,
-          actor.id,
-        );
-        await this.move(tx, v, 'PENDING_APPROVAL', {
-          ...issued,
-          submittedForApprovalAt: new Date(),
-          submittedForApprovalById: actor.id,
-        });
-        return {
-          action: 'Quote submitted for approval',
-          to: 'PENDING_APPROVAL' as const,
-        };
-      },
-    );
+    return this.statusChange(actor, enquiryId, quotationId, versionId, meta, async (tx, v, enquiry) => {
+      if (v.status !== 'DRAFT') throw new ConflictException('Only a draft can be submitted for approval');
+      const issued = await this.issue(tx, v, enquiry.convertedServiceUserId, actor.id);
+      await this.move(tx, v, 'PENDING_APPROVAL', {
+        ...issued,
+        submittedForApprovalAt: new Date(),
+        submittedForApprovalById: actor.id,
+      });
+      const out = await this.askQuoteApproval(tx, actor, v.id, false, undefined, meta);
+      return out.outcome === 'APPLIED'
+        ? { action: 'Quote approved (no second approver needed under the approval policy)', to: 'APPROVED' as const }
+        : { action: 'Quote submitted for approval', to: 'PENDING_APPROVAL' as const };
+    });
   }
 
-  /** Approve a pending (or, by a manager directly, a draft) version. */
+  /**
+   * RP-07 / RP-37: approve a version. A draft is priced, frozen and submitted first. Whoever drafted,
+   * edited or submitted it cannot approve it: for them it stays waiting for someone else (403 is never
+   * needed — the request simply waits); someone else with crm.quotes.approve approves it now.
+   */
   async approve(
     actor: RequestUser,
     enquiryId: string,
@@ -1543,29 +1548,194 @@ export class QuotationsService {
     note: string | undefined,
     meta?: RequestAuditMeta,
   ) {
-    return this.statusChange(
-      actor,
-      enquiryId,
-      quotationId,
-      versionId,
-      meta,
-      async (tx, v, enquiry) => {
-        const issued =
-          v.status === 'DRAFT'
-            ? await this.issue(tx, v, enquiry.convertedServiceUserId, actor.id)
-            : {};
-        await this.move(tx, v, 'APPROVED', {
+    const decided: { outcome: 'APPLIED' | 'PENDING' } = { outcome: 'PENDING' };
+    const res = await this.statusChange(actor, enquiryId, quotationId, versionId, meta, async (tx, v, enquiry) => {
+      if (v.status === 'DRAFT') {
+        const issued = await this.issue(tx, v, enquiry.convertedServiceUserId, actor.id);
+        await this.move(tx, v, 'PENDING_APPROVAL', {
           ...issued,
-          approvedAt: new Date(),
-          approvedById: actor.id,
-          approvalNote: note?.trim() || null,
+          submittedForApprovalAt: new Date(),
+          submittedForApprovalById: actor.id,
         });
-        return { action: 'Quote approved', to: 'APPROVED' as const, note };
-      },
-    );
+      } else if (v.status !== 'PENDING_APPROVAL') {
+        throw new ConflictException(`A ${QUOTE_STATUS_LABELS[v.status].toLowerCase()} quotation cannot be approved`);
+      }
+      const out = await this.askQuoteApproval(tx, actor, v.id, true, note, meta);
+      decided.outcome = out.outcome;
+      return out.outcome === 'APPLIED'
+        ? { action: 'Quote approved', to: 'APPROVED' as const, note }
+        : { action: 'Quote waiting for approval by someone else', to: 'PENDING_APPROVAL' as const, note };
+    });
+    return {
+      ...res,
+      message: decided.outcome === 'APPLIED' ? 'Quote approved' : 'Sent for approval: someone other than the people who drafted or submitted this quote must approve it',
+      approval: { outcome: decided.outcome },
+    };
   }
 
-  /** Send a pending version back to draft (its snapshot is cleared; it becomes editable again). */
+  /** RP-07: who prepared a version (none of them may approve it): submitter, issuer, quotation creator, every editor. */
+  private async quotePreparers(tx: Tx, versionId: string): Promise<string[]> {
+    const v = await tx.enquiryQuotationVersion.findUniqueOrThrow({
+      where: { id: versionId },
+      select: { submittedForApprovalById: true, issuedById: true, quotation: { select: { createdById: true } } },
+    });
+    const editors = await tx.auditLog.findMany({
+      where: {
+        recordType: 'EnquiryQuotationVersion',
+        recordId: versionId,
+        action: { in: [AuditAction.ENQUIRY_QUOTE_CREATED, AuditAction.ENQUIRY_QUOTE_UPDATED] },
+        userId: { not: null },
+      },
+      select: { userId: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    return [
+      v.submittedForApprovalById,
+      v.issuedById,
+      ...editors.map((e) => e.userId),
+      v.quotation.createdById,
+    ].filter((x): x is string => Boolean(x));
+  }
+
+  /**
+   * RP-07: what a checker approves on a quote: its number, version, frozen price (weekly, one-off,
+   * client liability), rates and a fingerprint of the issued pricing snapshot. The measure is the
+   * discount below the standard rates in force for the branch (a hand-typed total has no measure, so
+   * it always needs a second person when quotes do).
+   */
+  private async quoteApprovalSnapshot(tx: Tx, versionId: string) {
+    const v = await tx.enquiryQuotationVersion.findUniqueOrThrow({
+      where: { id: versionId },
+      include: { quotation: { select: { quotationNumber: true, enquiryId: true } }, extras: true },
+    });
+    const pricingHash = createHash('sha256').update(JSON.stringify(v.pricingSnapshot ?? null)).digest('hex');
+    return {
+      v,
+      snapshot: {
+        versionId: v.id,
+        quotationId: v.quotationId,
+        enquiryId: v.quotation.enquiryId,
+        quotationNumber: v.quotation.quotationNumber,
+        versionNumber: v.versionNumber,
+        status: v.status,
+        hourlyRate: v.hourlyRate == null ? null : new Prisma.Decimal(v.hourlyRate).toFixed(2),
+        manualWeeklyTotal: v.manualWeeklyTotal == null ? null : new Prisma.Decimal(v.manualWeeklyTotal).toFixed(2),
+        weeklyTotal: new Prisma.Decimal(v.weeklyTotal).toFixed(2),
+        oneOffTotal: new Prisma.Decimal(v.oneOffTotal).toFixed(2),
+        clientWeeklyLiability: new Prisma.Decimal(v.clientWeeklyLiability).toFixed(2),
+        rates: v.rates ?? null,
+        pricingHash,
+      },
+    };
+  }
+
+  /** RP-07: discount (%) below the standard rates in force for the branch, including discount extras. */
+  private async quoteDiscountPercent(tx: Tx, v: { locationId: string | null; hourlyRate: Prisma.Decimal | null; rates: Prisma.JsonValue; manualWeeklyTotal: Prisma.Decimal | null; weeklyTotal: Prisma.Decimal; extras: Array<{ kind: string; total: Prisma.Decimal; isPercentage: boolean; amount: Prisma.Decimal | null }> }): Promise<Prisma.Decimal | null> {
+    if (v.manualWeeklyTotal != null) return null;
+    let max = new Prisma.Decimal(0);
+    const standard = this.standardRates ? await this.standardRates.inForce(v.locationId, undefined, tx) : null;
+    if (standard && v.hourlyRate != null) {
+      const std = new Prisma.Decimal(standard.hourlyRate);
+      const quoted = new Prisma.Decimal(v.hourlyRate);
+      if (std.gt(0) && quoted.lt(std)) max = Prisma.Decimal.max(max, std.minus(quoted).div(std).times(100));
+    } else if (!standard) {
+      // No standard rates for the branch: nothing to measure a discount against.
+      return null;
+    }
+    const discounts = v.extras.filter((e) => e.kind === 'DISCOUNT');
+    for (const d of discounts) {
+      if (d.isPercentage && d.amount != null) max = Prisma.Decimal.max(max, new Prisma.Decimal(d.amount));
+      else {
+        const base = new Prisma.Decimal(v.weeklyTotal).plus(new Prisma.Decimal(d.total).abs());
+        if (base.gt(0)) max = Prisma.Decimal.max(max, new Prisma.Decimal(d.total).abs().div(base).times(100));
+      }
+    }
+    return max.toDecimalPlaces(4);
+  }
+
+  /** RP-07: ask for (or give) approval of a pending version through RP-37. */
+  private async askQuoteApproval(
+    tx: Tx,
+    actor: Pick<RequestUser, 'id' | 'roles' | 'permissions'>,
+    versionId: string,
+    actorApproves: boolean,
+    note: string | undefined,
+    meta?: RequestAuditMeta,
+    system = false,
+  ) {
+    const { v, snapshot } = await this.quoteApprovalSnapshot(tx, versionId);
+    return this.approvals.request(tx, {
+      kind: ApprovalKind.QUOTE,
+      subjectType: 'EnquiryQuotationVersion',
+      subjectId: v.id,
+      title: `Quote ${snapshot.quotationNumber} V${snapshot.versionNumber} · £${snapshot.weeklyTotal} a week`,
+      amount: new Prisma.Decimal(v.weeklyTotal),
+      measure: await this.quoteDiscountPercent(tx, v),
+      snapshot,
+      locationId: v.locationId,
+      actor,
+      preparedByIds: system ? [actor.id] : await this.quotePreparers(tx, v.id),
+      reason: note?.trim() || null,
+      actorApproves,
+      system,
+      meta,
+    });
+  }
+
+  /** RP-37 handler for quotes (registered on module start). */
+  onModuleInit() {
+    this.approvals?.register({
+      kind: ApprovalKind.QUOTE,
+      currentSnapshot: async (tx, request) => {
+        const row = await tx.enquiryQuotationVersion.findUnique({ where: { id: request.subjectId }, select: { status: true } });
+        if (!row || row.status !== 'PENDING_APPROVAL') return null;
+        return (await this.quoteApprovalSnapshot(tx, request.subjectId)).snapshot;
+      },
+      apply: async (tx, request, ctx) => {
+        const v = await tx.enquiryQuotationVersion.findUniqueOrThrow({ where: { id: request.subjectId } });
+        const done = await tx.enquiryQuotationVersion.updateMany({
+          where: { id: v.id, status: 'PENDING_APPROVAL' },
+          data: {
+            status: 'APPROVED',
+            statusChangedAt: ctx.at,
+            approvedAt: ctx.at,
+            approvedById: ctx.approverId,
+            approvalNote:
+              ctx.mode === 'SYSTEM'
+                ? `Approved automatically within the approval policy${ctx.reason ? ` — ${ctx.reason}` : ''}`
+                : ctx.reason,
+          },
+        });
+        if (!done.count) throw new ConflictException('This quotation was changed by someone else — reload it');
+      },
+      onClosed: async (tx, request, status) => {
+        // Rejected or withdrawn: the version goes back to draft (its snapshot cleared, editable again).
+        if (status === 'SUPERSEDED') return;
+        await tx.enquiryQuotationVersion.updateMany({
+          where: { id: request.subjectId, status: 'PENDING_APPROVAL' },
+          data: {
+            status: 'DRAFT',
+            statusChangedAt: new Date(),
+            pricingSnapshot: Prisma.DbNull,
+            issuedAt: null,
+            issuedById: null,
+            submittedForApprovalAt: null,
+            submittedForApprovalById: null,
+            approvalNote: request.decisionReason,
+          },
+        });
+      },
+      link: (request) => {
+        const s = request.snapshot as { versionId?: string; quotationId?: string; enquiryId?: string };
+        return s.versionId && s.quotationId && s.enquiryId ? `/crm/${s.enquiryId}/quotes/${s.quotationId}/${s.versionId}` : null;
+      },
+    });
+  }
+
+  /**
+   * Send a pending version back to draft: an approver rejects it (RP-37, with a reason), or the person
+   * who asked withdraws it.
+   */
   async rejectApproval(
     actor: RequestUser,
     enquiryId: string,
@@ -1574,32 +1744,18 @@ export class QuotationsService {
     note: string | undefined,
     meta?: RequestAuditMeta,
   ) {
-    return this.statusChange(
-      actor,
-      enquiryId,
-      quotationId,
-      versionId,
-      meta,
-      async (tx, v) => {
-        if (v.status !== 'PENDING_APPROVAL')
-          throw new ConflictException(
-            'Only a quotation waiting for approval can be sent back',
-          );
-        await this.move(tx, v, 'DRAFT', {
-          pricingSnapshot: Prisma.DbNull,
-          issuedAt: null,
-          issuedById: null,
-          submittedForApprovalAt: null,
-          submittedForApprovalById: null,
-          approvalNote: note?.trim() || null,
-        });
-        return {
-          action: 'Quote returned to draft',
-          to: 'DRAFT' as const,
-          note,
-        };
-      },
-    );
+    await this.version(actor, enquiryId, quotationId, versionId);
+    const pending = await this.approvals.pendingFor(ApprovalKind.QUOTE, versionId);
+    if (!pending) throw new ConflictException('Only a quotation waiting for approval can be sent back');
+    if (pending.requestedById === actor.id) {
+      await this.approvals.cancel(actor, pending.id, note, meta);
+    } else {
+      await this.approvals.reject(actor, pending.id, note?.trim() || '', meta);
+    }
+    return {
+      message: 'Quotation returned to draft',
+      data: (await this.getVersion(actor, enquiryId, quotationId, versionId)).data,
+    };
   }
 
   async cancel(
@@ -1618,6 +1774,7 @@ export class QuotationsService {
       meta,
       async (tx, v) => {
         await this.move(tx, v, 'CANCELLED');
+        await this.approvals?.supersedePending(tx, ApprovalKind.QUOTE, v.id, actor.id, 'The quotation was cancelled');
         return { action: 'Quote cancelled', to: 'CANCELLED' as const, note };
       },
     );
@@ -2291,8 +2448,22 @@ export class QuotationsService {
   async createApprovedFromReferral(actor: RequestUser, enquiryId: string, dto: QuoteDraftDto, note: string) {
     const created = await this.create(actor, enquiryId, dto);
     const v = created.data as { id: string; quotationId: string };
+    let outcome: 'APPLIED' | 'PENDING';
     try {
-      await this.approve(actor, enquiryId, v.quotationId, v.id, note);
+      // RP-07: an automatic quote is submitted by the system; it is approved as a SYSTEM approval only
+      // when the organisation's policy needs no second person for its discount, otherwise it waits in
+      // Approvals for a person (and is not sent until then).
+      outcome = await this.statusChange(actor, enquiryId, v.quotationId, v.id, undefined, async (tx, version, enquiry) => {
+        const issued = await this.issue(tx, version, enquiry.convertedServiceUserId, actor.id);
+        await this.move(tx, version, 'PENDING_APPROVAL', { ...issued, submittedForApprovalAt: new Date(), submittedForApprovalById: actor.id });
+        const out = await this.askQuoteApproval(tx, actor, version.id, false, note, undefined, true);
+        return out.outcome === 'APPLIED'
+          ? { action: 'Quote approved automatically (within the approval policy)', to: 'APPROVED' as const, note }
+          : { action: 'Automatic quote waiting for approval', to: 'PENDING_APPROVAL' as const, note };
+      }).then(async () => {
+        const row = await this.prisma.enquiryQuotationVersion.findUniqueOrThrow({ where: { id: v.id }, select: { status: true } });
+        return row.status === 'APPROVED' ? ('APPLIED' as const) : ('PENDING' as const);
+      });
     } catch (e) {
       // Leave nothing half-made: the draft is removed when it can't be priced.
       await this.prisma.enquiryQuotation.update({ where: { id: v.quotationId }, data: { deletedAt: new Date(), isCurrent: false } });
@@ -2302,7 +2473,13 @@ export class QuotationsService {
       where: { id: v.id },
       select: { weeklyTotal: true, quotation: { select: { quotationNumber: true } } },
     });
-    return { quotationId: v.quotationId, versionId: v.id, quotationNumber: row.quotation.quotationNumber, weeklyTotal: Number(row.weeklyTotal) };
+    return {
+      quotationId: v.quotationId,
+      versionId: v.id,
+      quotationNumber: row.quotation.quotationNumber,
+      weeklyTotal: Number(row.weeklyTotal),
+      approved: outcome === 'APPLIED',
+    };
   }
 
   /** The PDF and the client wording of an issued version (for attaching to an email sent elsewhere). */
@@ -2400,6 +2577,9 @@ export class QuotationsService {
           for (const o of replaced) {
             const to = o.status === 'DRAFT' || o.status === 'PENDING_APPROVAL' ? 'CANCELLED' : 'SUPERSEDED';
             await this.move(tx, o, to);
+            if (o.status === 'PENDING_APPROVAL') {
+              await this.approvals?.supersedePending(tx, ApprovalKind.QUOTE, o.id, userId, 'Another quote was accepted');
+            }
             if (o.status === 'ACCEPTED') {
               const old = `${o.quotation.quotationNumber} V${o.versionNumber}`;
               await this.event(tx, enquiryId, 'Accepted quote superseded', `${old} replaced by ${label}`, userId, o.id);

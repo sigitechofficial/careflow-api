@@ -30,7 +30,7 @@ function setup(opts: { scope?: string[] | null; row?: Record<string, unknown> } 
   const orgScope = { fromRequestUser: () => ({ locationIds: opts.scope === undefined ? null : opts.scope }) };
   return { prisma, audit, service: new SurveyShareLinksService(prisma, audit as any, orgScope as any) };
 }
-const actor: any = { id: 'u1', roles: ['Admin'], permissions: ['surveys.manage'] };
+const actor: any = { id: 'u1', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: ['surveys.manage'] };
 
 describe('SurveyShareLinksService (one link per branch)', () => {
   it('makes a link for a branch, audited, and refuses a second live one', async () => {

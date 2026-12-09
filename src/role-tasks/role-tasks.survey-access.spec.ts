@@ -28,14 +28,14 @@ describe('RoleTasksService: survey alert tasks and per-survey access', () => {
   ];
 
   it('hides an HR-only survey’s alert task from a manager who manages every role task', async () => {
-    const out = await (service as any).withoutHiddenSurveyTasks({ id: 'm', roles: ['Manager'], permissions: ['role_tasks.manage'] }, rows);
+    const out = await (service as any).withoutHiddenSurveyTasks({ id: 'm', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['role_tasks.manage'] }, rows);
     expect(out.map((r: any) => r.id)).toEqual(['t2', 't3']);
   });
 
   it('refuses a status change on a hidden task even with its id', async () => {
     prisma.roleTask = { findUnique: jest.fn().mockResolvedValue({ id: 't1', roleId: 'role-m', locationId: null, status: 'OPEN', sourceType: 'SURVEY_ALERT', sourceId: 'al-hr' }) };
     prisma.role.findMany.mockImplementationOnce(async () => [{ id: 'role-m' }]);
-    const user = { id: 'm', roles: ['Manager'], permissions: ['role_tasks.manage'], accountKind: 'user', assignedLocationIds: null };
+    const user = { id: 'm', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['role_tasks.manage'], accountKind: 'user', assignedLocationIds: null };
     await expect(service.updateStatus(user as any, 't1', { status: 'IN_PROGRESS' } as any)).rejects.toThrow(/belongs to another role/);
   });
 
@@ -45,10 +45,10 @@ describe('RoleTasksService: survey alert tasks and per-survey access', () => {
       { id: 'a1', sourceType: 'SURVEY_ACTION', sourceId: 'act-hr' },
       { id: 'a2', sourceType: 'SURVEY_ACTION', sourceId: 'act-open' },
     ];
-    const out = await (service as any).withoutHiddenSurveyTasks({ id: 'm', roles: ['Manager'], permissions: ['role_tasks.manage'] }, actionRows);
+    const out = await (service as any).withoutHiddenSurveyTasks({ id: 'm', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['role_tasks.manage'] }, actionRows);
     expect(out.map((r: any) => r.id)).toEqual(['a2']);
 
-    const user = { id: 'm', roles: ['Manager'], permissions: ['role_tasks.manage'], accountKind: 'user', assignedLocationIds: null };
+    const user = { id: 'm', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['role_tasks.manage'], accountKind: 'user', assignedLocationIds: null };
     prisma.roleTask = { findUnique: jest.fn().mockResolvedValue({ id: 'a2', roleId: 'role-m', locationId: null, status: 'OPEN', sourceType: 'SURVEY_ACTION', sourceId: 'act-open' }), update: jest.fn() };
     prisma.role.findMany.mockImplementationOnce(async () => [{ id: 'role-m' }]);
     await expect(service.updateStatus(user as any, 'a2', { status: 'DONE' } as any)).rejects.toThrow(/Close a survey action on its page/);
@@ -60,7 +60,7 @@ describe('RoleTasksService: survey alert tasks and per-survey access', () => {
   });
 
   it('shows it to HR', async () => {
-    const out = await (service as any).withoutHiddenSurveyTasks({ id: 'h', roles: ['HR'], permissions: [] }, rows);
+    const out = await (service as any).withoutHiddenSurveyTasks({ id: 'h', roles: ['HR'], roleKeys: ['HR'], permissions: [] }, rows);
     expect(out.map((r: any) => r.id)).toEqual(['t1', 't2', 't3']);
   });
 
@@ -72,15 +72,15 @@ describe('RoleTasksService: survey alert tasks and per-survey access', () => {
     );
     prisma.surveyAlert.findMany.mockResolvedValueOnce([{ id: 'al-open', surveyId: 's-open' }]);
     const t = [{ id: 't2', sourceType: 'SURVEY_ALERT', sourceId: 'al-open' }];
-    const oneBranch = await (service as any).withoutHiddenSurveyTasks({ id: 'b', roles: ['Manager'], permissions: [], assignedLocationIds: ['L1'] }, t);
+    const oneBranch = await (service as any).withoutHiddenSurveyTasks({ id: 'b', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], assignedLocationIds: ['L1'] }, t);
     expect(oneBranch).toEqual([]);
     prisma.surveyAlert.findMany.mockResolvedValueOnce([{ id: 'al-open', surveyId: 's-open' }]);
-    const both = await (service as any).withoutHiddenSurveyTasks({ id: 'b', roles: ['Manager'], permissions: [], assignedLocationIds: ['L1', 'L2'] }, t);
+    const both = await (service as any).withoutHiddenSurveyTasks({ id: 'b', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], assignedLocationIds: ['L1', 'L2'] }, t);
     expect(both.map((r: any) => r.id)).toEqual(['t2']);
   });
 
   it('a done survey follow-up is never reopened from the task list', async () => {
-    const user = { id: 'm', roles: ['Manager'], permissions: ['role_tasks.manage'], accountKind: 'user', assignedLocationIds: null };
+    const user = { id: 'm', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['role_tasks.manage'], accountKind: 'user', assignedLocationIds: null };
     prisma.surveyAlert.findMany.mockResolvedValueOnce([{ id: 'al-open', surveyId: 's-open' }]);
     prisma.roleTask = { findUnique: jest.fn().mockResolvedValue({ id: 't2', roleId: 'role-m', locationId: null, status: 'DONE', sourceType: 'SURVEY_ALERT', sourceId: 'al-open' }), update: jest.fn() };
     prisma.role.findMany.mockImplementationOnce(async () => [{ id: 'role-m' }]);
@@ -95,11 +95,11 @@ describe('RoleTasksService: survey alert tasks and per-survey access', () => {
       { id: 'c1', sourceType: 'SURVEY_CALL_LIST', sourceId: 's-multi' },
       { id: 'o1', sourceType: null, sourceId: null },
     ];
-    const oneBranch = await (service as any).withoutHiddenSurveyTasks({ id: 'b', roles: ['Manager'], permissions: [], assignedLocationIds: ['L1'] }, t);
+    const oneBranch = await (service as any).withoutHiddenSurveyTasks({ id: 'b', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], assignedLocationIds: ['L1'] }, t);
     expect(oneBranch.map((r: any) => r.id)).toEqual(['o1']);
-    const both = await (service as any).withoutHiddenSurveyTasks({ id: 'b', roles: ['Manager'], permissions: [], assignedLocationIds: ['L1', 'L2'] }, t);
+    const both = await (service as any).withoutHiddenSurveyTasks({ id: 'b', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], assignedLocationIds: ['L1', 'L2'] }, t);
     expect(both.map((r: any) => r.id)).toEqual(['e1', 'c1', 'o1']);
-    const everyBranch = await (service as any).withoutHiddenSurveyTasks({ id: 'a', roles: ['Manager'], permissions: [], assignedLocationIds: null }, t);
+    const everyBranch = await (service as any).withoutHiddenSurveyTasks({ id: 'a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], assignedLocationIds: null }, t);
     expect(everyBranch.map((r: any) => r.id)).toEqual(['e1', 'c1', 'o1']);
   });
 });

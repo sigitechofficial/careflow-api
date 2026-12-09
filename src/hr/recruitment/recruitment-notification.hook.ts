@@ -7,6 +7,7 @@ import {
 } from '@prisma/client';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SYSTEM_ROLE } from '../../common/auth/system-roles';
 
 @Injectable()
 export class RecruitmentNotificationHook {
@@ -33,7 +34,7 @@ export class RecruitmentNotificationHook {
 
   private async hrUserIds(): Promise<string[]> {
     const hrRole = await this.prisma.role.findFirst({
-      where: { name: 'HR', deletedAt: null },
+      where: { systemKey: SYSTEM_ROLE.HR, deletedAt: null },
       select: { id: true },
     });
     if (!hrRole) return [];
