@@ -96,6 +96,21 @@ export class EmployeeAppTaskChecklistItemDto {
 }
 
 export class EmployeeAppSaveTaskDto {
+  @ApiPropertyOptional({
+    enum: ['GIVEN', 'DECLINED', 'NOT_ASKED'],
+    description: 'TK8: consent for a consent-flagged task, when the office asks per task',
+  })
+  @IsOptional()
+  @IsIn(['GIVEN', 'DECLINED', 'NOT_ASKED'])
+  consent?: 'GIVEN' | 'DECLINED' | 'NOT_ASKED';
+
+  @ApiPropertyOptional({
+    description: 'TK3: the carer confirmed a reading above the office\'s per-entry maximum',
+  })
+  @IsOptional()
+  @IsBoolean()
+  confirmedOutOfRange?: boolean;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -302,6 +317,13 @@ export class EmployeeAppMedicationAdminDto {
 }
 
 export class EmployeeAppObservationWriteDto {
+  @ApiPropertyOptional({
+    description: 'TK3: the carer confirmed a reading above the office\'s per-entry maximum',
+  })
+  @IsOptional()
+  @IsBoolean()
+  confirmedOutOfRange?: boolean;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()

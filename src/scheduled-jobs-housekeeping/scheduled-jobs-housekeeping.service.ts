@@ -1,5 +1,17 @@
 import { existsSync } from 'fs';
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import {
+  DEFAULT_TASK_OUTCOME_REASONS,
+  type TaskOutcomeReason,
+} from '../care-policies/care-policy.catalog';
+import { taskOutcomeReasonLabel } from '../employee-app/care-record-rules.policy';
 import { chargeFrozenMessage } from '../billing/invoice-lock-messages.util';
 import {
   AllocationStatus,
@@ -109,6 +121,7 @@ import {
 import {
   encodeVisitTaskOutcomeFields,
   inferVisitTaskOutcome,
+  taskConsentColumn,
   taskOutcomeColumns,
   isVisitTaskOutcomeSentinel,
   normalizeVisitTaskOutcomeCode,
@@ -203,7 +216,20 @@ export class ScheduledJobsHousekeepingService {
     private readonly visitReset: VisitDeliveryResetService,
     private readonly taskReset: VisitTaskResetService,
     private readonly consentVoid: VisitConsentVoidService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
+
+  /** TK7 / TK8: the office's reason list and task rules (defaults if care policies are absent). */
+  async taskOutcomePolicyFor(serviceUserId: string): Promise<{
+    reasons: TaskOutcomeReason[];
+    requires: string;
+    consentMode: string;
+  }> {
+    if (!this.carePolicies) {
+      return { reasons: DEFAULT_TASK_OUTCOME_REASONS, requires: 'REASON_OR_NOTE', consentMode: 'VISIT_LEVEL' };
+    }
+    return this.carePolicies.taskOutcomePolicy(serviceUserId);
+  }
 
   /** Staff JWT actors get branch scope checks; employee-app may pass a userId string. */
   private async assertJobForStaffActor(
@@ -2489,6 +2515,7 @@ export class ScheduledJobsHousekeepingService {
           notes: completion?.notes ?? null,
         }),
         outcomeReasonCode: completion?.outcomeReasonCode ?? null,
+        consent: completion?.consent ?? null,
         recordedValue: completion?.recordedValue ?? null,
         notes: stripVisitTaskOutcomeNotes(completion?.notes) ?? null,
         completedAt: completion?.completedAt?.toISOString() ?? null,
@@ -2551,6 +2578,7 @@ export class ScheduledJobsHousekeepingService {
             notes: completion.notes ?? null,
           }),
           outcomeReasonCode: completion.outcomeReasonCode ?? null,
+          consent: completion.consent ?? null,
           recordedValue: completion.recordedValue ?? null,
           notes: stripVisitTaskOutcomeNotes(completion.notes) ?? null,
           completedAt: completion.completedAt?.toISOString() ?? null,
@@ -2560,16 +2588,26 @@ export class ScheduledJobsHousekeepingService {
       })
       .filter((row): row is NonNullable<typeof row> => row != null);
 
+    const outcomePolicy = await this.taskOutcomePolicyFor(job.serviceUserId);
     return {
       data: {
         medicationRoundCode,
+        /** TK7 / TK8: what a partial or declined task needs, and how consent is asked. */
+        taskOutcomeSettings: {
+          reasons: outcomePolicy.reasons.filter((r) => r.active),
+          requires: outcomePolicy.requires,
+          consentMode: outcomePolicy.consentMode,
+        },
         /** Cancelled / called-off visit: its tasks are listed as not done, not moved elsewhere. */
         visitCancelled: isCancelledJobStatus(job.status),
         roundLabel: round?.name ?? medicationRoundCode,
         // Tasks are picked by the visit's own clock window (same as medicines).
         windowStart: taskWindow?.startHm ?? round?.windowStart ?? null,
         windowEnd: taskWindow?.endHm ?? round?.windowEnd ?? null,
-        tasks: [...plannedTasks, ...extraTasks],
+        tasks: [...plannedTasks, ...extraTasks].map((t) => ({
+          ...t,
+          outcomeReasonLabel: taskOutcomeReasonLabel(t.outcomeReasonCode, outcomePolicy.reasons),
+        })),
       },
     };
   }
@@ -2591,6 +2629,18 @@ export class ScheduledJobsHousekeepingService {
     if (!job) throw new NotFoundException('Scheduled job not found');
 
     const medicationRoundCode = resolveJobMedicationRoundCode(job.visits);
+
+    // TK7: a reason given must be one on the office's list (retired ones too, for late syncs).
+    if (dto.tasks.some((t) => t.outcomeReasonCode?.trim())) {
+      const { reasons } = await this.taskOutcomePolicyFor(job.serviceUserId);
+      for (const t of dto.tasks) {
+        const code = t.outcomeReasonCode?.trim().toUpperCase();
+        if (code && !reasons.some((r) => r.code === code)) {
+          throw new BadRequestException(`The reason "${t.outcomeReasonCode}" is not on the office's list.`);
+        }
+        if (code) t.outcomeReasonCode = code;
+      }
+    }
 
     const plannedItems = dto.tasks.filter((task) => !task.isExtra && task.assignmentId);
     const extraItems = dto.tasks.filter((task) => task.isExtra && task.taskCatalogueTaskId);
@@ -2674,6 +2724,7 @@ export class ScheduledJobsHousekeepingService {
       notes?: string | null;
       outcomeCode: ReturnType<typeof normalizeVisitTaskOutcomeCode>;
       outcomeReasonCode: string | null;
+      consent?: 'GIVEN' | 'DECLINED' | 'NOT_ASKED';
     };
 
     const normalizedTasks: NormalizedTaskItem[] = dto.tasks.map((item) => {
@@ -2705,6 +2756,7 @@ export class ScheduledJobsHousekeepingService {
           notes: encoded.notes,
           outcomeCode,
           outcomeReasonCode: item.outcomeReasonCode?.trim() || null,
+          consent: item.consent,
         };
       }
 
@@ -2725,6 +2777,7 @@ export class ScheduledJobsHousekeepingService {
             ) ?? 'COMPLETED')
           : null,
         outcomeReasonCode: item.outcomeReasonCode?.trim() || null,
+        consent: item.consent,
       };
     });
 
@@ -2818,6 +2871,7 @@ export class ScheduledJobsHousekeepingService {
             notes: item.notes?.trim() ?? null,
             completedAt: item.isCompleted ? now : null,
             ...taskOutcomeColumns(item),
+            ...taskConsentColumn(item),
           },
           update: {
             isCompleted: item.isCompleted,
@@ -2825,6 +2879,7 @@ export class ScheduledJobsHousekeepingService {
             notes: item.isCompleted ? item.notes?.trim() ?? null : null,
             completedAt: item.isCompleted ? now : null,
             ...taskOutcomeColumns(item),
+            ...taskConsentColumn(item),
           },
         });
       }
@@ -2849,6 +2904,7 @@ export class ScheduledJobsHousekeepingService {
               notes: item.isCompleted ? item.notes?.trim() ?? null : null,
               completedAt: item.isCompleted ? now : null,
               ...taskOutcomeColumns(item),
+            ...taskConsentColumn(item),
             },
           });
         } else if (item.isCompleted) {
@@ -2864,6 +2920,7 @@ export class ScheduledJobsHousekeepingService {
               notes: item.notes?.trim() ?? null,
               completedAt: now,
               ...taskOutcomeColumns(item),
+            ...taskConsentColumn(item),
             },
           });
         }

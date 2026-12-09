@@ -32,13 +32,19 @@ export const CARE_POLICY_LEVEL_ORDER: readonly CarePolicyLevelCode[] = [
   'SERVICE_USER',
 ];
 
-export type CarePolicyGroup = 'ALERTS' | 'INCIDENTS' | 'CARER_APP' | 'BODY_MAP';
+export type CarePolicyGroup =
+  | 'ALERTS'
+  | 'INCIDENTS'
+  | 'CARER_APP'
+  | 'BODY_MAP'
+  | 'CARE_RECORDS';
 
 export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   ALERTS: 'Alerts to the office',
   INCIDENTS: 'Incidents',
   CARER_APP: 'Carer app',
   BODY_MAP: 'Body map',
+  CARE_RECORDS: 'Tasks and observations',
 };
 
 export type CarePolicyOption = { value: string; label: string };
@@ -88,11 +94,29 @@ export type ChoiceRule = RuleBase<string> & {
   options: CarePolicyOption[];
 };
 
+/** TK7: one reason a task was partial or declined. */
+export type TaskOutcomeReason = {
+  /** Stored on the task (outcomeReasonCode); never changes once used. */
+  code: string;
+  label: string;
+  /** The carer must add a note when choosing it (e.g. "Other"). */
+  needsNote: boolean;
+  /** Retired reasons stay readable on old records but are not offered. */
+  active: boolean;
+};
+
+/** An office-managed list of reasons. */
+export type ReasonListRule = RuleBase<TaskOutcomeReason[]> & {
+  kind: 'reasonList';
+  maxItems: number;
+};
+
 export type CarePolicyRule =
   | AlertRouteRule
   | NumberRule
   | IncidentLookbackRule
-  | ChoiceRule;
+  | ChoiceRule
+  | ReasonListRule;
 
 export class CarePolicyValueError extends Error {}
 
@@ -458,6 +482,187 @@ const bodyMapSafeguardingIncident = choiceRule(
   'Choose what the carer is asked.',
 );
 
+// ---------------------------------------------------------------------------
+// TK3 / TK7 / TK8 (D22): tasks and observations
+// ---------------------------------------------------------------------------
+
+/** TK3: per-entry readings the office can put an "are you sure?" maximum on. */
+export const OBS_ENTRY_MAX_FIELDS: ReadonlyArray<{
+  ruleKey: string;
+  observationTypeCode: string;
+  payloadPath: string;
+  label: string;
+  unit: string;
+  default: number | null;
+}> = [
+  {
+    ruleKey: 'OBS_ENTRY_MAX_FLUID_IN_ML',
+    observationTypeCode: 'FLUID_MONITOR',
+    payloadPath: 'fluidInMl',
+    label: 'Fluid in',
+    unit: 'ml',
+    default: 1000,
+  },
+  {
+    ruleKey: 'OBS_ENTRY_MAX_FLUID_OUT_ML',
+    observationTypeCode: 'FLUID_MONITOR',
+    payloadPath: 'fluidOutMl',
+    label: 'Fluid out',
+    unit: 'ml',
+    default: null,
+  },
+];
+
+const obsEntryMaxRules: NumberRule[] = OBS_ENTRY_MAX_FIELDS.map((f) => ({
+  kind: 'number',
+  key: f.ruleKey,
+  group: 'CARE_RECORDS',
+  label: `Ask the carer to confirm a single entry above: ${f.label.toLowerCase()}`,
+  description:
+    'Above this amount in one entry the carer is asked "are you sure?". The reading is kept and marked as confirmed; no office alert is raised for this alone. The daily fluid target is separate.',
+  levels: ['ORGANISATION', 'SERVICE_USER'],
+  default: f.default,
+  decision: 'D22 (TK3)',
+  min: 10,
+  max: 10000,
+  unit: f.unit,
+  allowOff: true,
+  parse(raw) {
+    if (raw === null) return null;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      throw new CarePolicyValueError(`Enter an amount in ${f.unit}, or switch it off.`);
+    }
+    const v = Math.round(raw);
+    if (v < 10 || v > 10000) {
+      throw new CarePolicyValueError(`The amount must be between 10 and 10000 ${f.unit}.`);
+    }
+    return v;
+  },
+}));
+
+export const OBS_ENTRY_ABOVE_MAX_UNCONFIRMED_OPTIONS: CarePolicyOption[] = [
+  { value: 'ACCEPT_AND_MARK', label: 'Save it and mark it "not confirmed" for the office' },
+  { value: 'REJECT', label: 'Refuse it until the carer confirms' },
+];
+
+const obsEntryAboveMaxUnconfirmed = choiceRule(
+  {
+    key: 'OBS_ENTRY_ABOVE_MAX_UNCONFIRMED',
+    group: 'CARE_RECORDS',
+    label: 'An entry above the maximum that the carer did not confirm',
+    description:
+      'For phones that do not ask "are you sure?" yet. "Refuse" only works once every carer has the app update; until then it stops those carers saving the reading.',
+    levels: ['ORGANISATION'],
+    default: 'ACCEPT_AND_MARK',
+    decision: 'D22 / D29 (TK3)',
+    appliesWhen: 'The carer app asks for the confirmation once its update (TK3 proposal) is released.',
+    options: OBS_ENTRY_ABOVE_MAX_UNCONFIRMED_OPTIONS,
+  },
+  'Choose what happens to an unconfirmed entry.',
+);
+
+/** D22: the seeded reason list (the office can edit it). */
+export const DEFAULT_TASK_OUTCOME_REASONS: TaskOutcomeReason[] = [
+  { code: 'REFUSED', label: 'Refused by the person', needsNote: false, active: true },
+  { code: 'ASLEEP_UNWELL', label: 'Asleep / unwell', needsNote: false, active: true },
+  { code: 'OUT_OF_TIME', label: 'Ran out of time', needsNote: false, active: true },
+  { code: 'EQUIPMENT_MISSING', label: 'Equipment or supplies missing', needsNote: false, active: true },
+  { code: 'NOT_NEEDED', label: 'Not needed today', needsNote: false, active: true },
+  { code: 'OTHER', label: 'Other', needsNote: true, active: true },
+];
+
+export const TASK_OUTCOME_REASONS_MAX = 30;
+
+/** A stable code from a label: "Ran out of time" -> RAN_OUT_OF_TIME. */
+export function reasonCodeFromLabel(label: string): string {
+  return (
+    label
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 64) || 'REASON'
+  );
+}
+
+const taskOutcomeReasons: ReasonListRule = {
+  kind: 'reasonList',
+  key: 'TASK_OUTCOME_REASONS',
+  group: 'CARE_RECORDS',
+  label: 'Reasons a task was partial or declined',
+  description:
+    'The carer picks one when a task is partial or declined, so it can be reported on. Retire a reason instead of deleting it: old records keep its name.',
+  levels: ['ORGANISATION'],
+  default: DEFAULT_TASK_OUTCOME_REASONS,
+  decision: 'D22 (TK7)',
+  appliesWhen: 'The carer app offers the list once its update (TK7 proposal) is released.',
+  maxItems: TASK_OUTCOME_REASONS_MAX,
+  parse(raw) {
+    if (!Array.isArray(raw)) throw new CarePolicyValueError('The reasons must be a list.');
+    if (raw.length === 0 || raw.length > TASK_OUTCOME_REASONS_MAX) {
+      throw new CarePolicyValueError(`Keep between 1 and ${TASK_OUTCOME_REASONS_MAX} reasons.`);
+    }
+    const seen = new Set<string>();
+    const out = raw.map((item: unknown) => {
+      const r = asRecord(item);
+      const label = typeof r.label === 'string' ? r.label.trim() : '';
+      if (!label || label.length > 80) {
+        throw new CarePolicyValueError('Each reason needs a name of up to 80 characters.');
+      }
+      const given = typeof r.code === 'string' ? r.code.trim().toUpperCase() : '';
+      const code = /^[A-Z0-9_]{1,64}$/.test(given) ? given : reasonCodeFromLabel(label);
+      if (seen.has(code)) throw new CarePolicyValueError(`Two reasons have the same code (${code}).`);
+      seen.add(code);
+      return { code, label, needsNote: r.needsNote === true, active: r.active !== false };
+    });
+    if (!out.some((r) => r.active)) {
+      throw new CarePolicyValueError('Keep at least one reason in use.');
+    }
+    return out;
+  },
+};
+
+export const TASK_PARTIAL_DECLINED_REQUIRES_OPTIONS: CarePolicyOption[] = [
+  { value: 'REASON_AND_NOTE', label: 'A reason and a note' },
+  { value: 'REASON_OR_NOTE', label: 'A reason or a note' },
+  { value: 'REASON_ONLY', label: 'A reason (a note is optional)' },
+];
+
+const taskPartialDeclinedRequires = choiceRule(
+  {
+    key: 'TASK_PARTIAL_DECLINED_REQUIRES',
+    group: 'CARE_RECORDS',
+    label: 'What the carer must give for a partial or declined task',
+    description:
+      'A reason marked "needs a note" always needs a note. Options that require a reason only work once every carer has the app update (TK7); until then those carers can only write a note.',
+    levels: ['ORGANISATION'],
+    default: 'REASON_OR_NOTE',
+    decision: 'D22 (TK7)',
+    options: TASK_PARTIAL_DECLINED_REQUIRES_OPTIONS,
+  },
+  'Choose what a partial or declined task needs.',
+);
+
+export const TASK_CONSENT_MODE_OPTIONS: CarePolicyOption[] = [
+  { value: 'VISIT_LEVEL', label: 'Visit-level consent covers all tasks' },
+  { value: 'PER_TASK', label: 'Ask again for consent-flagged tasks' },
+];
+
+const taskConsentMode = choiceRule(
+  {
+    key: 'TASK_CONSENT_MODE',
+    group: 'CARE_RECORDS',
+    label: 'Consent for tasks marked "needs consent"',
+    description:
+      '"Ask again" asks the carer for consent on each consent-flagged task and keeps the answer on the task. Consent refused means the task is recorded as declined.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 'VISIT_LEVEL',
+    decision: 'D22 (TK8)',
+    appliesWhen: 'The carer app asks per task once its update (TK8 proposal) is released.',
+    options: TASK_CONSENT_MODE_OPTIONS,
+  },
+  'Choose how consent is asked.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
@@ -467,6 +672,11 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...bodyMapReviewRules,
   bodyMapReviewHighRisk,
   bodyMapSafeguardingIncident,
+  ...obsEntryMaxRules,
+  obsEntryAboveMaxUnconfirmed,
+  taskOutcomeReasons,
+  taskPartialDeclinedRequires,
+  taskConsentMode,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

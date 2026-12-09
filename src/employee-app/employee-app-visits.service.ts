@@ -1,3 +1,11 @@
+import { OBS_ENTRY_MAX_FIELDS } from '../care-policies/care-policy.catalog';
+import {
+  evaluateObservationEntryMax,
+  evaluateTaskConsent,
+  evaluateTaskOutcomeReason,
+  normalizeTaskConsent,
+  observationEntryMaxMessage,
+} from './care-record-rules.policy';
 import { ObservationEscalationService } from '../service-user-observations/observation-escalation.service';
 import {
   canLinkIncidentToVisit,
@@ -1738,6 +1746,12 @@ export class EmployeeAppVisitsService {
         done: isCompleted,
         isCompleted,
         outcome,
+        // TK7: the office's reason (code + its name) for a partial or declined task.
+        outcomeReasonCode: task.outcomeReasonCode ?? null,
+        outcomeReasonLabel: task.outcomeReasonLabel ?? null,
+        // TK8: the task is consent-flagged in the library; consent is the answer kept on it.
+        consentRequired: Boolean(task.consentRequired),
+        consent: task.consent ?? null,
         completedAt,
         completedLabel: completedAt
           ? `Completed · ${formatHmInTimeZone(new Date(completedAt), ctx.timeZone)}`
@@ -1810,6 +1824,8 @@ export class EmployeeAppVisitsService {
         roundLabel: raw.data.roundLabel,
         windowStart: raw.data.windowStart,
         windowEnd: raw.data.windowEnd,
+        /** TK7 / TK8: reason list, what partial / declined needs, and the consent mode. */
+        taskOutcomeSettings: raw.data.taskOutcomeSettings,
         requiredTasks: tasks,
         optionalTasks: [],
         tasks,
@@ -1924,7 +1940,24 @@ export class EmployeeAppVisitsService {
         progress: this.buildProgress(progress, medProgress),
         ...payload,
         recordedThisVisit,
+        /** TK3: per-entry maximums; above one, ask "are you sure?" and send confirmedOutOfRange. */
+        entryMaxSettings: await this.entryMaxSettingsForApp(ctx.job.serviceUserId),
       },
+    };
+  }
+
+  private async entryMaxSettingsForApp(serviceUserId: string) {
+    const policy = await this.observationEntryMaxPolicyFor(serviceUserId);
+    return {
+      unconfirmed: policy.unconfirmed,
+      fields: OBS_ENTRY_MAX_FIELDS.map((f) => ({
+        observationTypeCode: f.observationTypeCode,
+        definitionId: mobileTypeCode(f.observationTypeCode),
+        payloadPath: f.payloadPath,
+        label: f.label,
+        unit: f.unit,
+        max: policy.limits[f.ruleKey] ?? null,
+      })).filter((f) => f.max != null),
     };
   }
 
@@ -1978,6 +2011,17 @@ export class EmployeeAppVisitsService {
     });
     if (!type) throw new BadRequestException('Invalid observation type');
     validateObservationCreate(type.code, type.valueKind, dto);
+    const legacyPayload =
+      dto.payload && typeof dto.payload === 'object' && !Array.isArray(dto.payload)
+        ? dto.payload
+        : {};
+    const legacyEntryMark = await this.checkObservationEntryMax({
+      serviceUserId: ctx.job.serviceUserId,
+      observationTypeCode: type.code,
+      payload: legacyPayload,
+      numericValue: dto.numericValue ?? null,
+      confirmed: legacyPayload.confirmedOutOfRange === true,
+    });
     const wellbeingScores =
       dto.wellbeingScores?.map((s) => ({
         dimensionCode: s.dimensionCode,
@@ -2010,6 +2054,7 @@ export class EmployeeAppVisitsService {
         unit: dto.unit?.trim() ?? type.unitLabel ?? null,
         payload: {
           ...(dto.payload ?? {}),
+          ...(legacyEntryMark ?? {}),
           scheduledJobId: jobId,
           scheduledVisitId: ctx.primaryVisit.id,
         } as Prisma.InputJsonValue,
@@ -3969,14 +4014,23 @@ export class EmployeeAppVisitsService {
     dto: EmployeeAppSaveTaskDto,
   ) {
     await this.assertOperationsUnlocked(employeeId, jobId);
-    this.assertLeadMayWriteCareRecord(employeeId, await this.loadJobForEmployee(employeeId, jobId));
+    const saveCtx = await this.loadJobForEmployee(employeeId, jobId);
+    this.assertLeadMayWriteCareRecord(employeeId, saveCtx);
     const outcome = dto.outcome.toUpperCase();
     if (!['COMPLETED', 'PARTIAL', 'DECLINED'].includes(outcome)) {
       validationError('outcome must be COMPLETED, PARTIAL, or DECLINED');
     }
-    if ((outcome === 'PARTIAL' || outcome === 'DECLINED') && !dto.notes?.trim() && !dto.outcomeReasonCode) {
-      validationError('notes or outcomeReasonCode required for PARTIAL/DECLINED');
-    }
+    // TK7: what a partial or declined task needs, as the office set it (D22).
+    const outcomePolicy = await this.housekeeping.taskOutcomePolicyFor(saveCtx.job.serviceUserId);
+    const reasonCheck = evaluateTaskOutcomeReason({
+      outcome,
+      reasonCode: dto.outcomeReasonCode,
+      notes: dto.notes,
+      reasons: outcomePolicy.reasons,
+      requires: outcomePolicy.requires,
+    });
+    if (reasonCheck.error) validationError(reasonCheck.error);
+    const outcomeReasonCode = reasonCheck.reasonCode ?? undefined;
 
     const replay = await this.findIdempotentReplay(jobId, dto.idempotencyKey);
     if (replay) return { data: replay };
@@ -3996,7 +4050,7 @@ export class EmployeeAppVisitsService {
     const isAddressed = outcome === 'COMPLETED' || outcome === 'PARTIAL' || outcome === 'DECLINED';
     const notesParts = [
       outcome !== 'COMPLETED' ? `Outcome: ${outcome}` : null,
-      dto.outcomeReasonCode ? `Reason: ${dto.outcomeReasonCode}` : null,
+      outcomeReasonCode ? `Reason: ${outcomeReasonCode}` : null,
       dto.notes?.trim() || null,
       dto.checklist?.length
         ? `Checklist: ${dto.checklist.map((c) => `${c.label ?? c.itemId}=${c.checked}`).join(', ')}`
@@ -4026,6 +4080,34 @@ export class EmployeeAppVisitsService {
       validationError('recordedValue (or notes with the reading) is required for this task');
     }
 
+    // TK8: task-level consent, when the office asks for it on consent-flagged tasks.
+    const consentCheck = evaluateTaskConsent({
+      consentMode: outcomePolicy.consentMode,
+      consentRequired: Boolean(match.consentRequired),
+      outcome,
+      consent: normalizeTaskConsent(dto.consent),
+    });
+    if (consentCheck.error) validationError(consentCheck.error);
+
+    // TK3: a reading for an Obs-linked task (e.g. fluids) above the office's per-entry maximum.
+    let entryMaxMark: Record<string, unknown> | null = null;
+    if (isFullyCompleted) {
+      const obsLink = resolveTaskObsLink({
+        name: typeof match.name === 'string' ? match.name : '',
+        groupCode: typeof match.groupCode === 'string' ? match.groupCode : null,
+        flagsJson: match.flagsJson,
+      });
+      if (obsLink) {
+        entryMaxMark = await this.checkObservationEntryMax({
+          serviceUserId: saveCtx.job.serviceUserId,
+          observationTypeCode: obsLink.observationTypeCode,
+          payload: {},
+          numericValue: parseObservationNumeric(recordedValue),
+          confirmed: dto.confirmedOutOfRange === true,
+        });
+      }
+    }
+
     await this.housekeeping.saveVisitJobTasks(
       '',
       jobId,
@@ -4040,7 +4122,8 @@ export class EmployeeAppVisitsService {
             isCompleted: isAddressed,
             notes: notesParts.join(' · ') || undefined,
             recordedValue,
-            outcomeReasonCode: dto.outcomeReasonCode,
+            outcomeReasonCode,
+            consent: consentCheck.consent ?? undefined,
           },
         ],
       },
@@ -4069,6 +4152,7 @@ export class EmployeeAppVisitsService {
         groupCode: match.groupCode != null ? String(match.groupCode) : null,
         recordedValue: recordedValue ?? null,
         notes: notesParts.join(' · ') || null,
+        payloadExtra: entryMaxMark,
       });
     }
 
@@ -4580,6 +4664,17 @@ export class EmployeeAppVisitsService {
 
     const unableReasonCode = dto.unableReasonCode?.trim() || null;
     const carerNotes = dto.notes?.trim() || null;
+    // TK3: per-entry maximum ("are you sure?"), as the office set it.
+    const entryMark =
+      dto.outcome === 'recorded'
+        ? await this.checkObservationEntryMax({
+            serviceUserId: ctx.job.serviceUserId,
+            observationTypeCode: type.code,
+            payload: payloadRecord,
+            numericValue,
+            confirmed: dto.confirmedOutOfRange === true,
+          })
+        : null;
 
     const row = await this.prisma.serviceUserObservation.create({
       data: {
@@ -4606,6 +4701,7 @@ export class EmployeeAppVisitsService {
           scheduledJobId: jobId,
           scheduledVisitId: ctx.primaryVisit.id,
           recordedByEmployeeId: employeeId,
+          ...(entryMark ?? {}),
         } as Prisma.InputJsonValue,
         recordedByEmployeeId: employeeId,
       },
@@ -4775,6 +4871,19 @@ export class EmployeeAppVisitsService {
       } as CreateServiceUserObservationDto);
     }
 
+    // TK3: the corrected reading against the per-entry maximum (only when the reading changes).
+    const updateEntryMark =
+      dto.payload !== undefined || numericValue !== undefined
+        ? await this.checkObservationEntryMax({
+            serviceUserId: ctx.job.serviceUserId,
+            observationTypeCode: existing.observationType.code,
+            payload: { ...prevPayload, ...incomingPayload },
+            numericValue:
+              numericValue ?? (existing.numericValue != null ? Number(existing.numericValue) : null),
+            confirmed: dto.confirmedOutOfRange === true,
+          }).then((mark) => mark ?? { entryAboveMax: null, confirmedOutOfRange: null })
+        : null;
+
     const updated = await this.prisma.serviceUserObservation.update({
       where: { id: observationId },
       data: {
@@ -4787,6 +4896,7 @@ export class EmployeeAppVisitsService {
         payload: {
           ...prevPayload,
           ...(dto.payload ?? {}),
+          ...(updateEntryMark ?? {}),
           definitionId: dto.definitionId ?? prevPayload.definitionId ?? null,
           outcome: dto.outcome ?? prevPayload.outcome ?? null,
           value: dto.value ?? prevPayload.value ?? null,
@@ -6955,6 +7065,39 @@ export class EmployeeAppVisitsService {
    * When an Obs-linked visit task is completed with a reading, mirror it into observations
    * so Tasks + Obs tabs stay consistent.
    */
+  /**
+   * TK3: an entry above the office's per-entry maximum. Refused only when the carer did not
+   * confirm and the office chose "Refuse"; otherwise returns what to keep on the payload.
+   */
+  private async checkObservationEntryMax(input: {
+    serviceUserId: string;
+    observationTypeCode: string;
+    payload: Record<string, unknown>;
+    numericValue: number | null | undefined;
+    confirmed: boolean;
+  }): Promise<Record<string, unknown> | null> {
+    const policy = await this.observationEntryMaxPolicyFor(input.serviceUserId);
+    const result = evaluateObservationEntryMax({ ...input, ...policy });
+    if (result.reject) {
+      throw new BadRequestException({
+        code: 'OBS_ENTRY_ABOVE_MAX',
+        message: observationEntryMaxMessage(result.over),
+        over: result.over,
+      });
+    }
+    return result.mark;
+  }
+
+  private async observationEntryMaxPolicyFor(serviceUserId: string) {
+    if (!this.carePolicies) {
+      return {
+        limits: Object.fromEntries(OBS_ENTRY_MAX_FIELDS.map((f) => [f.ruleKey, f.default])),
+        unconfirmed: 'ACCEPT_AND_MARK',
+      };
+    }
+    return this.carePolicies.observationEntryMaxPolicy(serviceUserId);
+  }
+
   private async syncObservationFromCompletedTask(input: {
     employeeId: string;
     jobId: string;
@@ -6965,8 +7108,10 @@ export class EmployeeAppVisitsService {
     flagsJson?: unknown;
     recordedValue?: string | null;
     notes?: string | null;
+    payloadExtra?: Record<string, unknown> | null;
   }) {
     await syncObservationFromCompletedVisitTask(this.prisma, {
+      payloadExtra: input.payloadExtra,
       serviceUserId: input.serviceUserId,
       jobId: input.jobId,
       visitId: input.visitId,

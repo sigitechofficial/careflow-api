@@ -25,6 +25,8 @@ import {
   CARE_POLICY_RULES,
   carePolicyRule,
   CarePolicyValueError,
+  OBS_ENTRY_MAX_FIELDS,
+  type TaskOutcomeReason,
   type CarePolicyLevelCode,
   type CarePolicyRule,
 } from './care-policy.catalog';
@@ -217,6 +219,32 @@ export class CarePolicyService {
   /** BM5: OFF / OFFER / REQUIRE_BEFORE_CLOCK_OUT. */
   bodyMapSafeguardingIncident(): Promise<string> {
     return this.value<string>('BODY_MAP_SAFEGUARDING_INCIDENT');
+  }
+
+/** TK3: per-entry maximums for this client, and what happens to an unconfirmed entry. */
+  async observationEntryMaxPolicy(serviceUserId: string): Promise<{
+    limits: Record<string, number | null>;
+    unconfirmed: string;
+  }> {
+    const limits: Record<string, number | null> = {};
+    for (const f of OBS_ENTRY_MAX_FIELDS) {
+      limits[f.ruleKey] = await this.value<number | null>(f.ruleKey, { serviceUserId });
+    }
+    const unconfirmed = await this.value<string>('OBS_ENTRY_ABOVE_MAX_UNCONFIRMED');
+    return { limits, unconfirmed };
+  }
+
+  /** TK7 / TK8: the reason list, what a partial or declined task needs, and the consent mode. */
+  async taskOutcomePolicy(serviceUserId: string): Promise<{
+    reasons: TaskOutcomeReason[];
+    requires: string;
+    consentMode: string;
+  }> {
+    return {
+      reasons: await this.value<TaskOutcomeReason[]>('TASK_OUTCOME_REASONS'),
+      requires: await this.value<string>('TASK_PARTIAL_DECLINED_REQUIRES'),
+      consentMode: await this.value<string>('TASK_CONSENT_MODE', { serviceUserId }),
+    };
   }
 
   carerUnsyncedReminderMinutes(): Promise<number | null> {

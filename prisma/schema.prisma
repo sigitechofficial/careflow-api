@@ -9948,6 +9948,16 @@ enum VisitTaskOutcome {
   @@schema("scheduling")
 }
 
+/// TK8: the carer's consent answer for a consent-flagged task.
+enum VisitTaskConsent {
+  GIVEN
+  DECLINED
+  /// "Ask again for consent-flagged tasks" was on, but the app did not ask (older app).
+  NOT_ASKED
+
+  @@schema("scheduling")
+}
+
 model ScheduledVisitTaskCompletion {
   id                  String            @id @default(uuid()) @db.Uuid
   scheduledJobId      String            @db.Uuid
@@ -9962,6 +9972,8 @@ model ScheduledVisitTaskCompletion {
   outcome             VisitTaskOutcome?
   /// TK4/TK7: why it was partial or declined (org reason list code; "OTHER" + notes).
   outcomeReasonCode   String?           @db.VarChar(64)
+  /// TK8: task-level consent (null = visit-level consent covered it).
+  consent             VisitTaskConsent?
   recordedValue       String?
   notes               String?
   completedAt         DateTime?

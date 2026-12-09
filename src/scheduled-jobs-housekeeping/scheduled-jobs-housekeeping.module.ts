@@ -1,3 +1,4 @@
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module';
@@ -26,6 +27,7 @@ import { VisitConsentVoidService } from './visit-consent-void.service';
     OrganisationGeneralSettingsModule,
     NotificationsModule,
     forwardRef(() => EcmModule),
+    CarePoliciesModule,
   ],
   controllers: [ScheduledJobsHousekeepingController],
   providers: [ScheduledJobsHousekeepingService, VisitTimelineService, VisitDeliveryResetService, VisitTaskResetService, VisitConsentVoidService],

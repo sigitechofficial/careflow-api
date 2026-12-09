@@ -292,6 +292,15 @@ export function buildVisitTaskProgressByJobId(input: {
  * TK4: the typed outcome columns for a task save. `outcome` is the source of truth
  * (COMPLETED = delivered); `isCompleted` only means an outcome was recorded.
  */
+/** TK8: the task-level consent answer; left as it is when the save does not carry one. */
+export function taskConsentColumn(item: {
+  isCompleted: boolean;
+  consent?: 'GIVEN' | 'DECLINED' | 'NOT_ASKED' | null;
+}): { consent?: 'GIVEN' | 'DECLINED' | 'NOT_ASKED' | null } {
+  if (!item.isCompleted) return { consent: null };
+  return item.consent ? { consent: item.consent } : {};
+}
+
 export function taskOutcomeColumns(item: {
   isCompleted: boolean;
   outcomeCode: VisitTaskOutcomeCode | null;
