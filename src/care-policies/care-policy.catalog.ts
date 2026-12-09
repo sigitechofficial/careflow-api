@@ -1,3 +1,4 @@
+import { ECM_SLA_BY_CRITICALITY } from '../ecm/ecm-sla.util';
 import type { BodyMapRecordType } from '@prisma/client';
 import {
   CARE_ALERT_KINDS,
@@ -388,16 +389,17 @@ const missingLeavingChecks = choiceRule(
  * BM8 (D18): how long until a new body-map record is due for review, when nobody set a date.
  * Off = no automatic review date for that type.
  */
-export const DEFAULT_BODY_MAP_REVIEW_HOURS: Record<BodyMapRecordType, number> = {
-  INJURY: 48,
-  SAFEGUARDING: 48,
-  PRESSURE: 24,
-  WOUND: 72,
-  MEDICATION: 168,
-  PAIN: 168,
-  SKIN: 168,
-  DEVICE: 168,
-};
+export const DEFAULT_BODY_MAP_REVIEW_HOURS: Record<BodyMapRecordType, number> =
+  {
+    INJURY: 48,
+    SAFEGUARDING: 48,
+    PRESSURE: 24,
+    WOUND: 72,
+    MEDICATION: 168,
+    PAIN: 168,
+    SKIN: 168,
+    DEVICE: 168,
+  };
 
 const BODY_MAP_TYPE_LABEL: Record<BodyMapRecordType, string> = {
   INJURY: 'Injury or bruise',
@@ -433,10 +435,15 @@ const bodyMapReviewRules: NumberRule[] = (
   parse(raw) {
     if (raw === null) return null;
     if (typeof raw !== 'number' || !Number.isFinite(raw)) {
-      throw new CarePolicyValueError('Enter a number of hours, or switch it off.');
+      throw new CarePolicyValueError(
+        'Enter a number of hours, or switch it off.',
+      );
     }
     const v = Math.floor(raw);
-    if (v < 1 || v > 2160) throw new CarePolicyValueError('Hours must be between 1 and 2160 (90 days).');
+    if (v < 1 || v > 2160)
+      throw new CarePolicyValueError(
+        'Hours must be between 1 and 2160 (90 days).',
+      );
     return v;
   },
 }));
@@ -530,18 +537,25 @@ const obsEntryMaxRules: NumberRule[] = OBS_ENTRY_MAX_FIELDS.map((f) => ({
   parse(raw) {
     if (raw === null) return null;
     if (typeof raw !== 'number' || !Number.isFinite(raw)) {
-      throw new CarePolicyValueError(`Enter an amount in ${f.unit}, or switch it off.`);
+      throw new CarePolicyValueError(
+        `Enter an amount in ${f.unit}, or switch it off.`,
+      );
     }
     const v = Math.round(raw);
     if (v < 10 || v > 10000) {
-      throw new CarePolicyValueError(`The amount must be between 10 and 10000 ${f.unit}.`);
+      throw new CarePolicyValueError(
+        `The amount must be between 10 and 10000 ${f.unit}.`,
+      );
     }
     return v;
   },
 }));
 
 export const OBS_ENTRY_ABOVE_MAX_UNCONFIRMED_OPTIONS: CarePolicyOption[] = [
-  { value: 'ACCEPT_AND_MARK', label: 'Save it and mark it "not confirmed" for the office' },
+  {
+    value: 'ACCEPT_AND_MARK',
+    label: 'Save it and mark it "not confirmed" for the office',
+  },
   { value: 'REJECT', label: 'Refuse it until the carer confirms' },
 ];
 
@@ -555,7 +569,8 @@ const obsEntryAboveMaxUnconfirmed = choiceRule(
     levels: ['ORGANISATION'],
     default: 'ACCEPT_AND_MARK',
     decision: 'D22 / D29 (TK3)',
-    appliesWhen: 'The carer app asks for the confirmation once its update (TK3 proposal) is released.',
+    appliesWhen:
+      'The carer app asks for the confirmation once its update (TK3 proposal) is released.',
     options: OBS_ENTRY_ABOVE_MAX_UNCONFIRMED_OPTIONS,
   },
   'Choose what happens to an unconfirmed entry.',
@@ -563,11 +578,36 @@ const obsEntryAboveMaxUnconfirmed = choiceRule(
 
 /** D22: the seeded reason list (the office can edit it). */
 export const DEFAULT_TASK_OUTCOME_REASONS: TaskOutcomeReason[] = [
-  { code: 'REFUSED', label: 'Refused by the person', needsNote: false, active: true },
-  { code: 'ASLEEP_UNWELL', label: 'Asleep / unwell', needsNote: false, active: true },
-  { code: 'OUT_OF_TIME', label: 'Ran out of time', needsNote: false, active: true },
-  { code: 'EQUIPMENT_MISSING', label: 'Equipment or supplies missing', needsNote: false, active: true },
-  { code: 'NOT_NEEDED', label: 'Not needed today', needsNote: false, active: true },
+  {
+    code: 'REFUSED',
+    label: 'Refused by the person',
+    needsNote: false,
+    active: true,
+  },
+  {
+    code: 'ASLEEP_UNWELL',
+    label: 'Asleep / unwell',
+    needsNote: false,
+    active: true,
+  },
+  {
+    code: 'OUT_OF_TIME',
+    label: 'Ran out of time',
+    needsNote: false,
+    active: true,
+  },
+  {
+    code: 'EQUIPMENT_MISSING',
+    label: 'Equipment or supplies missing',
+    needsNote: false,
+    active: true,
+  },
+  {
+    code: 'NOT_NEEDED',
+    label: 'Not needed today',
+    needsNote: false,
+    active: true,
+  },
   { code: 'OTHER', label: 'Other', needsNote: true, active: true },
 ];
 
@@ -594,25 +634,42 @@ const taskOutcomeReasons: ReasonListRule = {
   levels: ['ORGANISATION'],
   default: DEFAULT_TASK_OUTCOME_REASONS,
   decision: 'D22 (TK7)',
-  appliesWhen: 'The carer app offers the list once its update (TK7 proposal) is released.',
+  appliesWhen:
+    'The carer app offers the list once its update (TK7 proposal) is released.',
   maxItems: TASK_OUTCOME_REASONS_MAX,
   parse(raw) {
-    if (!Array.isArray(raw)) throw new CarePolicyValueError('The reasons must be a list.');
+    if (!Array.isArray(raw))
+      throw new CarePolicyValueError('The reasons must be a list.');
     if (raw.length === 0 || raw.length > TASK_OUTCOME_REASONS_MAX) {
-      throw new CarePolicyValueError(`Keep between 1 and ${TASK_OUTCOME_REASONS_MAX} reasons.`);
+      throw new CarePolicyValueError(
+        `Keep between 1 and ${TASK_OUTCOME_REASONS_MAX} reasons.`,
+      );
     }
     const seen = new Set<string>();
     const out = raw.map((item: unknown) => {
       const r = asRecord(item);
       const label = typeof r.label === 'string' ? r.label.trim() : '';
       if (!label || label.length > 80) {
-        throw new CarePolicyValueError('Each reason needs a name of up to 80 characters.');
+        throw new CarePolicyValueError(
+          'Each reason needs a name of up to 80 characters.',
+        );
       }
-      const given = typeof r.code === 'string' ? r.code.trim().toUpperCase() : '';
-      const code = /^[A-Z0-9_]{1,64}$/.test(given) ? given : reasonCodeFromLabel(label);
-      if (seen.has(code)) throw new CarePolicyValueError(`Two reasons have the same code (${code}).`);
+      const given =
+        typeof r.code === 'string' ? r.code.trim().toUpperCase() : '';
+      const code = /^[A-Z0-9_]{1,64}$/.test(given)
+        ? given
+        : reasonCodeFromLabel(label);
+      if (seen.has(code))
+        throw new CarePolicyValueError(
+          `Two reasons have the same code (${code}).`,
+        );
       seen.add(code);
-      return { code, label, needsNote: r.needsNote === true, active: r.active !== false };
+      return {
+        code,
+        label,
+        needsNote: r.needsNote === true,
+        active: r.active !== false,
+      };
     });
     if (!out.some((r) => r.active)) {
       throw new CarePolicyValueError('Keep at least one reason in use.');
@@ -657,10 +714,91 @@ const taskConsentMode = choiceRule(
     levels: ['ORGANISATION', 'SERVICE_USER'],
     default: 'VISIT_LEVEL',
     decision: 'D22 (TK8)',
-    appliesWhen: 'The carer app asks per task once its update (TK8 proposal) is released.',
+    appliesWhen:
+      'The carer app asks per task once its update (TK8 proposal) is released.',
     options: TASK_CONSENT_MODE_OPTIONS,
   },
   'Choose how consent is asked.',
+);
+
+/** A10 / D19: today's response targets become the defaults (were ECM_SLA_BY_CRITICALITY). */
+export const ALERT_CRITICALITIES = [
+  'STANDARD',
+  'PRIORITY',
+  'TIME_CRITICAL',
+] as const;
+const CRITICALITY_LABEL: Record<(typeof ALERT_CRITICALITIES)[number], string> =
+  {
+    STANDARD: 'standard',
+    PRIORITY: 'priority',
+    TIME_CRITICAL: 'time-critical',
+  };
+
+function alertMinutesRule(
+  criticality: (typeof ALERT_CRITICALITIES)[number],
+  which: 'RESPONSE' | 'ESCALATION',
+): NumberRule {
+  const base = ECM_SLA_BY_CRITICALITY[criticality];
+  const label = CRITICALITY_LABEL[criticality];
+  return {
+    kind: 'number',
+    key: `ALERT_${which}_MINUTES_${criticality}`,
+    group: 'ALERTS',
+    label:
+      which === 'RESPONSE'
+        ? `Response target for ${label} alerts`
+        : `Escalation time for ${label} alerts`,
+    description:
+      which === 'RESPONSE'
+        ? `How soon the office should respond to a ${label} alert. Shown on the alert card.`
+        : `After this long with nobody acknowledging or acting, a ${label} alert is marked "Response overdue" and sorts to the top of the queue. Never shorter than the response target.`,
+    levels: ['ORGANISATION', 'BRANCH'],
+    default:
+      which === 'RESPONSE'
+        ? base.responseTargetMinutes
+        : base.escalationMinutes,
+    decision: 'D19 (A10)',
+    min: 0,
+    max: 1440,
+    unit: 'minutes',
+    allowOff: false,
+    parse(raw) {
+      if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+        throw new CarePolicyValueError('Enter a number of minutes.');
+      }
+      const v = Math.floor(raw);
+      if (v < 0 || v > 1440)
+        throw new CarePolicyValueError(
+          'Minutes must be between 0 and 1440 (24 hours).',
+        );
+      return v;
+    },
+  };
+}
+
+const alertMinutesRules: NumberRule[] = ALERT_CRITICALITIES.flatMap((c) => [
+  alertMinutesRule(c, 'RESPONSE'),
+  alertMinutesRule(c, 'ESCALATION'),
+]);
+
+export const HANDLED_ALERT_IN_BELL_OPTIONS: CarePolicyOption[] = [
+  { value: 'KEEP', label: 'Keep it, greyed, as "Handled by …"' },
+  { value: 'REMOVE_FOR_OTHERS', label: "Remove it from everyone else's bell" },
+];
+
+const handledAlertInBell = choiceRule(
+  {
+    key: 'HANDLED_ALERT_IN_BELL',
+    group: 'ALERTS',
+    label: 'When someone handles an office alert',
+    description:
+      'What the other people who got the alert see once a colleague acknowledges, resolves or closes it. "Keep" leaves it greyed with who handled it and when, and it no longer counts as unread. "Remove" takes it out of their bell. The person who handled it always keeps it.',
+    levels: ['ORGANISATION'],
+    default: 'KEEP',
+    decision: 'D5 / D19 (A1)',
+    options: HANDLED_ALERT_IN_BELL_OPTIONS,
+  },
+  'Choose what happens to a handled alert.',
 );
 
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
@@ -677,6 +815,8 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   taskOutcomeReasons,
   taskPartialDeclinedRequires,
   taskConsentMode,
+  handledAlertInBell,
+  ...alertMinutesRules,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

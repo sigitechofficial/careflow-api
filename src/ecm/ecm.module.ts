@@ -5,6 +5,7 @@ import { Module, forwardRef } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { PrismaModule } from '../prisma/prisma.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
 import { VisitAttendanceModule } from '../visit-attendance/visit-attendance.module';
 import { OrganisationGeneralSettingsModule } from '../organisation-general-settings/organisation-general-settings.module';
 import { EcmEvaluationService } from './ecm-evaluation.service';
@@ -35,6 +36,8 @@ import { VisitCheckInMethodGrantService } from './visit-check-in-method-grant.se
     VisitAttendanceModule,
     ScheduleModule,
     OrganisationGeneralSettingsModule,
+    // A1: HANDLED_ALERT_IN_BELL decides what a handled alert does in others' bells.
+    CarePoliciesModule,
     forwardRef(() => NotificationsModule),
     // Office attendance corrections are carried into carer pay (VisitReconciliationsService).
     BillingModule,

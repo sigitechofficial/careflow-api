@@ -1,3 +1,4 @@
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { EcmExceptionLifecycleService } from './ecm-exception-lifecycle.service';
 import {
   dayKeyInTimeZone,
@@ -26,7 +27,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { EcmAuditService } from './ecm-audit.service';
 import { EcmAlertService } from './ecm-alert.service';
-import { slaTargetsForCriticality } from './ecm-sla.util';
+import { resolveSlaTargets } from './ecm-sla.util';
 import { isSosOutcomeCode, parseSosClosePayload, sosOutcomeLabel } from './ecm-reason-codes';
 import { scheduledJobLocationScope } from './ecm-location-scope.util';
 import { displayUserName, mapCarerSosAlert, parseCarerSosContext } from './carer-sos.util';
@@ -190,6 +191,8 @@ export class EcmExceptionsService {
     private readonly carerPush: CarerVisitPushHook,
     @Optional() private readonly visitAlerts?: VisitAlertsService,
     @Optional() private lifecycle?: EcmExceptionLifecycleService,
+    /** A10 / D19: response targets from the organisation's alert settings. */
+    @Optional() private readonly slaSource?: CarePolicyService,
   ) {}
 
   /** A1: every alert state change goes through the lifecycle service (bell follows, D5). */
@@ -318,7 +321,9 @@ export class EcmExceptionsService {
 
     const createdOrExisting = [];
     for (const item of desired) {
-      const sla = slaTargetsForCriticality(evaluation.criticality);
+      const sla = await resolveSlaTargets(this.slaSource, evaluation.criticality, {
+        scheduledJobId: evaluation.scheduledJobId,
+      });
       // Cron scans, admin list refreshes and visit-detail loads can evaluate the
       // same job concurrently. Serialise check-then-create per (job, kind) with a
       // transaction-scoped advisory lock so only one open exception (and one
@@ -501,7 +506,11 @@ export class EcmExceptionsService {
       where: { id: params.scheduledJobId, deletedAt: null },
       select: { ecmEvaluation: { select: { id: true, criticality: true } } },
     });
-    const sla = slaTargetsForCriticality(job?.ecmEvaluation?.criticality ?? 'PRIORITY');
+    const sla = await resolveSlaTargets(
+      this.slaSource,
+      job?.ecmEvaluation?.criticality ?? 'PRIORITY',
+      { scheduledJobId: params.scheduledJobId },
+    );
     const title = `Unable to start — ${params.reasonLabel}`;
     const detail = params.notes.trim() || params.reasonLabel;
     const exception = await this.prisma.ecmException.create({
@@ -601,7 +610,9 @@ export class EcmExceptionsService {
       params.welfareTone === 'bad' || params.personSeen === false
         ? 'TIME_CRITICAL'
         : (job?.ecmEvaluation?.criticality ?? 'PRIORITY');
-    const sla = slaTargetsForCriticality(criticality);
+    const sla = await resolveSlaTargets(this.slaSource, criticality, {
+      scheduledJobId: params.scheduledJobId,
+    });
     const exception = await this.prisma.ecmException.create({
       data: {
         scheduledJobId: params.scheduledJobId,
@@ -679,7 +690,11 @@ export class EcmExceptionsService {
       where: { id: params.scheduledJobId, deletedAt: null },
       select: { ecmEvaluation: { select: { id: true, criticality: true } } },
     });
-    const sla = slaTargetsForCriticality(job?.ecmEvaluation?.criticality ?? 'PRIORITY');
+    const sla = await resolveSlaTargets(
+      this.slaSource,
+      job?.ecmEvaluation?.criticality ?? 'PRIORITY',
+      { scheduledJobId: params.scheduledJobId },
+    );
     const title = 'Wrong NFC tag scanned';
     const exception = await this.prisma.ecmException.create({
       data: {

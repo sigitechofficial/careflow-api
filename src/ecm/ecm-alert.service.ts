@@ -1,3 +1,4 @@
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import {
   AllocationStatus,
@@ -12,7 +13,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EcmAuditService } from './ecm-audit.service';
-import { slaTargetsForCriticality } from './ecm-sla.util';
+import { resolveSlaTargets, slaTargetsForCriticality } from './ecm-sla.util';
 import { isUrgentOfficeAlertKind, isUrgentOfficeDialogKind } from './ecm-urgent-alert.util';
 import { VisitAlertsService, VISIT_SUBJECT, OFFICE_ALERT_ROLE_KEYS } from '../notifications/visit-alerts.service';
 import { ecmAlertBody, ecmAlertTitle, visitAlertHref, visitAlertTitle } from '../notifications/visit-alert-text.util';
@@ -94,6 +95,8 @@ export class EcmAlertService {
     private readonly audit: EcmAuditService,
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() private readonly visitAlerts?: VisitAlertsService,
+    /** A10 / D19: response targets from the organisation's alert settings. */
+    @Optional() private readonly slaSource?: CarePolicyService,
   ) {}
 
   async applySlaAndAlert(params: {
@@ -151,7 +154,9 @@ export class EcmAlertService {
     });
     if (!row) return null;
 
-    const sla = slaTargetsForCriticality(params.criticality);
+    const sla = await resolveSlaTargets(this.slaSource, params.criticality, {
+      scheduledJobId: row.scheduledJobId,
+    });
     const now = new Date();
     const escalationDeadlineAt =
       sla.escalationMinutes > 0
@@ -226,7 +231,9 @@ export class EcmAlertService {
             EcmExceptionLifecycle.ACTION_TAKEN,
           ],
         },
+        // A10: the response clock stops at the first acknowledgement or action.
         acknowledgedAt: null,
+        firstActionAt: null,
         escalationDeadlineAt: { lt: now },
         overdue: false,
       },

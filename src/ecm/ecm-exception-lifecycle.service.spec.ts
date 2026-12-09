@@ -68,13 +68,11 @@ describe('ECM alert lifecycle (A1)', () => {
         })),
       },
       user: {
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({
-            firstName: 'Abeeha',
-            lastName: 'Manager',
-            email: 'x@y',
-          }),
+        findUnique: jest.fn().mockResolvedValue({
+          firstName: 'Abeeha',
+          lastName: 'Manager',
+          email: 'x@y',
+        }),
       },
     };
     const notifications = {
@@ -111,6 +109,7 @@ describe('ECM alert lifecycle (A1)', () => {
         byName: 'Abeeha Manager',
         at,
       },
+      { removeForOthers: false, actorUserId: 'u1' },
     );
   });
 
@@ -129,6 +128,7 @@ describe('ECM alert lifecycle (A1)', () => {
         byName: "the carer's check-in",
         action: 'RESOLVED',
       }),
+      { removeForOthers: false, actorUserId: null },
     );
     notifications.markHandledForRecords.mockClear();
     await svc.transition('exc-1', EcmExceptionLifecycle.ALERT_GENERATED, {});
@@ -161,6 +161,7 @@ describe('ECM alert lifecycle (A1)', () => {
       'EcmException',
       ['exc-1', 'exc-2'],
       expect.objectContaining({ action: 'CLOSED' }),
+      { removeForOthers: false, actorUserId: 'u1' },
     );
   });
 
@@ -174,6 +175,97 @@ describe('ECM alert lifecycle (A1)', () => {
     ).resolves.toMatchObject({
       lifecycle: 'CLOSED',
     });
+  });
+});
+
+describe('HANDLED_ALERT_IN_BELL (A1 / D5 / D19)', () => {
+  it('"Remove for others" dismisses it for everyone but the person who handled it', async () => {
+    const prisma = {
+      ecmException: {
+        findUnique: jest.fn().mockResolvedValue(blank),
+        update: jest.fn().mockResolvedValue({ id: 'exc-1' }),
+      },
+      user: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({
+            firstName: 'Abeeha',
+            lastName: 'M',
+            email: 'x',
+          }),
+      },
+    };
+    const notifications = {
+      markHandledForRecords: jest.fn().mockResolvedValue(1),
+    };
+    const carePolicy = {
+      value: jest.fn().mockResolvedValue('REMOVE_FOR_OTHERS'),
+    };
+    const svc = new EcmExceptionLifecycleService(
+      prisma as never,
+      notifications as never,
+      carePolicy as never,
+    );
+    await svc.transition('exc-1', EcmExceptionLifecycle.RESOLVED, {
+      userId: 'u1',
+    });
+    expect(carePolicy.value).toHaveBeenCalledWith('HANDLED_ALERT_IN_BELL');
+    expect(notifications.markHandledForRecords).toHaveBeenCalledWith(
+      'EcmException',
+      ['exc-1'],
+      expect.objectContaining({ action: 'RESOLVED' }),
+      { removeForOthers: true, actorUserId: 'u1' },
+    );
+  });
+
+  it('the notifications service dismisses the other recipients only', async () => {
+    const prisma = {
+      notification: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([
+            { id: 'n1', recipients: [{ userId: 'u1' }, { userId: 'u2' }] },
+          ]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      notificationRecipient: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([
+            { id: 'r2', userId: 'u2', notificationId: 'n1' },
+          ]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        count: jest.fn().mockResolvedValue(0),
+      },
+    };
+    const gateway = {
+      emitNotificationHandled: jest.fn(),
+      emitNotificationDismissed: jest.fn(),
+      emitUnreadCount: jest.fn(),
+    };
+    const svc = Object.create(
+      NotificationsService.prototype,
+    ) as NotificationsService & Record<string, unknown>;
+    svc.prisma = prisma;
+    svc.gateway = gateway;
+    await svc.markHandledForRecords(
+      'EcmException',
+      ['exc-1'],
+      { action: 'CLOSED', byName: 'Abeeha', at },
+      { removeForOthers: true, actorUserId: 'u1' },
+    );
+    const [[findArgs]] = prisma.notificationRecipient.findMany.mock.calls as [
+      [{ where: Record<string, unknown> }],
+    ];
+    expect(findArgs.where).toMatchObject({
+      userId: { not: 'u1' },
+      dismissedAt: null,
+    });
+    expect(gateway.emitNotificationDismissed).toHaveBeenCalledTimes(1);
+    expect(gateway.emitNotificationDismissed).toHaveBeenCalledWith(
+      'u2',
+      expect.objectContaining({ id: 'n1' }),
+    );
   });
 });
 

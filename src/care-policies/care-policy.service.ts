@@ -1,3 +1,4 @@
+import type { EcmSlaTargets } from '../ecm/ecm-sla.util';
 import {
   BadRequestException,
   Injectable,
@@ -19,6 +20,7 @@ import type {
 } from '../care-alerts/care-alert-policy';
 import type { IncidentVisitLookback } from '../employee-app/incident-visit-lookback.policy';
 import {
+  ALERT_CRITICALITIES,
   alertRoutingKey,
   bodyMapReviewKey,
   CARE_POLICY_LEVEL_ORDER,
@@ -157,6 +159,47 @@ export class CarePolicyService {
     return (await this.resolve<T>(key, scope)).value;
   }
 
+  /**
+   * A10 / D19: response and escalation minutes for an alert, from the alert's criticality and
+   * the visit's branch. Escalation is never shorter than the response target.
+   */
+  async alertSlaTargets(
+    criticality: string | null | undefined,
+    scope: CarePolicyScope & { scheduledJobId?: string | null } = {},
+  ): Promise<EcmSlaTargets> {
+    const c = (ALERT_CRITICALITIES as readonly string[]).includes(
+      criticality ?? '',
+    )
+      ? (criticality as string)
+      : 'STANDARD';
+    let serviceUserId = scope.serviceUserId ?? null;
+    if (!serviceUserId && !scope.locationId && scope.scheduledJobId) {
+      const job = await this.prisma.scheduledJob
+        .findFirst({
+          where: { id: scope.scheduledJobId },
+          select: { serviceUserId: true },
+        })
+        .catch(() => null);
+      serviceUserId = job?.serviceUserId ?? null;
+    }
+    const at: CarePolicyScope = {
+      serviceUserId,
+      locationId: scope.locationId ?? null,
+    };
+    const response = await this.value<number>(
+      `ALERT_RESPONSE_MINUTES_${c}`,
+      at,
+    );
+    const escalation = await this.value<number>(
+      `ALERT_ESCALATION_MINUTES_${c}`,
+      at,
+    );
+    return {
+      responseTargetMinutes: response,
+      escalationMinutes: Math.max(response, escalation),
+    };
+  }
+
   incidentVisitLookback(): Promise<IncidentVisitLookback> {
     return this.value<IncidentVisitLookback>('INCIDENT_VISIT_LOOKBACK');
   }
@@ -195,7 +238,7 @@ export class CarePolicyService {
     };
   }
 
-/**
+  /**
    * BM8: when a new body-map record is due for review if nobody set a date; null = no date.
    * High and urgent risk halve it unless the office says otherwise.
    */
@@ -205,13 +248,17 @@ export class CarePolicyService {
     serviceUserId: string;
     from: Date;
   }): Promise<Date | null> {
-    const hours = await this.value<number | null>(bodyMapReviewKey(input.recordType), {
-      serviceUserId: input.serviceUserId,
-    });
+    const hours = await this.value<number | null>(
+      bodyMapReviewKey(input.recordType),
+      {
+        serviceUserId: input.serviceUserId,
+      },
+    );
     if (hours == null) return null;
     const highRisk = input.riskLevel === 'HIGH' || input.riskLevel === 'URGENT';
     const halve =
-      highRisk && (await this.value<string>('BODY_MAP_REVIEW_HIGH_RISK')) === 'HALVE';
+      highRisk &&
+      (await this.value<string>('BODY_MAP_REVIEW_HIGH_RISK')) === 'HALVE';
     const effective = halve ? Math.max(1, hours / 2) : hours;
     return new Date(input.from.getTime() + effective * 3_600_000);
   }
@@ -221,16 +268,20 @@ export class CarePolicyService {
     return this.value<string>('BODY_MAP_SAFEGUARDING_INCIDENT');
   }
 
-/** TK3: per-entry maximums for this client, and what happens to an unconfirmed entry. */
+  /** TK3: per-entry maximums for this client, and what happens to an unconfirmed entry. */
   async observationEntryMaxPolicy(serviceUserId: string): Promise<{
     limits: Record<string, number | null>;
     unconfirmed: string;
   }> {
     const limits: Record<string, number | null> = {};
     for (const f of OBS_ENTRY_MAX_FIELDS) {
-      limits[f.ruleKey] = await this.value<number | null>(f.ruleKey, { serviceUserId });
+      limits[f.ruleKey] = await this.value<number | null>(f.ruleKey, {
+        serviceUserId,
+      });
     }
-    const unconfirmed = await this.value<string>('OBS_ENTRY_ABOVE_MAX_UNCONFIRMED');
+    const unconfirmed = await this.value<string>(
+      'OBS_ENTRY_ABOVE_MAX_UNCONFIRMED',
+    );
     return { limits, unconfirmed };
   }
 
@@ -243,7 +294,9 @@ export class CarePolicyService {
     return {
       reasons: await this.value<TaskOutcomeReason[]>('TASK_OUTCOME_REASONS'),
       requires: await this.value<string>('TASK_PARTIAL_DECLINED_REQUIRES'),
-      consentMode: await this.value<string>('TASK_CONSENT_MODE', { serviceUserId }),
+      consentMode: await this.value<string>('TASK_CONSENT_MODE', {
+        serviceUserId,
+      }),
     };
   }
 

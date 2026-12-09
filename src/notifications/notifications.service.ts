@@ -613,6 +613,8 @@ export class NotificationsService {
     recordType: string,
     recordIds: string[],
     handled: { action: string; byName: string; at: Date },
+    /** HANDLED_ALERT_IN_BELL = REMOVE_FOR_OTHERS: dismiss it for everyone but the person who handled it. */
+    opts: { removeForOthers?: boolean; actorUserId?: string | null } = {},
   ): Promise<number> {
     if (!recordIds.length) return 0;
     const notes = await this.prisma.notification.findMany({
@@ -638,6 +640,28 @@ export class NotificationsService {
       for (const r of n.recipients) {
         this.gateway.emitNotificationHandled(r.userId, { id: n.id, ...payload });
         users.add(r.userId);
+      }
+    }
+    if (opts.removeForOthers) {
+      const others = await this.prisma.notificationRecipient.findMany({
+        where: {
+          dismissedAt: null,
+          notificationId: { in: notes.map((n) => n.id) },
+          ...(opts.actorUserId ? { userId: { not: opts.actorUserId } } : {}),
+        },
+        select: { id: true, userId: true, notificationId: true },
+      });
+      if (others.length) {
+        await this.prisma.notificationRecipient.updateMany({
+          where: { id: { in: others.map((r) => r.id) } },
+          data: { dismissedAt: handled.at },
+        });
+        for (const r of others) {
+          this.gateway.emitNotificationDismissed(r.userId, {
+            id: r.notificationId,
+            dismissedAt: handled.at.toISOString(),
+          });
+        }
       }
     }
     for (const userId of users) {

@@ -1,3 +1,4 @@
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { EcmExceptionLifecycleService } from './ecm-exception-lifecycle.service';
 import {
   BadRequestException,
@@ -17,7 +18,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { EcmAuditService } from './ecm-audit.service';
 import { EcmAlertService } from './ecm-alert.service';
-import { slaTargetsForCriticality } from './ecm-sla.util';
+import { resolveSlaTargets } from './ecm-sla.util';
 import { displayUserName } from './carer-sos.util';
 import { findManualRejectReason } from './manual-reject-reasons';
 import {
@@ -57,6 +58,8 @@ export class VisitCheckInMethodGrantService {
     private readonly orgSettings: OrganisationGeneralSettingsService,
     private readonly carerPush: CarerVisitPushHook,
     @Optional() private lifecycle?: EcmExceptionLifecycleService,
+    /** A10 / D19: response targets from the organisation's alert settings. */
+    @Optional() private readonly slaSource?: CarePolicyService,
   ) {}
 
   /** A1: every alert state change goes through the lifecycle service (bell follows, D5). */
@@ -208,7 +211,11 @@ export class VisitCheckInMethodGrantService {
     const title = `Outside area check-in request — ${employeeName}`;
     const detail = carerNote ?? 'Carer is outside the visit area and asked office to enable Manual check-in.';
 
-    const sla = slaTargetsForCriticality(job.ecmEvaluation?.criticality ?? 'STANDARD');
+    const sla = await resolveSlaTargets(
+      this.slaSource,
+      job.ecmEvaluation?.criticality ?? 'STANDARD',
+      { scheduledJobId: job.id },
+    );
     const context = {
       employeeId: input.employeeId,
       employeeName,

@@ -1,3 +1,4 @@
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { EcmExceptionLifecycleService } from './ecm-exception-lifecycle.service';
 import {
   BadRequestException,
@@ -17,7 +18,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { EcmAuditService } from './ecm-audit.service';
 import { EcmAlertService } from './ecm-alert.service';
-import { slaTargetsForCriticality } from './ecm-sla.util';
+import { resolveSlaTargets } from './ecm-sla.util';
 import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
 import { composeManualAuthorisationOfficeNote } from './visit-check-in-method-grant.util';
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
@@ -40,6 +41,8 @@ export class VisitAreaLockService {
     private readonly carerPush: CarerVisitPushHook,
     @Optional() private readonly visitTimeline?: VisitTimelineService,
     @Optional() private lifecycle?: EcmExceptionLifecycleService,
+    /** A10 / D19: response targets from the organisation's alert settings. */
+    @Optional() private readonly slaSource?: CarePolicyService,
   ) {}
 
   /** A1: every alert state change goes through the lifecycle service (bell follows, D5). */
@@ -157,7 +160,9 @@ export class VisitAreaLockService {
     if (!job) throw new NotFoundException('Visit not found');
 
     const lockedAt = new Date();
-    const sla = slaTargetsForCriticality(job.ecmEvaluation?.criticality);
+    const sla = await resolveSlaTargets(this.slaSource, job.ecmEvaluation?.criticality, {
+      scheduledJobId: job.id,
+    });
     const exception = await this.prisma.ecmException.create({
       data: {
         scheduledJobId: input.scheduledJobId,

@@ -6,6 +6,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 
 type Db = PrismaService | Prisma.TransactionClient;
 
@@ -77,6 +78,7 @@ export class EcmExceptionLifecycleService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private readonly carePolicy?: CarePolicyService,
   ) {}
 
   async transition(
@@ -137,11 +139,19 @@ export class EcmExceptionLifecycleService {
     if (!ids.length || !this.notifications || !HANDLED_LIFECYCLES.includes(to))
       return;
     try {
-      await this.notifications.markHandledForRecords('EcmException', ids, {
-        action: to,
-        byName: await this.actorName(actor),
-        at,
-      });
+      // D5 / D19: the organisation chooses whether others keep it greyed or lose it.
+      const mode = this.carePolicy
+        ? await this.carePolicy.value<string>('HANDLED_ALERT_IN_BELL')
+        : 'KEEP';
+      await this.notifications.markHandledForRecords(
+        'EcmException',
+        ids,
+        { action: to, byName: await this.actorName(actor), at },
+        {
+          removeForOthers: mode === 'REMOVE_FOR_OTHERS',
+          actorUserId: actor.userId ?? null,
+        },
+      );
     } catch {
       // The alert's own state is already saved; a bell refresh failure must not undo it.
     }

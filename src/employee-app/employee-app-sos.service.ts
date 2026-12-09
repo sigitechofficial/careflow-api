@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { Injectable, Optional } from '@nestjs/common';
 import {
   EcmAuditEventType,
   EcmExceptionKind,
@@ -8,7 +9,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { EcmAlertService } from '../ecm/ecm-alert.service';
 import { EcmAuditService } from '../ecm/ecm-audit.service';
-import { slaTargetsForCriticality } from '../ecm/ecm-sla.util';
+import { resolveSlaTargets } from '../ecm/ecm-sla.util';
 import {
   displayUserName,
   mapCarerSosAlert,
@@ -26,6 +27,8 @@ export class EmployeeAppSosService {
     private readonly prisma: PrismaService,
     private readonly audit: EcmAuditService,
     private readonly alerts: EcmAlertService,
+    /** A10 / D19: response targets from the organisation's alert settings. */
+    @Optional() private readonly slaSource?: CarePolicyService,
   ) {}
 
   async listForJob(scheduledJobId: string): Promise<CarerSosAlertDto[]> {
@@ -121,7 +124,7 @@ export class EmployeeAppSosService {
       select: { ecmEvaluation: { select: { id: true } } },
     });
 
-    const sla = slaTargetsForCriticality('PRIORITY');
+    const sla = await resolveSlaTargets(this.slaSource, 'PRIORITY', { scheduledJobId });
     const title = `Carer SOS — ${employeeName}`;
     const detail = message ?? 'No message';
 

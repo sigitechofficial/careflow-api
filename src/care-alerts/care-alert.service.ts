@@ -1,3 +1,4 @@
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   EcmAuditEventType,
@@ -16,7 +17,7 @@ import {
   OFFICE_ALERT_ROLE_KEYS,
 } from '../ecm/ecm-alert.service';
 import { EcmAuditService } from '../ecm/ecm-audit.service';
-import { slaTargetsForCriticality } from '../ecm/ecm-sla.util';
+import { resolveSlaTargets } from '../ecm/ecm-sla.util';
 import {
   type CareAlertKind,
   type CareAlertRouteResolver,
@@ -99,6 +100,8 @@ export class CareAlertService {
     @Optional()
     @Inject(CARE_ALERT_ROUTE_RESOLVER)
     private readonly routes: CareAlertRouteResolver = new DefaultCareAlertRouteResolver(),
+    /** A10 / D19: response targets from the organisation's alert settings. */
+    @Optional() private readonly slaSource?: CarePolicyService,
   ) {}
 
   async raise(input: RaiseCareAlertInput): Promise<CareAlertResult> {
@@ -175,7 +178,10 @@ export class CareAlertService {
     }
 
     const criticality = criticalityForTier(route.tier as never);
-    const sla = slaTargetsForCriticality(criticality);
+    const sla = await resolveSlaTargets(this.slaSource, criticality, {
+      scheduledJobId: input.scheduledJobId ?? null,
+      serviceUserId: input.serviceUserId,
+    });
     const job = await this.prisma.scheduledJob.findFirst({
       where: { id: jobId },
       select: { ecmEvaluation: { select: { id: true } } },
