@@ -5,6 +5,7 @@ import {
   IncidentStatus,
 } from '@prisma/client';
 import { Type } from 'class-transformer';
+import { INCIDENT_REPORTER_TYPES } from '../incident-reporter.util';
 import {
   ArrayMaxSize,
   IsIn,
@@ -94,6 +95,11 @@ export class ListIncidentsQueryDto {
   @IsOptional()
   @IsUUID()
   reporterEmployeeId?: string;
+
+  @ApiPropertyOptional({ enum: INCIDENT_REPORTER_TYPES, description: 'Who reported it: staff, service user, family, professional, public or anonymous' })
+  @IsOptional()
+  @IsIn(INCIDENT_REPORTER_TYPES)
+  reporterType?: string;
 
   @ApiPropertyOptional({ enum: ['overdue'], description: 'Duty of Candour overdue' })
   @IsOptional()

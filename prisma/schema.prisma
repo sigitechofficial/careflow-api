@@ -14452,6 +14452,20 @@ model Incident {
   /// Reporter (a platform user); optionally the employee they map to.
   reportedById       String? @db.Uuid
   reporterEmployeeId String? @db.Uuid
+  /// Who reported it: STAFF (reporterEmployeeId), SERVICE_USER (reporterServiceUserId), FAMILY,
+  /// PROFESSIONAL, PUBLIC (name and contact below) or ANONYMOUS. See INCIDENT_REPORTER_TYPES.
+  reporterType          String  @default("STAFF") @db.VarChar(24)
+  reporterServiceUserId String? @db.Uuid
+  /// Someone outside the organisation: their name, relationship or job (e.g. "Daughter", "GP"),
+  /// organisation (e.g. "Greenwich Surgery") and phone or email.
+  reporterName          String? @db.VarChar(200)
+  reporterRelationship  String? @db.VarChar(120)
+  reporterOrganisation  String? @db.VarChar(200)
+  reporterContact       String? @db.VarChar(200)
+  /// How it reached us: CARER_APP, PHONE, EMAIL, IN_PERSON, LETTER, OTHER (null on older rows).
+  reportChannel         String? @db.VarChar(16)
+  /// The person who told us asked to hear what happens next (duty of candour / courtesy).
+  reporterWantsUpdate   Boolean @default(false)
 
   /// Primary person affected — a service user OR an employee (or neither for external).
   primaryServiceUserId   String?              @db.Uuid
@@ -14566,6 +14580,7 @@ model Incident {
   @@index([ownerId])
   @@index([occurredAt])
   @@index([reportedAt])
+  @@index([reporterType])
   @@index([isArchived])
   @@index([deletedAt])
   @@schema("incidents")
