@@ -2,7 +2,7 @@ import {
   resolveManualCheckInReason,
   type ResolvedManualCheckInReason,
 } from './manual-check-in-reason.util';
-import { formatCheckInTimelineDetail } from './check-in-display.util';
+import { checkInLogDetail } from './check-in-display.util';
 import { OBS_ENTRY_MAX_FIELDS } from '../care-policies/care-policy.catalog';
 import {
   evaluateObservationEntryMax,
@@ -169,7 +169,6 @@ import {
   resolveEnabledCheckInMethods,
 } from './employee-app-check-in-methods.util';
 import {
-  nfcCheckInTimelineDetail,
   nfcTagHash,
   toAttendanceVerificationMethod,
 } from './employee-app-nfc-check-in.util';
@@ -326,7 +325,6 @@ import {
   VISIT_NOTE_TIMELINE_SOURCE_ID,
 } from './visit-timeline.types';
 import {
-  checkInTimelineDetail,
   concernTimelineTone,
   handoverTimelineTone,
   medicationOutcomeLabel,
@@ -1639,18 +1637,19 @@ export class EmployeeAppVisitsService {
       sourceType: 'check_in',
       sourceId: `check_in:${employeeId}`,
       title: 'Clocked in',
-      detail: nfcTag
-        ? nfcCheckInTimelineDetail(nfcTag.label)
-        : checkInMethod === 'MANUAL'
-          ? formatCheckInTimelineDetail({
-              method: 'MANUAL',
-              manualOverrideReasonCode: checkInPayload.manualOverrideReasonCode,
-              manualOverrideReasonLabel: checkInPayload.manualOverrideReasonLabel,
-              manualOverrideNotes: checkInPayload.manualOverrideNotes,
-              checkInMethodGrantId: checkInPayload.checkInMethodGrantId,
-              authorisedByName: checkInPayload.authorisedByName,
-            })
-          : checkInTimelineDetail(dto.method),
+      // U1: one trust summary (method, office authorisation, mock location, visit area).
+      detail: checkInLogDetail({
+        method: checkInMethod,
+        isMockLocation: checkInPayload.isMockLocation,
+        outsideGeofence: checkInPayload.outsideGeofence,
+        distanceMeters: geofence.distanceMeters,
+        nfcTagLabel: nfcTag?.label ?? null,
+        manualReasonLabel: checkInPayload.manualOverrideReasonLabel,
+        authorisedByName: checkInPayload.authorisedByName,
+        officeAuthorised: Boolean(checkInPayload.checkInMethodGrantId),
+        manualNotes: checkInPayload.manualOverrideNotes,
+        outsideGeofenceReason: checkInPayload.outsideGeofenceReason,
+      }),
       tone: 'primary',
       occurredAt,
       createdByEmployeeId: employeeId,

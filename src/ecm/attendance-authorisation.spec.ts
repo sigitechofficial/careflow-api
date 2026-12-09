@@ -12,7 +12,10 @@ import {
   catalogueCodeForCarerReason,
   resolveManualCheckInReason,
 } from '../employee-app/manual-check-in-reason.util';
-import { formatCheckInTimelineDetail } from '../employee-app/check-in-display.util';
+import {
+  checkInLogDetail,
+  formatCheckInTimelineDetail,
+} from '../employee-app/check-in-display.util';
 
 const catalogue = [
   {
@@ -309,5 +312,43 @@ describe('an office-authorised check-in outside the area (D3)', () => {
       reasonCode: OFFICE_AUTHORISED_REASON_CODE,
     });
     expect(alerts.applySlaAndAlert).not.toHaveBeenCalled();
+  });
+});
+
+describe('the clock-in log line (U1)', () => {
+  const base = {
+    isMockLocation: false,
+    outsideGeofence: false,
+    distanceMeters: null,
+    nfcTagLabel: null,
+    manualReasonLabel: null,
+    authorisedByName: null,
+    officeAuthorised: false,
+    manualNotes: null,
+    outsideGeofenceReason: null,
+  };
+
+  it('a mock location is never "GPS confirmed"', () => {
+    expect(
+      checkInLogDetail({ ...base, method: 'GPS', isMockLocation: true }),
+    ).toBe("Location can't be trusted (mock location)");
+    expect(checkInLogDetail({ ...base, method: 'GPS' })).toBe('GPS confirmed');
+  });
+
+  it('an office-authorised Manual check-in names the office reason and who authorised it', () => {
+    expect(
+      checkInLogDetail({
+        ...base,
+        method: 'MANUAL',
+        outsideGeofence: true,
+        distanceMeters: 300,
+        manualReasonLabel: 'GPS not working',
+        authorisedByName: 'Abeeha Office',
+        officeAuthorised: true,
+        manualNotes: 'Side door',
+      }),
+    ).toBe(
+      'Manual, authorised by office (GPS not working)\nAuthorised by Abeeha Office\nOutside the visit area (300 m away)\nClock in notes: Side door',
+    );
   });
 });

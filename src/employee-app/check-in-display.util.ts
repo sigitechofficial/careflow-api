@@ -248,6 +248,41 @@ export function buildAdminCheckInSummary(
   };
 }
 
+/**
+ * U1: the visit log line written at clock-in, from the trust summary: method, office authorisation,
+ * mock location and visit area, then the carer's note. A mock location is never "GPS confirmed".
+ */
+export function checkInLogDetail(input: {
+  method: string;
+  isMockLocation: boolean;
+  outsideGeofence: boolean;
+  distanceMeters: number | null;
+  nfcTagLabel: string | null;
+  manualReasonLabel: string | null;
+  authorisedByName: string | null;
+  officeAuthorised: boolean;
+  manualNotes: string | null;
+  outsideGeofenceReason: string | null;
+}): string {
+  const trust = buildAttendanceTrust({
+    appMethod: normalizeCheckInMethod(input.method),
+    isMockLocation: input.isMockLocation,
+    outsideGeofence: input.outsideGeofence,
+    distanceMeters: input.distanceMeters,
+    nfcTagLabel: input.nfcTagLabel,
+    manualReasonLabel: input.manualReasonLabel,
+    officeAuthorisation: input.officeAuthorised
+      ? { byName: input.authorisedByName, reasonLabel: input.manualReasonLabel }
+      : null,
+  });
+  const lines = [...trust.lines];
+  const notes = input.manualNotes?.trim();
+  if (notes) lines.push(`Clock in notes: ${notes}`);
+  const outside = input.outsideGeofenceReason?.trim();
+  if (outside) lines.push(`Outside area: ${outside}`);
+  return lines.join('\n');
+}
+
 /** Multi-line log detail: method, then reason / notes / timing when present. */
 export function formatCheckInTimelineDetail(
   blob?: EmployeeAppCheckInBlob | null,
