@@ -1,5 +1,9 @@
 import { EcmExceptionLifecycleService } from './ecm-exception-lifecycle.service';
-import { dayKeyInTimeZone, getOperationalTimeZone } from '../common/utils/operational-day.util';
+import {
+  dayKeyInTimeZone,
+  getOperationalTimeZone,
+  operationalDayBounds,
+} from '../common/utils/operational-day.util';
 import {
   BadRequestException,
   Optional,
@@ -58,6 +62,124 @@ function toCoord(value: unknown): number | null {
   const n = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(n) ? n : null;
 }
+
+/** The flat queue's priority order (A3): safety and field-security kinds first. */
+const QUEUE_PRIORITY_KINDS: readonly EcmExceptionKind[] = [
+  EcmExceptionKind.CARER_SOS,
+  EcmExceptionKind.WELFARE_ON_ARRIVAL,
+  EcmExceptionKind.LEFT_VISIT_AREA,
+  EcmExceptionKind.MOCK_LOCATION,
+  EcmExceptionKind.OUTSIDE_AREA_CHECK_IN_REQUEST,
+  EcmExceptionKind.UNABLE_TO_START,
+  EcmExceptionKind.NFC_TAG_MISMATCH,
+];
+
+export function queueKindRank(kind: string): number {
+  const i = QUEUE_PRIORITY_KINDS.indexOf(kind as EcmExceptionKind);
+  return i < 0 ? QUEUE_PRIORITY_KINDS.length : i;
+}
+
+export type QueueVisitGroup = {
+  scheduledJobId: string;
+  exceptionIds: string[];
+  rank: number;
+  overdue: boolean;
+  latestAt: Date;
+};
+
+type QueueLightRow = {
+  id: string;
+  scheduledJobId: string;
+  kind: string;
+  overdue: boolean;
+  createdAt: Date;
+};
+
+/** A3: each visit's queue tags: its alert kinds, OVERDUE, and MOCK_LOCATION when a check-in was mocked. */
+export function queueTagsByVisit(rows: QueueLightRow[], mockedJobIds: Set<string>): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const r of rows) {
+    const tags = out.get(r.scheduledJobId) ?? new Set<string>();
+    tags.add(r.kind);
+    if (r.overdue) tags.add('OVERDUE');
+    if (mockedJobIds.has(r.scheduledJobId)) tags.add('MOCK_LOCATION');
+    out.set(r.scheduledJobId, tags);
+  }
+  return out;
+}
+
+/** A3: open alerts grouped by visit, ordered most urgent visit first (a focused visit before all). */
+export function groupQueueByVisit(rows: QueueLightRow[], focusJobId?: string): QueueVisitGroup[] {
+  const byJob = new Map<string, QueueVisitGroup>();
+  for (const r of rows) {
+    const g = byJob.get(r.scheduledJobId) ?? {
+      scheduledJobId: r.scheduledJobId,
+      exceptionIds: [],
+      rank: Number.MAX_SAFE_INTEGER,
+      overdue: false,
+      latestAt: r.createdAt,
+    };
+    g.exceptionIds.push(r.id);
+    g.rank = Math.min(g.rank, queueKindRank(r.kind));
+    g.overdue = g.overdue || r.overdue;
+    if (r.createdAt > g.latestAt) g.latestAt = r.createdAt;
+    byJob.set(r.scheduledJobId, g);
+  }
+  return [...byJob.values()].sort(
+    (a, b) =>
+      Number(b.scheduledJobId === focusJobId) - Number(a.scheduledJobId === focusJobId) ||
+      a.rank - b.rank ||
+      Number(b.overdue) - Number(a.overdue) ||
+      b.latestAt.getTime() - a.latestAt.getTime() ||
+      a.scheduledJobId.localeCompare(b.scheduledJobId),
+  );
+}
+
+/** What the office queue needs for each open alert (A3: shared by the flat and the per-visit queue). */
+const QUEUE_INCLUDE = {
+  visitAreaLock: true,
+  checkInMethodGrant: true,
+  scheduledJob: {
+    select: {
+      id: true,
+      jobName: true,
+      status: true,
+      scheduledStartDateTime: true,
+      scheduledEndDateTime: true,
+      serviceUserId: true,
+      visits: {
+        where: { deletedAt: null },
+        select: { id: true, actualStartDateTime: true, visitRef: true },
+        orderBy: { scheduledStartDateTime: 'asc' as const },
+        take: 1,
+      },
+      serviceUser: {
+        select: { id: true, firstName: true, lastName: true, preferredName: true },
+      },
+      allocations: {
+        where: {
+          deletedAt: null,
+          isActive: true,
+          unallocatedAt: null,
+          status: { in: ACTIVE_ALLOCATION },
+        },
+        select: {
+          isLeadCarer: true,
+          employee: {
+            select: {
+              id: true,
+              personalDetail: {
+                select: { firstName: true, lastName: true },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+} as const;
+
+type EcmQueueRow = Prisma.EcmExceptionGetPayload<{ include: typeof QUEUE_INCLUDE }>;
 
 @Injectable()
 export class EcmExceptionsService {
@@ -609,48 +731,6 @@ export class EcmExceptionsService {
             },
           }
         : {};
-    const include = {
-      visitAreaLock: true,
-      checkInMethodGrant: true,
-      scheduledJob: {
-        select: {
-          id: true,
-          jobName: true,
-          status: true,
-          scheduledStartDateTime: true,
-          scheduledEndDateTime: true,
-          serviceUserId: true,
-          visits: {
-            where: { deletedAt: null },
-            select: { id: true, actualStartDateTime: true, visitRef: true },
-            orderBy: { scheduledStartDateTime: 'asc' as const },
-            take: 1,
-          },
-          serviceUser: {
-            select: { id: true, firstName: true, lastName: true, preferredName: true },
-          },
-          allocations: {
-            where: {
-              deletedAt: null,
-              isActive: true,
-              unallocatedAt: null,
-              status: { in: ACTIVE_ALLOCATION },
-            },
-            select: {
-              isLeadCarer: true,
-              employee: {
-                select: {
-                  id: true,
-                  personalDetail: {
-                    select: { firstName: true, lastName: true },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    } as const;
     // Every visit's LEFT_VISIT_AREA card must appear — do not let the page
     // limit hide a later same-day lock behind older exceptions.
     const [sosRows, welfareRows, areaRows, mockRows, checkInRequestRows, unableToStartRows, nfcMismatchRows, otherRows] =
@@ -662,7 +742,7 @@ export class EcmExceptionsService {
           ...suWhere,
         },
         orderBy: [{ createdAt: 'desc' }],
-        include,
+        include: QUEUE_INCLUDE,
       }),
       // A worrying arrival (found on the floor, not seen, manager review asked) is never hidden by the page limit.
       this.prisma.ecmException.findMany({
@@ -672,7 +752,7 @@ export class EcmExceptionsService {
           ...suWhere,
         },
         orderBy: [{ createdAt: 'desc' }],
-        include,
+        include: QUEUE_INCLUDE,
       }),
       this.prisma.ecmException.findMany({
         where: {
@@ -681,7 +761,7 @@ export class EcmExceptionsService {
           ...suWhere,
         },
         orderBy: [{ createdAt: 'desc' }],
-        include,
+        include: QUEUE_INCLUDE,
       }),
       this.prisma.ecmException.findMany({
         where: {
@@ -690,7 +770,7 @@ export class EcmExceptionsService {
           ...suWhere,
         },
         orderBy: [{ createdAt: 'desc' }],
-        include,
+        include: QUEUE_INCLUDE,
       }),
       this.prisma.ecmException.findMany({
         where: {
@@ -699,7 +779,7 @@ export class EcmExceptionsService {
           ...suWhere,
         },
         orderBy: [{ createdAt: 'desc' }],
-        include,
+        include: QUEUE_INCLUDE,
       }),
       this.prisma.ecmException.findMany({
         where: {
@@ -708,7 +788,7 @@ export class EcmExceptionsService {
           ...suWhere,
         },
         orderBy: [{ createdAt: 'desc' }],
-        include,
+        include: QUEUE_INCLUDE,
       }),
       // Wrong NFC tag is a field security event — never hide it behind the page limit.
       this.prisma.ecmException.findMany({
@@ -718,7 +798,7 @@ export class EcmExceptionsService {
           ...suWhere,
         },
         orderBy: [{ createdAt: 'desc' }],
-        include,
+        include: QUEUE_INCLUDE,
       }),
       this.prisma.ecmException.findMany({
         where: {
@@ -738,7 +818,7 @@ export class EcmExceptionsService {
         },
         orderBy: [{ overdue: 'desc' }, { createdAt: 'desc' }],
         take: Math.min(limit, 100),
-        include,
+        include: QUEUE_INCLUDE,
       }),
     ]);
     const reservedIds = new Set(
@@ -764,6 +844,11 @@ export class EcmExceptionsService {
       ...nfcMismatchRows,
       ...otherRows.filter((row) => !reservedIds.has(row.id)),
     ];
+    return { data: await this.mapQueueRows(rows) };
+  }
+
+  /** One queue card per alert: visit, client, carers, check-in location, area lock, SOS, reasons. */
+  private async mapQueueRows(rows: EcmQueueRow[]) {
     const mockedJobIds = await this.mockedVisitJobIds(
       rows.map((row) => row.scheduledJobId),
     );
@@ -814,8 +899,7 @@ export class EcmExceptionsService {
       select: { timezone: true },
     });
     const timeZone = getOperationalTimeZone(orgSettings?.timezone);
-    return {
-      data: rows.map((r) => {
+    return rows.map((r) => {
         const start = r.scheduledJob.scheduledStartDateTime;
         const end = r.scheduledJob.scheduledEndDateTime;
         const carers = r.scheduledJob.allocations.map((a) => {
@@ -926,7 +1010,125 @@ export class EcmExceptionsService {
               })
             : null,
         };
+      });
+  }
+
+  /**
+   * A3: the office queue grouped by visit and paged per visit, so a visit's newer alerts can't
+   * fall off the page (A13) and each card shows every tag. Visits are ordered by their most
+   * urgent alert (safety kinds first, as in the flat queue), then response overdue, then newest.
+   */
+  async listQueueByVisit(opts: {
+    page?: number;
+    limit?: number;
+    serviceUserId?: string;
+    locationId?: string;
+    /** Inclusive planned days (YYYY-MM-DD) in the organisation's zone. */
+    dateFrom?: string;
+    dateTo?: string;
+    /** Only visits with this tag: an alert kind, OVERDUE or MOCK_LOCATION. */
+    tag?: string;
+    /** Notification deep link: this visit goes first on page 1, so paging can't hide it. */
+    focusJobId?: string;
+  }) {
+    await this.alerts.refreshOverdueFlags(200);
+    const page = Math.max(1, Math.floor(opts.page ?? 1));
+    let planned: Prisma.DateTimeFilter | undefined;
+    if (opts.dateFrom || opts.dateTo) {
+      const tz = getOperationalTimeZone(
+        (await this.prisma.organisationGeneralSettings.findFirst({ select: { timezone: true } }))?.timezone,
+      );
+      planned = {
+        ...(opts.dateFrom ? { gte: operationalDayBounds(opts.dateFrom, tz).start } : {}),
+        ...(opts.dateTo ? { lte: operationalDayBounds(opts.dateTo, tz).end } : {}),
+      };
+    }
+    const limit = Math.min(100, Math.max(1, Math.floor(opts.limit ?? 25)));
+    const where: Prisma.EcmExceptionWhereInput = {
+      lifecycle: { in: OPEN_LIFECYCLES },
+      ...(opts.serviceUserId || opts.locationId || planned
+        ? {
+            scheduledJob: {
+              deletedAt: null,
+              ...(planned ? { scheduledStartDateTime: planned } : {}),
+              ...(opts.serviceUserId ? { serviceUserId: opts.serviceUserId } : {}),
+              ...(opts.locationId ? scheduledJobLocationScope(opts.locationId) : {}),
+            },
+          }
+        : {}),
+    };
+    const light = await this.prisma.ecmException.findMany({
+      where,
+      select: { id: true, scheduledJobId: true, kind: true, overdue: true, createdAt: true },
+    });
+    const mocked = await this.mockedVisitJobIds(light.map((r) => r.scheduledJobId));
+    const allGroups = groupQueueByVisit(light, opts.focusJobId);
+    const tagsByJob = queueTagsByVisit(light, mocked);
+    const tagCounts: Record<string, number> = {};
+    for (const tags of tagsByJob.values()) {
+      for (const t of tags) tagCounts[t] = (tagCounts[t] ?? 0) + 1;
+    }
+    const tag = opts.tag && opts.tag !== 'all' ? opts.tag : null;
+    const groups = tag
+      ? allGroups.filter((g) => tagsByJob.get(g.scheduledJobId)?.has(tag))
+      : allGroups;
+    const pageGroups = groups.slice((page - 1) * limit, page * limit);
+    const ids = pageGroups.flatMap((g) => g.exceptionIds);
+    const rows = ids.length
+      ? await this.prisma.ecmException.findMany({
+          where: { id: { in: ids } },
+          include: QUEUE_INCLUDE,
+          orderBy: [{ createdAt: 'desc' }],
+        })
+      : [];
+    const mapped = await this.mapQueueRows(rows);
+    const byJob = new Map<string, typeof mapped>();
+    for (const m of mapped) {
+      const list = byJob.get(m.scheduledJobId) ?? [];
+      list.push(m);
+      byJob.set(m.scheduledJobId, list);
+    }
+    return {
+      data: pageGroups.map((g) => {
+        const exceptions = (byJob.get(g.scheduledJobId) ?? []).sort(
+          (a, b) => queueKindRank(a.kind) - queueKindRank(b.kind) || b.createdAt.localeCompare(a.createdAt),
+        );
+        const first = exceptions[0];
+        return {
+          scheduledJobId: g.scheduledJobId,
+          openCount: exceptions.length,
+          overdueCount: exceptions.filter((e) => e.overdue).length,
+          /** Every open alert kind on the visit, most urgent first. */
+          tags: [...new Set(exceptions.map((e) => e.kind))],
+          topKind: first?.kind ?? null,
+          latestAt: g.latestAt.toISOString(),
+          jobName: first?.jobName ?? null,
+          jobStatus: first?.jobStatus ?? null,
+          visitRef: first?.visitRef ?? null,
+          plannedDate: first?.plannedDate ?? null,
+          plannedStartDateTime: first?.plannedStartDateTime ?? null,
+          plannedEndDateTime: first?.plannedEndDateTime ?? null,
+          serviceUserId: first?.serviceUserId ?? null,
+          serviceUserName: first?.serviceUserName ?? null,
+          serviceUserFullName: first?.serviceUserFullName ?? null,
+          carers: first?.carers ?? [],
+          clockedInAt: first?.clockedInAt ?? null,
+          checkInLocation: first?.checkInLocation ?? null,
+          hasMockLocation: exceptions.some((e) => e.hasMockLocation),
+          exceptions,
+        };
       }),
+      meta: {
+        page,
+        limit,
+        total: groups.length,
+        totalPages: Math.max(1, Math.ceil(groups.length / limit)),
+        openAlerts: light.length,
+        /** Visits with open alerts before the tag filter. */
+        totalVisits: allGroups.length,
+        /** Visits per tag across every page (A13: counts never limited to one page). */
+        tagCounts,
+      },
     };
   }
 

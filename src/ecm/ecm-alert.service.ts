@@ -165,9 +165,11 @@ export class EcmAlertService {
           row.lifecycle === EcmExceptionLifecycle.DETECTED
             ? EcmExceptionLifecycle.ALERT_GENERATED
             : row.lifecycle,
-        responseTargetMinutes: row.responseTargetMinutes ?? sla.responseTargetMinutes,
+        responseTargetMinutes:
+          row.responseTargetMinutes ?? sla.responseTargetMinutes,
         escalationDeadlineAt: row.escalationDeadlineAt ?? escalationDeadlineAt,
-        overdue: escalationDeadlineAt.getTime() < Date.now() && !row.acknowledgedAt,
+        overdue:
+          escalationDeadlineAt.getTime() < Date.now() && !row.acknowledgedAt,
       },
     });
 
@@ -264,7 +266,9 @@ export class EcmAlertService {
     };
 
     const context =
-      row.context && typeof row.context === 'object' && !Array.isArray(row.context)
+      row.context &&
+      typeof row.context === 'object' &&
+      !Array.isArray(row.context)
         ? (row.context as Record<string, unknown>)
         : {};
     const contextString = (key: string) =>
@@ -294,9 +298,15 @@ export class EcmAlertService {
     });
     // RC4: care alerts (critical reading, body map, handover…) have no fixed kind label; their exception
     // title already leads with what happened ("Critical reading: SpO2 88 %"), so it is the title.
-    const title = ECM_KIND_LABEL[row.kind]
-      ? ecmAlertTitle(row.kind, visit, isTest && !row.title.startsWith('[TEST]'))
-      : visitAlertTitle(row.title, visit, isTest && !row.title.startsWith('[TEST]'));
+    // A3: a reason the carer gave goes in the title ("Unable to start visit: Client not home — Joan"),
+    // so a cut-off bell preview still shows it.
+    const testTitle = isTest && !row.title.startsWith('[TEST]');
+    const reasonLabel = contextString('reasonLabel');
+    const title = !ECM_KIND_LABEL[row.kind]
+      ? visitAlertTitle(row.title, visit, testTitle)
+      : reasonLabel
+        ? visitAlertTitle(`${ecmKindLabel(row.kind)}: ${reasonLabel}`, visit, testTitle)
+        : ecmAlertTitle(row.kind, visit, testTitle);
 
     let recipientCount = 0;
     if (channels.notification && this.notifications) {
@@ -316,7 +326,8 @@ export class EcmAlertService {
             title,
             message,
             module: isCarerSos ? NotificationModule.SECURITY : NotificationModule.SCHEDULING,
-            severity: ecmAlertSeverity(row.kind),
+            // An urgent kind (routing policy) is always critical in the bell.
+            severity: urgent ? NotificationSeverity.CRITICAL : ecmAlertSeverity(row.kind),
             recordType: 'EcmException',
             recordId: exceptionId,
             kind: ecmNotificationKind(row.kind),
@@ -353,13 +364,17 @@ export class EcmAlertService {
           );
         }
       } catch (err) {
-        this.logger.warn(`ECM notify failed for ${exceptionId}: ${String(err)}`);
+        this.logger.warn(
+          `ECM notify failed for ${exceptionId}: ${String(err)}`,
+        );
       }
     }
 
     if (onlyTo) {
       // Test alerts never go out by email or text.
-      this.logger.log(`ECM test alert routed exception=${exceptionId} recipients=${recipientCount}`);
+      this.logger.log(
+        `ECM test alert routed exception=${exceptionId} recipients=${recipientCount}`,
+      );
       return recipientCount;
     }
     this.logger.log(
@@ -394,7 +409,10 @@ export class EcmAlertService {
     row: AlertExceptionRow,
     context: Record<string, unknown>,
   ): Promise<string | null> {
-    if (typeof context.employeeName === 'string' && context.employeeName.trim()) {
+    if (
+      typeof context.employeeName === 'string' &&
+      context.employeeName.trim()
+    ) {
       return context.employeeName.trim();
     }
     const directId =
@@ -424,7 +442,9 @@ export class EcmAlertService {
     const byId = new Map(
       details.map((d) => [d.employeeId, `${d.firstName} ${d.lastName}`.trim()]),
     );
-    const names = employeeIds.map((id) => byId.get(id)).filter(Boolean) as string[];
+    const names = employeeIds
+      .map((id) => byId.get(id))
+      .filter(Boolean) as string[];
     return names.length ? names.join(' & ') : null;
   }
 }
