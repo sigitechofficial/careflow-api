@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
@@ -59,6 +59,7 @@ import { computeBodyMapOutstandingGaps } from './body-map-gaps.util';
 import { buildBodyMapCqcPdf } from './body-map-cqc-pdf.util';
 import { mapBodyMapVideo } from './body-map-video.util';
 import { uploadBasePath } from '../common/utils/upload-path.util';
+import { CareAlertService, type CareAlertResult } from '../care-alerts/care-alert.service';
 
 const PHOTO_SEGMENTS = ['body-map', 'photos'] as const;
 
@@ -239,7 +240,55 @@ export class BodyMapService {
     private readonly medicationSiteService: BodyMapMedicationSiteService,
     private readonly alertsService: BodyMapAlertsService,
     private readonly orgScope: OrgScopeService,
+    @Optional() private readonly careAlerts?: CareAlertService,
   ) {}
+
+  /**
+   * BM4: a safeguarding-triggered or high-risk entry reaches the office through the
+   * care-alert pipeline (before, `BodyMapAlertsService` only kept an internal list nobody
+   * was notified about). Routing (urgent / bell / off) comes from the care-alert policy.
+   */
+  private async escalateRecord(record: {
+    id: string;
+    serviceUserId: string;
+    recordType: string;
+    title: string | null;
+    riskLevel: string;
+    safeguardingTriggered: boolean;
+    managerReviewRequired: boolean;
+    observationDetails: unknown;
+    markers?: Array<{ bodyPart: string; side: string | null }>;
+  }): Promise<CareAlertResult | null> {
+    if (!this.careAlerts) return null;
+    const highRisk =
+      record.riskLevel === BodyMapRiskLevel.HIGH ||
+      record.riskLevel === BodyMapRiskLevel.URGENT ||
+      record.managerReviewRequired;
+    if (!record.safeguardingTriggered && !highRisk) return null;
+    const marker = record.markers?.[0];
+    const where = marker
+      ? [marker.side ? marker.side.toLowerCase() : null, marker.bodyPart.replace(/-/g, ' ')]
+          .filter(Boolean)
+          .join(' ')
+      : null;
+    const kind = record.safeguardingTriggered ? 'BODY_MAP_SAFEGUARDING' : 'BODY_MAP_HIGH_RISK';
+    const what = record.safeguardingTriggered
+      ? 'Possible safeguarding concern'
+      : 'High-risk body map entry';
+    return this.careAlerts.raise({
+      kind,
+      serviceUserId: record.serviceUserId,
+      scheduledJobId: extractStringField(record.observationDetails, 'scheduledJobId'),
+      sourceType: 'BodyMapRecord',
+      sourceId: record.id,
+      title: where ? `${what}: ${where}` : what,
+      detail: record.safeguardingTriggered
+        ? `Unexplained ${record.recordType.toLowerCase()} recorded${where ? ` on the ${where}` : ''}. Review the body map and decide on a safeguarding referral.`
+        : `${record.title ?? record.recordType} (risk ${record.riskLevel.toLowerCase()}).`,
+      employeeId: extractStringField(record.observationDetails, 'recordedByEmployeeId'),
+      context: { bodyMapRecordId: record.id, riskLevel: record.riskLevel },
+    });
+  }
 
   private photoUploadRoot(): string {
     const base = this.config.get<string>('app.uploadBasePath', 'uploads');
@@ -777,7 +826,9 @@ export class BodyMapService {
 
     const mapped = mapRecord(created);
     await this.alertsService.syncForServiceUser(dto.serviceUserId);
-    return patchWarnings.length > 0 ? { ...mapped, warnings: patchWarnings } : mapped;
+    const escalation = await this.escalateRecord(created);
+    const withEscalation = { ...mapped, escalation };
+    return patchWarnings.length > 0 ? { ...withEscalation, warnings: patchWarnings } : withEscalation;
   }
 
   async updateRecord(userId: string, recordId: string, dto: UpdateBodyMapRecordDto) {

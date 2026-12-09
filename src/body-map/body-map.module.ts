@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from '../prisma/prisma.module';
+import { CareAlertsModule } from '../care-alerts/care-alerts.module';
 import { BodyMapController } from './body-map.controller';
 import { BodyMapService } from './body-map.service';
 import { BodyMapVideoFileController } from './body-map-video-file.controller';
@@ -10,7 +11,7 @@ import { ServiceUserBodyMapController } from './service-user-body-map.controller
 import { ServiceUserMedicationBodyMapController } from './service-user-medication-body-map.controller';
 
 @Module({
-  imports: [PrismaModule, ConfigModule],
+  imports: [PrismaModule, ConfigModule, CareAlertsModule],
   controllers: [
     BodyMapController,
     ServiceUserBodyMapController,
