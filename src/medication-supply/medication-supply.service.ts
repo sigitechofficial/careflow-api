@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { MedicationKind, MedicationSupplyModel, Prisma } from '@prisma/client';
+import { MedicationKind, MedicationStockMovementType, MedicationSupplyModel, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { assertServiceUserExists } from '../medications/medication.asserts';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
@@ -7,6 +7,8 @@ import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { CreateMedicationSupplyDeliveryDto } from './dto/create-medication-supply-delivery.dto';
+import { recordDeliveryReceived, stockBalance } from '../medications/medication-stock-ledger.util';
+import { RecordStockMovementDto } from './dto/record-stock-movement.dto';
 import { groupMedicationsByName } from '../medications/medication-name-dedupe.util';
 import {
   computeMedicationSupplySummary,
@@ -334,6 +336,16 @@ export class MedicationSupplyService {
         witnessBy: { select: { id: true, firstName: true, lastName: true } },
       },
     });
+    // Stock ledger (JRY-81): the delivery adds stock (controlled drugs: the register receipt).
+    await this.prisma.$transaction((tx) =>
+      recordDeliveryReceived(tx, {
+        deliveryId: created.id,
+        medicationId: med.id,
+        quantity: created.quantity ?? null,
+        at: created.deliveredAt,
+        userId,
+      }),
+    );
 
     await this.audit.logAudit({
       userId,
@@ -346,5 +358,86 @@ export class MedicationSupplyService {
     });
 
     return created;
+  }
+
+  /** Stock ledger for one medicine, newest first, with its balance (JRY-81). */
+  async getStockLedger(serviceUserId: string, medicationId: string) {
+    const med = await this.prisma.serviceUserMedication.findFirst({
+      where: { id: medicationId, serviceUserId, deletedAt: null },
+      select: { id: true, medicationName: true, isControlledMedication: true, dose: true },
+    });
+    if (!med) throw new NotFoundException('Medication not found');
+    const [rows, balance] = await Promise.all([
+      this.prisma.medicationStockRecord.findMany({
+        where: { serviceUserMedicationId: med.id, deletedAt: null },
+        orderBy: [{ movementDate: 'desc' }, { createdAt: 'desc' }],
+        take: 500,
+      }),
+      stockBalance(this.prisma, med.id),
+    ]);
+    return { data: { medication: med, ...balance, movements: rows } };
+  }
+
+  /**
+   * Returns, destruction and count corrections (JRY-81). Needs a reason; a controlled drug also
+   * needs a witness. Audited; the balance is recalculated from the ledger.
+   */
+  async recordStockMovement(
+    userId: string,
+    serviceUserId: string,
+    medicationId: string,
+    dto: RecordStockMovementDto,
+    meta?: RequestAuditMeta,
+  ) {
+    const med = await this.prisma.serviceUserMedication.findFirst({
+      where: { id: medicationId, serviceUserId, deletedAt: null },
+      select: { id: true, isControlledMedication: true },
+    });
+    if (!med) throw new NotFoundException('Medication not found');
+    if (med.isControlledMedication && !dto.witnessName?.trim()) {
+      throw new BadRequestException('A witness is required for a controlled drug stock movement');
+    }
+    const isCount = dto.movement === 'COUNT_CORRECTION';
+    // Serializable: the count difference is taken against the balance at the moment it is written.
+    const { row, balanceBefore } = await this.prisma.$transaction(
+      async (tx) => {
+        const before = (await stockBalance(tx, med.id)).balance;
+        const quantity = isCount
+          ? Math.round(((dto.countedQuantity ?? 0) - (before ?? 0)) * 100) / 100
+          : (dto.quantity ?? 0);
+        const label = dto.movement === 'RETURNED' ? 'Returned to pharmacy' : dto.movement === 'DESTROYED' ? 'Destroyed' : 'Count';
+        const counted = isCount ? ` (counted ${dto.countedQuantity}, ledger ${before ?? 'not opened'})` : '';
+        const created = await tx.medicationStockRecord.create({
+          data: {
+            serviceUserMedicationId: med.id,
+            movementType: isCount ? MedicationStockMovementType.ADJUSTED : MedicationStockMovementType.WASTED,
+            quantity,
+            reason: `${label}${counted}: ${dto.reason.trim()}`.slice(0, 500),
+            witnessName: dto.witnessName?.trim() || null,
+            recordedByUserId: userId,
+          },
+        });
+        return { row: created, balanceBefore: before };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+    await this.audit.logAudit({
+      userId,
+      module: AuditModule.MEDICATION,
+      action: AuditAction.MEDICATION_STOCK_MOVEMENT_RECORDED,
+      recordType: 'MedicationStockRecord',
+      recordId: row.id,
+      oldValues: { balance: balanceBefore },
+      newValues: {
+        movement: dto.movement,
+        quantity: Number(row.quantity),
+        countedQuantity: isCount ? dto.countedQuantity : undefined,
+        reason: dto.reason,
+        witnessName: dto.witnessName ?? null,
+      },
+      metadata: { serviceUserId, medicationId: med.id, stockMovement: true },
+      ...meta,
+    });
+    return { message: 'Stock movement recorded', data: { movement: row, ...(await stockBalance(this.prisma, med.id)) } };
   }
 }

@@ -109,7 +109,7 @@ export class ServiceUserMedicationsController {
     @Body() dto: CreateServiceUserMedicationDto,
     @Req() req: Request,
   ) {
-    return this.service.create(user.id, serviceUserId, dto, getRequestAuditMeta(req));
+    return this.service.create(user.id, serviceUserId, dto, getRequestAuditMeta(req), user.permissions);
   }
 
   @Patch(':medicationId')
@@ -126,7 +126,7 @@ export class ServiceUserMedicationsController {
     @Body() dto: UpdateServiceUserMedicationDto,
     @Req() req: Request,
   ) {
-    return this.service.update(user.id, serviceUserId, medicationId, dto, getRequestAuditMeta(req));
+    return this.service.update(user.id, serviceUserId, medicationId, dto, getRequestAuditMeta(req), user.permissions);
   }
 
   @Delete(':medicationId')

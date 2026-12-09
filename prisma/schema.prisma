@@ -1237,6 +1237,20 @@ model OrganisationGeneralSettings {
   alertActionsOverdueMinutes           Int                        @default(30)
   alertRequiredCheckNotTicked          Boolean                    @default(true)
   alertRequiredMedicationNotGiven      Boolean                    @default(true)
+  /// eMAR: a carer must be clocked in to the visit before recording a dose (JRY-79). Office staff
+  /// can still record on a carer's behalf from the MAR with a reason (the manager route).
+  marRequireCheckIn                    Boolean                    @default(true)
+  /// eMAR: what happens when a scheduled dose is given outside its window. OFF: nothing;
+  /// REASON (default): the carer gives a reason and the office is alerted; BLOCK: refused.
+  marDoseWindowMode                    String                     @default("REASON") @db.VarChar(16)
+  /// eMAR: minutes either side of the due time for a dose that is not time-critical
+  /// (a time-critical medicine uses its own tolerance).
+  marDoseWindowMinutes                 Int                        @default(60)
+  /// eMAR: a PRN medicine needs its indication, minimum gap and maximums before it can be saved (JRY-81).
+  marPrnLimitsRequired                 Boolean                    @default(true)
+  /// A medicine in the class of a recorded allergy (JRY-134). BLOCK (default): refused unless a
+  /// user with service_users.medications.allergy_override gives a reason; WARN: saved with a warning.
+  marAllergyConflictMode               String                     @default("BLOCK") @db.VarChar(16)
   alertScheduleJobsBeforeHours         Int                        @default(24)
   alertBeepOnNewAlert                  Boolean                    @default(true)
   alertFluidAlertsEnabled              Boolean                    @default(false)
@@ -7408,6 +7422,10 @@ model MedicationAdministrationEvent {
   /// PRN dose given inside the minimum gap or over the 24-hour maximum set on the medicine.
   prnOverLimit            Boolean                        @default(false)
   prnOverLimitDetail      String?                        @db.VarChar(300)
+  /// Minutes between the dose's due time and when it was recorded given (negative = early).
+  minutesFromDue          Int?
+  /// Why a scheduled dose was given outside its window (JRY-79).
+  timingExceptionReason   String?                        @db.VarChar(500)
   isActive                Boolean                        @default(true)
   createdAt               DateTime                       @default(now())
   updatedAt               DateTime                       @updatedAt
@@ -7576,6 +7594,15 @@ model MedicationStockRecord {
   movementDate            DateTime                    @default(now())
   notes                   String?
   recordedById            String?                     @db.Uuid
+  /// Stock ledger (JRY-81): the delivery this receipt came from (ADDED).
+  deliveryId              String?                     @unique @db.Uuid
+  /// Stock ledger (JRY-81): the MAR event this dose came from (USED), or that a correction reversed (ADJUSTED).
+  administrationEventId   String?                     @db.Uuid
+  /// Why stock was adjusted, returned or destroyed; required for manual movements.
+  reason                  String?                     @db.VarChar(500)
+  /// Second person for a controlled-drug manual movement (return, destruction, count correction).
+  witnessName             String?                     @db.VarChar(200)
+  recordedByUserId        String?                     @db.Uuid
   isActive                Boolean                     @default(true)
   createdAt               DateTime                    @default(now())
   updatedAt               DateTime                    @updatedAt
@@ -7584,6 +7611,7 @@ model MedicationStockRecord {
   medication ServiceUserMedication @relation(fields: [serviceUserMedicationId], references: [id])
   recordedBy Employee?             @relation("MedStockRecordedBy", fields: [recordedById], references: [id])
 
+  @@unique([administrationEventId, movementType])
   @@index([serviceUserMedicationId])
   @@index([movementDate])
   @@index([deletedAt])

@@ -88,6 +88,7 @@ import {
   type TimeDisplayFormat,
 } from '../common/utils/organisation-display-format.util';
 import { isSuperAdmin } from '../common/auth/system-roles';
+import { parseMarSettings, type MarDoseWindowMode } from './mar-settings.util';
 
 const DEFAULT_SETTINGS_ID = '00000000-0000-4000-8000-000000000002';
 
@@ -168,6 +169,11 @@ type SettingsRow = {
   domRotaResetNoticeHours: number;
   domVisitResetEnabled: boolean;
   domVisitResetWindowHours: number;
+  marRequireCheckIn: boolean;
+  marDoseWindowMode: MarDoseWindowMode;
+  marDoseWindowMinutes: number;
+  marPrnLimitsRequired: boolean;
+  marAllergyConflictMode: 'BLOCK' | 'WARN';
   domShowWeeklyHours: boolean;
   domShowServiceUserName: boolean;
   domShowBlockedCarersInSchedule: boolean;
@@ -322,6 +328,11 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     domRotaResetNoticeHours: clampRotaResetNoticeHours(row.domRotaResetNoticeHours),
     domVisitResetEnabled: row.domVisitResetEnabled,
     domVisitResetWindowHours: clampVisitResetWindowHours(row.domVisitResetWindowHours),
+    marRequireCheckIn: parseMarSettings(row).requireCheckIn,
+    marDoseWindowMode: parseMarSettings(row).windowMode,
+    marDoseWindowMinutes: parseMarSettings(row).windowMinutes,
+    marPrnLimitsRequired: row.marPrnLimitsRequired ?? true,
+    marAllergyConflictMode: row.marAllergyConflictMode === 'WARN' ? 'WARN' : 'BLOCK',
     domShowWeeklyHours: row.domShowWeeklyHours,
     domShowServiceUserName: row.domShowServiceUserName,
     domShowBlockedCarersInSchedule: row.domShowBlockedCarersInSchedule,
@@ -466,6 +477,11 @@ function buildUpdateData(
   set('domRotaResetNoticeHours', dto.domRotaResetNoticeHours);
   set('domVisitResetEnabled', dto.domVisitResetEnabled);
   set('domVisitResetWindowHours', dto.domVisitResetWindowHours);
+  set('marRequireCheckIn', dto.marRequireCheckIn);
+  set('marDoseWindowMode', dto.marDoseWindowMode);
+  set('marDoseWindowMinutes', dto.marDoseWindowMinutes);
+  set('marPrnLimitsRequired', dto.marPrnLimitsRequired);
+  set('marAllergyConflictMode', dto.marAllergyConflictMode);
   set('domShowWeeklyHours', dto.domShowWeeklyHours);
   set('domShowServiceUserName', dto.domShowServiceUserName);
   set('domShowBlockedCarersInSchedule', dto.domShowBlockedCarersInSchedule);

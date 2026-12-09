@@ -15,6 +15,7 @@ import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { assertActiveEmployee, assertServiceUserExists } from '../medications/medication.asserts';
 import { supersedeMarEvent } from '../medications/mar-record.util';
+import { recordDoseUsed, reverseDoseUsed } from '../medications/medication-stock-ledger.util';
 import { validateMedicationAdministrationPayload } from '../medications/medication-administration.validation';
 import { MedicationNotificationHook } from '../medications/medication-notification.hook';
 import { MedicationAdministrationQueryDto, MedicationEventReportTypeFilter } from './dto/medication-administration-query.dto';
@@ -311,6 +312,18 @@ export class MedicationAdministrationService {
       },
       include: eventInclude,
     });
+    // Stock ledger (JRY-81): a dose the office records as given uses stock.
+    if (created.status === MedicationAdministrationStatus.GIVEN) {
+      await this.prisma.$transaction((tx) =>
+        recordDoseUsed(tx, {
+          eventId: created.id,
+          medicationId: med.id,
+          dose: created.doseGiven ?? scheduleDose ?? med.dose,
+          at: created.actualDateTime ?? created.createdAt,
+          userId,
+        }),
+      );
+    }
 
     const action = auditActionForStatus(resolved.status);
     await this.audit.logAudit({
@@ -435,6 +448,24 @@ export class MedicationAdministrationService {
         include: eventInclude,
       });
       await supersedeMarEvent(tx, existing.id, replacement.id, new Date(), userId);
+      // Stock ledger (JRY-81): put back what the corrected dose used, then count the new one.
+      if (existing.status === MedicationAdministrationStatus.GIVEN) {
+        await reverseDoseUsed(tx, {
+          supersededEventId: existing.id,
+          at: new Date(),
+          reason: dto.correctionNotes?.trim() || dto.correctionReason?.trim() || 'corrected',
+          userId,
+        });
+      }
+      if (replacement.status === MedicationAdministrationStatus.GIVEN) {
+        await recordDoseUsed(tx, {
+          eventId: replacement.id,
+          medicationId: replacement.serviceUserMedicationId,
+          dose: replacement.doseGiven ?? replacement.doseSnapshot,
+          at: replacement.actualDateTime ?? new Date(),
+          userId,
+        });
+      }
       await this.audit.logAudit({
         tx,
         userId,

@@ -22,6 +22,7 @@ import {
 } from './dom-care-settings.dto';
 import { IncidentTypeSettingDto } from './incident-management.dto';
 import { INCIDENT_DEFAULT_STATUSES } from '../incident-management.util';
+import { MAR_DOSE_WINDOW_MODES, type MarDoseWindowMode } from '../mar-settings.util';
 import {
   OptionalAboutMeFieldDto,
   OptionalFamilyShareVisitInfoDto,
@@ -473,6 +474,45 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Min(0)
   @Max(168)
   domRotaResetNoticeHours?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'JRY-79: a carer must be clocked in to the visit before recording a dose (default on). Office staff can still record on a carer’s behalf from the MAR with a reason.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  marRequireCheckIn?: boolean;
+
+  @ApiPropertyOptional({
+    enum: MAR_DOSE_WINDOW_MODES,
+    description:
+      'JRY-79: a scheduled dose given outside its window. OFF nothing; REASON (default) the carer gives a reason and the office is alerted; BLOCK refused.',
+  })
+  @IsOptional()
+  @IsIn([...MAR_DOSE_WINDOW_MODES])
+  marDoseWindowMode?: MarDoseWindowMode;
+
+  @ApiPropertyOptional({ minimum: 5, maximum: 720, description: 'JRY-79: minutes either side of the due time for a dose that is not time-critical (default 60).' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(5)
+  @Max(720)
+  marDoseWindowMinutes?: number;
+
+  @ApiPropertyOptional({ description: 'JRY-81: a PRN medicine needs its indication, minimum gap and maximums before it can be saved (default on).' })
+  @IsOptional()
+  @IsBoolean()
+  marPrnLimitsRequired?: boolean;
+
+  @ApiPropertyOptional({
+    enum: ['BLOCK', 'WARN'],
+    description:
+      'JRY-134: a medicine in the class of a recorded allergy. BLOCK (default): refused unless a user with service_users.medications.allergy_override gives a reason; WARN: saved with a warning.',
+  })
+  @IsOptional()
+  @IsIn(['BLOCK', 'WARN'])
+  marAllergyConflictMode?: 'BLOCK' | 'WARN';
 
   @ApiPropertyOptional({
     description:

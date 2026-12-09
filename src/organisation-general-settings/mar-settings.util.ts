@@ -1,0 +1,58 @@
+/** eMAR dose-recording rules (Settings › General › Dom Care › Medication recording), JRY-79. */
+export const MAR_DOSE_WINDOW_MODES = ['OFF', 'REASON', 'BLOCK'] as const;
+export type MarDoseWindowMode = (typeof MAR_DOSE_WINDOW_MODES)[number];
+
+export type MarSettings = {
+  /** A carer must be clocked in to the visit before recording a dose. */
+  requireCheckIn: boolean;
+  /** Outside the dose window: OFF nothing, REASON reason + office alert, BLOCK refused. */
+  windowMode: MarDoseWindowMode;
+  /** Window either side of the due time for a dose that is not time-critical. */
+  windowMinutes: number;
+};
+
+export const DEFAULT_MAR_SETTINGS: MarSettings = {
+  requireCheckIn: true,
+  windowMode: 'REASON',
+  windowMinutes: 60,
+};
+
+export const MAR_SETTINGS_SELECT = {
+  marRequireCheckIn: true,
+  marDoseWindowMode: true,
+  marDoseWindowMinutes: true,
+} as const;
+
+export function parseMarSettings(
+  row:
+    | { marRequireCheckIn?: boolean | null; marDoseWindowMode?: string | null; marDoseWindowMinutes?: number | null }
+    | null
+    | undefined,
+): MarSettings {
+  const mode = (MAR_DOSE_WINDOW_MODES as readonly string[]).includes(row?.marDoseWindowMode ?? '')
+    ? (row!.marDoseWindowMode as MarDoseWindowMode)
+    : DEFAULT_MAR_SETTINGS.windowMode;
+  const minutes = row?.marDoseWindowMinutes;
+  return {
+    requireCheckIn: row?.marRequireCheckIn ?? DEFAULT_MAR_SETTINGS.requireCheckIn,
+    windowMode: mode,
+    windowMinutes:
+      typeof minutes === 'number' && minutes >= 5 && minutes <= 720 ? minutes : DEFAULT_MAR_SETTINGS.windowMinutes,
+  };
+}
+
+/**
+ * Whether a dose recorded `minutesFromDue` from its due time is outside its window. A
+ * time-critical medicine uses its own tolerance (default 30); others use the organisation window.
+ */
+export function marDoseOutsideWindow(input: {
+  minutesFromDue: number;
+  timeCritical: boolean;
+  medicineToleranceMinutes: number | null | undefined;
+  settings: MarSettings;
+}): { outside: boolean; toleranceMinutes: number } {
+  const toleranceMinutes = input.timeCritical
+    ? Math.max(1, input.medicineToleranceMinutes ?? 30)
+    : input.settings.windowMinutes;
+  return { outside: Math.abs(input.minutesFromDue) > toleranceMinutes, toleranceMinutes };
+}

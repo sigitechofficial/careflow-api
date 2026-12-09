@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { describeAllergyMatches, matchMedicationAllergies } from '../medications/medication-allergy-match.util';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   MedicationKind,
   MedicationRecordStatus,
@@ -70,13 +71,10 @@ function buildAllergyWarnings(
   medicationName: string,
   allergies: { allergyName: string }[],
 ): string[] | undefined {
-  const n = medicationName.toLowerCase();
-  const hits = allergies.filter((a) => {
-    const an = a.allergyName.toLowerCase();
-    return n.includes(an) || an.includes(n);
-  });
+  // JRY-134: by drug class, not by text.
+  const hits = matchMedicationAllergies(medicationName, allergies.map((a) => a.allergyName));
   if (!hits.length) return undefined;
-  return hits.map((h) => `Possible interaction with recorded allergy: "${h.allergyName}"`);
+  return hits.map((h) => `Conflicts with the ${describeAllergyMatches([h])}`);
 }
 
 /**
@@ -100,6 +98,8 @@ function prnLimitColumns(
       dto.prnMaxDosePerTime === undefined ? undefined : dto.prnMaxDosePerTime?.trim() || null,
   };
 }
+
+const ALLERGY_OVERRIDE_PERMISSION = 'service_users.medications.allergy_override';
 
 @Injectable()
 export class ServiceUserMedicationsService {
@@ -316,11 +316,83 @@ export class ServiceUserMedicationsService {
     if (!pack) throw new BadRequestException('Medication pack does not belong to this service user');
   }
 
+  /**
+   * A PRN medicine needs its indication, minimum gap, maximum per dose and maximum per 24 hours
+   * (from the prescription) so the carer app can stop an overdose (JRY-81). Settings › Dom Care ›
+   * Medication recording › "PRN limits required" (default on).
+   */
+  private async assertPrnLimitsComplete(
+    kind: MedicationKind,
+    v: {
+      minGapHours: number | null | undefined;
+      maxDosesIn24Hours: number | null | undefined;
+      maxDosePerTime: string | null | undefined;
+      indication: string | null | undefined;
+    },
+  ) {
+    if (kind !== MedicationKind.PRN) return;
+    const settings = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { marPrnLimitsRequired: true },
+    });
+    if (settings && settings.marPrnLimitsRequired === false) return;
+    const missing: string[] = [];
+    if (!v.indication?.trim()) missing.push('reason for medication (when to give it)');
+    if (v.minGapHours == null || v.minGapHours <= 0) missing.push('minimum gap between doses');
+    if (v.maxDosesIn24Hours == null || v.maxDosesIn24Hours <= 0) missing.push('maximum doses in 24 hours');
+    if (!v.maxDosePerTime?.trim()) missing.push('maximum dose at one time');
+    if (missing.length) {
+      throw new BadRequestException(
+        `A PRN medicine needs its limits from the prescription: ${missing.join(', ')}.`,
+      );
+    }
+  }
+
+  /**
+   * JRY-134: a medicine in the class of a recorded allergy. Settings › Dom Care › Medication
+   * recording › "Medicine conflicts with a recorded allergy": BLOCK (default) refuses unless a user
+   * with service_users.medications.allergy_override gives a reason; WARN saves and returns the warning.
+   */
+  private async checkAllergyConflict(
+    serviceUserId: string,
+    medicationName: string,
+    overrideReason: string | undefined,
+    permissions: string[] | undefined,
+  ): Promise<{ warning: string | null; overrideReason: string | null }> {
+    const [general, medicationAllergies, settings] = await Promise.all([
+      this.prisma.serviceUserAllergy.findMany({
+        where: { serviceUserId, deletedAt: null, isActive: true },
+        select: { allergyName: true },
+      }),
+      this.prisma.medicationAllergy.findMany({
+        where: { serviceUserId, deletedAt: null, isActive: true },
+        select: { allergyName: true },
+      }),
+      this.prisma.organisationGeneralSettings.findFirst({ select: { marAllergyConflictMode: true } }),
+    ]);
+    const names = [...general, ...medicationAllergies].map((a) => a.allergyName);
+    const matches = matchMedicationAllergies(medicationName, names);
+    if (!matches.length) return { warning: null, overrideReason: null };
+    const warning = `${medicationName} conflicts with the ${describeAllergyMatches(matches)}.`;
+    if ((settings?.marAllergyConflictMode ?? 'BLOCK') !== 'BLOCK') return { warning, overrideReason: null };
+    const reason = overrideReason?.trim() ?? '';
+    const canOverride = (permissions ?? []).includes(ALLERGY_OVERRIDE_PERMISSION);
+    if (reason.length >= 10 && canOverride) return { warning, overrideReason: reason };
+    throw new ConflictException({
+      code: 'MEDICATION_ALLERGY_CONFLICT',
+      message: canOverride
+        ? `${warning} To prescribe it anyway, give an override reason of at least 10 characters.`
+        : `${warning} A manager can prescribe it with an override reason.`,
+      matches,
+      canOverride,
+    });
+  }
+
   async create(
     userId: string,
     serviceUserId: string,
     dto: CreateServiceUserMedicationDto,
     meta: RequestAuditMeta,
+    permissions?: string[],
   ) {
     await assertServiceUserExists(this.prisma, serviceUserId);
     this.validateDates(dto.startDate, dto.endDate);
@@ -330,6 +402,18 @@ export class ServiceUserMedicationsService {
     await this.ensurePackForUser(serviceUserId, dto.medicationPackId);
     this.validateSchedules(dto.medicationKind, dto.schedules);
     this.validateSchedulePattern(dto);
+    const allergy = await this.checkAllergyConflict(
+      serviceUserId,
+      dto.medicationName,
+      dto.allergyOverrideReason,
+      permissions,
+    );
+    await this.assertPrnLimitsComplete(dto.medicationKind, {
+      minGapHours: dto.prnMinGapHours,
+      maxDosesIn24Hours: dto.prnMaxDosesIn24Hours,
+      maxDosePerTime: dto.prnMaxDosePerTime,
+      indication: dto.reasonForMedication,
+    });
 
     const allergies = await this.prisma.serviceUserAllergy.findMany({
       where: { serviceUserId, deletedAt: null, isActive: true },
@@ -453,6 +537,7 @@ export class ServiceUserMedicationsService {
         serviceUserId,
         controlledMedication: created.isControlledMedication,
         allergyWarnings: warnings,
+        allergyOverrideReason: allergy.overrideReason,
         scheduleCount: dto.schedules?.length ?? 0,
       },
       ...meta,
@@ -470,6 +555,7 @@ export class ServiceUserMedicationsService {
     medicationId: string,
     dto: UpdateServiceUserMedicationDto,
     meta: RequestAuditMeta,
+    permissions?: string[],
   ) {
     const existing = await this.prisma.serviceUserMedication.findFirst({
       where: { id: medicationId, serviceUserId, deletedAt: null },
@@ -478,6 +564,24 @@ export class ServiceUserMedicationsService {
     this.validateDates(dto.startDate ?? existing.startDate, dto.endDate ?? existing.endDate);
     if (dto.medicationPackId) await this.ensurePackForUser(serviceUserId, dto.medicationPackId);
     const nextKind = dto.medicationKind ?? existing.medicationKind;
+    const allergy =
+      dto.medicationName !== undefined && dto.medicationName.trim() !== existing.medicationName.trim()
+        ? await this.checkAllergyConflict(serviceUserId, dto.medicationName, dto.allergyOverrideReason, permissions)
+        : { warning: null, overrideReason: null };
+    const touchesPrn =
+      dto.medicationKind !== undefined ||
+      dto.prnMinGapHours !== undefined ||
+      dto.prnMaxDosesIn24Hours !== undefined ||
+      dto.prnMaxDosePerTime !== undefined;
+    if (touchesPrn) {
+      await this.assertPrnLimitsComplete(nextKind, {
+        minGapHours: dto.prnMinGapHours !== undefined ? dto.prnMinGapHours : existing.prnMinGapHours,
+        maxDosesIn24Hours:
+          dto.prnMaxDosesIn24Hours !== undefined ? dto.prnMaxDosesIn24Hours : existing.prnMaxDosesIn24Hours,
+        maxDosePerTime: dto.prnMaxDosePerTime !== undefined ? dto.prnMaxDosePerTime : existing.prnMaxDosePerTime,
+        indication: dto.reasonForMedication !== undefined ? dto.reasonForMedication : existing.reasonForMedication,
+      });
+    }
     if (nextKind === MedicationKind.PRN && (dto.medicationPackId ?? existing.medicationPackId)) {
       throw new BadRequestException('PRN medications cannot be in a blister pack');
     }
@@ -682,6 +786,7 @@ export class ServiceUserMedicationsService {
         changedFields: this.audit.getChangedFields(oldS, newS),
         controlledMedication: updated.isControlledMedication,
         serviceUserId,
+        allergyOverrideReason: allergy.overrideReason,
       },
       ...meta,
     });

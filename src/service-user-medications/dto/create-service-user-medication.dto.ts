@@ -223,4 +223,13 @@ export class CreateServiceUserMedicationDto {
   @IsOptional()
   @IsEnum(MedicationRecordStatus)
   status?: MedicationRecordStatus;
+
+  @ApiPropertyOptional({
+    description:
+      'JRY-134: why this medicine is prescribed despite a recorded allergy in its class. Needs service_users.medications.allergy_override (Manager and above); min 10 characters. Audited.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  allergyOverrideReason?: string;
 }
