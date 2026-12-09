@@ -93,7 +93,8 @@ import {
 import { buildVisitPlanOccurrence } from './visit-plan-generate-occurrence.util';
 import { activeServiceUserAbsenceWhere, calendarDayUtcNoon } from '../service-user-absences/active-absence.util';
 import { computeGenerationStart, maxAllowedBackfillDays } from './visit-plan-slot-carer-resolve.util';
-import { CARER_ROTA_CONFLICT_MESSAGE } from './visit-carer-rota-conflict.util';
+import { CARER_ROTA_CONFLICT_MESSAGE, findRotaConflictsByEmployee } from './visit-carer-rota-conflict.util';
+import { loadCarerOccupiedWindows } from '../job-allocations/carer-occupied-windows.util';
 import {
   evaluateAllocationRuleHits,
   skillKeywordsForVisitPlanSlot,
@@ -1258,11 +1259,6 @@ export class ServiceUserVisitPlansService {
     if (!employeeIds.length) return conflicts;
 
     const timeZone = await this.orgSettings.getOperationalTimezone();
-    const activeStatuses: AllocationStatus[] = [
-      AllocationStatus.PENDING_CONFIRMATION,
-      AllocationStatus.ALLOCATED,
-      AllocationStatus.CONFIRMED,
-    ];
 
     if (dto.scheduledDate) {
       const window = visitPlanSuggestJobWindow(
@@ -1272,43 +1268,14 @@ export class ServiceUserVisitPlansService {
         timeZone,
       );
       if (!window) return conflicts;
-
-      const { jobStart, jobEnd } = window;
-      const rows = await this.prisma.jobAllocation.findMany({
-        where: {
-          employeeId: { in: employeeIds },
-          deletedAt: null,
-          isActive: true,
-          status: { in: activeStatuses },
-          ...(dto.excludeScheduledJobId
-            ? { scheduledJobId: { not: dto.excludeScheduledJobId } }
-            : {}),
-          scheduledJob: {
-            deletedAt: null,
-            isActive: true,
-            AND: [
-              { scheduledStartDateTime: { lt: jobEnd } },
-              {
-                OR: [{ scheduledEndDateTime: { gt: jobStart } }, { scheduledEndDateTime: null }],
-              },
-            ],
-          },
-        },
-        select: {
-          employeeId: true,
-          scheduledJob: { select: { jobName: true } },
-        },
-        take: 500,
-      });
-
-      for (const row of rows) {
-        const jobName = row.scheduledJob.jobName;
-        const list = conflicts.get(row.employeeId) ?? [];
-        if (!list.includes(jobName)) list.push(jobName);
-        conflicts.set(row.employeeId, list);
-      }
-
-      return conflicts;
+      // Same occupancy rules as allocation (finished: actual times; cancelled/missed: free).
+      return findRotaConflictsByEmployee(
+        this.prisma,
+        employeeIds,
+        window.jobStart,
+        window.jobEnd,
+        dto.excludeScheduledJobId,
+      );
     }
 
     const slotDays = [...new Set(dto.daysOfWeek ?? [])];
@@ -1320,49 +1287,24 @@ export class ServiceUserVisitPlansService {
     ).start;
     const rangeEnd = visitPlanPatternRotaLookaheadEnd(rangeStart, timeZone);
 
-    const rows = await this.prisma.jobAllocation.findMany({
-      where: {
-        employeeId: { in: employeeIds },
-        deletedAt: null,
-        isActive: true,
-        status: { in: activeStatuses },
-        ...(dto.excludeScheduledJobId
-          ? { scheduledJobId: { not: dto.excludeScheduledJobId } }
-          : {}),
-        scheduledJob: {
-          deletedAt: null,
-          isActive: true,
-          scheduledStartDateTime: { gte: rangeStart, lt: rangeEnd },
-        },
-      },
-      select: {
-        employeeId: true,
-        scheduledJob: {
-          select: {
-            jobName: true,
-            scheduledStartDateTime: true,
-            scheduledEndDateTime: true,
-            serviceUserId: true,
-            visits: {
-              select: { visitPlanSlot: { select: { slotCode: true } } },
-            },
-          },
-        },
-      },
+    const windows = await loadCarerOccupiedWindows(this.prisma, {
+      employeeIds,
+      from: rangeStart,
+      to: rangeEnd,
+      excludeScheduledJobId: dto.excludeScheduledJobId,
       take: 500,
     });
 
-    for (const row of rows) {
-      const job = row.scheduledJob;
+    for (const window of windows) {
       // The visit being edited already has rota jobs for its carers — those are not a clash.
       const isThisVisit =
-        job.serviceUserId === serviceUserId &&
-        job.visits.some((v) => v.visitPlanSlot?.slotCode === dto.slotCode);
+        window.serviceUserId === serviceUserId &&
+        window.visitPlanSlotCodes.includes(dto.slotCode);
       if (isThisVisit) continue;
       if (
         !scheduledJobOverlapsVisitPlanSlot({
-          jobStart: job.scheduledStartDateTime,
-          jobEnd: job.scheduledEndDateTime,
+          jobStart: window.start,
+          jobEnd: window.end,
           slotDaysOfWeek: slotDays,
           plannedStartTime: dto.plannedStartTime,
           plannedEndTime: dto.plannedEndTime,
@@ -1372,9 +1314,9 @@ export class ServiceUserVisitPlansService {
         continue;
       }
 
-      const list = conflicts.get(row.employeeId) ?? [];
-      if (!list.includes(job.jobName)) list.push(job.jobName);
-      conflicts.set(row.employeeId, list);
+      const list = conflicts.get(window.employeeId) ?? [];
+      if (!list.includes(window.jobName)) list.push(window.jobName);
+      conflicts.set(window.employeeId, list);
     }
 
     return conflicts;

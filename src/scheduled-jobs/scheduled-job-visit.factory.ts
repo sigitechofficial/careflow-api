@@ -67,7 +67,9 @@ export async function createScheduledJobWithVisits<
     ...(input.include ? { include: input.include } : {}),
   });
   const { auditContext } = input;
-  const metadata = auditContext.source ? { source: auditContext.source } : undefined;
+  const metadata = auditContext.source
+    ? { source: auditContext.source }
+    : undefined;
 
   await auditContext.audit.logAudit({
     tx,

@@ -1,4 +1,4 @@
-import { AllocationStatus, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import {
   PARENTAL_LEAVE_TYPES,
   ROTA_BLOCKING_LEAVE_TYPES,
@@ -9,7 +9,7 @@ import {
 } from '../organisation-general-settings/dom-care-allocation-rules.util';
 import { matchEmployeeSkills, requiredSkillKeywords } from '../service-user-visit-plans/visit-plan-carer-suggest.util';
 import { CARER_ROTA_CONFLICT_MESSAGE } from '../service-user-visit-plans/visit-carer-rota-conflict.util';
-import { resolveAllocationWindow } from './allocation-window.util';
+import { loadCarerOccupiedWindows, type CarerOccupancyPolicy } from './carer-occupied-windows.util';
 import { dayKeyInTimeZone } from '../common/utils/operational-day.util';
 
 /**
@@ -30,12 +30,6 @@ export type AllocationRuleKey =
   | 'job_outside_working_pattern';
 
 export type AllocationRuleHit = { key: AllocationRuleKey; message: string; block: boolean };
-
-const ACTIVE_ALLOCATION_STATUSES: AllocationStatus[] = [
-  AllocationStatus.PENDING_CONFIRMATION,
-  AllocationStatus.ALLOCATED,
-  AllocationStatus.CONFIRMED,
-];
 
 const MEDICATION_SKILL_KEYWORDS = ['medication', 'medicine'];
 
@@ -60,6 +54,8 @@ export type AllocationRuleHitsParams = {
   skillKeywords?: string[];
   /** Organisation timezone; holiday dates are compared against the visit's org-local calendar day. */
   timeZone?: string;
+  /** What finished / cancelled visits block (D19 settings). Defaults to D19's defaults. */
+  occupancyPolicy?: CarerOccupancyPolicy;
 };
 
 export async function evaluateAllocationRuleHits(
@@ -146,54 +142,29 @@ export async function evaluateAllocationRuleHits(
   const travelRule = rules.find((r) => r.key === 'time_between_jobs');
   const travelMs =
     travelRule && travelRule.behavior !== 'ALWAYS_ALLOW' ? (travelRule.minutes ?? 0) * 60_000 : 0;
-  const others = await db.jobAllocation.findMany({
-    where: {
-      employeeId: { in: ids },
-      deletedAt: null,
-      isActive: true,
-      status: { in: ACTIVE_ALLOCATION_STATUSES },
-      ...(params.excludeScheduledJobId ? { scheduledJobId: { not: params.excludeScheduledJobId } } : {}),
-      scheduledJob: {
-        deletedAt: null,
-        isActive: true,
-        // Job window widened by the travel gap; exact per-carer timing is resolved below.
-        AND: [
-          { scheduledStartDateTime: { lt: new Date(jobEnd.getTime() + travelMs) } },
-          {
-            OR: [
-              { scheduledEndDateTime: { gt: new Date(jobStart.getTime() - travelMs) } },
-              { scheduledEndDateTime: null },
-            ],
-          },
-        ],
-      },
-    },
-    select: {
-      employeeId: true,
-      scheduledStartDateTime: true,
-      scheduledEndDateTime: true,
-      durationMinutes: true,
-      scheduledJob: {
-        select: { scheduledStartDateTime: true, scheduledEndDateTime: true, estimatedDurationMinutes: true },
-      },
-    },
-    take: 2000,
+  // The carer's other visits, as the time they really occupy (finished visits: actual
+  // clock times, cancelled/missed: nothing, by default). Widened by the travel gap.
+  const others = await loadCarerOccupiedWindows(db, {
+    employeeIds: ids,
+    from: new Date(jobStart.getTime() - travelMs),
+    to: new Date(jobEnd.getTime() + travelMs),
+    excludeScheduledJobId: params.excludeScheduledJobId,
+    policy: params.occupancyPolicy,
   });
-  for (const row of others) {
-    const other = resolveAllocationWindow(row, row.scheduledJob);
+  for (const other of others) {
     const overlapMs =
       Math.min(jobEnd.getTime(), other.end.getTime()) - Math.max(jobStart.getTime(), other.start.getTime());
     if (overlapMs > 0) {
       if (overlapMs > overlapToleranceMs) {
-        add(row.employeeId, 'allow_overlap', CARER_ROTA_CONFLICT_MESSAGE, true);
+        add(other.employeeId, 'allow_overlap', CARER_ROTA_CONFLICT_MESSAGE, true);
       } else if (active('allow_overlap')) {
-        add(row.employeeId, 'allow_overlap', `Overlaps another visit by ${Math.round(overlapMs / 60_000)} min`);
+        add(other.employeeId, 'allow_overlap', `Overlaps another visit by ${Math.round(overlapMs / 60_000)} min`);
       }
       continue;
     }
     if (travelMs > 0 && -overlapMs < travelMs) {
       add(
-        row.employeeId,
+        other.employeeId,
         'time_between_jobs',
         `Less than ${travelRule?.minutes} min between this and another visit`,
       );

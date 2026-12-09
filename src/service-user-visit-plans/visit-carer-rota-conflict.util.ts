@@ -1,19 +1,13 @@
-import { AllocationStatus, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import {
+  loadCarerOccupiedWindows,
+  type CarerOccupancyPolicy,
+} from '../job-allocations/carer-occupied-windows.util';
 
 export const CARER_ROTA_CONFLICT_MESSAGE =
   'Carer has already a visit, please use another slot';
 
-const ACTIVE_ALLOCATION_STATUSES: AllocationStatus[] = [
-  AllocationStatus.PENDING_CONFIRMATION,
-  AllocationStatus.ALLOCATED,
-  AllocationStatus.CONFIRMED,
-];
-
-type RotaConflictDb = {
-  jobAllocation: {
-    findMany: Prisma.TransactionClient['jobAllocation']['findMany'];
-  };
-};
+type RotaConflictDb = Pick<Prisma.TransactionClient, 'jobAllocation'>;
 
 export function visitWindowFromSchedule(
   scheduledStartDateTime: Date,
@@ -27,47 +21,34 @@ export function visitWindowFromSchedule(
   return { jobStart, jobEnd };
 }
 
+/**
+ * Carers already busy during [jobStart, jobEnd), with the names of the clashing visits.
+ * Uses the same occupancy rules as the allocation checks (finished visits block their
+ * actual times, cancelled/missed don't, by default: D8/D19), so the generator and the
+ * office see the same clashes.
+ */
 export async function findRotaConflictsByEmployee(
   db: RotaConflictDb,
   employeeIds: string[],
   jobStart: Date,
   jobEnd: Date,
   excludeScheduledJobId?: string,
+  policy?: CarerOccupancyPolicy,
 ): Promise<Map<string, string[]>> {
   const conflicts = new Map<string, string[]>();
-  const uniqueIds = [...new Set(employeeIds.filter((id) => id.trim()))];
-  if (!uniqueIds.length) return conflicts;
-
-  const rows = await db.jobAllocation.findMany({
-    where: {
-      employeeId: { in: uniqueIds },
-      deletedAt: null,
-      isActive: true,
-      status: { in: ACTIVE_ALLOCATION_STATUSES },
-      ...(excludeScheduledJobId ? { scheduledJobId: { not: excludeScheduledJobId } } : {}),
-      scheduledJob: {
-        deletedAt: null,
-        isActive: true,
-        AND: [
-          { scheduledStartDateTime: { lt: jobEnd } },
-          {
-            OR: [{ scheduledEndDateTime: { gt: jobStart } }, { scheduledEndDateTime: null }],
-          },
-        ],
-      },
-    },
-    select: {
-      employeeId: true,
-      scheduledJob: { select: { jobName: true } },
-    },
+  const windows = await loadCarerOccupiedWindows(db, {
+    employeeIds,
+    from: jobStart,
+    to: jobEnd,
+    excludeScheduledJobId,
+    policy,
     take: 500,
   });
 
-  for (const row of rows) {
-    const jobName = row.scheduledJob.jobName;
-    const list = conflicts.get(row.employeeId) ?? [];
-    if (!list.includes(jobName)) list.push(jobName);
-    conflicts.set(row.employeeId, list);
+  for (const window of windows) {
+    const list = conflicts.get(window.employeeId) ?? [];
+    if (!list.includes(window.jobName)) list.push(window.jobName);
+    conflicts.set(window.employeeId, list);
   }
 
   return conflicts;

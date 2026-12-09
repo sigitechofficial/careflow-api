@@ -28,7 +28,11 @@ function sourceFiles(dir: string): string[] {
 describe('scheduled job ↔ visit invariant (W1)', () => {
   it('only allowed files create scheduled jobs directly', () => {
     const offenders = sourceFiles(SRC_ROOT)
-      .filter((file) => /\.scheduledJob\s*\.\s*create(Many)?\s*\(/.test(readFileSync(file, 'utf8')))
+      .filter((file) =>
+        /\.scheduledJob\s*\.\s*create(Many)?\s*\(/.test(
+          readFileSync(file, 'utf8'),
+        ),
+      )
       .map((file) => relative(SRC_ROOT, file).split(sep).join('/'))
       .filter((file) => !DIRECT_JOB_CREATE_ALLOWED.has(file));
     expect(offenders).toEqual([]);
@@ -102,7 +106,13 @@ describe('createScheduledJobWithVisits', () => {
       auditContext: { audit, userId: 'user-1', source: 'schedule_build' },
     });
     expect(visits.map((v) => v.id)).toEqual(['visit-A', 'visit-B']);
-    expect(t.scheduledVisit.create.mock.calls[1][0].data.requiredCarers).toBe(1);
-    expect(audit.logAudit.mock.calls.every(([arg]) => arg.metadata?.source === 'schedule_build')).toBe(true);
+    expect(t.scheduledVisit.create.mock.calls[1][0].data.requiredCarers).toBe(
+      1,
+    );
+    expect(
+      audit.logAudit.mock.calls.every(
+        ([arg]) => arg.metadata?.source === 'schedule_build',
+      ),
+    ).toBe(true);
   });
 });
