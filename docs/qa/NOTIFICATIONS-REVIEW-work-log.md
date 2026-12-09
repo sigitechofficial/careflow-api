@@ -824,3 +824,25 @@ The 6 failures are the four older issues listed in §8:
 - Medication OpenAPI contract, 3 tests, which time out only under full-suite load. The "Project repositories" session is checking this one.
 
 None comes from this work.
+
+## 11. Medication dose with no visit (JRY-144 / D20, 9 Dec 2026)
+
+**Stacking.** The "Project repositories" branch `fix-mar-append-only` moved on to `9865da62` (JRY-144: dose times matched to visits; `ServiceUserMedication.doseCoverageResolution` and `doseCoverageNote`).
+- This branch was rebased onto it (`git rebase --onto 9865da62 4381ee4f`, no conflicts).
+- Merge order is unchanged: theirs first.
+
+**The gap.** A regular medicine can be saved with dose times no visit covers. On the MAR these doses show as "NV" and are dropped from due and missed counts, so no carer ever sees them. Nobody was told.
+
+**Decision (D14).** An hourly safety alert, kind `medication.dose_no_visit`, sent from the `office-reminders` job on the first run of each hour. No new trigger is needed.
+- **What it checks:** every active regular medicine with scheduled times, using their `assessVisitCoverage` against the person's active visit plan. This also catches doses that become uncovered later, when a visit plan is edited after the medicine was saved.
+- **No alert for:**
+  - `FAMILY_OR_SELF`, because the office has recorded who gives those doses;
+  - a person with no active visit plan, because coverage cannot be judged.
+- **Who gets it:** the client's branch managers. One alert per medicine (`dose-no-visit:<medicineId>`), updated in place (`refreshOpen`) when the uncovered times change.
+- **Text:** "Medication dose has no visit — Doris Clarke" / "Metformin 500mg at 13:00 (every day). A visit is to be added: <note>. Add a visit at that time or move the dose time." Without a recorded arrangement, the middle sentence reads "No carer will see these doses."
+- **Resolved when:** every time falls in a visit; the medicine stops or is removed; or the family or the person is recorded as giving it. The reason is shown in the bell.
+- **Settings:** it can be switched in Settings › Alerts (safety alert: Manager+ with a reason) and muted per person, except the bell.
+
+**Tests.**
+- `office-reminders.spec.ts`: raised, the family/self exemption, and resolved, plus the earlier 4 tests (7 in total).
+- Notifications, medications, medication-schedules, medication-charts, service-user-medications, medication-administration, jobs and visit-plan-jobs suites: 36 suites, **281 tests pass**. The full-suite result in §10 was run before this rebase.

@@ -93,6 +93,7 @@ export const SCHEDULE_ALLOCATION_CONFIRMATION_KIND = 'schedule.allocation_confir
 export const SCHEDULE_ROTA_IMPACT_KIND = 'schedule.rota_impact';
 export const VISIT_UNALLOCATED_KIND = 'visit.unallocated';
 export const CQC_DEADLINE_KIND = 'cqc.deadline';
+export const MEDICATION_DOSE_NO_VISIT_KIND = 'medication.dose_no_visit';
 
 /**
  * A number the organisation set for a kind (NotificationKindSetting.config), within the kind's
@@ -400,6 +401,7 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     ['medication.off_window', 'Medication given outside its time window', 'A scheduled dose was given early or late.', true],
     ['medication.prn_over_limit', 'PRN given over its limit', 'An as-needed dose inside the minimum gap or over the daily maximum.', true],
     ['medication.stock_discrepancy', 'Controlled drug stock discrepancy', 'More recorded as given than received; one open alert per medication, kept up to date.', true],
+    ['medication.dose_no_visit', 'Medication dose has no visit', 'A regular medicine has dose times no visit covers, so no carer will see them. Checked hourly against the visit plan; resolved when the times are covered, the medicine stops, or the family or the person is recorded as giving them.', true],
     ['medication.controlled_given', 'Controlled drug given', 'A routine controlled-drug dose (also in the CD register). Information only; can be switched off.', false],
   ] as const).map<NotificationKindDef>(([key, label, description, safety]) => ({
     key,

@@ -104,3 +104,61 @@ describe('audit log views (NTF-035)', () => {
     expect(create).toHaveBeenCalledTimes(4); // j1 once, j2 once, both updates
   });
 });
+
+describe('medication doses no visit covers (JRY-144 / D20)', () => {
+  function make(meds: unknown[], open: Array<{ id: string; subjectId: string }> = [], medAfter: Record<string, unknown> | null = null) {
+    const prisma: any = {
+      serviceUserMedication: { findMany: jest.fn().mockResolvedValue(meds), findUnique: jest.fn().mockResolvedValue(medAfter) },
+      notification: { findMany: jest.fn().mockResolvedValue(open) },
+      serviceUser: { findFirst: jest.fn().mockResolvedValue({ firstName: 'Doris', lastName: 'Clarke', preferredName: null, locationId: 'loc' }) },
+      serviceUserVisitPlan: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'plan',
+          slots: [{ slotCode: 'AM', daysOfWeek: [0, 1, 2, 3, 4, 5, 6], plannedStartTime: '08:00', plannedEndTime: '09:00', scheduleFrequency: 'WEEKLY', isEnabled: true }],
+        }),
+      },
+      role: { findMany: jest.fn().mockResolvedValue([{ id: 'r', name: 'Manager' }]) },
+      userRole: { findMany: jest.fn().mockResolvedValue([{ userId: 'mgr', roleId: 'r' }]) },
+      userLocation: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const notifications: any = {
+      isKindEnabled: jest.fn().mockResolvedValue(true),
+      notifyUsers: jest.fn().mockResolvedValue({ id: 'n1', recipientCount: 1 }),
+      resolve: jest.fn().mockResolvedValue(1),
+    };
+    return { prisma, notifications, job: new OfficeRemindersJob(prisma, notifications) };
+  }
+  const med = (over: Record<string, unknown> = {}) => ({
+    id: 'm1', serviceUserId: 'su1', medicationName: 'Metformin 500mg', doseCoverageResolution: 'VISIT_TO_BE_ADDED',
+    doseCoverageNote: 'Lunch visit being arranged', schedules: [{ dueTime: '08:30', daysOfWeek: [] }, { dueTime: '13:00', daysOfWeek: [] }], ...over,
+  });
+
+  it('alerts the branch managers once per medicine, naming the uncovered time and the arrangement', async () => {
+    const t = make([med()]);
+    await expect(t.job.medicationDosesWithoutVisit()).resolves.toMatchObject({ alerted: 1 });
+    expect(t.notifications.notifyUsers).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'medication.dose_no_visit',
+        title: 'Medication dose has no visit — Doris Clarke',
+        message: 'Metformin 500mg at 13:00 (every day). A visit is to be added: Lunch visit being arranged. Add a visit at that time or move the dose time.',
+        dedupeKey: 'dose-no-visit:m1',
+        refreshOpen: true,
+      }),
+    );
+  });
+
+  it('family or self is an arrangement, not a gap: no alert', async () => {
+    const t = make([med({ doseCoverageResolution: 'FAMILY_OR_SELF' })]);
+    await t.job.medicationDosesWithoutVisit();
+    expect(t.notifications.notifyUsers).not.toHaveBeenCalled();
+  });
+
+  it('resolves the open alert once every time falls in a visit', async () => {
+    const t = make([med({ schedules: [{ dueTime: '08:30', daysOfWeek: [] }] })], [{ id: 'open-1', subjectId: 'm1' }], {
+      status: 'ACTIVE', deletedAt: null, isActive: true, doseCoverageResolution: 'VISIT_TO_BE_ADDED',
+    });
+    await t.job.medicationDosesWithoutVisit();
+    expect(t.notifications.notifyUsers).not.toHaveBeenCalled();
+    expect(t.notifications.resolve).toHaveBeenCalledWith({ ids: ['open-1'], reason: 'Every dose time now falls in a visit' });
+  });
+});
