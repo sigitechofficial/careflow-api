@@ -1,4 +1,5 @@
 import { registerAs } from '@nestjs/config';
+import { realOutboundMessagesAllowed } from './outbound-messages.util';
 
 /**
  * Outbound email.
@@ -45,10 +46,16 @@ export const mailConfig = registerAs('mail', () => {
     ''
   ).trim();
   const host = (process.env.SMTP_HOST ?? '').trim();
-  const mode = resolveMailMode(process.env);
+  const requestedMode = resolveMailMode(process.env);
+  // D33: outside production, email only goes to the log unless real sending is allowed on purpose.
+  const realSendingBlocked =
+    requestedMode !== 'log' && !realOutboundMessagesAllowed(process.env);
+  const mode: MailMode = realSendingBlocked ? 'log' : requestedMode;
 
   return {
     mode,
+    requestedMode,
+    realSendingBlocked,
     apiUrl,
     apiToken: apiToken || undefined,
     host,

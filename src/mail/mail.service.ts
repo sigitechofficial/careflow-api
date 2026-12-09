@@ -83,7 +83,13 @@ export class MailService {
   constructor(
     private readonly config: ConfigService,
     @Optional() private readonly delivery?: MessageDeliveryService,
-  ) {}
+  ) {
+    if (this.config.get<boolean>('mail.realSendingBlocked')) {
+      this.logger.warn(
+        `MAIL_MODE=${this.config.get<string>('mail.requestedMode')} ignored: real email is blocked outside production, so emails are written to the log (set ALLOW_REAL_OUTBOUND_MESSAGES=true to allow them).`,
+      );
+    }
+  }
 
   isConfigured(): boolean {
     const mode = this.config.get<MailSendMode>('mail.mode', 'log');
