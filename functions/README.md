@@ -23,6 +23,7 @@ Docker build (`.dockerignore`) and the API TypeScript build (`tsconfig*.json`).
 | `supervision-reminders` | `0 10 * * * *` | hourly at :10 (sends from the reminder time in Settings → Supervision) |
 | `compliance-expiry-reminders` | `0 20 * * * *` | hourly at :20 (sends from the reminder time in Settings → Reviews & reminders) |
 | `assessment-review-reminders` | `0 25 * * * *` | hourly at :25 (sends from the reminder time in Settings → Reviews & reminders) |
+| `medication-review-reminders` | `0 30 * * * *` | hourly at :30 (sends from the reminder time in Settings → Reviews & reminders) |
 | `policy-acknowledgement-reminders` | `0 35 * * * *` | hourly at :35 (sends from the reminder time in Settings → Reviews & reminders) |
 | `referral-mailbox-check` | `0 */2 * * * *` | every 2 minutes (new referral emails, and failed reads tried again) |
 | `invoice-run-calculation-recovery` | `0 */5 * * * *` | every 5 minutes (invoice runs stuck in Calculating past their lease are put back, with the reason) |

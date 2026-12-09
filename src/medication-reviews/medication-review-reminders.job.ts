@@ -20,7 +20,7 @@ export class MedicationReviewRemindersJob {
     @Optional() private readonly jobRunner?: JobRunner,
   ) {}
 
-  @Cron('35 * * * *')
+  @Cron('30 * * * *')
   async handleMedicationReviewReminders(): Promise<void> {
     await runCronTick(this.jobRunner, 'medication-review-reminders', () => this.runMedicationReviewReminders());
   }

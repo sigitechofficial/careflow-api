@@ -21,6 +21,7 @@ export const FUNCTION_JOBS = [
   { name: 'supervision-reminders', schedule: '0 10 * * * *', description: 'hourly at :10' },
   { name: 'compliance-expiry-reminders', schedule: '0 20 * * * *', description: 'hourly at :20' },
   { name: 'assessment-review-reminders', schedule: '0 25 * * * *', description: 'hourly at :25' },
+  { name: 'medication-review-reminders', schedule: '0 30 * * * *', description: 'hourly at :30' },
   { name: 'policy-acknowledgement-reminders', schedule: '0 35 * * * *', description: 'hourly at :35' },
   { name: 'referral-mailbox-check', schedule: '0 */2 * * * *', description: 'every 2 minutes' },
   { name: 'recruitment-application-summary', schedule: '0 40 * * * *', description: 'hourly at :40' },

@@ -234,8 +234,8 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
       'Hourly check; from the reminder time in Settings → Reviews & reminders (organisation time) tells key workers, named nurses and branch managers about medication reviews due soon or overdue (JRY-146). Each reminder is sent once.',
     trigger: 'function',
     schedule: {
-      cron: '35 * * * *',
-      human: 'Hourly at :35 (sends from the reminder time, organisation time)',
+      cron: '30 * * * *',
+      human: 'Hourly at :30 (sends from the reminder time, organisation time)',
     },
     expectedIntervalMinutes: 60,
     period: { kind: 'minutes', minutes: 60 },

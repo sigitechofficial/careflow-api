@@ -185,7 +185,7 @@ Where a choice would normally need the user, the decision is taken here and reco
 *Why:* this follows NICE SC1. The JRY-146 repro (a past next date with no reviewer) is now refused. The 180-day default reflects six-monthly review for people with care and support needs; organisations can set it from 7 to 730 days.
 
 **D26: Medication reviews join the shared review-reminder framework.**
-- New subject `MEDICATION_REVIEW` in ReviewReminderLog, and an hourly job `medication-review-reminders` at :35.
+- New subject `MEDICATION_REVIEW` in ReviewReminderLog, and an hourly job `medication-review-reminders` at :30 (Azure Function timer `0 30 * * * *` and deploy workflow entry).
 - Only each person's latest review counts.
 - Due soon is INFO, overdue is WARNING, sent to the key worker, named nurse and branch managers. Overdue reviews repeat every `reminderRepeatDays`.
 - Turned on or off with `medicationReviewRemindersEnabled`.
