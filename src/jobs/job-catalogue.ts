@@ -1,5 +1,5 @@
 /**
- * Scheduled jobs catalogue — the single list of the 20 background jobs.
+ * Scheduled jobs catalogue — the single list of the background jobs.
  * Names are the canonical IDs used everywhere (JobRun.jobName, POST /internal/jobs/:name,
  * the CLI, the Azure Functions and Container Apps Jobs, the admin System jobs screen).
  */
@@ -25,6 +25,7 @@ export const JOB_NAMES = [
   'recruitment-application-summary',
   'invoice-run-calculation-recovery',
   'conversion-side-effects',
+  'calendar-reminders',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -308,6 +309,17 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     schedule: { cron: '*/2 * * * *', human: 'Every 2 minutes' },
     expectedIntervalMinutes: 2,
     period: { kind: 'minutes', minutes: 2 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'calendar-reminders',
+    label: 'Calendar reminders',
+    description:
+      'Sends each client calendar event’s reminder at its reminder time (once per event and time) and resolves reminders whose event has started, been cancelled or removed.',
+    trigger: 'function',
+    schedule: { cron: '*/5 * * * *', human: 'Every 5 minutes' },
+    expectedIntervalMinutes: 5,
+    period: { kind: 'minutes', minutes: 5 },
     retentionDays: MINUTE_JOB_RETENTION_DAYS,
   },
 ];

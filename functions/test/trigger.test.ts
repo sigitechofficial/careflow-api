@@ -162,6 +162,7 @@ describe('job catalogue', () => {
         ['recruitment-application-summary', '0 40 * * * *'],
         ['invoice-run-calculation-recovery', '0 */5 * * * *'],
         ['conversion-side-effects', '0 */2 * * * *'],
+        ['calendar-reminders', '0 */5 * * * *'],
       ],
     );
   });

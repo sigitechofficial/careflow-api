@@ -47,6 +47,8 @@ const survey = (over: Record<string, unknown> = {}) => ({
 function makePrisma(opts: { rules?: unknown[]; survey?: Record<string, unknown> } = {}) {
   const created: { alerts: any[]; tasks: any[] } = { alerts: [], tasks: [] };
   const prisma: any = {
+    organisationGeneralSettings: { findFirst: jest.fn().mockResolvedValue({ timezone: 'Europe/London', dateDisplayFormat: null }) },
+    notification: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
     survey: {
       findUnique: jest.fn().mockResolvedValue(survey(opts.survey)),
       findFirst: jest.fn().mockResolvedValue(null),
@@ -372,7 +374,8 @@ describe('SurveyAlertsService', () => {
       await service.updateFollowUp(actor, 'al-1', { roleId: 'role-cc' });
       const notice = notifications.notifyUsers.mock.calls[0][0];
       expect(notice.recipientUserIds).toEqual(['cc-user']);
-      expect(notice.message).toBe('Given to your role: Feels unsafe. Due 2026-11-06.');
+      // The organisation's date format, not an ISO date (NTF-026).
+      expect(notice.message).toBe('Given to your role: Feels unsafe. Due 06/11/2026.');
       expect(`${notice.title} ${notice.message}`).not.toMatch(/Mary/);
     });
 

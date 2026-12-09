@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { formatNotificationCalendarDay, loadNotificationDisplay } from '../common/utils/notification-display.util';
 import {
   NotificationModule,
   NotificationSeverity,
@@ -1132,7 +1133,7 @@ export class SurveyAlertsService {
         ? `No one has the ${roleName ?? 'chosen'} role, so "${what}" from "${survey.title}" came to you. Give the role to someone, or choose another role for the alert.`
       : alert.unlinked
         ? `${alert.matchCount} answers to "${survey.title}" need action: ${what}. The answers are not linked to anyone.`
-        : `${opts.reassigned ? 'Given to your role: ' : ''}${what}. Due ${toIso(alert.dueDate)}.`;
+        : `${opts.reassigned ? 'Given to your role: ' : ''}${what}. Due ${formatNotificationCalendarDay(alert.dueDate, await loadNotificationDisplay(this.prisma))}.`;
     await this.notifications.notifyUsers({
       recipientUserIds: recipients,
       type: NotificationType.SYSTEM_MESSAGE,
@@ -1146,6 +1147,20 @@ export class SurveyAlertsService {
       recordId: alert.id,
       metadata: { href: `/surveys/follow-ups?alert=${alert.id}`, surveyId: survey.id, eventType: 'SURVEY_ALERT_RAISED', roleName },
     });
+    // Given to another role: the previous role's notice is answered.
+    if (opts.reassigned) {
+      const earlier = await this.prisma.notification.findMany({
+        where: { recordType: 'SurveyAlert', recordId: alert.id, resolvedAt: null, createdAt: { lt: new Date(Date.now() - 1) } },
+        select: { id: true },
+      });
+      const keep = await this.prisma.notification.findFirst({
+        where: { recordType: 'SurveyAlert', recordId: alert.id, resolvedAt: null },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true },
+      });
+      const old = earlier.map((n) => n.id).filter((id) => id !== keep?.id);
+      if (old.length) await this.notifications.resolve({ ids: old, reason: 'Given to another role' });
+    }
   }
 
   /** A failed check is retried at most this many times; then it is reported and left. */

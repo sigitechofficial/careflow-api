@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ServiceUserCalendarNotificationHook } from '../service-user-calendar/service-user-calendar-notification.hook';
 import { DiscoveryModule } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import {
@@ -63,7 +64,7 @@ describe('JobHandlerRegistry', () => {
 });
 
 describe('job classes', () => {
-  it('each of the 20 jobs has exactly one @JobHandler method', () => {
+  it('each of the 21 jobs has exactly one @JobHandler method', () => {
     const classes = [
       SurveyDistributionJob,
       VisitStartReminderJob,
@@ -86,6 +87,7 @@ describe('job classes', () => {
       ApplicationSummaryJob,
       InvoiceRunCalculationRecoveryJob,
       ConversionSideEffectsService,
+      ServiceUserCalendarNotificationHook,
     ];
     const found: string[] = [];
     for (const cls of classes) {

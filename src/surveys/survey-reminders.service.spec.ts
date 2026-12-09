@@ -54,6 +54,8 @@ function setup(opts: { survey?: Record<string, unknown>; recipients?: Rec[]; opt
   ];
   const updates: Array<{ values: unknown[] }> = [];
   const prisma: any = {
+    organisationGeneralSettings: { findFirst: jest.fn().mockResolvedValue({ timezone: 'Europe/London', dateDisplayFormat: null }) },
+    notification: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
     survey: {
       findFirst: jest.fn().mockResolvedValue(s),
       findUnique: jest.fn().mockResolvedValue(s),

@@ -74,6 +74,11 @@ export type NotifyUsersParams = {
   /** At most one open notification per key: a re-run, retry or second scan sends nothing new. */
   dedupeKey?: string;
   /**
+   * With a dedupe key: when an open notification already has it, update its words and show it as new
+   * again instead of sending a second one (a running count, e.g. "12 of 40 have answered today").
+   */
+  refreshOpen?: boolean;
+  /**
    * Manual sends (POST /notifications) are strict: an unknown or inactive recipient is an error.
    * System alerts leave out inactive and opted-out users instead of losing the alert for everyone.
    */
@@ -124,6 +129,13 @@ type NotificationRow = {
   resolvedAt: Date | null;
   resolvedReason: string | null;
 };
+
+/** SURVEY_RESPONSE_SUBMITTED -> survey.response_submitted (the caller's event type as a kind). */
+export function kindFromEventType(eventType: string): string {
+  const lower = eventType.toLowerCase();
+  const at = lower.indexOf('_');
+  return at > 0 ? `${lower.slice(0, at)}.${lower.slice(at + 1)}` : lower;
+}
 
 /** Expired notifications are neither listed nor counted. */
 function notExpired(): Prisma.NotificationWhereInput {
@@ -306,11 +318,18 @@ export class NotificationsService {
       metadata,
       createdById,
       expiresAt,
-      kind,
-      subject,
       dedupeKey,
       strictRecipients = false,
+      refreshOpen = false,
     } = params;
+    // Every notification is about something: when the caller gives no kind or subject, they come from
+    // its event type and record, so the bell can group it and it can be resolved like any other.
+    const eventType =
+      metadata && typeof metadata === 'object' && typeof (metadata as Record<string, unknown>).eventType === 'string'
+        ? ((metadata as Record<string, unknown>).eventType as string)
+        : null;
+    const kind = params.kind ?? (eventType ? kindFromEventType(eventType) : undefined);
+    const subject = params.subject ?? (recordType && recordId ? { type: recordType, id: recordId } : undefined);
 
     const uniqueRecipients = [...new Set(recipientUserIds.filter(Boolean))];
     if (!uniqueRecipients.length) {
@@ -327,6 +346,10 @@ export class NotificationsService {
         where: { dedupeKey, resolvedAt: null },
         select: { id: true, _count: { select: { recipients: true } } },
       });
+      if (open && refreshOpen) {
+        await this.refresh(open.id, { title, message, severity, metadata });
+        return { id: open.id, recipientCount: open._count.recipients, deduped: true };
+      }
       if (open) return { id: open.id, recipientCount: open._count.recipients, deduped: true };
     }
 
@@ -402,6 +425,34 @@ export class NotificationsService {
     }
 
     return { id: notification.id, recipientCount: notification.recipients.length };
+  }
+
+  /** New words for an open notification; it shows as new (unread) again for everyone who has not dismissed it. */
+  private async refresh(
+    id: string,
+    p: { title: string; message: string; severity: NotificationSeverity; metadata?: unknown },
+  ): Promise<void> {
+    const updated = await this.prisma.notification.update({
+      where: { id },
+      data: {
+        title: p.title,
+        message: p.message,
+        severity: p.severity,
+        ...(p.metadata === undefined ? {} : { metadata: p.metadata as Prisma.InputJsonValue }),
+        createdAt: new Date(),
+      },
+      include: { recipients: true },
+    });
+    await this.prisma.notificationRecipient.updateMany({
+      where: { notificationId: id, dismissedAt: null },
+      data: { readAt: null },
+    });
+    for (const r of updated.recipients) {
+      if (r.dismissedAt) continue;
+      // A quiet update: shown as new, without the sound (a running count must not ring on every answer).
+      this.gateway.emitNotificationNew(r.userId, this.buildNewPayload(updated, { readAt: null, dismissedAt: null }, false) as unknown as Record<string, unknown>);
+      this.gateway.emitUnreadCount(r.userId, await this.getUnreadCount(r.userId));
+    }
   }
 
   /**

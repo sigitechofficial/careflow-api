@@ -3950,8 +3950,8 @@ export class SurveysService {
         type: NotificationType.SYSTEM_MESSAGE,
         module: NotificationModule.SYSTEM,
         severity: NotificationSeverity.INFO,
-        title: 'Survey sent: some people need a call or a visit',
-        message: `"${survey.title}" was sent. ${count} of the chosen people ${count === 1 ? 'has' : 'have'} no portal account: phone, visit or post it, then use Record response.`,
+        title: `Survey sent: some people need a call or a visit — ${survey.title}`,
+        message: `${count} of the chosen people ${count === 1 ? 'has' : 'have'} no portal account: phone, visit or post it, then use Record response.`,
         recordType: 'Survey',
         recordId: surveyId,
         metadata: { href: `/surveys/${surveyId}`, surveyId, eventType: 'SURVEY_SENT_WITHOUT_PORTAL' },
@@ -4631,7 +4631,7 @@ export class SurveysService {
       await this.notifySchedulingProblem(
         survey,
         `Survey send keeps failing — ${survey.title}`,
-        `"${survey.title}" could not be sent after ${failures} attempts: ${reason} CareFlow keeps trying, at most once an hour. Nothing is sent twice. If this does not clear, cancel the schedule or contact support.`,
+        `It could not be sent after ${failures} attempts: ${reason} CareFlow keeps trying, at most once an hour. Nothing is sent twice. If this does not clear, cancel the schedule or contact support.`,
       );
     }
     if (delay === 0) return `next minute (attempt ${failures})`;
@@ -4673,7 +4673,7 @@ export class SurveysService {
         await this.notifySchedulingProblem(
           survey,
           `Survey period not sent — ${survey.title}`,
-          `The ${when} run of "${survey.title}" was not sent: ${reason} The next period is due ${formatSurveyDateTime(nextAt, tz)}.`,
+          `The ${when} run was not sent: ${reason} The next period is due ${formatSurveyDateTime(nextAt, tz)}.`,
         );
         return;
       }
@@ -4684,7 +4684,7 @@ export class SurveysService {
       await this.notifySchedulingProblem(
         survey,
         `Scheduled survey not sent — ${survey.title}`,
-        `"${survey.title}" was due to go out ${when} but was not sent: ${reason} Fix it and schedule it again.`,
+        `It was due to go out ${when} but was not sent: ${reason} Fix it and schedule it again.`,
       );
     } catch (err) {
       this.logger.error(
@@ -4783,11 +4783,11 @@ export class SurveysService {
         type: NotificationType.SYSTEM_MESSAGE,
         module: NotificationModule.SYSTEM,
         severity: NotificationSeverity.INFO,
-        title: one ? 'Survey closed' : 'Surveys closed',
+        title: one ? `Survey closed — ${one.title}` : 'Surveys closed',
         // Titles and the fact only: never names or answers.
         message: one
-          ? `${one.title} closed at its end date — results are ready`
-          : `${surveys.length} of your surveys closed at their end date — results are ready`,
+          ? 'It closed at its end date. The results are ready.'
+          : `${surveys.length} of your surveys closed at their end date. The results are ready.`,
         ...(one ? { recordType: 'Survey', recordId: one.id } : {}),
         metadata: one
           ? { href: `/surveys/${one.id}/responses`, surveyId: one.id, eventType: 'SURVEY_CLOSED_AT_END_DATE' }
@@ -8174,17 +8174,22 @@ export class SurveysService {
       const name = `${detail?.firstName ?? ''} ${detail?.lastName ?? ''}`.trim();
       if (name) who = name;
     }
-    const message = `${who} completed "${survey.title}". ${completed} of ${total} responded.`;
+    // One notice per survey per day that keeps its count up to date, not one per answer (NTF-026):
+    // a 200-person survey used to send each results user 200 notices.
+    const day = new Date().toISOString().slice(0, 10);
+    const message = `${completed} of ${total} have answered. Latest: ${who}.`;
 
     await this.notifications.notifyUsers({
       recipientUserIds,
       type: NotificationType.SYSTEM_MESSAGE,
       module: NotificationModule.EMPLOYEE,
       severity: NotificationSeverity.INFO,
-      title: `Survey response — ${survey.title}`,
+      title: `Survey answers — ${survey.title}`,
       message,
       recordType: 'Survey',
       recordId: surveyId,
+      dedupeKey: `survey-answers:${surveyId}:${day}`,
+      refreshOpen: true,
       metadata: {
         href: `/surveys/${surveyId}/responses`,
         surveyId,

@@ -32,6 +32,7 @@ describe('job catalogue', () => {
       'recruitment-application-summary',
       'invoice-run-calculation-recovery',
       'conversion-side-effects',
+      'calendar-reminders',
     ]);
     expect(
       JOB_CATALOGUE.filter((j) => j.trigger === 'container-job').map(

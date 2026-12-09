@@ -751,7 +751,8 @@ describe('SurveysService', () => {
       expect(notifications.notifyUsers).toHaveBeenCalledTimes(1);
       const note = notifications.notifyUsers.mock.calls[0][0];
       expect(note.recipientUserIds).toEqual(['office-1']);
-      expect(note.message).toBe('3 answers to "Staff survey" not linked to anyone came in on 4 Nov 2026. 12 of 30 have now answered.');
+      // The survey is in the title; the body does not repeat it (NTF-026).
+      expect(note.message).toBe('3 answers not linked to anyone came in on 4 Nov 2026. 12 of 30 have now answered.');
       expect(note.metadata).toMatchObject({ surveyId: 's1', day: '2026-11-04' });
       // Close the survey's audit for the day in the same run.
       expect(audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'survey_unlinked_answers_counted', recordId: 's1' }));
@@ -778,7 +779,9 @@ describe('SurveysService', () => {
       await service.submitPublicResponse('tok', { answers: [{ questionId: 'q1', booleanValue: true }] });
       await new Promise((r) => setImmediate(r));
       expect(prisma.surveyResponse.create.mock.calls[0][0].data.recipientId).toBe('r1');
-      expect(notifications.notifyUsers.mock.calls[0][0].message).toMatch(/^Jo Bloggs completed/);
+      // One running notice per survey and day (NTF-026): the count, then who answered last.
+      expect(notifications.notifyUsers.mock.calls[0][0].message).toMatch(/Latest: Jo Bloggs\.$/);
+      expect(notifications.notifyUsers.mock.calls[0][0]).toMatchObject({ refreshOpen: true, dedupeKey: expect.stringMatching(/^survey-answers:/) });
     });
 
     it('records a named phone answer on an anonymous survey without linking it', async () => {
@@ -1907,7 +1910,8 @@ describe('SurveysService', () => {
         const [n, s] = notifications.notifyUsers.mock.calls.map((c: any) => c[0]);
         expect([n.recipientUserIds, s.recipientUserIds]).toEqual([['creator-1'], ['scheduler-1']]);
         for (const x of [n, s]) {
-          expect(x.message).toBe('Winter survey closed at its end date — results are ready');
+          expect(x.title).toBe('Survey closed — Winter survey');
+          expect(x.message).toBe('It closed at its end date. The results are ready.');
           expect(x.metadata.href).toBe('/surveys/one-off/responses');
         }
       });
@@ -1920,11 +1924,11 @@ describe('SurveysService', () => {
         const byUser = Object.fromEntries(notifications.notifyUsers.mock.calls.map((c: any) => [c[0].recipientUserIds[0], c[0]]));
         expect(byUser['creator-1']).toMatchObject({
           title: 'Surveys closed',
-          message: '30 of your surveys closed at their end date — results are ready',
+          message: '30 of your surveys closed at their end date. The results are ready.',
           metadata: { href: '/surveys', count: 30, eventType: 'SURVEYS_CLOSED_AT_END_DATE' },
         });
         expect(byUser['creator-1'].message).not.toMatch(/Old survey/);
-        expect(byUser['scheduler-1'].message).toBe('2 of your surveys closed at their end date — results are ready');
+        expect(byUser['scheduler-1'].message).toBe('2 of your surveys closed at their end date. The results are ready.');
         // Still audited one by one.
         expect(audit.logAudit).toHaveBeenCalledTimes(30);
       });
@@ -1935,7 +1939,7 @@ describe('SurveysService', () => {
         await expect(service.closeSurveysPastEndDate(now)).resolves.toBe(205);
         expect(prisma.survey.findMany).toHaveBeenCalledTimes(2);
         expect(notifications.notifyUsers).toHaveBeenCalledTimes(1);
-        expect(notifications.notifyUsers.mock.calls[0][0].message).toBe('205 of your surveys closed at their end date — results are ready');
+        expect(notifications.notifyUsers.mock.calls[0][0].message).toBe('205 of your surveys closed at their end date. The results are ready.');
         // The next run finds nothing more: no notice.
         await expect(service.closeSurveysPastEndDate(now)).resolves.toBe(0);
         expect(notifications.notifyUsers).toHaveBeenCalledTimes(1);
