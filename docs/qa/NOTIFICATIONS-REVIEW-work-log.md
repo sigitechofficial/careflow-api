@@ -76,7 +76,7 @@ Severity:
 - The only clearing call, `notifications.service.ts:366` `dismissForRecords`, is used in one place (hours approvals, self-approval path).
 
 **Fix (enterprise).**
-- **Schema:** `Notification` gains `kind`, `subjectType`, `subjectId`, `dedupeKey`, `resolvedAt`, `resolvedReason` and `resolvedById`. Migration `20270309000000_notification_lifecycle` backfills kind and subject on existing alerts.
+- **Schema:** `Notification` gains `kind`, `subjectType`, `subjectId`, `dedupeKey`, `resolvedAt`, `resolvedReason` and `resolvedById`. Migration `20270402000000_notification_lifecycle` backfills kind and subject on existing alerts.
 - **Engine:** `NotificationsService.resolve()` resolves by ids, by subject plus kinds, or by record. It emits `notification:resolved` and refreshes the unread count. Unread excludes resolved and expired alerts.
 - **Reconciler:** `VisitAlertsService.reconcile(jobId)` (`src/notifications/visit-alerts.service.ts`) re-checks every open alert on a visit against the visit's state:
   - check-in time;
@@ -595,7 +595,7 @@ Batches 2 and 3 share files, `notification-kinds.ts` and the admin preferences p
 ### What changed, per finding
 
 **NTF-023: muting a shared type silenced safety alerts.** Fixed (D1, D2).
-- **Model and migration:** `NotificationKindPreference` (userId, kind, bell, sound, email, text), migration `20270309020000_notification_kind_preferences`.
+- **Model and migration:** `NotificationKindPreference` (userId, kind, bell, sound, email, text), migration `20270402020000_notification_kind_preferences`.
 - **Engine:** `effectiveFor()` prefers the per-kind choice over the per-type one, and safety kinds are always on the bell.
 - **API:** `GET/PATCH /notification-preferences/kinds`. Trying to take a safety alert off your own bell is refused with an explanation.
 - **Admin:** Notification preferences has a new "Alerts" section, one row per kind, grouped. Other notification types now show plain names instead of codes such as `SCHEDULE_UNALLOCATED_VISIT`.
@@ -649,7 +649,7 @@ Batches 2 and 3 share files, `notification-kinds.ts` and the admin preferences p
 - **Supersession:** overdue resolves due soon; expired resolves expiring; completed late resolves the open due and overdue notices.
 - **Resolution:** completing a course resolves its notices. A nightly `reconcileOpen()` resolves notices for completed or removed courses, and for certificates that have been renewed.
 - **Text:** the course title is shown, never the certificate number.
-- **Setting:** new `assignmentDueSoonDays` (migration `20270309030000_learning_due_soon_window`), shown in admin Learning settings.
+- **Setting:** new `assignmentDueSoonDays` (migration `20270402030000_learning_due_soon_window`), shown in admin Learning settings.
 - **Tests:** `reminder-lifecycle.spec.ts`, and an updated `learning-notification-expiry.spec.ts`.
 
 **NTF-029: compliance and supervision.** Fixed.
@@ -711,7 +711,7 @@ Batches 2 and 3 share files, `notification-kinds.ts` and the admin preferences p
 - **Owned by "Project repositories":** incident and action notifications (JRY-196/205).
 
 **Settings with numbers.**
-- `NotificationKindSetting.config` holds them (migration `20270309040000_notification_kind_config`).
+- `NotificationKindSetting.config` holds them (migration `20270402040000_notification_kind_config`).
 - Kinds declare their own `params` with limits.
 - The settings API validates the values and records them in the audit description, e.g. `Turned on the "Visit has no carer" alert (Hours before the visit: 12)`.
 - The admin Office alerts panel shows a number field and Save button per setting.
@@ -741,7 +741,7 @@ Batches 2 and 3 share files, `notification-kinds.ts` and the admin preferences p
 
 ### Deployment steps
 
-1. Run the migrations: `20270309020000_notification_kind_preferences`, `20270309030000_learning_due_soon_window`, `20270309040000_notification_kind_config`.
+1. Run the migrations: `20270402020000_notification_kind_preferences`, `20270402030000_learning_due_soon_window`, `20270402040000_notification_kind_config`.
 2. Deploy the Azure Functions app. The new timer `office-reminders` runs every 5 minutes; the deploy workflow's `EXPECTED_FUNCTIONS` list includes it.
 3. Turn on email or text for visit alerts in Dom Care settings, if wanted. Staff then choose per alert in Notification preferences.
 
@@ -870,3 +870,33 @@ As it stands it would never run in production. This was reported to the "Project
 - secret-column guard on `contentHash`.
 
 The Medication OpenAPI timeout is fixed by `9ac0453c`.
+
+## 13. Re-stacked on `d9abffd5`; migrations moved to their own date range (9 Dec 2026)
+
+**Rebase.** `fix-mar-append-only` moved on to `d9abffd5`, adding:
+- `fd472d00`: their migrations renamed into `20270401…`;
+- `4b47da3b`: main `f8a57cce` merged in (journey task-reset and consent hotfix);
+- `d9abffd5`: `medication-review-reminders` gets its Azure Function timer at :30.
+
+This branch was rebased onto it (`git rebase --onto d9abffd5 fced3dbf`). A backup of the pre-rebase head is kept as `backup/notif-review-before-d9abffd5`.
+
+The deploy workflow's function list conflicted twice: in batch 4, where the job was still `calendar-reminders`, and in batch 5, where it became `office-reminders`. Both times both sides were kept. The final list has both `medication-review-reminders` and `office-reminders`.
+
+**Migration date range (decision D15).** Main's hotfix adds `20270309000000_task_reset_consent_void_verification_history`. That has the same timestamp as this branch's first migration, and the journey session asked each branch for its own migration date range. This branch's four migrations are renamed, contents unchanged:
+
+| Old | New |
+|---|---|
+| `20270309000000_notification_lifecycle` | `20270402000000_notification_lifecycle` |
+| `20270309020000_notification_kind_preferences` | `20270402020000_notification_kind_preferences` |
+| `20270309030000_learning_due_soon_window` | `20270402030000_learning_due_soon_window` |
+| `20270309040000_notification_kind_config` | `20270402040000_notification_kind_config` |
+
+They now sort after main's `20270309…` and the MAR branch's `20270401…`, which matches the merge order.
+- **Any database that already applied the old names** must rename its `_prisma_migrations` rows first:
+  `UPDATE "_prisma_migrations" SET migration_name = '20270402' || substr(migration_name, 9) WHERE migration_name ~ '^20270309(000000_notification_lifecycle|020000_notification_kind_preferences|030000_learning_due_soon_window|040000_notification_kind_config)$';`
+- Only this review's own test database (`careadmin_notif_review`) had them, and it was renamed this way.
+- `prisma migrate deploy` then applied the 8 migrations from the other branches on top, and `migrate status` reports the schema up to date.
+
+**Tests.**
+- `functions/test/trigger.test.ts`: title corrected to 17 function jobs; the list already had all 17. Functions tests: 14 pass.
+- Full API suite (720 suites): **6,875 passed, 3 failed** (the older issues in §12), 15 skipped.

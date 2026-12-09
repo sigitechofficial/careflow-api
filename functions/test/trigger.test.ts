@@ -142,7 +142,7 @@ describe('triggerJob', () => {
 });
 
 describe('job catalogue', () => {
-  it('has the 16 function jobs with 6-field NCRONTAB schedules', () => {
+  it('has the 17 function jobs with 6-field NCRONTAB schedules', () => {
     assert.deepEqual(
       FUNCTION_JOBS.map((j) => [j.name, j.schedule]),
       [
