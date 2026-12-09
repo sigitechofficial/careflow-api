@@ -185,6 +185,14 @@ export class CreateBodyMapRecordDto {
   @IsOptional()
   @IsString()
   scheduledVisitId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Anatomy region id from the body-map picker (e.g. right-arm-lower-front); never shown',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  regionId?: string;
 }
 
 export class UpdateBodyMapRecordDto {

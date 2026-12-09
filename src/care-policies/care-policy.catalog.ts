@@ -1,3 +1,4 @@
+import type { BodyMapRecordType } from '@prisma/client';
 import {
   CARE_ALERT_KINDS,
   DEFAULT_CARE_ALERT_ROUTES,
@@ -31,12 +32,13 @@ export const CARE_POLICY_LEVEL_ORDER: readonly CarePolicyLevelCode[] = [
   'SERVICE_USER',
 ];
 
-export type CarePolicyGroup = 'ALERTS' | 'INCIDENTS' | 'CARER_APP';
+export type CarePolicyGroup = 'ALERTS' | 'INCIDENTS' | 'CARER_APP' | 'BODY_MAP';
 
 export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   ALERTS: 'Alerts to the office',
   INCIDENTS: 'Incidents',
   CARER_APP: 'Carer app',
+  BODY_MAP: 'Body map',
 };
 
 export type CarePolicyOption = { value: string; label: string };
@@ -358,12 +360,113 @@ const missingLeavingChecks = choiceRule(
   'Choose what happens.',
 );
 
+/**
+ * BM8 (D18): how long until a new body-map record is due for review, when nobody set a date.
+ * Off = no automatic review date for that type.
+ */
+export const DEFAULT_BODY_MAP_REVIEW_HOURS: Record<BodyMapRecordType, number> = {
+  INJURY: 48,
+  SAFEGUARDING: 48,
+  PRESSURE: 24,
+  WOUND: 72,
+  MEDICATION: 168,
+  PAIN: 168,
+  SKIN: 168,
+  DEVICE: 168,
+};
+
+const BODY_MAP_TYPE_LABEL: Record<BodyMapRecordType, string> = {
+  INJURY: 'Injury or bruise',
+  SAFEGUARDING: 'Safeguarding',
+  PRESSURE: 'Pressure area',
+  WOUND: 'Wound',
+  MEDICATION: 'Medication site',
+  PAIN: 'Pain',
+  SKIN: 'Skin condition',
+  DEVICE: 'Device',
+};
+
+export function bodyMapReviewKey(type: BodyMapRecordType): string {
+  return `BODY_MAP_REVIEW_INTERVAL_${type}`;
+}
+
+const bodyMapReviewRules: NumberRule[] = (
+  Object.keys(DEFAULT_BODY_MAP_REVIEW_HOURS) as BodyMapRecordType[]
+).map((type) => ({
+  kind: 'number',
+  key: bodyMapReviewKey(type),
+  group: 'BODY_MAP',
+  label: `Review due after: ${BODY_MAP_TYPE_LABEL[type]}`,
+  description:
+    'Used when a new record needs review and nobody chose a date. A date the carer or office sets always wins.',
+  levels: ['ORGANISATION', 'SERVICE_USER'],
+  default: DEFAULT_BODY_MAP_REVIEW_HOURS[type],
+  decision: 'D18 (BM8)',
+  min: 1,
+  max: 2160,
+  unit: 'hours',
+  allowOff: true,
+  parse(raw) {
+    if (raw === null) return null;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      throw new CarePolicyValueError('Enter a number of hours, or switch it off.');
+    }
+    const v = Math.floor(raw);
+    if (v < 1 || v > 2160) throw new CarePolicyValueError('Hours must be between 1 and 2160 (90 days).');
+    return v;
+  },
+}));
+
+const bodyMapReviewHighRisk = choiceRule(
+  {
+    key: 'BODY_MAP_REVIEW_HIGH_RISK',
+    group: 'BODY_MAP',
+    label: 'Review sooner for high and urgent risk',
+    description: 'Applies to the automatic review date only.',
+    levels: ['ORGANISATION'],
+    default: 'HALVE',
+    decision: 'D18 (BM8)',
+    options: [
+      { value: 'HALVE', label: 'Yes: half the time' },
+      { value: 'SAME', label: 'No: the same time' },
+    ],
+  },
+  'Choose whether high risk is reviewed sooner.',
+);
+
+export const BODY_MAP_SAFEGUARDING_INCIDENT_OPTIONS: CarePolicyOption[] = [
+  { value: 'OFF', label: 'Do nothing' },
+  { value: 'OFFER', label: 'Offer to report an incident' },
+  {
+    value: 'REQUIRE_BEFORE_CLOCK_OUT',
+    label: 'Require an incident report before the carer clocks out',
+  },
+];
+
+const bodyMapSafeguardingIncident = choiceRule(
+  {
+    key: 'BODY_MAP_SAFEGUARDING_INCIDENT',
+    group: 'BODY_MAP',
+    label: 'Incident report for a safeguarding body-map entry',
+    description:
+      'What the carer is asked after saving a body-map entry that triggers safeguarding. "Require" stops the clock-out until an incident linked to the entry is reported.',
+    levels: ['ORGANISATION'],
+    default: 'OFFER',
+    decision: 'D18 / D21 (BM5)',
+    options: BODY_MAP_SAFEGUARDING_INCIDENT_OPTIONS,
+  },
+  'Choose what the carer is asked.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
   unsyncedReminder,
   ...leavingCheckRules,
   missingLeavingChecks,
+  ...bodyMapReviewRules,
+  bodyMapReviewHighRisk,
+  bodyMapSafeguardingIncident,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { CarePolicyLevel, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import type { BodyMapRecordType, BodyMapRiskLevel } from '@prisma/client';
 import {
   LEAVING_CHECK_ITEMS,
   type LeavingCheckRequirements,
@@ -19,6 +20,7 @@ import type {
 import type { IncidentVisitLookback } from '../employee-app/incident-visit-lookback.policy';
 import {
   alertRoutingKey,
+  bodyMapReviewKey,
   CARE_POLICY_LEVEL_ORDER,
   CARE_POLICY_RULES,
   carePolicyRule,
@@ -189,6 +191,32 @@ export class CarePolicyService {
       requirements,
       missingPolicy: value(keys.length - 1) as MissingLeavingChecksPolicy,
     };
+  }
+
+/**
+   * BM8: when a new body-map record is due for review if nobody set a date; null = no date.
+   * High and urgent risk halve it unless the office says otherwise.
+   */
+  async bodyMapReviewDueAt(input: {
+    recordType: BodyMapRecordType;
+    riskLevel: BodyMapRiskLevel;
+    serviceUserId: string;
+    from: Date;
+  }): Promise<Date | null> {
+    const hours = await this.value<number | null>(bodyMapReviewKey(input.recordType), {
+      serviceUserId: input.serviceUserId,
+    });
+    if (hours == null) return null;
+    const highRisk = input.riskLevel === 'HIGH' || input.riskLevel === 'URGENT';
+    const halve =
+      highRisk && (await this.value<string>('BODY_MAP_REVIEW_HIGH_RISK')) === 'HALVE';
+    const effective = halve ? Math.max(1, hours / 2) : hours;
+    return new Date(input.from.getTime() + effective * 3_600_000);
+  }
+
+  /** BM5: OFF / OFFER / REQUIRE_BEFORE_CLOCK_OUT. */
+  bodyMapSafeguardingIncident(): Promise<string> {
+    return this.value<string>('BODY_MAP_SAFEGUARDING_INCIDENT');
   }
 
   carerUnsyncedReminderMinutes(): Promise<number | null> {

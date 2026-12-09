@@ -57,7 +57,7 @@ describe('body map escalation (BM4)', () => {
         scheduledJobId: 'job-1',
         employeeId: 'emp-1',
         sourceId: 'bm-1',
-        title: 'Possible safeguarding concern: right arm lower front',
+        title: 'Possible safeguarding concern: Right arm lower front',
       }),
     );
     expect(r).toMatchObject({ officeAlerted: true });

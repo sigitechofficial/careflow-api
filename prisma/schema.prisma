@@ -1322,7 +1322,9 @@ model CarePolicySetting {
 }
 
 model Employee {
-  id String @id @default(uuid()) @db.Uuid
+  id                     String            @id @default(uuid()) @db.Uuid
+  bodyMapRecordsRecorded BodyMapRecord[]   @relation("BodyMapRecordRecordedBy")
+  bodyMapAuditActions    BodyMapAuditLog[] @relation("BodyMapAuditActorEmployee")
 
   isActive       Boolean                @default(true)
   createdAt      DateTime               @default(now())
@@ -4006,11 +4008,18 @@ model BodyMapRecord {
   updatedById           String?             @db.Uuid
   createdAt             DateTime            @default(now())
   updatedAt             DateTime            @updatedAt
+  /// RC16 / BM6: the visit and carer the record was made on (typed; were only in observationDetails).
+  scheduledJobId        String?             @db.Uuid
+  scheduledVisitId      String?             @db.Uuid
+  recordedByEmployeeId  String?             @db.Uuid
 
   serviceUser        ServiceUser                @relation(fields: [serviceUserId], references: [id])
   createdBy          User?                      @relation("BodyMapRecordCreatedBy", fields: [createdById], references: [id])
   updatedBy          User?                      @relation("BodyMapRecordUpdatedBy", fields: [updatedById], references: [id])
   closedBy           User?                      @relation("BodyMapRecordClosedBy", fields: [closedById], references: [id])
+  scheduledJob       ScheduledJob?              @relation(fields: [scheduledJobId], references: [id], onDelete: SetNull)
+  scheduledVisit     ScheduledVisit?            @relation(fields: [scheduledVisitId], references: [id], onDelete: SetNull)
+  recordedByEmployee Employee?                  @relation("BodyMapRecordRecordedBy", fields: [recordedByEmployeeId], references: [id], onDelete: SetNull)
   markers            BodyMapMarker[]
   reviews            BodyMapReview[]
   auditLogs          BodyMapAuditLog[]
@@ -4030,6 +4039,9 @@ model BodyMapRecord {
   @@index([managerReviewRequired])
   @@index([safeguardingTriggered])
   @@index([createdAt])
+  @@index([scheduledJobId])
+  @@index([scheduledVisitId])
+  @@index([recordedByEmployeeId])
   @@schema("service_users")
 }
 
@@ -4114,6 +4126,8 @@ model BodyMapMarker {
   side             BodyMapSide?
   bodyPart         String
   specificLocation String?
+  /// RC16 / BM2: the app's anatomy region id (e.g. right-arm-lower-front). Display uses the server label.
+  regionId         String?             @db.VarChar(80)
   xCoordinate      Decimal             @db.Decimal(8, 5)
   yCoordinate      Decimal             @db.Decimal(8, 5)
   markerNumber     Int
@@ -4159,11 +4173,14 @@ model BodyMapAuditLog {
   bodyMapRecordId String             @db.Uuid
   action          BodyMapAuditAction
   actorUserId     String?            @db.Uuid
+  /// RC16 / BM7: carer (employee) who did it; office actions use actorUserId.
+  actorEmployeeId String?            @db.Uuid
   payload         Json?
   createdAt       DateTime           @default(now())
 
   bodyMapRecord BodyMapRecord @relation(fields: [bodyMapRecordId], references: [id], onDelete: Cascade)
   actor         User?         @relation("BodyMapAuditActor", fields: [actorUserId], references: [id])
+  actorEmployee Employee?     @relation("BodyMapAuditActorEmployee", fields: [actorEmployeeId], references: [id], onDelete: SetNull)
 
   @@index([bodyMapRecordId])
   @@index([createdAt])
@@ -8471,6 +8488,7 @@ model ScheduleRun {
 
 model ScheduledJob {
   id                       String               @id @default(uuid()) @db.Uuid
+  bodyMapRecords           BodyMapRecord[]
   scheduleBatchId          String               @db.Uuid
   scheduleAreaId           String?              @db.Uuid
   scheduleRunId            String?              @db.Uuid
@@ -8709,6 +8727,7 @@ model VisitVoiceNote {
 
 model ScheduledVisit {
   id                       String                @id @default(uuid()) @db.Uuid
+  bodyMapRecords           BodyMapRecord[]
   scheduledJobId           String                @db.Uuid
   serviceUserId            String                @db.Uuid
   visitName                String

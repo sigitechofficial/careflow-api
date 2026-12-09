@@ -2254,7 +2254,7 @@ export class EmployeeAppVisitsService {
 
     let record;
     try {
-      record = await this.bodyMap.createRecord(undefined, createDto);
+      record = await this.bodyMap.createRecord(undefined, createDto, { actorEmployeeId: employeeId });
     } catch (e) {
       if (e instanceof BadRequestException) {
         const msg =
@@ -2315,6 +2315,8 @@ export class EmployeeAppVisitsService {
       serverConfirmedAt: now,
       auditRecordId,
       record,
+      // BM5: what the carer is asked next for a safeguarding entry (office setting).
+      incidentPrompt: await this.bodyMapIncidentPrompt(record),
     };
 
     await this.mergeEmployeeAppMeta(jobId, (ea) => ({
@@ -2328,7 +2330,7 @@ export class EmployeeAppVisitsService {
     const marker = record.markers?.[0];
     const title = record.title ?? record.recordType ?? 'Body map';
     const detailParts = [
-      marker?.bodyPart,
+      marker?.locationDisplay ?? marker?.bodyPart,
       record.riskLevel ? `Risk: ${record.riskLevel}` : null,
       record.description,
     ].filter(Boolean);
@@ -2348,6 +2350,77 @@ export class EmployeeAppVisitsService {
     });
 
     return { data: response };
+  }
+
+/**
+   * BM5: after a safeguarding body-map entry, offer (or require) an incident report, per
+   * Care policies › "Incident report for a safeguarding body-map entry". Null when not asked.
+   */
+  private async bodyMapIncidentPrompt(record: {
+    id: string;
+    safeguardingTriggered: boolean;
+    links?: Array<{ linkedModule: string }>;
+  }): Promise<{ mode: 'OFFER' | 'REQUIRE_BEFORE_CLOCK_OUT'; bodyMapRecordId: string; message: string } | null> {
+    if (!record.safeguardingTriggered) return null;
+    if (record.links?.some((l) => l.linkedModule === 'INCIDENT')) return null;
+    const mode = this.carePolicies ? await this.carePolicies.bodyMapSafeguardingIncident() : 'OFFER';
+    if (mode !== 'OFFER' && mode !== 'REQUIRE_BEFORE_CLOCK_OUT') return null;
+    return {
+      mode,
+      bodyMapRecordId: record.id,
+      message:
+        mode === 'OFFER'
+          ? 'This may be a safeguarding concern. Do you want to report an incident now?'
+          : 'This may be a safeguarding concern. Report an incident before you clock out.',
+    };
+  }
+
+  /** BM5: link a carer-app incident to the body-map entry it was reported from. */
+  private async linkBodyMapRecordToIncident(
+    bodyMapRecordId: string | undefined,
+    incidentId: string,
+    serviceUserId: string,
+  ): Promise<void> {
+    if (!bodyMapRecordId) return;
+    const record = await this.prisma.bodyMapRecord.findFirst({
+      where: { id: bodyMapRecordId, serviceUserId },
+      select: { id: true, links: { where: { linkedModule: 'INCIDENT', linkedRecordId: incidentId } } },
+    });
+    if (!record || record.links.length) return;
+    await this.prisma.bodyMapLink.create({
+      data: {
+        bodyMapRecordId,
+        linkedModule: 'INCIDENT',
+        linkedRecordId: incidentId,
+        label: 'Incident reported from the body map',
+      },
+    });
+  }
+
+  /**
+   * BM5: under "Require an incident report before clock-out", a safeguarding body-map entry made
+   * on this visit must have a linked incident before the visit can be closed.
+   */
+  private async assertBodyMapIncidentsReported(
+    ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
+    status: LocalVisitStatus,
+  ): Promise<void> {
+    if (!isClosedAfterAttendanceStatus(status) || !this.carePolicies) return;
+    if ((await this.carePolicies.bodyMapSafeguardingIncident()) !== 'REQUIRE_BEFORE_CLOCK_OUT') return;
+    const unreported = await this.prisma.bodyMapRecord.count({
+      where: {
+        scheduledJobId: ctx.job.id,
+        safeguardingTriggered: true,
+        links: { none: { linkedModule: 'INCIDENT' } },
+      },
+    });
+    if (unreported > 0) {
+      throw new BadRequestException({
+        code: 'BODY_MAP_INCIDENT_REQUIRED',
+        message:
+          'A body-map entry on this visit may be a safeguarding concern. Report an incident from it before you clock out.',
+      });
+    }
   }
 
   async createBodyMapRecord(
@@ -2401,7 +2474,7 @@ export class EmployeeAppVisitsService {
 
     let record;
     try {
-      record = await this.bodyMap.createRecord(undefined, createDto);
+      record = await this.bodyMap.createRecord(undefined, createDto, { actorEmployeeId: employeeId });
     } catch (e) {
       if (e instanceof BadRequestException) {
         const msg =
@@ -2447,7 +2520,7 @@ export class EmployeeAppVisitsService {
     if (!this.isEmployeeCheckedInForVisit(employeeId, ctx)) {
       contractError('NOT_CHECKED_IN', 'Clock in before updating a body map record');
     }
-    return { data: await this.bodyMap.addReview(undefined, recordId, dto) };
+    return { data: await this.bodyMap.addReview(undefined, recordId, dto, employeeId) };
   }
 
   async uploadBodyMapPhoto(
@@ -2464,7 +2537,7 @@ export class EmployeeAppVisitsService {
       contractError('NOT_CHECKED_IN', 'Clock in before adding a body map photo');
     }
     return {
-      data: await this.bodyMap.uploadPhoto(undefined, recordId, file, consentStatus, caption),
+      data: await this.bodyMap.uploadPhoto(undefined, recordId, file, consentStatus, caption, employeeId),
     };
   }
 
@@ -2814,6 +2887,8 @@ export class EmployeeAppVisitsService {
 
     // X18: the leaving checks, as the office's care policies ask for them (D27).
     const leaving = await this.assertLeavingChecks(ctx, status, dto);
+    // BM5: a required incident report for a safeguarding body-map entry.
+    await this.assertBodyMapIncidentsReported(ctx, status);
 
     const outcome = EMPLOYEE_APP_COMPLETION_OUTCOMES.find((o) => o.status === status)!;
     const notes = dto.handoverNote?.trim() || dto.notes?.trim() || undefined;
@@ -5504,6 +5579,7 @@ export class EmployeeAppVisitsService {
     if (params) {
       try {
         const created = await this.incidents.createFromCarerApp(params);
+        await this.linkBodyMapRecordToIncident(dto.bodyMapRecordId, created.id, ctx.job.serviceUserId);
         this.logger.log(
           `Carer-app incident ${incidentId} mirrored to register as ${created.referenceNumber}`,
         );

@@ -735,6 +735,14 @@ export class EmployeeAppIncidentInjuryDto {
 }
 
 export class EmployeeAppIncidentDto {
+  @ApiPropertyOptional({
+    description:
+      'BM5: the body-map entry this incident is reported from; the two are linked (clears its "missing incident link").',
+  })
+  @IsOptional()
+  @IsUUID()
+  bodyMapRecordId?: string;
+
   @ApiProperty()
   @IsString()
   @MaxLength(128)
