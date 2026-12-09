@@ -21,7 +21,7 @@ d('RP-06 one accepted quote per enquiry (real database)', () => {
   const orgScope = new OrgScopeService(prisma as never);
   const crm = new CrmService(prisma as never, audit as never, orgScope, {} as never, {} as never, {} as never);
   const config = { get: () => undefined };
-  const quotations = new QuotationsService(prisma as never, audit as never, orgScope, crm, { isConfigured: () => false } as never, config as never, {} as never, {} as never);
+  const quotations = new QuotationsService(prisma as never, audit as never, orgScope, crm, { isConfigured: () => false } as never, config as never, {} as never, {} as never, {} as never);
   let actor: any;
   let locationId: string;
   const enquiryIds: string[] = [];

@@ -241,7 +241,7 @@ describe('RP-21 single-line saves on the Funding tab', () => {
   // Company-wide actor: branch scope (RP-39) passes; this block tests the RP-21 split rule.
   const orgScope = { fromRequestUser: () => ({ locationIds: null }), assertServiceUserInScope: jest.fn() };
   const actor = { id: 'u1', permissions: [], roles: [] } as any;
-  const service = new ServiceUserFundingService(prisma, { logAudit: jest.fn() } as any, { reEvaluateForServiceUser: jest.fn() } as any, orgScope as any);
+  const service = new ServiceUserFundingService(prisma, { logAudit: jest.fn() } as any, { reEvaluateForServiceUser: jest.fn() } as any, orgScope as any, {} as any);
 
   it('locks the person, saves, then refuses a 30% line that overlaps a 50% line', async () => {
     await expect(

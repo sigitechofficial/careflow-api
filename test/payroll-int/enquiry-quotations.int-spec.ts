@@ -8,6 +8,11 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { createAuditSpy, createTestPrisma } from './harness';
 import { CrmService } from '../../src/crm/crm.service';
 import { OrgScopeService } from '../../src/common/org-scope/org-scope.service';
+import { ApprovalsService } from '../../src/approvals/approvals.service';
+import { CARE_START_OVERRIDE_PERMISSION, CareStartReadinessService } from '../../src/care-start-readiness/care-start-readiness.service';
+import { ConversionSideEffectsService } from '../../src/crm/conversion-side-effects.service';
+import { EnquiryConversionService } from '../../src/crm/enquiry-conversion.service';
+import { closeHtmlToPdfBrowser } from '../../src/common/utils/html-to-pdf.util';
 import { QuotationsService } from '../../src/crm/quotations/quotations.service';
 import { QuoteBillingCarryOverService } from '../../src/billing/quote-billing-carry-over.service';
 import { ChargeCardsService } from '../../src/billing/billing-cards.service';
@@ -17,6 +22,8 @@ const prisma = createTestPrisma();
 const audit = createAuditSpy();
 const orgScope = new OrgScopeService(prisma);
 // RP-19: conversion carries the accepted quote into billing (real service; visit re-pricing stubbed).
+// RP-37: one approvals service for quotes and billing, as in the application.
+const approvals = new ApprovalsService(prisma as never, audit.service as never, orgScope);
 const quoteBilling = new QuoteBillingCarryOverService(
   prisma,
   audit.service as never,
@@ -24,9 +31,13 @@ const quoteBilling = new QuoteBillingCarryOverService(
   { getOperationalTimezone: async () => 'Europe/London' } as never,
   new ChargeCardsService(prisma, orgScope),
   { reEvaluateForServiceUser: async () => ({ reEvaluated: 0 }) } as never,
+  approvals,
 );
-// Not used here: only startInitialAssessment needs the initial assessments service.
-const crm = new CrmService(prisma, audit.service as never, orgScope, {} as never, quoteBilling);
+// RP-12: conversion applies care-start readiness (real service, real database).
+const careStart = new CareStartReadinessService(prisma as never, audit.service as never, orgScope);
+// The draft initial assessment is a side effect of starting one; these tests do not start one.
+const initialAssessments = { createSubmission: async () => undefined };
+const crm = new CrmService(prisma, audit.service as never, orgScope, initialAssessments as never, quoteBilling, careStart);
 const mailState = { mode: 'log', fail: false };
 const mail = {
   isConfigured: () => true,
@@ -55,10 +66,34 @@ const service = new QuotationsService(
   config as never,
   { getOperationalTimezone: async () => 'Europe/London' } as never,
   visitPlans as never,
+  approvals,
+);
+// Nest calls this at start-up: it registers the quote's approval handler (RP-37).
+service.onModuleInit();
+// RP-10: the one conversion flow (the quote page's "Create service user" is fromQuote), with its side effects.
+const conversion = new EnquiryConversionService(
+  crm,
+  service,
+  new ConversionSideEffectsService(prisma, audit.service as never, service, initialAssessments as never),
 );
 
 const tag = randomUUID().slice(0, 8);
-const admin: any = { id: randomUUID(), roles: ['Super Admin'], permissions: [], assignedLocationIds: null };
+// The seeded Super Admin role holds the care-start override permission (RP-12).
+const admin: any = { id: randomUUID(), roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [CARE_START_OVERRIDE_PERMISSION], assignedLocationIds: null };
+// RP-07 / RP-37: whoever drafts or submits a quote cannot approve it; a second person does.
+const checker: any = { id: randomUUID(), roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null };
+/**
+ * Care-start readiness (RP-12) has its own specs; here a manager starts care with a recorded override so
+ * the tests can check what conversion carries over (person, contacts, billing, care package).
+ */
+const START_OVERRIDE = { reason: 'Integration test: care-start readiness is covered by its own specs' };
+/** The drafter submits the quote (it waits for someone else), then the checker approves it. */
+async function approveQuote(enquiryId: string, quotationId: string, versionId: string, note: string | undefined) {
+  const submitted = await service.approve(admin, enquiryId, quotationId, versionId, note);
+  expect(submitted.approval.outcome).toBe('PENDING');
+  const approved = await service.approve(checker, enquiryId, quotationId, versionId, note);
+  expect(approved.approval.outcome).toBe('APPLIED');
+}
 let branchA: string;
 let branchB: string;
 let branchUser: any;
@@ -101,29 +136,49 @@ const key = () => randomUUID();
 const PAYER = { name: 'Family Payer', relationship: 'Daughter', email: 'payer@example.test', addressLine1: '2 Payer Road', postcode: 'CR0 2BB' };
 
 beforeAll(async () => {
+  // Reference data the seed provides in a real database: the statuses conversion moves a person through.
+  for (const [code, name] of [['PRE_ADMISSION', 'Pre-admission'], ['ACTIVE', 'Active']]) {
+    await prisma.serviceUserStatus.upsert({ where: { code }, update: { isActive: true }, create: { code, name } });
+  }
+  // The people acting are real users: approvals and funding lines record who prepared and approved them.
+  for (const [who, name] of [[admin, 'Maker'], [checker, 'Checker']] as const) {
+    await prisma.user.create({
+      data: { id: who.id, email: `quote-${name.toLowerCase()}-${tag}@payroll-test.invalid`, passwordHash: 'not-a-usable-hash', firstName: 'Quote', lastName: `${name} ${tag}` },
+    });
+  }
+  // The funding type a client's own share is carried into billing under (RP-19).
+  await prisma.fundingType.upsert({ where: { code: 'PRIVATE' }, update: { isActive: true, deletedAt: null }, create: { code: 'PRIVATE', name: 'Private' } });
   branchA = (await prisma.location.create({ data: { name: `Quote branch A ${tag}` } })).id;
   branchB = (await prisma.location.create({ data: { name: `Quote branch B ${tag}` } })).id;
   branchUser = { id: randomUUID(), roles: ['Manager'], permissions: [], assignedLocationIds: [branchA] };
 });
 
 afterAll(async () => {
-  // Billing carried over from the test quotes (RP-19) references the people and the quote versions.
-  await prisma.quoteBillingCarryOver.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
-  await prisma.serviceUserAgreedCharge.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
-  await prisma.serviceUser.updateMany({ where: { id: { in: serviceUsers } }, data: { currentFundingId: null, defaultChargeCardId: null } });
-  await prisma.serviceUserFunding.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
-  await prisma.chargeCard.deleteMany({ where: { assignmentLevel: 'SERVICE_USER', assignmentTargetId: { in: serviceUsers } } });
-  await prisma.funder.deleteMany({ where: { privateClientServiceUserId: { in: serviceUsers } } });
-  await prisma.enquiry.deleteMany({ where: { id: { in: enquiries } } });
-  await prisma.serviceUserVisitPlan.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
-  await prisma.initialAssessmentSubmission.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
-  await prisma.serviceUserAssignment.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
-  await prisma.serviceUserAddress.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
-  await prisma.serviceUserContact.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
-  await prisma.initialAssessmentTemplate.deleteMany({ where: { id: { in: templates } } });
-  await prisma.serviceUser.deleteMany({ where: { id: { in: serviceUsers } } });
-  await prisma.location.deleteMany({ where: { id: { in: [branchA, branchB] } } });
-  await prisma.$disconnect();
+  // Always disconnect, so a cleanup failure is reported instead of leaving the run hanging.
+  try {
+    // Billing carried over from the test quotes (RP-19) references the people and the quote versions.
+    await prisma.quoteBillingCarryOver.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+    await prisma.serviceUserAgreedCharge.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+    await prisma.serviceUser.updateMany({ where: { id: { in: serviceUsers } }, data: { currentFundingId: null, defaultChargeCardId: null } });
+    await prisma.serviceUserFunding.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+    await prisma.chargeCard.deleteMany({ where: { assignmentLevel: 'SERVICE_USER', assignmentTargetId: { in: serviceUsers } } });
+    await prisma.funder.deleteMany({ where: { privateClientServiceUserId: { in: serviceUsers } } });
+    await prisma.enquiry.deleteMany({ where: { id: { in: enquiries } } });
+    await prisma.serviceUserVisitPlan.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+    await prisma.initialAssessmentSubmission.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+    await prisma.serviceUserAssignment.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+    await prisma.serviceUserAddress.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+    await prisma.serviceUserContact.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+    await prisma.initialAssessmentTemplate.deleteMany({ where: { id: { in: templates } } });
+    // RP-12: the manager override recorded when care was started before readiness was met.
+    await prisma.careStartReadinessOverride.deleteMany({ where: { serviceUserId: { in: serviceUsers } } });
+    await prisma.serviceUser.deleteMany({ where: { id: { in: serviceUsers } } });
+    await prisma.location.deleteMany({ where: { id: { in: [branchA, branchB] } } });
+  } finally {
+    // The quote PDF is rendered by a shared headless browser that the application closes on shutdown.
+    await closeHtmlToPdfBrowser();
+    await prisma.$disconnect();
+  }
 });
 
 describe('enquiry quotations (database)', () => {
@@ -170,7 +225,7 @@ describe('enquiry quotations (database)', () => {
     ).rejects.toThrow(ConflictException);
     expect((await prisma.enquiry.findUniqueOrThrow({ where: { id: e.id } })).stage).toBe('CONTACTED');
 
-    await service.approve(admin, e.id, v1.quotationId, v1.id, 'ok');
+    await approveQuote(e.id, v1.quotationId, v1.id, 'ok');
     const k = key();
     const sent = await service.send(admin, e.id, v1.quotationId, v1.id, { channel: 'POST', idempotencyKey: k, followUpDate: '2027-01-10T10:00:00.000Z' });
     expect(sent.data.status).toBe('SENT');
@@ -186,7 +241,7 @@ describe('enquiry quotations (database)', () => {
   it('M: an integrated email is refused in log mode, recorded as failed on error and retried', async () => {
     const e = await newEnquiry('ASSESSMENT' as never, branchA);
     const { data: v } = await service.create(admin, e.id, draft());
-    await service.approve(admin, e.id, v.quotationId, v.id, undefined);
+    await approveQuote(e.id, v.quotationId, v.id, undefined);
     mailState.mode = 'log';
     await expect(service.send(admin, e.id, v.quotationId, v.id, { channel: 'EMAIL', idempotencyKey: key() })).rejects.toThrow(/not set up/);
     mailState.mode = 'smtp';
@@ -210,7 +265,7 @@ describe('enquiry quotations (database)', () => {
     const e = await newEnquiry('CONTACTED', branchA);
     const { data: v } = await service.create(admin, e.id, draft());
     await expect(service.pdf(admin, e.id, v.quotationId, v.id)).rejects.toThrow(ConflictException);
-    await service.approve(admin, e.id, v.quotationId, v.id, undefined);
+    await approveQuote(e.id, v.quotationId, v.id, undefined);
     const preview = await service.preview(admin, e.id, v.quotationId, v.id);
     expect(JSON.stringify(preview.data)).not.toContain('INTERNAL');
     expect(preview.data.clientNotes).toBe('We look forward to supporting you.');
@@ -221,7 +276,7 @@ describe('enquiry quotations (database)', () => {
   it('Q/V: issued versions are frozen; Changes Requested creates V2 and keeps V1; sending V2 supersedes V1', async () => {
     const e = await newEnquiry('CONTACTED', branchA);
     const { data: v1 } = await service.create(admin, e.id, draft());
-    await service.approve(admin, e.id, v1.quotationId, v1.id, undefined);
+    await approveQuote(e.id, v1.quotationId, v1.id, undefined);
     await expect(service.approve(admin, e.id, v1.quotationId, v1.id, undefined)).rejects.toThrow(ConflictException);
     await expect(service.update(admin, e.id, v1.quotationId, v1.id, { clientNotes: 'x' })).rejects.toThrow(ConflictException);
     await service.send(admin, e.id, v1.quotationId, v1.id, { channel: 'HAND_DELIVERED', idempotencyKey: key() });
@@ -244,7 +299,7 @@ describe('enquiry quotations (database)', () => {
     expect(v1After.patterns.length).toBe(2);
 
     await service.update(admin, e.id, v2.quotationId, v2.id, { validUntil: '2027-12-31', patterns: [draft().patterns![0]] });
-    await service.approve(admin, e.id, v2.quotationId, v2.id, undefined);
+    await approveQuote(e.id, v2.quotationId, v2.id, undefined);
     await service.send(admin, e.id, v2.quotationId, v2.id, { channel: 'EXTERNAL_EMAIL', idempotencyKey: key() });
     expect((await prisma.enquiryQuotationVersion.findUniqueOrThrow({ where: { id: v1.id } })).status).toBe('SUPERSEDED');
     const diff = await service.compare(admin, e.id, v2.quotationId, v2.id, v1.id);
@@ -265,7 +320,7 @@ describe('enquiry quotations (database)', () => {
   it('P/T: acceptance never marks Won; prerequisites stay pending; the care package is created once, as a draft', async () => {
     const e = await newEnquiry('CONTACTED', branchA);
     const { data: v } = await service.create(admin, e.id, draft());
-    await service.approve(admin, e.id, v.quotationId, v.id, undefined);
+    await approveQuote(e.id, v.quotationId, v.id, undefined);
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     const accepted = await service.recordResponse(admin, e.id, v.quotationId, v.id, {
       responseType: 'ACCEPTED',
@@ -279,11 +334,12 @@ describe('enquiry quotations (database)', () => {
     expect(accepted.data.prerequisites?.find(p => p.key === 'assessment')?.done).toBe(false);
 
     await expect(service.convertToCarePackage(admin, e.id, v.quotationId, v.id)).rejects.toThrow(/service user/);
-    const su = await prisma.serviceUser.create({ data: { firstName: 'Quote', lastName: `SU-${tag}`, locationId: branchA } });
-    serviceUsers.push(su.id);
-    await crm.linkServiceUser(admin, e.id, { serviceUserId: su.id });
-    // A second service user for the same enquiry is refused (no duplicates).
-    await expect(crm.linkServiceUser(admin, e.id, { serviceUserId: randomUUID() })).rejects.toThrow();
+    // The Pre-admission person made from the enquiry (to add details / assess) is the one the package is for.
+    const pre = await crm.createPreAdmissionServiceUser(admin, e.id);
+    serviceUsers.push(pre.data.serviceUserId);
+    const su = { id: pre.data.serviceUserId };
+    // Asking again keeps the same person (no duplicates).
+    expect((await crm.createPreAdmissionServiceUser(admin, e.id)).data.serviceUserId).toBe(su.id);
 
     // The service user's full initial assessment counts once it is submitted, not while a draft.
     const template = await prisma.initialAssessmentTemplate.create({ data: { name: `Quote test ${tag}`, isActive: false } });
@@ -322,7 +378,7 @@ describe('enquiry quotations (database)', () => {
     // Not on a draft: there it is changed in Who pays.
     await expect(service.confirmFunding(admin, e.id, v.quotationId, v.id, fundingId, {})).rejects.toThrow(ConflictException);
 
-    await service.approve(admin, e.id, v.quotationId, v.id, undefined);
+    await approveQuote(e.id, v.quotationId, v.id, undefined);
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     const accepted = await service.recordResponse(admin, e.id, v.quotationId, v.id, { responseType: 'ACCEPTED' });
     expect(accepted.data.prerequisites?.find(p => p.key === 'funding')).toMatchObject({ done: false });
@@ -345,7 +401,7 @@ describe('enquiry quotations (database)', () => {
     // Weekdays 5 × £30 (60 min) + Saturday double-up 30 min short visit £15 + 20% = £18 × 2 carers = £36.
     expect(v.pricing?.visitsWeekly).toBe(186);
 
-    await service.approve(admin, e.id, v.quotationId, v.id, undefined);
+    await approveQuote(e.id, v.quotationId, v.id, undefined);
     const view = (await service.preview(admin, e.id, v.quotationId, v.id)).data;
     expect(view.rates).toEqual([
       { label: 'Standard visits', value: '£30.00 per carer per hour' },
@@ -370,7 +426,7 @@ describe('enquiry quotations (database)', () => {
     expect(v.clientLayout).toBe('SUMMARY');
     expect(v.manualWeeklyTotal).toBe(250);
     expect(v.pricing).toMatchObject({ manual: true, visitsWeekly: 250, issues: [] });
-    await service.approve(admin, e.id, v.quotationId, v.id, undefined);
+    await approveQuote(e.id, v.quotationId, v.id, undefined);
     const view = (await service.preview(admin, e.id, v.quotationId, v.id)).data;
     expect(view.layout).toBe('SUMMARY');
     expect(view.visits.map((x) => [x.label, x.days, x.time, x.duration, x.perVisit, x.weekly])).toEqual([
@@ -391,15 +447,15 @@ describe('enquiry quotations (database)', () => {
     });
     const { data: v } = await service.create(admin, e.id, draft({ locationId: branchA }));
     // Not before the client accepts.
-    await expect(service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: true })).rejects.toThrow(ConflictException);
-    await service.approve(admin, e.id, v.quotationId, v.id, undefined);
+    await expect(conversion.fromQuote(admin, e.id, v.id, { createCarePackage: true, override: START_OVERRIDE })).rejects.toThrow(ConflictException);
+    await approveQuote(e.id, v.quotationId, v.id, undefined);
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     await service.recordResponse(admin, e.id, v.quotationId, v.id, { responseType: 'ACCEPTED' });
 
     await service.setClientPayer(admin, e.id, v.quotationId, v.id, PAYER);
 
 
-    const res = await service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: true });
+    const res = await conversion.fromQuote(admin, e.id, v.id, { createCarePackage: true, override: START_OVERRIDE });
     serviceUsers.push(res.data.serviceUserId);
     expect(res.data).toMatchObject({ created: true, carePackage: { created: true, error: null } });
     const su = await prisma.serviceUser.findUniqueOrThrow({ where: { id: res.data.serviceUserId }, include: { address: true } });
@@ -412,9 +468,13 @@ describe('enquiry quotations (database)', () => {
     const enq = await prisma.enquiry.findUniqueOrThrow({ where: { id: e.id } });
     expect(enq).toMatchObject({ stage: 'WON', convertedServiceUserId: su.id });
 
-    // The enquiry's contact is on the service user's contacts.
-    const contacts = await prisma.serviceUserContact.findMany({ where: { serviceUserId: su.id } });
-    expect(contacts).toEqual([expect.objectContaining({ firstName: 'Daughter', email: 'family@example.test', isPrimary: true })]);
+    // The enquiry's contact is on the service user's contacts, and so is the family member who pays
+    // on the accepted quote (RP-56), with the invoice address.
+    const contacts = await prisma.serviceUserContact.findMany({ where: { serviceUserId: su.id }, orderBy: { createdAt: 'asc' } });
+    expect(contacts).toEqual([
+      expect.objectContaining({ firstName: 'Daughter', email: 'family@example.test', isPrimary: true }),
+      expect.objectContaining({ firstName: 'Family', lastName: 'Payer', email: 'payer@example.test', address: '2 Payer Road, CR0 2BB', isPrimary: false }),
+    ]);
 
     // RP-19: the quote's payer, rates and the person's invoice frequency are in billing.
     expect(res.data.billing).toMatchObject({ status: 'APPLIED', quotationVersionId: v.id });
@@ -425,9 +485,11 @@ describe('enquiry quotations (database)', () => {
     expect(lines[0]!.defaultChargeCardId).toBe(card.id);
 
     // Repeating it makes no second service user, package, contact or billing.
-    const again = await service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: true });
-    expect(again.data).toMatchObject({ serviceUserId: su.id, created: false, carePackage: { created: false }, billing: { status: 'ALREADY_APPLIED' } });
-    expect(await prisma.serviceUserContact.count({ where: { serviceUserId: su.id } })).toBe(1);
+    const again = await conversion.fromQuote(admin, e.id, v.id, { createCarePackage: true, override: START_OVERRIDE });
+    // The care package step reports the conversion's one package (RP-13 side effect), not a second one.
+    expect(again.data).toMatchObject({ serviceUserId: su.id, created: false, carePackage: { visitPlanId: (res.data.carePackage as { visitPlanId: string | null }).visitPlanId }, billing: { status: 'ALREADY_APPLIED' } });
+    expect(await prisma.serviceUserVisitPlan.count({ where: { serviceUserId: su.id } })).toBe(1);
+    expect(await prisma.serviceUserContact.count({ where: { serviceUserId: su.id } })).toBe(2);
     expect(await prisma.serviceUserFunding.count({ where: { serviceUserId: su.id } })).toBe(1);
   });
 
@@ -446,12 +508,12 @@ describe('enquiry quotations (database)', () => {
     expect((await crm.createPreAdmissionServiceUser(admin, e.id)).data.serviceUserId).toBe(su.id);
 
     const { data: v } = await service.create(admin, e.id, draft({ locationId: branchA }));
-    await service.approve(admin, e.id, v.quotationId, v.id, undefined);
+    await approveQuote(e.id, v.quotationId, v.id, undefined);
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     await service.recordResponse(admin, e.id, v.quotationId, v.id, { responseType: 'ACCEPTED' });
     await service.setClientPayer(admin, e.id, v.quotationId, v.id, PAYER);
 
-    const res = await service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: false });
+    const res = await conversion.fromQuote(admin, e.id, v.id, { createCarePackage: false, override: START_OVERRIDE });
     expect(res.data).toMatchObject({ serviceUserId: su.id, created: false });
   });
 
@@ -461,12 +523,12 @@ describe('enquiry quotations (database)', () => {
     }
     const accept = async (enquiryId: string) => {
       const { data: v } = await service.create(admin, enquiryId, draft({ locationId: branchA }));
-      await service.approve(admin, enquiryId, v.quotationId, v.id, undefined);
+      await approveQuote(enquiryId, v.quotationId, v.id, undefined);
       await service.send(admin, enquiryId, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
       await service.recordResponse(admin, enquiryId, v.quotationId, v.id, { responseType: 'ACCEPTED' });
       await service.setClientPayer(admin, enquiryId, v.quotationId, v.id, PAYER);
 
-      const res = await service.createServiceUserFromQuote(admin, enquiryId, v.quotationId, v.id, { createCarePackage: false });
+      const res = await conversion.fromQuote(admin, enquiryId, v.id, { createCarePackage: false, override: START_OVERRIDE });
       serviceUsers.push(res.data.serviceUserId);
       return prisma.serviceUserContact.findFirstOrThrow({
         where: { serviceUserId: res.data.serviceUserId },
@@ -495,7 +557,9 @@ describe('enquiry quotations (database)', () => {
       firstName: "St Mary's Discharge Team",
       lastName: null,
       relationshipType: { code: 'OTHER' },
-      notes: expect.stringContaining('relationship: Discharge coordinator'),
+      // RP-56: a referrer keeps their role as the contact's role.
+      role: 'Discharge coordinator',
+      notes: expect.stringContaining('Referrer on'),
     });
   });
 
@@ -510,14 +574,14 @@ describe('enquiry quotations (database)', () => {
         { label: 'Morning visit', startTime: '08:00', endTime: '08:30', durationMinutes: 30, daysOfWeek: [1, 2, 3, 4, 5], frequency: 'WEEKLY', carersPerVisit: 1 },
       ],
     }));
-    await service.approve(admin, e.id, v.quotationId, v.id, undefined);
+    await approveQuote(e.id, v.quotationId, v.id, undefined);
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     await service.recordResponse(admin, e.id, v.quotationId, v.id, { responseType: 'ACCEPTED' });
     await service.setClientPayer(admin, e.id, v.quotationId, v.id, PAYER);
 
-    const res = await service.createServiceUserFromQuote(admin, e.id, v.quotationId, v.id, { createCarePackage: true });
+    const res = await conversion.fromQuote(admin, e.id, v.id, { createCarePackage: true, override: START_OVERRIDE });
     serviceUsers.push(res.data.serviceUserId);
-    expect(res.data.carePackage).toEqual({ created: true, error: null });
+    expect(res.data.carePackage).toMatchObject({ created: true, error: null, status: 'DONE', visitPlanId: expect.any(String) });
     const plan = await prisma.serviceUserVisitPlan.findFirstOrThrow({ where: { serviceUserId: res.data.serviceUserId } });
     expect(Number(plan.weeklyContractedHours)).toBe(2.5);
   });
@@ -525,7 +589,7 @@ describe('enquiry quotations (database)', () => {
   it('R: a decline needs a structured reason and applies the Lost rules', async () => {
     const e = await newEnquiry('CONTACTED', branchA);
     const { data: v } = await service.create(admin, e.id, draft());
-    await service.approve(admin, e.id, v.quotationId, v.id, undefined);
+    await approveQuote(e.id, v.quotationId, v.id, undefined);
     await service.send(admin, e.id, v.quotationId, v.id, { channel: 'POST', idempotencyKey: key() });
     await expect(service.recordResponse(admin, e.id, v.quotationId, v.id, { responseType: 'DECLINED' })).rejects.toThrow(/why/);
     await expect(

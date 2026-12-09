@@ -78,7 +78,7 @@ function setup(policy: Record<string, unknown> = {}) {
 
 const approver = { id: 'checker', roles: [], permissions: ['billing.invoice_runs.approve'] } as any;
 const preparer = { id: 'maker', roles: [], permissions: ['billing.invoice_runs.manage', 'billing.invoice_runs.approve'] } as any;
-const superAdminMaker = { id: 'maker', roles: ['Super Admin'], permissions: [] } as any;
+const superAdminMaker = { id: 'maker', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [] } as any;
 
 function ask(service: ApprovalsService, db: any, actor: any, extra: Partial<Parameters<ApprovalsService['request']>[1]> = {}) {
   return db.$transaction((tx: any) =>

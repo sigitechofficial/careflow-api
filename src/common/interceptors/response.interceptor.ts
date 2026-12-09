@@ -14,6 +14,12 @@ type StandardResponse = {
   message: string;
   data?: unknown;
   meta?: unknown;
+  /**
+   * RP-37 maker / checker: what happened to a change that may need a second person
+   * (`{ outcome: 'APPLIED' | 'PENDING', requestId? }`). Carried at the top level next to `message`,
+   * where the admin reads it, so a change waiting for approval is never reported as done.
+   */
+  approval?: unknown;
 };
 
 @Injectable()
@@ -40,6 +46,7 @@ export class ResponseInterceptor implements NestInterceptor {
             message: result.message ?? 'Request successful',
             data: result.data ?? result,
             meta: result.meta ?? {},
+            ...('approval' in result ? { approval: result.approval } : {}),
           };
         }
 

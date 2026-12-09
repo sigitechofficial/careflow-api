@@ -110,6 +110,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-93 | High | Resetting one visit task deleted its record and soft-deleted the visit's MAR and observations; anyone with housekeeping complete could do it | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212`; admin `bea3fb73` | The carer app still learns of a reset task through job metadata `taskResets` (unchanged) |
 | RP-94 | High | "Unmark" consent hard-deleted the visit's consent-to-care record with no reason, actor, audit or branch check | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212`; admin `bea3fb73` | A carer re-recording consent on the same delivery still overwrites the record in place (next batch) |
 | RP-95 | Medium | A carer's attendance verification was overwritten by the next delivery after a visit reset | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212` | — |
+| RP-96 | High | Tests that should have caught batch 5 and journey regressions were not running or checked behaviour that no longer exists | Fixed | Batch 5 merge | API and admin: see the RP-96 entry | `pay-card-conflicts.int-spec.ts` (payroll, already failing on main) |
 
 ---
 
@@ -2250,6 +2251,39 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Status (2026-12-08): Fixed.** API `4131a212`.
   - Tests: `visit-attendance-verification.store.rp95.spec.ts` (2); `visit-delivery-reset.service.spec.ts` (verification superseded).
   - **Live (2026-12-08):** a verification row on visit `17a901fa…` was superseded by visit reset `cdb3be35-e3a0-4e9a-be88-f311d74db500`; a new current row for the same visit and carer could then be created (`bbda6f95…`); the visit now has one superseded and one current row.
+
+#### RP-96 — High — Tests that should have caught batch 5 and journey regressions were not running or checked behaviour that no longer exists
+- **Found:** 2026-12-09, merging main into batch 5 (`journey-financial-controls`) and running every suite, including the payroll integration suite (`npm run test:payroll-int`, its own `<db>_payroll_test` database).
+- **Problem:**
+  - Batch 5 added an `approvals` argument to `InvoiceRunsService`, `ServiceUserFundingService`, `VisitReconciliationsService` and `QuotationsService`, and changed `setBillableAmount` to take the signed-in user. Seven specs and two payroll integration specs still built the services the old way. Jest does not type-check specs (RP-70), so nothing failed.
+  - `test/payroll-int/enquiry-quotations.int-spec.ts` (20 tests) had drifted across three earlier journey changes and was failing on main (5 tests):
+    - it called `crm.linkServiceUser` and `quotations.createServiceUserFromQuote`, both removed when conversion became one flow (RP-10, `a029d927`, `55b1e366`);
+    - the drafter approved their own quote, which batch 5's maker / checker (RP-07 / RP-37) refuses;
+    - it expected the old contact notes and care-package result (RP-56, RP-13).
+  - Five `http-payroll-api.int-spec.ts` tests (Super Admin and pay-authorisation powers) were failing on main since the roles hotfix (RP-91): the test harness made "Super Admin" by name only, and the application now recognises built-in roles by system key.
+  - The enquiry legacy-quote panel returned the weekly amount and hourly rate as strings after batch 5 made those columns Decimal; every other amount in the quotation API is a number.
+  - `survey-outside-people.service.spec.ts` hard-coded a survey sent on 10 Nov 2026 against the real clock, so the 4-week rule test started failing on 8 Dec 2026.
+  - The admin referral inbox and the survey delete dialog still decided "Super Admin" / "Admin" from role names (RP-91 left these two in the admin).
+  - **Product defect found by the tests:** every batch 5 change that can wait for a second person (visit charge, invoice run, credit note, funding approve / resume, quote approve) returned `{ data, message, approval }`, but the global `ResponseInterceptor` dropped `approval`. The admin reads `res.approval.outcome` to tell the user a change is waiting, so a change waiting for approval was reported as done (for example "Billable amount saved" while the visit kept its old charge).
+  - The payroll test harness built `VisitReconciliationsService` with 6 of its 8 constructor arguments behind a cast, so any batch 5 approval path through it would crash.
+- **Fix:**
+  - `response.interceptor.ts`: the envelope carries `approval` at the top level next to `message` (`response.interceptor.spec.ts` +2: kept with the record's own `data.approval` untouched; absent when there is none).
+  - `test/payroll-int/harness.ts`: the reconciliation service gets a real `ApprovalsService` and registers its approval handler; `charge-audit-pay-time.int-spec.ts` and `pay-charge-separation.int-spec.ts` follow the RP-37 flow (the manager asks, the response says PENDING with the request id, a company-wide Admin with `billing.visit_reconciliations.override_approve` approves, the audit entry is written by the approver and names who asked); a charge on an approved invoice is refused with 409 and where to correct it.
+  - `approvals.service.ts`: Super Admin is `isSuperAdmin(actor)` (system key), not the role name; `ApprovalActor` carries `roleKeys`.
+  - Specs pass the new constructor arguments: `billing-scope.rp40`, `funding-split-coverage.rp21`, `visit-reconciliations.travel-fill`, `one-accepted-quote.db`, `quotation-client-payer`, and the payroll-int specs `charge-audit-pay-time`, `pay-charge-separation` (a full `RequestUser`).
+  - `enquiry-quotations.int-spec.ts` uses the current flows with real services:
+    - quotes are submitted by the drafter and approved by a second person (`approveQuote`: PENDING, then APPLIED);
+    - conversion goes through `EnquiryConversionService.fromQuote` (the quote page's "Create service user") with the real `CrmService`, `CareStartReadinessService` and `ConversionSideEffectsService`, and starts care with a recorded manager override (readiness has its own specs);
+    - the acting users are real user rows (funding lines record their approver), and the reference data conversion needs (Pre-admission / Active statuses, the Private funding type) is created in setup;
+    - expectations follow the current behaviour: the family payer becomes a contact, a referrer keeps their role, and repeating a conversion reports the same single care package;
+    - cleanup removes the care-start override and always disconnects and closes the shared PDF browser, so the run no longer hangs.
+  - `test/payroll-int/http-harness.ts`: a built-in role made by the harness gets its system key.
+  - `quotations.service.ts`: the legacy panel returns numbers (`num()`).
+  - `survey-outside-people.service.spec.ts`: the sending tests pin the clock to the fixtures' date.
+  - Admin: `ReferralInboxPage.tsx` and `SurveyDeleteDialog.tsx` use the signed-in user's role (from system keys). `SurveyDeleteDialog.test.tsx` adds a custom role named "Admin" that is not offered delete-anyway.
+- **Left (outside this journey, already failing on main `f8a57cce`):** the payroll integration suite fails on main in 17 or more files (`e2e-gate-a`, `carer-app-attendance`, `mileage-settlement`, `mileage-corrections`, `attendance*`, `approval-evidence`, `non-visit-holds`, `calendar-holds`, `lock-attendance-failures`, `audit-atomic-*`, `pay-card-conflicts`, and the pay-run steps of `charge-audit-pay-time` / `pay-charge-separation`). The common symptoms: a completed visit stays Pending review instead of being approved, so `PayrollRunsService.approve` refuses with "Only runs ready for review can be approved"; and a re-evaluation on read withdraws a manual invoice approval. `http-payroll-api` SI-15 / R-12 still expect Super Admin to have no financial powers, which commit `1cb8d954` deliberately gave it. Recorded for the payroll owner. The remaining type errors in specs and scripts are RP-70.
+- **Status (2026-12-09): Fixed** in the batch 5 merge.
+  - Test runs (batch 5 with main merged): API jest 6,819 passed before these fixes, with 4 failures (2 already failing on main, the medication contract time-out, and the survey date); `enquiry-quotations.int-spec.ts` 20/20 (was 5 failing on main); admin vitest 2,583/2,583 (400 files).
 
 **RP-92 follow-ups in the same hotfix (2026-12-08):**
 - The visit reset preview warns when a "potential missed visit" alert will follow (the planned start is past the visit's missed-visit time and nobody is clocked in after the reset) and who receives it; the admin dialog shows it under "After the reset". Raised by the main-branch session on visit `4970cb05…`. Live: on visit `8faf26bb…` the dialog shows "The visit was due to start 22 hours ago … a "potential missed visit" alert will be raised for it straight away…".

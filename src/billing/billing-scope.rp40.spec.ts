@@ -216,7 +216,7 @@ describe('RP-40 billing branch scope', () => {
         invoiceRun: { findMany: jest.fn(() => Promise.resolve([revive(run)])) },
         user: { findMany: jest.fn(() => Promise.resolve([])) },
       });
-      const s = new InvoiceRunsService(prisma, {} as never, {} as never, {} as never, {} as never, new OrgScopeService(prisma));
+      const s = new InvoiceRunsService(prisma, {} as never, {} as never, {} as never, {} as never, new OrgScopeService(prisma), {} as never);
       return { s, prisma };
     }
     const revive = (r: any) => ({

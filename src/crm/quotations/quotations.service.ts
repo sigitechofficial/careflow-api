@@ -836,8 +836,8 @@ export class QuotationsService implements OnModuleInit {
             (enquiry.stage === EnquiryStage.OFFER || hasLegacyFields) &&
             !enquiry.legacyQuoteReconciledAt,
           hasLegacyFields,
-          weeklyAmount: enquiry.quoteWeeklyAmount,
-          hourlyRate: enquiry.quoteHourlyRate,
+          weeklyAmount: num(enquiry.quoteWeeklyAmount),
+          hourlyRate: num(enquiry.quoteHourlyRate),
           sentAt: enquiry.quoteSentAt?.toISOString() ?? null,
           notes: enquiry.quoteNotes,
           reconciledAt: enquiry.legacyQuoteReconciledAt?.toISOString() ?? null,

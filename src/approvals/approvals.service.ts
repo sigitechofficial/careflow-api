@@ -19,6 +19,7 @@ import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { AuditEventType } from '@prisma/client';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import { isSuperAdmin } from '../common/auth/system-roles';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import {
@@ -34,10 +35,9 @@ import { type ApprovalSnapshot, canonicalSnapshot, snapshotHash } from './approv
 
 type Db = Prisma.TransactionClient | PrismaService;
 
-const SUPER_ADMIN = 'Super Admin';
 
 /** Who is acting: an office user, or the system (automatic quotes) acting under a user's name. */
-export type ApprovalActor = Pick<RequestUser, 'id'> & Partial<Pick<RequestUser, 'roles' | 'permissions' | 'assignedLocationIds'>>;
+export type ApprovalActor = Pick<RequestUser, 'id'> & Partial<Pick<RequestUser, 'roles' | 'roleKeys' | 'permissions' | 'assignedLocationIds'>>;
 
 export type ApplyContext = {
   /** The checker (or, for a single-person / system approval, the maker; null for SYSTEM). */
@@ -104,7 +104,7 @@ class StaleApprovalError extends Error {
 }
 
 export function hasPermission(actor: ApprovalActor, permission: string): boolean {
-  return Boolean(actor.roles?.includes(SUPER_ADMIN) || actor.permissions?.includes(permission));
+  return Boolean(isSuperAdmin(actor) || actor.permissions?.includes(permission));
 }
 
 function uniqueIds(ids: Array<string | null | undefined>): string[] {
