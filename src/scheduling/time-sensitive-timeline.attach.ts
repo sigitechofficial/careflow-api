@@ -177,6 +177,7 @@ export async function attachTimeSensitiveToTimelineJobs<T extends TimelineJobLik
       where: {
         serviceUserId: { in: suIds },
         deletedAt: null,
+        supersededAt: null,
         OR: [
           { scheduledDateTime: { gte: bounds.start, lte: bounds.end } },
           { actualDateTime: { gte: bounds.start, lte: bounds.end } },

@@ -280,6 +280,8 @@ export enum AuditAction {
   MEDICATION_PACK_DELIVERY_LOGGED = 'medication_pack_delivery_logged',
   MEDICATION_PACK_DELIVERY_RECONCILED = 'medication_pack_delivery_reconciled',
   MEDICATION_PACK_DELIVERY_COUNTERSIGNED = 'medication_pack_delivery_countersigned',
+  /** Manual stock-ledger movement: returned, destroyed or count correction (JRY-81). */
+  MEDICATION_STOCK_MOVEMENT_RECORDED = 'medication_stock_movement_recorded',
   MEDICATION_PACK_COMPARTMENT_ADDED = 'medication_pack_compartment_added',
   MEDICATION_PACK_COMPARTMENT_UPDATED = 'medication_pack_compartment_updated',
   MEDICATION_PACK_COMPARTMENT_REMOVED = 'medication_pack_compartment_removed',

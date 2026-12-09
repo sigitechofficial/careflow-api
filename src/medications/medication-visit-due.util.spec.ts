@@ -239,3 +239,21 @@ describe('filterSchedulesDueOnVisit', () => {
     expect(filterSchedulesDueOnVisit(med, MONDAY, morning)).toEqual([]);
   });
 });
+
+describe('doseBeforeFirstDose (JRY-145)', () => {
+  const { doseBeforeFirstDose, medicationScheduleDueOnVisit } = jest.requireActual('./medication-visit-due.util');
+  const med = { startDate: '2026-12-06', firstDoseTime: '17:11' };
+
+  it('skips doses before the prescribing time on the start date only', () => {
+    expect(doseBeforeFirstDose(med, '2026-12-06', '10:00')).toBe(true);
+    expect(doseBeforeFirstDose(med, '2026-12-06', '19:30')).toBe(false);
+    expect(doseBeforeFirstDose(med, '2026-12-07', '10:00')).toBe(false);
+    expect(doseBeforeFirstDose({ startDate: '2026-12-06' }, '2026-12-06', '10:00')).toBe(false);
+  });
+
+  it('keeps the 10:00 dose off the start-day visit', () => {
+    const window = { startHm: '10:00', endHm: '10:45' };
+    expect(medicationScheduleDueOnVisit({ medication: med, schedule: { dueTime: '10:00' }, visitDayKey: '2026-12-06', window })).toBe(false);
+    expect(medicationScheduleDueOnVisit({ medication: med, schedule: { dueTime: '10:00' }, visitDayKey: '2026-12-07', window })).toBe(true);
+  });
+});

@@ -127,7 +127,7 @@ export function buildMarExportPdf(
           undefined,
           ...dayCells.map(cell => {
             if (!cell) return undefined;
-            if (cell.cellState === 'recorded') return sanitizePdfColor(cell.color);
+            if (cell.cellState === 'recorded' || cell.cellState === 'not_on_visit') return sanitizePdfColor(cell.color);
             if (cell.cellState === 'due') return '#fef9c3';
             if (cell.cellState === 'na') return '#f8fafc';
             if (cell.cellState === 'prn') return '#eff6ff';

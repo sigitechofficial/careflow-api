@@ -57,11 +57,27 @@ export class MedicationNotificationHook {
     actorUserId?: string | null;
     actorEmployeeId?: string | null;
     metadata?: Record<string, unknown>;
+    /** PRN doses are taken when needed, so not giving one is not a missed required dose. */
+    isPrn?: boolean;
+    timeCritical?: boolean;
+    /** Set when a scheduled dose was given outside its window (minutes from due, negative = early). */
+    outsideWindowMinutes?: number | null;
+    timingExceptionReason?: string | null;
   }): Promise<void> {
     const missed = params.status === MedicationAdministrationStatus.MISSED;
     const refused = params.status === MedicationAdministrationStatus.REFUSED;
     const overLimit = params.prnOverLimitDetail?.trim() || null;
-    if (!missed && !refused && !params.controlled && !overLimit) return;
+    // A required (scheduled) dose recorded as not given, held or cancelled alerts the office when
+    // Settings › Alerts › "Required medication not given" is on (JRY-80). Missed and refused doses
+    // always alert, as before.
+    const notGiven =
+      !params.isPrn &&
+      (params.status === MedicationAdministrationStatus.NOT_GIVEN ||
+        params.status === MedicationAdministrationStatus.HELD ||
+        params.status === MedicationAdministrationStatus.CANCELLED) &&
+      (await this.requiredNotGivenAlertOn());
+    const offWindow = params.outsideWindowMinutes != null;
+    if (!missed && !refused && !notGiven && !offWindow && !params.controlled && !overLimit) return;
     if (!this.notifications) return;
 
     try {
@@ -100,13 +116,18 @@ export class MedicationNotificationHook {
       const suName = su.preferredName?.trim() || fullName;
       const statusLabel = STATUS_LABEL[params.status] ?? params.status.toLowerCase();
 
+      const critical = params.timeCritical ? 'Time-critical medication' : 'Medication';
       const title = missed
-        ? `Medication missed — ${suName}`
+        ? `${critical} missed — ${suName}`
         : refused
-          ? `Medication refused — ${suName}`
-          : overLimit
-            ? `PRN given over limit — ${suName}`
-            : `Controlled medication ${statusLabel} — ${suName}`;
+          ? `${critical} refused — ${suName}`
+          : notGiven
+            ? `${critical} not given — ${suName}`
+            : offWindow
+              ? `${critical} given ${Math.abs(params.outsideWindowMinutes!)} min ${params.outsideWindowMinutes! < 0 ? 'early' : 'late'} — ${suName}`
+              : overLimit
+              ? `PRN given over limit — ${suName}`
+              : `Controlled medication ${statusLabel} — ${suName}`;
 
       let when = '';
       if (params.occurredAt) {
@@ -116,7 +137,10 @@ export class MedicationNotificationHook {
       const drug = params.controlled
         ? `${params.medicationName} (controlled)`
         : params.medicationName;
-      const message = `${drug} was ${statusLabel}${when} — ${fullName}.${overLimit ? ` ${overLimit}.` : ''}`;
+      const timing = offWindow
+        ? ` Given ${Math.abs(params.outsideWindowMinutes!)} min ${params.outsideWindowMinutes! < 0 ? 'early' : 'late'}${params.timingExceptionReason ? `: ${params.timingExceptionReason}` : ''}.`
+        : '';
+      const message = `${drug} was ${statusLabel}${when} — ${fullName}.${overLimit ? ` ${overLimit}.` : ''}${timing}`;
 
       await this.notifications.notifyUsers({
         recipientUserIds: [...recipientIds],
@@ -124,7 +148,10 @@ export class MedicationNotificationHook {
         title,
         message,
         module: NotificationModule.SERVICE_CARE,
-        severity: NotificationSeverity.WARNING,
+        severity:
+          params.timeCritical && (missed || refused || notGiven || offWindow)
+            ? NotificationSeverity.CRITICAL
+            : NotificationSeverity.WARNING,
         recordType: 'MedicationAdministrationEvent',
         recordId: params.eventId,
         metadata: {
@@ -140,6 +167,50 @@ export class MedicationNotificationHook {
     } catch (err) {
       this.logger.warn(`Medication notification failed: ${(err as Error).message}`);
     }
+  }
+
+  /**
+   * Controlled-drug register (JRY-81): the ledger balance went below zero, so more was given than
+   * the register shows received. Always alerts the branch managers; it is a stock discrepancy.
+   */
+  async notifyStockDiscrepancy(params: {
+    serviceUserId: string;
+    medicationId: string;
+    medicationName: string;
+    balance: number;
+  }): Promise<void> {
+    if (!this.notifications) return;
+    try {
+      const su = await this.prisma.serviceUser.findFirst({
+        where: { id: params.serviceUserId, deletedAt: null },
+        select: { firstName: true, lastName: true, preferredName: true, locationId: true },
+      });
+      if (!su) return;
+      const recipientUserIds = await resolveManagerUserIds(this.prisma, { locationId: su.locationId });
+      if (!recipientUserIds.length) return;
+      const name = su.preferredName?.trim() || [su.firstName, su.lastName].filter(Boolean).join(' ').trim() || 'Service user';
+      await this.notifications.notifyUsers({
+        recipientUserIds,
+        type: NotificationType.MEDICATION_ALERT,
+        title: `Controlled drug stock discrepancy — ${name}`,
+        message: `${params.medicationName} (controlled): the register balance is ${params.balance}. More has been recorded as given than received. Count the stock and record a count correction with a witness.`,
+        module: NotificationModule.SERVICE_CARE,
+        severity: NotificationSeverity.CRITICAL,
+        recordType: 'ServiceUserMedication',
+        recordId: params.medicationId,
+        metadata: { serviceUserId: params.serviceUserId, medicationId: params.medicationId, balance: params.balance },
+      });
+    } catch (err) {
+      this.logger.warn(`Stock discrepancy notification failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** Settings › Alerts › "Required medication not given" (default on). */
+  private async requiredNotGivenAlertOn(): Promise<boolean> {
+    const row = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { alertRequiredMedicationNotGiven: true },
+    });
+    return row?.alertRequiredMedicationNotGiven ?? true;
   }
 
   private async userIdForEmployee(employeeId: string): Promise<string | null> {

@@ -1240,6 +1240,24 @@ model OrganisationGeneralSettings {
   alertActionsOverdueMinutes           Int                        @default(30)
   alertRequiredCheckNotTicked          Boolean                    @default(true)
   alertRequiredMedicationNotGiven      Boolean                    @default(true)
+  /// eMAR: a carer must be clocked in to the visit before recording a dose (JRY-79). Office staff
+  /// can still record on a carer's behalf from the MAR with a reason (the manager route).
+  marRequireCheckIn                    Boolean                    @default(true)
+  /// eMAR: what happens when a scheduled dose is given outside its window. OFF: nothing;
+  /// REASON (default): the carer gives a reason and the office is alerted; BLOCK: refused.
+  marDoseWindowMode                    String                     @default("REASON") @db.VarChar(16)
+  /// eMAR: minutes either side of the due time for a dose that is not time-critical
+  /// (a time-critical medicine uses its own tolerance).
+  marDoseWindowMinutes                 Int                        @default(60)
+  /// eMAR: a PRN medicine needs its indication, minimum gap and maximums before it can be saved (JRY-81).
+  marPrnLimitsRequired                 Boolean                    @default(true)
+  /// A medicine in the class of a recorded allergy (JRY-134). BLOCK (default): refused unless a
+  /// user with service_users.medications.allergy_override gives a reason; WARN: saved with a warning.
+  marAllergyConflictMode               String                     @default("BLOCK") @db.VarChar(16)
+  /// JRY-144: a regular medicine whose dose times no visit covers. BLOCK (needs a resolution) or WARN.
+  marUncoveredDoseMode                 String                     @default("BLOCK") @db.VarChar(16)
+  /// JRY-145: pausing, stopping, cancelling or restarting a medicine needs a reason and who authorised it.
+  marStatusChangeDetailsRequired       Boolean                    @default(true)
   alertScheduleJobsBeforeHours         Int                        @default(24)
   alertBeepOnNewAlert                  Boolean                    @default(true)
   alertFluidAlertsEnabled              Boolean                    @default(false)
@@ -2601,6 +2619,7 @@ model ComplianceReminder {
 enum ReviewReminderSubject {
   CARE_PLAN
   ASSESSMENT
+  MEDICATION_REVIEW
 
   @@schema("service_users")
 }
@@ -7202,6 +7221,33 @@ model MedicationPackItem {
   @@schema("service_users")
 }
 
+/// Every pause, stop, cancel or restart of a medicine, with the clinical reason and who authorised it (JRY-145).
+/// Append-only: corrections are a new change.
+model MedicationStatusChange {
+  id                      String                 @id @default(uuid()) @db.Uuid
+  serviceUserMedicationId String                 @db.Uuid
+  serviceUserId           String                 @db.Uuid
+  fromStatus              MedicationRecordStatus
+  toStatus                MedicationRecordStatus
+  /// COURSE_COMPLETED, PRESCRIBER_STOPPED, ADVERSE_REACTION, HOSPITAL_CHANGE, MEDICATION_REVIEW, REPLACED, PERSON_DECLINED, ENTERED_IN_ERROR, OTHER
+  reasonCode              String?                @db.VarChar(32)
+  reasonNotes             String?                @db.VarChar(1000)
+  /// GP, PHARMACIST, HOSPITAL, NURSE_PRESCRIBER, OTHER_PRESCRIBER
+  authorisedByRole        String?                @db.VarChar(32)
+  authorisedByName        String?                @db.VarChar(200)
+  /// Where the instruction came from, e.g. "GP letter 3 Dec", "discharge summary".
+  sourceReference         String?                @db.VarChar(300)
+  effectiveAt             DateTime
+  recordedByUserId        String?                @db.Uuid
+  createdAt               DateTime               @default(now())
+
+  medication ServiceUserMedication @relation(fields: [serviceUserMedicationId], references: [id])
+
+  @@index([serviceUserMedicationId, createdAt])
+  @@index([serviceUserId])
+  @@schema("service_users")
+}
+
 model ServiceUserMedication {
   id                       String                     @id @default(uuid()) @db.Uuid
   serviceUserId            String                     @db.Uuid
@@ -7244,6 +7290,12 @@ model ServiceUserMedication {
   prnMaxDosesIn24Hours     Int?
   /// PRN only, optional: most to give at one time (free text, e.g. "2 tablets").
   prnMaxDosePerTime        String?                    @db.VarChar(100)
+  /// JRY-144: how dose times that no visit covers are given (FAMILY_OR_SELF, VISIT_TO_BE_ADDED) and why.
+  doseCoverageResolution   String?                    @db.VarChar(24)
+  doseCoverageNote         String?                    @db.VarChar(500)
+  /// JRY-145: on the start date, doses due before this time (HH:mm, organisation time) are not due.
+  /// Set to the prescribing time when a medicine starts the day it is added.
+  firstDoseTime            String?                    @db.VarChar(5)
   isActive                 Boolean                    @default(true)
   createdAt                DateTime                   @default(now())
   updatedAt                DateTime                   @updatedAt
@@ -7261,6 +7313,7 @@ model ServiceUserMedication {
   frequency              MedicationFrequency?            @relation(fields: [frequencyId], references: [id])
   schedules              MedicationSchedule[]
   events                 MedicationAdministrationEvent[]
+  statusChanges          MedicationStatusChange[]
   stockRecords           MedicationStockRecord[]
   supplyProfile          MedicationSupplyProfile?
   supplyDeliveries       MedicationSupplyDelivery[]
@@ -7390,6 +7443,11 @@ model MedicationAdministrationEvent {
   witnessAbsentReasonCode String?                        @db.VarChar(32)
   correctionReason        String?
   correctionNotes         String?
+  /// MAR records are append-only. A correction creates a new event and stamps the one it
+  /// replaces with supersededAt / supersededByEventId; the replaced record stays on file.
+  /// Current-state reads (carer MAR, charts, dashboards, reports, PRN limits) ignore superseded rows.
+  supersededAt            DateTime?
+  supersededByEventId     String?                        @unique @db.Uuid
   medicationNameSnapshot  String?
   doseSnapshot            String?
   strengthSnapshot        String?
@@ -7406,6 +7464,10 @@ model MedicationAdministrationEvent {
   /// PRN dose given inside the minimum gap or over the 24-hour maximum set on the medicine.
   prnOverLimit            Boolean                        @default(false)
   prnOverLimitDetail      String?                        @db.VarChar(300)
+  /// Minutes between the dose's due time and when it was recorded given (negative = early).
+  minutesFromDue          Int?
+  /// Why a scheduled dose was given outside its window (JRY-79).
+  timingExceptionReason   String?                        @db.VarChar(500)
   isActive                Boolean                        @default(true)
   createdAt               DateTime                       @default(now())
   updatedAt               DateTime                       @updatedAt
@@ -7427,8 +7489,11 @@ model MedicationAdministrationEvent {
   notGivenReason         MedicationNotGivenReason?      @relation(fields: [notGivenReasonId], references: [id])
   statusCodeRef          MedicationStatusCode?          @relation(fields: [statusCodeId], references: [id])
   bodyMapMedicationSites BodyMapMedicationSite[]
+  supersededBy           MedicationAdministrationEvent? @relation("MarEventCorrection", fields: [supersededByEventId], references: [id], onDelete: Restrict)
+  supersedes             MedicationAdministrationEvent? @relation("MarEventCorrection")
 
   @@index([serviceUserId])
+  @@index([supersededAt])
   @@index([managerReviewedAt])
   @@index([serviceUserMedicationId])
   @@index([scheduledDateTime])
@@ -7545,6 +7610,12 @@ model MedicationReview {
   outcome        String?
   notes          String?
   nextReviewDate DateTime?
+  /// JRY-146: the clinician who carried out the review (GP, PHARMACIST, NURSE_PRESCRIBER, OTHER_PRESCRIBER) and their name.
+  reviewerRole   String?   @db.VarChar(32)
+  reviewerName   String?   @db.VarChar(200)
+  /// JRY-146: what changed as a result, and the medicines it concerned.
+  changesMade    String?
+  medicationIds  String[]  @default([]) @db.Uuid
   isActive       Boolean   @default(true)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -7571,6 +7642,15 @@ model MedicationStockRecord {
   movementDate            DateTime                    @default(now())
   notes                   String?
   recordedById            String?                     @db.Uuid
+  /// Stock ledger (JRY-81): the delivery this receipt came from (ADDED).
+  deliveryId              String?                     @unique @db.Uuid
+  /// Stock ledger (JRY-81): the MAR event this dose came from (USED), or that a correction reversed (ADJUSTED).
+  administrationEventId   String?                     @db.Uuid
+  /// Why stock was adjusted, returned or destroyed; required for manual movements.
+  reason                  String?                     @db.VarChar(500)
+  /// Second person for a controlled-drug manual movement (return, destruction, count correction).
+  witnessName             String?                     @db.VarChar(200)
+  recordedByUserId        String?                     @db.Uuid
   isActive                Boolean                     @default(true)
   createdAt               DateTime                    @default(now())
   updatedAt               DateTime                    @updatedAt
@@ -7579,6 +7659,7 @@ model MedicationStockRecord {
   medication ServiceUserMedication @relation(fields: [serviceUserMedicationId], references: [id])
   recordedBy Employee?             @relation("MedStockRecordedBy", fields: [recordedById], references: [id])
 
+  @@unique([administrationEventId, movementType])
   @@index([serviceUserMedicationId])
   @@index([movementDate])
   @@index([deletedAt])

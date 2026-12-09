@@ -1,6 +1,7 @@
 import { carerPhotoConsent } from '../service-user-privacy/service-user-privacy.util';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -110,6 +111,7 @@ import {
   resolveStoredNightDuty,
 } from '../service-user-visit-plans/visit-plan-night-duty.util';
 import {
+  combineOperationalDateAndHm,
   dayKeyInTimeZone,
   formatHmInTimeZone,
   operationalDayBounds,
@@ -189,6 +191,20 @@ import {
   pickVisitDoseRecords,
   visitDoseRecordWhere,
 } from './medication/employee-app-mar-visit-dose-record.util';
+import {
+  CURRENT_MAR_EVENT,
+  MAR_CORRECTION_REASON_MIN_LENGTH,
+  requireMarCorrectionReason,
+  sameRecordedDose,
+  supersedeMarEvent,
+} from '../medications/mar-record.util';
+import {
+  MAR_SETTINGS_SELECT,
+  marDoseOutsideWindow,
+  parseMarSettings,
+} from '../organisation-general-settings/mar-settings.util';
+import { recordDoseUsed, reverseDoseUsed, stockBalance } from '../medications/medication-stock-ledger.util';
+import { describeAllergyMatches, matchMedicationAllergies } from '../medications/medication-allergy-match.util';
 import {
   buildMarAdminEchoFields,
   emptyMarAdminEchoFields,
@@ -3796,9 +3812,8 @@ export class EmployeeAppVisitsService {
     if (!med) throw new NotFoundException('Medication not found for this visit');
 
     const allergies = await this.loadAllergies(ctx.job.serviceUserId);
-    const allergyHit = allergies.some((a) =>
-      med.medicationName.toLowerCase().includes(a.toLowerCase()),
-    );
+    // JRY-134: by drug class, not by text (a penicillin allergy flags Amoxicillin).
+    const allergyHit = matchMedicationAllergies(med.medicationName, allergies).length > 0;
     if (allergyHit && !dto.allergyAcknowledged) {
       validationError('allergyAcknowledged is required when allergy warning applies');
     }
@@ -3807,23 +3822,40 @@ export class EmployeeAppVisitsService {
     }
 
     const mapped = mapMarOutcomeCode(dto.outcomeCode);
-    let catalogReasonRequiresNotes = false;
-    const reasonLabel = dto.reasonCode?.trim();
-    if (reasonLabel) {
-      const catalogReason = await this.prisma.visitOutcomeReasonCatalog.findFirst({
-        where: {
-          isActive: true,
-          label: { equals: reasonLabel, mode: 'insensitive' },
-          outcome: {
-            isActive: true,
-            area: VisitOutcomeArea.MEDICATION,
-            code: mapped.statusCode,
-          },
-        },
-        select: { requiresNotes: true },
+    // Outcomes and their reasons come from the governed MAR catalogue (Settings › Visit outcomes,
+    // medication): an unknown code is refused, and an outcome that has catalogue reasons must give
+    // one of them (JRY-80).
+    const outcomeRow = await this.prisma.visitOutcomeCatalog.findFirst({
+      where: {
+        isActive: true,
+        area: VisitOutcomeArea.MEDICATION,
+        code: { equals: mapped.statusCode, mode: 'insensitive' },
+      },
+      select: {
+        code: true,
+        reasons: { where: { isActive: true }, select: { label: true, requiresNotes: true } },
+      },
+    });
+    if (!outcomeRow) {
+      const allowed = await this.prisma.visitOutcomeCatalog.findMany({
+        where: { isActive: true, area: VisitOutcomeArea.MEDICATION },
+        select: { code: true },
+        orderBy: { sortOrder: 'asc' },
       });
-      catalogReasonRequiresNotes = catalogReason?.requiresNotes === true;
+      validationError(
+        `Unknown MAR outcome "${dto.outcomeCode}". Use one of: ${allowed.map((o) => o.code).join(', ')}`,
+      );
     }
+    const reasonLabel = dto.reasonCode?.trim();
+    const catalogReason = reasonLabel
+      ? outcomeRow.reasons.find((r) => r.label.toLowerCase() === reasonLabel.toLowerCase())
+      : undefined;
+    if (outcomeRow.reasons.length > 0 && !catalogReason) {
+      validationError(
+        `A reason from the list is required for this outcome: ${outcomeRow.reasons.map((r) => r.label).join(' | ')}`,
+      );
+    }
+    const catalogReasonRequiresNotes = catalogReason?.requiresNotes === true;
     assertMarCarerAdministrationFields({
       outcomeCode: mapped.statusCode,
       supportLevel: dto.supportLevel,
@@ -3841,6 +3873,57 @@ export class EmployeeAppVisitsService {
     const recordedAt = new Date(dto.deviceRecordedAt);
     if (Number.isNaN(recordedAt.getTime())) {
       validationError('deviceRecordedAt must be a valid ISO date-time');
+    }
+
+    // JRY-79: doses are recorded at the person's side, during the visit, near their due time.
+    // Settings › Dom Care › Medication recording; office staff can record on a carer's behalf
+    // from the MAR with a reason (the manager route).
+    const marSettings = parseMarSettings(
+      await this.prisma.organisationGeneralSettings.findFirst({ select: MAR_SETTINGS_SELECT }),
+    );
+    if (marSettings.requireCheckIn) {
+      const myAllocation = ctx.job.allocations.find((a) => a.employeeId === employeeId);
+      if (!myAllocation?.actualStartDateTime && !ctx.checkIn) {
+        contractError('NOT_CHECKED_IN', 'Clock in to the visit before recording medication');
+      }
+    }
+    const dueAt =
+      !isPrn && schedule?.dueTime
+        ? combineOperationalDateAndHm(
+            dayKeyInTimeZone(ctx.primaryVisit.scheduledStartDateTime, ctx.timeZone),
+            formatHm(schedule.dueTime) ?? '',
+            ctx.timeZone,
+          )
+        : null;
+    const minutesFromDue =
+      dueAt && !Number.isNaN(dueAt.getTime())
+        ? Math.round((recordedAt.getTime() - dueAt.getTime()) / 60_000)
+        : null;
+    let timingExceptionReason: string | null = null;
+    let outsideWindowMinutes: number | null = null;
+    if (minutesFromDue != null && mapped.status === MedicationAdministrationStatus.GIVEN) {
+      const window = marDoseOutsideWindow({
+        minutesFromDue,
+        timeCritical: Boolean(med.timeCritical),
+        medicineToleranceMinutes: med.timeToleranceMinutes,
+        settings: marSettings,
+      });
+      if (window.outside && marSettings.windowMode !== 'OFF') {
+        const when = `${Math.abs(minutesFromDue)} min ${minutesFromDue < 0 ? 'early' : 'late'} (window ±${window.toleranceMinutes} min)`;
+        if (marSettings.windowMode === 'BLOCK') {
+          contractError('MAR_OUTSIDE_DOSE_WINDOW', `This dose is ${when}. Ask the office to record it with a reason.`);
+        }
+        timingExceptionReason = dto.timingExceptionReason?.trim() || null;
+        if (!timingExceptionReason || timingExceptionReason.length < MAR_CORRECTION_REASON_MIN_LENGTH) {
+          throw new ConflictException({
+            code: 'MAR_TIMING_REASON_REQUIRED',
+            message: `This dose is ${when}. Give a reason of at least ${MAR_CORRECTION_REASON_MIN_LENGTH} characters; the office will be told.`,
+            minutesFromDue,
+            toleranceMinutes: window.toleranceMinutes,
+          });
+        }
+        outsideWindowMinutes = minutesFromDue;
+      }
     }
     const witness = resolveMedicationWitnessColumns(
       Boolean(med.isControlledMedication),
@@ -3874,40 +3957,58 @@ export class EmployeeAppVisitsService {
       ...witness,
       prnReason: dto.prnIndication ?? null,
       prnOutcome: dto.prnEffectiveness ?? null,
+      minutesFromDue,
+      timingExceptionReason,
     };
 
-    // A carer re-saving a dose (app "Update") replaces this visit's record for that
-    // dose instead of adding another one. Serialise per visit + medicine so two saves
-    // arriving together still end up as a single record.
-    const { saved: created, previous } = await this.prisma.$transaction(async (tx) => {
+    // The MAR is append-only (JRY-78). Every PRN dose given is its own record. A scheduled dose
+    // has one current record per visit: saving the same outcome again changes nothing, and a
+    // different outcome is a correction that needs a reason, creates a new record and marks the
+    // old one superseded (it stays on file). Serialise per visit + medicine so two saves arriving
+    // together cannot both become the current record.
+    const { saved: created, previous, unchanged } = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`mar-dose:${ctx.primaryVisit.id}:${med.id}`}))`;
-      const previous = await tx.medicationAdministrationEvent.findFirst({
-        where: visitDoseRecordWhere({
-          serviceUserId: ctx.job.serviceUserId,
-          visitId: ctx.primaryVisit.id,
-          medicationId: med.id,
-          isPrn,
-          schedule,
-        }),
-        orderBy: { createdAt: 'desc' },
-      });
+      const previous = isPrn
+        ? null
+        : await tx.medicationAdministrationEvent.findFirst({
+            where: visitDoseRecordWhere({
+              serviceUserId: ctx.job.serviceUserId,
+              visitId: ctx.primaryVisit.id,
+              medicationId: med.id,
+              isPrn,
+              schedule,
+            }),
+            orderBy: { createdAt: 'desc' },
+          });
+      if (previous && sameRecordedDose(previous, doseFields)) {
+        return { saved: previous, previous: null, unchanged: true };
+      }
+      // JRY-145: a stopped, paused or cancelled medicine takes no new doses. A dose already
+      // recorded on this visit can still be corrected.
+      if (!previous && med.status !== MedicationRecordStatus.ACTIVE) {
+        contractError(
+          'MEDICATION_NOT_ACTIVE',
+          `${med.medicationName} is ${med.status.toLowerCase()}; no new dose can be recorded. Contact the office if it was given.`,
+        );
+      }
+      const correctionReason = previous ? requireMarCorrectionReason(dto.correctionReason) : null;
       // A PRN dose given inside the minimum gap or over the 24-hour maximum is still
       // saved; it is marked so the office is told and can review it.
       let prnOverLimit: string | null = null;
       if (isPrn && mapped.status === MedicationAdministrationStatus.GIVEN) {
         const limits = prnLimitsFromMedication(med);
+        // Every current PRN dose of this medicine in the 24 hours before this one, on any visit.
         const others = await tx.medicationAdministrationEvent.findMany({
           where: {
+            ...CURRENT_MAR_EVENT,
             serviceUserId: ctx.job.serviceUserId,
             serviceUserMedicationId: med.id,
-            deletedAt: null,
             isPrn: true,
             status: MedicationAdministrationStatus.GIVEN,
             actualDateTime: {
               gte: new Date(recordedAt.getTime() - 24 * 3_600_000),
               lte: recordedAt,
             },
-            ...(previous ? { id: { not: previous.id } } : {}),
           },
           select: { actualDateTime: true },
         });
@@ -3926,52 +4027,73 @@ export class EmployeeAppVisitsService {
         prnOverLimitDetail: prnOverLimit,
       };
 
-      const saved = previous
-        ? await tx.medicationAdministrationEvent.update({
-            where: { id: previous.id },
-            data: { ...doseFields, ...overLimitFields, statusCodeId: null },
-          })
-        : await tx.medicationAdministrationEvent.create({
-            data: {
-              ...doseFields,
-              ...overLimitFields,
-              serviceUserId: ctx.job.serviceUserId,
-              serviceUserMedicationId: med.id,
-              scheduledDateTime: ctx.primaryVisit.scheduledStartDateTime,
-              visitId: ctx.primaryVisit.id,
-              isPrn,
-              medicationNameSnapshot: med.medicationName,
-              doseSnapshot: med.dose,
-              strengthSnapshot: med.strength,
-              routeNameSnapshot: med.route?.name ?? null,
-            },
-          });
-      return { saved, previous };
-    });
-
-    if (previous) {
+      const saved = await tx.medicationAdministrationEvent.create({
+        data: {
+          ...doseFields,
+          ...overLimitFields,
+          serviceUserId: ctx.job.serviceUserId,
+          serviceUserMedicationId: med.id,
+          // The dose's own due time (JRY-79); PRN and unscheduled doses keep the visit start.
+          scheduledDateTime:
+            dueAt && !Number.isNaN(dueAt.getTime()) ? dueAt : ctx.primaryVisit.scheduledStartDateTime,
+          visitId: ctx.primaryVisit.id,
+          isPrn,
+          correctionReason,
+          medicationNameSnapshot: med.medicationName,
+          doseSnapshot: med.dose,
+          strengthSnapshot: med.strength,
+          routeNameSnapshot: med.route?.name ?? null,
+        },
+      });
+      if (previous) await supersedeMarEvent(tx, previous.id, saved.id, new Date(), null);
+      // Stock ledger (JRY-81): a given dose uses stock; a superseded given dose gives it back.
+      if (previous?.status === MedicationAdministrationStatus.GIVEN) {
+        await reverseDoseUsed(tx, {
+          supersededEventId: previous.id,
+          at: new Date(),
+          reason: correctionReason ?? 'corrected',
+          employeeId,
+        });
+      }
+      if (saved.status === MedicationAdministrationStatus.GIVEN) {
+        await recordDoseUsed(tx, {
+          eventId: saved.id,
+          medicationId: med.id,
+          dose: saved.doseGiven ?? med.dose,
+          at: recordedAt,
+          employeeId,
+        });
+      }
+      // Every MAR record is audited when it is written, with the record it replaces if any.
       await this.auditLogs.logAudit({
+        tx,
         userId: undefined,
         module: AuditModule.MEDICATION,
         action: AuditAction.MEDICATION_ADMINISTERED,
         recordType: 'MedicationAdministrationEvent',
-        recordId: created.id,
-        oldValues: auditSnapshot(previous),
-        newValues: auditSnapshot(created),
+        recordId: saved.id,
+        oldValues: previous ? auditSnapshot(previous) : {},
+        newValues: auditSnapshot(saved),
         metadata: {
           serviceUserId: ctx.job.serviceUserId,
           scheduledJobId: jobId,
           employeeId,
           channel: 'employee_app',
-          correction: true,
+          correction: Boolean(previous),
+          supersedesEventId: previous?.id ?? null,
+          correctionReason,
         },
       });
-    }
+      return { saved, previous, unchanged: false };
+    });
 
-    // Tell the office about a new record, or an existing one whose outcome changed
-    // or that has just gone over its PRN limit.
+    // Tell the office about a new record, a correction that changed the outcome,
+    // or a PRN dose over its limit.
     const newlyOverLimit = created.prnOverLimit && !previous?.prnOverLimit;
-    if (!previous || previous.status !== created.status || newlyOverLimit) {
+    if (
+      !unchanged &&
+      (!previous || previous.status !== created.status || newlyOverLimit || outsideWindowMinutes != null)
+    ) {
       await this.medNotifications.notifyAdministrationEvent({
         eventId: created.id,
         serviceUserId: ctx.job.serviceUserId,
@@ -3981,8 +4103,25 @@ export class EmployeeAppVisitsService {
         prnOverLimitDetail: created.prnOverLimitDetail,
         occurredAt: recordedAt,
         actorEmployeeId: employeeId,
+        isPrn,
+        timeCritical: Boolean(med.timeCritical),
+        outsideWindowMinutes,
+        timingExceptionReason,
         metadata: { medicationId: med.id, scheduledJobId: jobId },
       });
+    }
+
+    // Controlled-drug register (JRY-81): more given than the register shows received.
+    if (!unchanged && med.isControlledMedication && created.status === MedicationAdministrationStatus.GIVEN) {
+      const stock = await stockBalance(this.prisma, med.id);
+      if (stock.balance != null && stock.balance < 0) {
+        await this.medNotifications.notifyStockDiscrepancy({
+          serviceUserId: ctx.job.serviceUserId,
+          medicationId: med.id,
+          medicationName: med.medicationName,
+          balance: stock.balance,
+        });
+      }
     }
 
     // When the scheduled MAR round is fully recorded, close eMAR-linked visit tasks
@@ -6476,7 +6615,11 @@ export class EmployeeAppVisitsService {
         serviceUserId: input.serviceUserId,
         deletedAt: null,
         isActive: true,
-        status: MedicationRecordStatus.ACTIVE,
+        // JRY-145: a dose recorded on this visit still counts after the medicine is stopped.
+        OR: [
+          { status: MedicationRecordStatus.ACTIVE },
+          { events: { some: { ...CURRENT_MAR_EVENT, visitId: input.visitId } } },
+        ],
         medicationKind: { not: MedicationKind.PRN },
         schedules: {
           some: {
@@ -6509,6 +6652,7 @@ export class EmployeeAppVisitsService {
         where: {
           serviceUserId: input.serviceUserId,
           deletedAt: null,
+          supersededAt: null,
           status: MedicationAdministrationStatus.GIVEN,
           OR: [
             { scheduledDateTime: { gte: start, lte: end } },
@@ -6653,7 +6797,10 @@ export class EmployeeAppVisitsService {
         serviceUserId: ctx.job.serviceUserId,
         deletedAt: null,
         isActive: true,
-        status: MedicationRecordStatus.ACTIVE,
+        OR: [
+          { status: MedicationRecordStatus.ACTIVE },
+          { events: { some: { ...CURRENT_MAR_EVENT, visitId: ctx.primaryVisit.id } } },
+        ],
         medicationKind: { not: MedicationKind.PRN },
         schedules: {
           some: {
@@ -6686,6 +6833,7 @@ export class EmployeeAppVisitsService {
         where: {
           serviceUserId: ctx.job.serviceUserId,
           deletedAt: null,
+          supersededAt: null,
           status: MedicationAdministrationStatus.GIVEN,
           OR: [
             { scheduledDateTime: { gte: start, lte: end } },
@@ -6914,7 +7062,6 @@ export class EmployeeAppVisitsService {
     const roundCode = ctx.medicationRoundCode;
     const visitWindow = this.resolveVisitMedicationHmWindow(ctx);
     const allergies = await this.loadAllergies(ctx.job.serviceUserId);
-    const allergyLower = allergies.map((a) => a.toLowerCase());
 
     const round = roundCode
       ? await this.prisma.medicationAdministrationRound.findFirst({
@@ -6930,7 +7077,11 @@ export class EmployeeAppVisitsService {
           serviceUserId: ctx.job.serviceUserId,
           deletedAt: null,
           isActive: true,
-          status: MedicationRecordStatus.ACTIVE,
+          // JRY-145: a medicine stopped after a dose was recorded on this visit stays listed.
+          OR: [
+            { status: MedicationRecordStatus.ACTIVE },
+            { events: { some: { ...CURRENT_MAR_EVENT, visitId: ctx.primaryVisit.id } } },
+          ],
           medicationKind: { not: MedicationKind.PRN },
           schedules: {
             some: {
@@ -6952,6 +7103,7 @@ export class EmployeeAppVisitsService {
           isControlledMedication: true,
           timeCritical: true,
           medicationPackId: true,
+          status: true,
           ...VISIT_DUE_MEDICATION_SELECT,
           route: { select: { name: true } },
           schedules: {
@@ -6971,12 +7123,16 @@ export class EmployeeAppVisitsService {
           serviceUserId: ctx.job.serviceUserId,
           deletedAt: null,
           isActive: true,
-          status: MedicationRecordStatus.ACTIVE,
+          OR: [
+            { status: MedicationRecordStatus.ACTIVE },
+            { events: { some: { ...CURRENT_MAR_EVENT, visitId: ctx.primaryVisit.id } } },
+          ],
           medicationKind: MedicationKind.PRN,
         },
         orderBy: { medicationName: 'asc' },
         select: {
           id: true,
+          status: true,
           medicationName: true,
           dose: true,
           strength: true,
@@ -7086,6 +7242,7 @@ export class EmployeeAppVisitsService {
               where: {
                 serviceUserId: ctx.job.serviceUserId,
                 deletedAt: null,
+                supersededAt: null,
                 serviceUserMedicationId: { in: medIds },
                 OR: [
                   { scheduledDateTime: { gte: start, lte: end } },
@@ -7205,6 +7362,7 @@ export class EmployeeAppVisitsService {
             where: {
               serviceUserId: ctx.job.serviceUserId,
               deletedAt: null,
+              supersededAt: null,
               isPrn: true,
               status: MedicationAdministrationStatus.GIVEN,
               serviceUserMedicationId: { in: prnMeds.map((m) => m.id) },
@@ -7245,7 +7403,8 @@ export class EmployeeAppVisitsService {
           ? m.schedules[0].round.name
           : null;
       const detailParts = [dose, route, timing].filter(Boolean);
-      const allergyHit = allergyLower.some((a) => m.medicationName.toLowerCase().includes(a));
+      const allergyMatches = matchMedicationAllergies(m.medicationName, allergies);
+      const allergyHit = allergyMatches.length > 0;
       const adminRules =
         'medicationPack' in m &&
         m.medicationPack?.adminRules &&
@@ -7255,6 +7414,11 @@ export class EmployeeAppVisitsService {
       const tags: Array<{ id: string; label: string; tone: Tone }> = [];
       if (allergyHit) tags.push({ id: 'allergy', label: 'Allergy', tone: 'danger' });
       if (m.isControlledMedication) tags.push({ id: 'cd', label: 'CD', tone: 'warning' });
+      // JRY-145: listed only because a dose was recorded on this visit before it was stopped.
+      const medicationStatus = 'status' in m ? m.status : MedicationRecordStatus.ACTIVE;
+      if (medicationStatus !== MedicationRecordStatus.ACTIVE) {
+        tags.push({ id: 'stopped', label: medicationStatus === MedicationRecordStatus.PAUSED ? 'Paused' : 'Stopped', tone: 'neutral' });
+      }
       if (Boolean(m.timeCritical) || Boolean(adminRules.timeCritical)) {
         tags.push({ id: 'time_critical', label: 'Time-critical', tone: 'warning' });
       }
@@ -7266,9 +7430,7 @@ export class EmployeeAppVisitsService {
         'schedules' in m && m.schedules[0]?.dueTime ? String(m.schedules[0].dueTime) : null;
       const scheduledDoseId = isPrn ? `${m.id}:prn` : `${m.id}:${dueTime ?? 'dose'}`;
       const prnInfo = isPrn && 'prnMinGapHours' in m ? prnInfoFor(m) : null;
-      const relatedAllergy = allergyHit
-        ? allergyLower.find((a) => m.medicationName.toLowerCase().includes(a)) ?? null
-        : null;
+      const relatedAllergy = allergyHit ? allergyMatches.map((x) => x.allergy).join(', ') : null;
 
       return {
         id: m.id,
@@ -7284,9 +7446,11 @@ export class EmployeeAppVisitsService {
         controlled: Boolean(m.isControlledMedication),
         timeCritical: Boolean(m.timeCritical) || Boolean(adminRules.timeCritical),
         allergyWarning: Boolean(allergyHit),
-        allergyWarningMessage: relatedAllergy ? `Related allergy: ${relatedAllergy}` : null,
+        allergyWarningMessage: allergyHit ? `Allergy: ${describeAllergyMatches(allergyMatches)}` : null,
         relatedAllergy,
         dueStatus: isPrn ? (echo.done ? 'recorded' : 'prn') : echo.done ? 'recorded' : 'due',
+        /** JRY-145: not ACTIVE means no new dose can be recorded; the recorded one can be corrected. */
+        medicationStatus,
         countsTowardScheduledProgress: !isPrn,
         prnInfo,
         // Flat copies of the PRN lines the carer app shows on the row and the dose sheet.
@@ -7341,7 +7505,7 @@ export class EmployeeAppVisitsService {
       packs: activePacks,
       visitRound,
       visitWindow,
-      allergyLower,
+      recordedAllergies: allergies,
       eventByMed,
       bodyMapSiteByMedId,
       timeZone: ctx.timeZone,

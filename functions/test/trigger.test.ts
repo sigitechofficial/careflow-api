@@ -142,7 +142,7 @@ describe('triggerJob', () => {
 });
 
 describe('job catalogue', () => {
-  it('has the 15 function jobs with 6-field NCRONTAB schedules', () => {
+  it('has the 16 function jobs with 6-field NCRONTAB schedules', () => {
     assert.deepEqual(
       FUNCTION_JOBS.map((j) => [j.name, j.schedule]),
       [
@@ -156,6 +156,7 @@ describe('job catalogue', () => {
         ['supervision-reminders', '0 10 * * * *'],
         ['compliance-expiry-reminders', '0 20 * * * *'],
         ['assessment-review-reminders', '0 25 * * * *'],
+        ['medication-review-reminders', '0 30 * * * *'],
         ['policy-acknowledgement-reminders', '0 35 * * * *'],
         ['referral-mailbox-check', '0 */2 * * * *'],
         ['recruitment-application-summary', '0 40 * * * *'],

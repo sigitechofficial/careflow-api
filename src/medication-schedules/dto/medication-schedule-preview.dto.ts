@@ -1,46 +1,24 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { MedicationKind, MedicationSchedulePattern } from '@prisma/client';
 import { Type } from 'class-transformer';
+import { CreateMedicationScheduleItemDto } from '../../service-user-medications/dto/create-medication-schedule-item.dto';
 import {
   ArrayMinSize,
   IsArray,
-  IsBoolean,
   IsDateString,
   IsEnum,
   IsInt,
   IsOptional,
-  IsString,
-  IsUUID,
-  Matches,
   Max,
-  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
 
-export class MedicationSchedulePreviewItemDto {
-  @ApiProperty({ example: '08:00' })
-  @IsString()
-  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)
-  dueTime!: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(150)
-  dueVisitName?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsUUID()
-  roundId?: string;
-
-  @ApiPropertyOptional({ type: [String], example: ['MONDAY', 'WEDNESDAY', 'FRIDAY'] })
-  @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  daysOfWeek?: string[];
-}
+/**
+ * A preview item is exactly a saved schedule item, so the dialog can send the same payload to both
+ * (JRY-144: a separate copy without `dose` made every preview fail with 400).
+ */
+export class MedicationSchedulePreviewItemDto extends CreateMedicationScheduleItemDto {}
 
 export class MedicationSchedulePreviewDto {
   @ApiProperty({ example: '2026-05-01' })
