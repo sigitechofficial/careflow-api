@@ -196,6 +196,8 @@ export function detectVisitExceptions(input: {
   const completing =
     visit.status === ScheduledVisitStatus.COMPLETED ||
     visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
+    // Not delivered bills exactly as before D1, when it was saved as COMPLETED.
+    visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
     Boolean(visit.actualStartDateTime && visit.actualEndDateTime);
 
   if (completing && !visit.actualStartDateTime) {
@@ -205,7 +207,11 @@ export function detectVisitExceptions(input: {
     });
   }
 
-  if (visit.status === ScheduledVisitStatus.COMPLETED && !visit.actualEndDateTime) {
+  if (
+    (visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED) &&
+    !visit.actualEndDateTime
+  ) {
     exceptions.push({
       code: FinanceExceptionCode.MISSING_CHECK_OUT,
       message: 'No check-out time recorded for this visit',

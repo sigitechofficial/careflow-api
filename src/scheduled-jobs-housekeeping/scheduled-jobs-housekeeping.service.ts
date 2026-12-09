@@ -153,6 +153,7 @@ const TERMINAL_JOB_STATUSES: PrismaJobStatus[] = [
   PrismaJobStatus.IN_PROGRESS,
   PrismaJobStatus.COMPLETED,
   PrismaJobStatus.PARTIALLY_COMPLETED,
+  PrismaJobStatus.NOT_DELIVERED,
   PrismaJobStatus.MISSED,
   PrismaJobStatus.CANCELLED,
   PrismaJobStatus.CALLED_OFF,
@@ -640,23 +641,8 @@ export class ScheduledJobsHousekeepingService {
     }));
     const actualStart = visits.find((v) => v.actualStartDateTime)?.actualStartDateTime ?? null;
     const actualEnd = [...visits].reverse().find((v) => v.actualEndDateTime)?.actualEndDateTime ?? null;
-    const meta = this.parseJobMetadata(row.metadata);
-    const careNotDeliveredReasonCode =
-      typeof meta.careNotDeliveredReasonCode === 'string'
-        ? meta.careNotDeliveredReasonCode
-        : null;
-    const careNotDelivered =
-      meta.careNotDelivered === true || Boolean(careNotDeliveredReasonCode)
-        ? {
-            reasonCode: careNotDeliveredReasonCode,
-            reasonLabel:
-              typeof meta.careNotDeliveredReasonLabel === 'string'
-                ? meta.careNotDeliveredReasonLabel
-                : visitCareNotDeliveredReasonLabel(careNotDeliveredReasonCode),
-            notes:
-              typeof meta.careNotDeliveredNotes === 'string' ? meta.careNotDeliveredNotes : null,
-          }
-        : null;
+    // Status + typed visit columns first, pre-D1 metadata as fallback (resolveCareNotDelivered).
+    const careNotDelivered = timeline.careNotDelivered;
 
     return {
       ...timeline,
@@ -1046,14 +1032,21 @@ export class ScheduledJobsHousekeepingService {
       throw new BadRequestException(`Cannot complete job in status ${existing.status}`);
     }
 
-    const visitStatus = (dto.status ?? ScheduledVisitStatus.COMPLETED) as PrismaVisitStatus;
+    // D1: NOT_DELIVERED is a completion where care did not happen. It is processed like a
+    // completion (attendance, times, pay) and stored as NOT_DELIVERED once a reason is known.
+    const requestedNotDelivered = dto.status === ScheduledVisitStatus.NOT_DELIVERED;
+    const visitStatus = (
+      requestedNotDelivered ? ScheduledVisitStatus.COMPLETED : (dto.status ?? ScheduledVisitStatus.COMPLETED)
+    ) as PrismaVisitStatus;
     const completing =
       visitStatus === ScheduledVisitStatus.COMPLETED ||
       visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED;
     const markingStarted = visitStatus === ScheduledVisitStatus.STARTED;
     const markingMissed = visitStatus === ScheduledVisitStatus.MISSED;
     const reopeningFromCompleted =
-      existing.status === PrismaJobStatus.COMPLETED && !completing;
+      (existing.status === PrismaJobStatus.COMPLETED ||
+        existing.status === PrismaJobStatus.NOT_DELIVERED) &&
+      !completing;
 
     if (completing && (!dto.actualStartDateTime || !dto.actualEndDateTime)) {
       if (!dto.carerActuals?.length) {
@@ -1081,7 +1074,7 @@ export class ScheduledJobsHousekeepingService {
     let careNotDelivered = false;
     let careNotDeliveredReasonCode: string | null = null;
     let careNotDeliveredNotes: string | null = null;
-    if (completing && dto.careNotDelivered === true) {
+    if (completing && (dto.careNotDelivered === true || requestedNotDelivered)) {
       careNotDelivered = true;
       const code = dto.careNotDeliveredReasonCode?.trim() ?? '';
       if (!isVisitCareNotDeliveredReasonCode(code)) {
@@ -1113,6 +1106,11 @@ export class ScheduledJobsHousekeepingService {
         );
       }
     }
+
+    // What is stored: care not delivered is its own status (D1), never COMPLETED + a flag.
+    const storedVisitStatus: PrismaVisitStatus =
+      completing && careNotDelivered ? PrismaVisitStatus.NOT_DELIVERED : visitStatus;
+    const deliveryOutcomeNotes = dto.deliveryOutcomeNotes?.trim() || null;
 
     let actualStart = dto.actualStartDateTime ? new Date(dto.actualStartDateTime) : undefined;
     // Started must never persist checkout — strip any client-sent draft/planned ends.
@@ -1204,7 +1202,7 @@ export class ScheduledJobsHousekeepingService {
 
       const slot = existing.visits?.[0]?.visitPlanSlot;
       const deliveryAssessment = assessVisitDeliveryFromJobLike({
-        status: visitStatus,
+        status: storedVisitStatus,
         requiredCarers: existing.requiredCarers,
         allocatedCarers: existing.allocations?.filter((a) =>
           ACTIVE_ALLOCATION.includes(a.status),
@@ -1224,7 +1222,7 @@ export class ScheduledJobsHousekeepingService {
             }
           : null,
         visits: existing.visits?.map((v) => ({
-          status: visitStatus,
+          status: storedVisitStatus,
           visitPlanSlotId: v.visitPlanSlotId,
           scheduledStartDateTime: v.scheduledStartDateTime.toISOString(),
           scheduledEndDateTime: v.scheduledEndDateTime?.toISOString() ?? null,
@@ -1313,7 +1311,35 @@ export class ScheduledJobsHousekeepingService {
       await tx.scheduledVisit.updateMany({
         where: { scheduledJobId: id, deletedAt: null, isActive: true },
         data: {
-          status: visitStatus,
+          status: storedVisitStatus,
+          // Typed delivery record (D1 / RC11). A completion rewrites it; re-opening clears it.
+          ...(completing && careNotDelivered
+            ? {
+                notDeliveredReasonCode: careNotDeliveredReasonCode,
+                notDeliveredNotes: careNotDeliveredNotes,
+                notDeliveredAt: actualEnd ?? new Date(),
+                notDeliveredByEmployeeId: dto.notDeliveredByEmployeeId ?? null,
+              }
+            : completing || reopeningFromCompleted || markingStarted
+              ? {
+                  notDeliveredReasonCode: null,
+                  notDeliveredNotes: null,
+                  notDeliveredAt: null,
+                  notDeliveredByEmployeeId: null,
+                }
+              : {}),
+          ...(completing && dto.deliveryOutcome !== undefined
+            ? {
+                deliveryOutcome: dto.deliveryOutcome,
+                deliveryOutcomeNotes,
+                leavingSafeChecks:
+                  dto.leavingSafeChecks != null
+                    ? (dto.leavingSafeChecks as Prisma.InputJsonValue)
+                    : Prisma.DbNull,
+              }
+            : reopeningFromCompleted || markingStarted
+              ? { deliveryOutcome: null, deliveryOutcomeNotes: null, leavingSafeChecks: Prisma.DbNull }
+              : {}),
           ...(actualStart
             ? { actualStartDateTime: actualStart }
             : reopeningFromCompleted
@@ -1500,7 +1526,8 @@ export class ScheduledJobsHousekeepingService {
         oldValues: auditSnapshot({ status: existing.status }),
         newValues: auditSnapshot({
           status: updated.status,
-          visitStatus,
+          visitStatus: storedVisitStatus,
+          deliveryOutcome: dto.deliveryOutcome ?? null,
           actualStartDateTime: actualStart?.toISOString() ?? null,
           actualEndDateTime: actualEnd?.toISOString() ?? null,
           missedReasonCode,
@@ -1572,6 +1599,7 @@ export class ScheduledJobsHousekeepingService {
       const outcomeLabel: Record<string, string> = {
         COMPLETED: 'completed',
         PARTIALLY_COMPLETED: 'partly completed',
+        NOT_DELIVERED: 'care not delivered',
         MISSED: 'missed',
         STARTED: 'started',
         PLANNED: 'planned again',
@@ -1581,10 +1609,10 @@ export class ScheduledJobsHousekeepingService {
         scheduledVisitId: visitId,
         eventType: completing || markingMissed ? 'clock_out' : 'clock_in',
         sourceType: 'complete',
-        sourceId: `office_outcome:${String(visitStatus)}`,
-        title: `Visit marked ${outcomeLabel[visitStatus] ?? String(visitStatus).toLowerCase()}`,
+        sourceId: `office_outcome:${String(storedVisitStatus)}`,
+        title: `Visit marked ${outcomeLabel[storedVisitStatus] ?? String(storedVisitStatus).toLowerCase()}`,
         detail: 'Recorded from the visit window.',
-        tone: markingMissed ? 'danger' : 'success',
+        tone: markingMissed || careNotDelivered ? 'danger' : 'success',
         occurredAt: new Date(),
         actorKind: 'office',
         createdByUserId: userId,
@@ -1690,6 +1718,7 @@ export class ScheduledJobsHousekeepingService {
     }
     if (
       existing.status === PrismaJobStatus.COMPLETED ||
+      existing.status === PrismaJobStatus.NOT_DELIVERED ||
       existing.status === PrismaJobStatus.CANCELLED ||
       existing.status === PrismaJobStatus.CALLED_OFF
     ) {

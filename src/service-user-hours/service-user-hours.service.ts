@@ -22,6 +22,7 @@ const ASSIGNED_JOB_STATUSES: ScheduledJobStatus[] = [
   ScheduledJobStatus.ALLOCATED,
   ScheduledJobStatus.IN_PROGRESS,
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.PARTIALLY_COMPLETED,
   ScheduledJobStatus.MISSED,
   ScheduledJobStatus.NEEDS_ATTENTION,

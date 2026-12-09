@@ -29,6 +29,7 @@ const CLOSED_JOB_STATUSES = new Set<string>([
 const STARTED_JOB_STATUSES = new Set<string>([
   ScheduledJobStatus.IN_PROGRESS,
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.PARTIALLY_COMPLETED,
   ScheduledJobStatus.MISSED,
 ]);
@@ -36,6 +37,7 @@ const STARTED_JOB_STATUSES = new Set<string>([
 const STARTED_VISIT_STATUSES = new Set<string>([
   ScheduledVisitStatus.STARTED,
   ScheduledVisitStatus.COMPLETED,
+  ScheduledVisitStatus.NOT_DELIVERED,
   ScheduledVisitStatus.PARTIALLY_COMPLETED,
   ScheduledVisitStatus.MISSED,
 ]);

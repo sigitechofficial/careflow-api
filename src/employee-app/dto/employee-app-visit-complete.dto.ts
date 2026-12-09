@@ -63,6 +63,15 @@ export class EmployeeAppVisitCompleteDto {
   @MaxLength(32)
   visitOutcome?: string;
 
+  @ApiPropertyOptional({
+    description:
+      'What was not delivered and why. Required for partially_met / not_met (X24); stored with the outcome.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  visitOutcomeNotes?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()

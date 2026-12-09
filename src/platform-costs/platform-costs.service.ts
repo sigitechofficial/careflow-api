@@ -449,7 +449,8 @@ export class PlatformCostsService {
         this.prisma.scheduledVisit.count({
           where: {
             deletedAt: null,
-            status: ScheduledVisitStatus.COMPLETED,
+            // Counted as before D1, when not-delivered visits were saved as COMPLETED.
+            status: { in: [ScheduledVisitStatus.COMPLETED, ScheduledVisitStatus.NOT_DELIVERED] },
             scheduledStartDateTime: { gte: start, lt: endExclusive },
           },
         }),

@@ -75,3 +75,46 @@ export function visitCareNotDeliveredReasonLabel(
   if (!code) return null;
   return VISIT_CARE_NOT_DELIVERED_REASONS.find((r) => r.code === code)?.label ?? code;
 }
+
+export type CareNotDeliveredRecord = {
+  reasonCode: string | null;
+  reasonLabel: string | null;
+  notes: string | null;
+};
+
+/**
+ * Care not delivered (D1), from one place. The NOT_DELIVERED status and the typed visit columns
+ * are the record; job metadata (`careNotDelivered*`) is read only for rows written before the
+ * typed columns existed. Returns null when care was delivered.
+ */
+export function resolveCareNotDelivered(input: {
+  jobStatus?: string | null;
+  visitStatus?: string | null;
+  notDeliveredReasonCode?: string | null;
+  notDeliveredNotes?: string | null;
+  metadata?: unknown;
+}): CareNotDeliveredRecord | null {
+  const meta =
+    input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
+      ? (input.metadata as Record<string, unknown>)
+      : {};
+  const metaReason =
+    typeof meta.careNotDeliveredReasonCode === 'string' ? meta.careNotDeliveredReasonCode : null;
+  const byStatus =
+    input.visitStatus === 'NOT_DELIVERED' || input.jobStatus === 'NOT_DELIVERED';
+  if (!byStatus && meta.careNotDelivered !== true && !metaReason) return null;
+
+  const typedReason = input.notDeliveredReasonCode?.trim() || null;
+  const reasonCode = typedReason ?? metaReason;
+  const metaLabel =
+    typeof meta.careNotDeliveredReasonLabel === 'string' ? meta.careNotDeliveredReasonLabel : null;
+  const metaNotes =
+    typeof meta.careNotDeliveredNotes === 'string' ? meta.careNotDeliveredNotes.trim() : '';
+  return {
+    reasonCode,
+    reasonLabel: typedReason
+      ? visitCareNotDeliveredReasonLabel(typedReason)
+      : (metaLabel ?? visitCareNotDeliveredReasonLabel(reasonCode)),
+    notes: input.notDeliveredNotes?.trim() || metaNotes || null,
+  };
+}

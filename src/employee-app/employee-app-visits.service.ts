@@ -126,6 +126,8 @@ import { loadVisitTaskPlacement } from '../visit-tasks/visit-task-window.util';
 import { formatUkDateLabel, parseCarerDateTimeInZone } from '../common/utils/uk-date-label.util';
 import { deriveJobStatusFromVisits } from '../scheduling/scheduling-job-status.util';
 import { loadVisitRefsByScheduledVisitIds } from '../scheduling/visit-ref-lookup.util';
+import { resolveCareNotDelivered } from '../scheduling/visit-care-not-delivered-reason.util';
+import { isClosedAfterAttendanceStatus } from '../scheduling/visit-status-groups.util';
 import { VisitReconciliationsService } from '../billing/visit-reconciliations.service';
 import {
   FutureVisitTimeError,
@@ -247,6 +249,8 @@ import {
 } from './employee-app-observations.catalog';
 import {
   contractError,
+  deliveryOutcomeFromContract,
+  leavingSafeChecksRecord,
   mapMarOutcomeCode,
   mapVisitOutcomeToStatus,
   newAuditRecordId,
@@ -423,6 +427,9 @@ type VisitJobRow = Prisma.ScheduledJobGetPayload<{
         actualEndDateTime: true;
         medicationRequired: true;
         notes: true;
+        deliveryOutcome: true;
+        notDeliveredReasonCode: true;
+        notDeliveredNotes: true;
         visitPlanSlot: { select: { slotCode: true; medicationRoundCode: true; nightDuty: true } };
       };
     };
@@ -632,6 +639,7 @@ export class EmployeeAppVisitsService {
     const myAllocation = ctx.job.allocations.find((a) => a.employeeId === employeeId);
     const visitClosed =
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF;
@@ -690,6 +698,7 @@ export class EmployeeAppVisitsService {
           status: {
             notIn: [
               ScheduledJobStatus.COMPLETED,
+              ScheduledJobStatus.NOT_DELIVERED,
               ScheduledJobStatus.PARTIALLY_COMPLETED,
               ScheduledJobStatus.MISSED,
               ScheduledJobStatus.CANCELLED,
@@ -1244,6 +1253,7 @@ export class EmployeeAppVisitsService {
 
     if (
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF
@@ -1313,8 +1323,10 @@ export class EmployeeAppVisitsService {
     const visit = ctx.primaryVisit;
     const completed =
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       ctx.job.status === ScheduledJobStatus.COMPLETED ||
+      ctx.job.status === ScheduledJobStatus.NOT_DELIVERED ||
       ctx.job.status === ScheduledJobStatus.PARTIALLY_COMPLETED;
     if (completed) {
       throw new BadRequestException('Visit is already completed');
@@ -1365,6 +1377,7 @@ export class EmployeeAppVisitsService {
 
     if (
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF
@@ -2187,6 +2200,7 @@ export class EmployeeAppVisitsService {
 
     const visitClosed =
       ctx.primaryVisit.status === ScheduledVisitStatus.COMPLETED ||
+      ctx.primaryVisit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.CANCELLED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.CALLED_OFF ||
@@ -2318,6 +2332,7 @@ export class EmployeeAppVisitsService {
 
     const visitClosed =
       ctx.primaryVisit.status === ScheduledVisitStatus.COMPLETED ||
+      ctx.primaryVisit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.CANCELLED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.CALLED_OFF ||
@@ -2679,15 +2694,17 @@ export class EmployeeAppVisitsService {
     );
     if (!isEmployeeAppCompletionStatus(status)) {
       throw new BadRequestException(
-        `Carer app cannot set status ${status}. Allowed: COMPLETED, PARTIALLY_COMPLETED, MISSED, NEEDS_ATTENTION. Use office schedule-jobs for cancel/call-off.`,
+        `Carer app cannot set status ${status}. Allowed: COMPLETED, PARTIALLY_COMPLETED, NOT_DELIVERED, MISSED, NEEDS_ATTENTION. Use office schedule-jobs for cancel/call-off.`,
       );
     }
 
-    // Idempotent: already completed + client asks COMPLETED → 200, not 400.
+    // Idempotent: a retry of the same closing outcome (completed, partly met, not delivered)
+    // → 200 with the recorded result, not a second completion.
     const visitAlreadyCompleted =
-      ctx.primaryVisit.status === ScheduledVisitStatus.COMPLETED ||
-      ctx.job.status === ScheduledJobStatus.COMPLETED;
-    if (status === LocalVisitStatus.COMPLETED && visitAlreadyCompleted) {
+      isClosedAfterAttendanceStatus(status) &&
+      (String(ctx.primaryVisit.status) === String(status) ||
+        String(ctx.job.status) === String(status));
+    if (visitAlreadyCompleted) {
       await this.visitTimeline.upsertEvent({
         scheduledJobId: jobId,
         scheduledVisitId: ctx.primaryVisit.id,
@@ -2705,7 +2722,7 @@ export class EmployeeAppVisitsService {
         writeIdempotencyKey: dto.idempotencyKey,
       });
       return this.buildCompleteResponse(employeeId, jobId, ctx, {
-        status: LocalVisitStatus.COMPLETED,
+        status,
         message: 'Visit already completed',
         actualStartDateTime: dto.actualStartDateTime,
         actualEndDateTime: dto.actualEndDateTime,
@@ -2724,7 +2741,9 @@ export class EmployeeAppVisitsService {
 
     const outcome = EMPLOYEE_APP_COMPLETION_OUTCOMES.find((o) => o.status === status)!;
     const notes = dto.handoverNote?.trim() || dto.notes?.trim() || undefined;
-    if (outcome.requiresNotes && !notes) {
+    // X24: the clock-out sheet's "what was not delivered" note answers the notes requirement.
+    const outcomeNotes = dto.visitOutcomeNotes?.trim() || undefined;
+    if (outcome.requiresNotes && !outcomeNotes && !notes) {
       throw new BadRequestException(`Notes are required when status is ${status}`);
     }
 
@@ -2784,6 +2803,18 @@ export class EmployeeAppVisitsService {
     const result = await this.housekeeping.completeJob('', jobId, {
       status,
       notes,
+      // The carer's declaration, stored on typed visit columns (RC11 / X24).
+      deliveryOutcome: deliveryOutcomeFromContract(dto.visitOutcome),
+      deliveryOutcomeNotes: outcomeNotes,
+      leavingSafeChecks: leavingSafeChecksRecord(dto.leavingSafeChecks),
+      // "Not met" closes as care not delivered (D1); the carer's note is the reason detail.
+      ...(status === LocalVisitStatus.NOT_DELIVERED
+        ? {
+            careNotDeliveredReasonCode: 'OTHER',
+            careNotDeliveredNotes: outcomeNotes ?? notes,
+            notDeliveredByEmployeeId: employeeId,
+          }
+        : {}),
       deliveredCarePlanFormIds: dto.deliveredCarePlanFormIds,
       deliveredCarePlanDetails: dto.deliveredCarePlanDetails,
       extraCareNotes: dto.extraCareNotes,
@@ -2925,6 +2956,7 @@ export class EmployeeAppVisitsService {
 
     if (
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF ||
@@ -3322,6 +3354,7 @@ export class EmployeeAppVisitsService {
 
     const visitClosed =
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF ||
@@ -3359,9 +3392,10 @@ export class EmployeeAppVisitsService {
     const reasonLabel =
       employeeAppUnableToStartReasonLabel(dto.reasonCode) ?? dto.reasonCode;
 
-    // Carer attended (checked in) but care was not delivered — keep COMPLETED + careNotDelivered.
+    // Carer attended (checked in) but care was not delivered: stored as NOT_DELIVERED (D1).
     await this.housekeeping.completeJob('', jobId, {
-      status: LocalVisitStatus.COMPLETED,
+      status: LocalVisitStatus.NOT_DELIVERED,
+      notDeliveredByEmployeeId: employeeId,
       notes: `[Unable to start: ${dto.reasonCode}] ${notes}`.trim(),
       actualStartDateTime: actualStart.toISOString(),
       actualEndDateTime: actualEnd.toISOString(),
@@ -3404,7 +3438,7 @@ export class EmployeeAppVisitsService {
         completedAt: actualEnd.toISOString(),
         deviceRecordedAt: attemptedAt.toISOString(),
         employeeId,
-        status: LocalVisitStatus.COMPLETED,
+        status: LocalVisitStatus.NOT_DELIVERED,
         careNotDelivered: true,
         unableToStart: true,
       },
@@ -3475,6 +3509,7 @@ export class EmployeeAppVisitsService {
     const visit = ctx.primaryVisit;
     if (
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF ||
@@ -3592,6 +3627,7 @@ export class EmployeeAppVisitsService {
         Boolean(ctx.checkIn);
     const visitClosed =
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF ||
@@ -3634,21 +3670,21 @@ export class EmployeeAppVisitsService {
       };
     }
 
-    const jobMeta = this.parseMetadata(ctx.job.metadata);
-    if (jobMeta.careNotDelivered === true && typeof jobMeta.careNotDeliveredReasonCode === 'string') {
-      const code = jobMeta.careNotDeliveredReasonCode;
+    // Status + typed visit columns first, pre-D1 metadata as fallback.
+    const notDelivered = resolveCareNotDelivered({
+      jobStatus: ctx.job.status,
+      visitStatus: ctx.primaryVisit.status,
+      notDeliveredReasonCode: ctx.primaryVisit.notDeliveredReasonCode,
+      notDeliveredNotes: ctx.primaryVisit.notDeliveredNotes,
+      metadata: ctx.job.metadata,
+    });
+    if (notDelivered?.reasonCode) {
+      const code = notDelivered.reasonCode;
       return {
         reasonCode: code,
         reasonLabel:
-          (typeof jobMeta.careNotDeliveredReasonLabel === 'string'
-            ? jobMeta.careNotDeliveredReasonLabel
-            : null) ||
-          employeeAppUnableToStartReasonLabel(code) ||
-          code,
-        notes:
-          typeof jobMeta.careNotDeliveredNotes === 'string'
-            ? jobMeta.careNotDeliveredNotes
-            : null,
+          employeeAppUnableToStartReasonLabel(code) || notDelivered.reasonLabel || code,
+        notes: notDelivered.notes,
         recordedAt:
           ctx.primaryVisit.actualEndDateTime?.toISOString() ?? new Date().toISOString(),
       };
@@ -5748,9 +5784,11 @@ export class EmployeeAppVisitsService {
 
     const closed =
       job.status === ScheduledJobStatus.COMPLETED ||
+      job.status === ScheduledJobStatus.NOT_DELIVERED ||
       job.status === ScheduledJobStatus.CANCELLED ||
       job.status === ScheduledJobStatus.CALLED_OFF ||
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF;
 
@@ -6021,6 +6059,10 @@ export class EmployeeAppVisitsService {
             actualEndDateTime: true,
             medicationRequired: true,
             notes: true,
+            // Typed delivery record (D1 / RC11).
+            deliveryOutcome: true,
+            notDeliveredReasonCode: true,
+            notDeliveredNotes: true,
             visitPlanSlot: { select: { slotCode: true, medicationRoundCode: true, nightDuty: true } },
           },
         },
@@ -7730,14 +7772,14 @@ export class EmployeeAppVisitsService {
     if (progress.tasksTotal > 0 && progress.tasksDone < progress.tasksTotal) {
       contractError(
         'REQUIRED_TASKS_INCOMPLETE',
-        `Required tasks incomplete (${progress.tasksDone}/${progress.tasksTotal})`,
+        `Required tasks incomplete (${progress.tasksDone}/${progress.tasksTotal}). Record the remaining tasks, or choose Partially met.`,
       );
     }
 
     if (medProgress.dueCount > 0 && medProgress.givenCount < medProgress.dueCount) {
       contractError(
         'OUTSTANDING_MEDICATION',
-        `Outstanding medication (${medProgress.givenCount}/${medProgress.dueCount})`,
+        `Outstanding medication (${medProgress.givenCount}/${medProgress.dueCount}). Record the remaining doses, or choose Partially met.`,
       );
     }
 
@@ -7925,7 +7967,9 @@ function mapUiStatus(
   }
   if (
     jobStatus === ScheduledJobStatus.COMPLETED ||
+    jobStatus === ScheduledJobStatus.NOT_DELIVERED ||
     visitStatus === ScheduledVisitStatus.COMPLETED ||
+    visitStatus === ScheduledVisitStatus.NOT_DELIVERED ||
     visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED
   ) {
     return 'completed';
@@ -7948,11 +7992,13 @@ export function isVisitClosedForCarerSos(
 ): boolean {
   return (
     visitStatus === ScheduledVisitStatus.COMPLETED ||
+    visitStatus === ScheduledVisitStatus.NOT_DELIVERED ||
     visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
     visitStatus === ScheduledVisitStatus.CANCELLED ||
     visitStatus === ScheduledVisitStatus.CALLED_OFF ||
     visitStatus === ScheduledVisitStatus.MISSED ||
     jobStatus === ScheduledJobStatus.COMPLETED ||
+    jobStatus === ScheduledJobStatus.NOT_DELIVERED ||
     jobStatus === ScheduledJobStatus.PARTIALLY_COMPLETED ||
     jobStatus === ScheduledJobStatus.CANCELLED ||
     jobStatus === ScheduledJobStatus.CALLED_OFF ||

@@ -160,6 +160,8 @@ const ACTIVE_ALLOCATION: AllocationStatus[] = [
 const COMPLETED_VISIT_STATUSES: ScheduledVisitStatus[] = [
   ScheduledVisitStatus.COMPLETED,
   ScheduledVisitStatus.PARTIALLY_COMPLETED,
+  // Billed as before D1 (it was saved as COMPLETED).
+  ScheduledVisitStatus.NOT_DELIVERED,
 ];
 
 /**

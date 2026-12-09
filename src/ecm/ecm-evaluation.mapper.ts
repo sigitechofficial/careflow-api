@@ -52,7 +52,13 @@ export function mapToEcmLifecycle(ctx: EcmLifecycleContext): EcmLifecycleStatus 
       ? EcmLifecycleStatus.COMPLETED_WITH_EXCEPTION
       : EcmLifecycleStatus.COMPLETED;
   }
-  if (job === 'PARTIALLY_COMPLETED' || visit === 'PARTIALLY_COMPLETED') {
+  // Not delivered (D1) is closed, but never a clean completion.
+  if (
+    job === 'PARTIALLY_COMPLETED' ||
+    visit === 'PARTIALLY_COMPLETED' ||
+    job === 'NOT_DELIVERED' ||
+    visit === 'NOT_DELIVERED'
+  ) {
     return EcmLifecycleStatus.COMPLETED_WITH_EXCEPTION;
   }
   if (job === 'IN_PROGRESS' || visit === 'STARTED') {

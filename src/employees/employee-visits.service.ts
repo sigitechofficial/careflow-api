@@ -316,7 +316,15 @@ function classifyEmployeeVisit(
   const status = (job.status ?? '').toUpperCase();
   if (status === 'COMPLETED' || status === 'PARTIALLY_COMPLETED') return 'completed';
   if (status === 'IN_PROGRESS') return 'ongoing';
-  if (status === 'MISSED' || status === 'CANCELLED' || status === 'CALLED_OFF') return 'other';
+  // Not delivered (D1) is over but is not completed care.
+  if (
+    status === 'MISSED' ||
+    status === 'NOT_DELIVERED' ||
+    status === 'CANCELLED' ||
+    status === 'CALLED_OFF'
+  ) {
+    return 'other';
+  }
 
   const start = new Date(job.scheduledStartDateTime);
   if (Number.isNaN(start.getTime())) return 'other';

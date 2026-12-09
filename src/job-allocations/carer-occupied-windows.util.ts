@@ -36,6 +36,7 @@ export const OCCUPYING_ALLOCATION_STATUSES: AllocationStatus[] = [
 
 const FINISHED_JOB_STATUSES = new Set<ScheduledJobStatus>([
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.PARTIALLY_COMPLETED,
 ]);
 

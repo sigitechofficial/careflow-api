@@ -670,6 +670,7 @@ export class ScheduleReportsService {
         scheduledMinutes: number;
         completedMinutes: number;
         missedCount: number;
+        notDeliveredCount: number;
         cancelledCount: number;
         visitCount: number;
       }
@@ -682,6 +683,7 @@ export class ScheduleReportsService {
           scheduledMinutes: 0,
           completedMinutes: 0,
           missedCount: 0,
+          notDeliveredCount: 0,
           cancelledCount: 0,
           visitCount: 0,
         });
@@ -695,6 +697,8 @@ export class ScheduleReportsService {
       });
       row.scheduledMinutes += schedMins;
       if (v.status === PrismaVisitStatus.MISSED) row.missedCount += 1;
+      // Not delivered (D1): counted on its own; with no actual times it adds no completed hours.
+      if (v.status === PrismaVisitStatus.NOT_DELIVERED) row.notDeliveredCount += 1;
       if (v.status === PrismaVisitStatus.CANCELLED || v.status === PrismaVisitStatus.CALLED_OFF) {
         row.cancelledCount += 1;
       }
@@ -714,6 +718,7 @@ export class ScheduleReportsService {
       scheduledHours: Math.round((r.scheduledMinutes / 60) * 100) / 100,
       completedHours: Math.round((r.completedMinutes / 60) * 100) / 100,
       missedCount: r.missedCount,
+      notDeliveredCount: r.notDeliveredCount,
       cancelledCount: r.cancelledCount,
     }));
 

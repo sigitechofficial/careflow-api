@@ -1223,7 +1223,12 @@ export class ServiceUserVisitPlansService {
         scheduledJob: {
           deletedAt: null,
           scheduledStartDateTime: { gte: weekStart, lt: weekEnd },
-          visits: { some: { status: ScheduledVisitStatus.COMPLETED } },
+          // Worked time, as before D1 (not-delivered visits were saved as COMPLETED).
+          visits: {
+            some: {
+              status: { in: [ScheduledVisitStatus.COMPLETED, ScheduledVisitStatus.NOT_DELIVERED] },
+            },
+          },
         },
       },
       select: {
@@ -4020,6 +4025,12 @@ export class ServiceUserVisitPlansService {
     dto: RecordVisitPlanCalendarOutcomeDto,
     meta?: RequestAuditMeta,
   ) {
+    if (String(dto.status) === String(ScheduledVisitStatus.NOT_DELIVERED)) {
+      // D1: not delivered needs a reason and notes, which only Record visit captures.
+      throw new BadRequestException(
+        'Use Record visit to mark care as not delivered, so the reason is recorded.',
+      );
+    }
     const plan = await this.getPlanOrThrow(serviceUserId, planId);
     const slot = plan.slots.find((s) => s.id === dto.visitPlanSlotId);
     if (!slot) throw new BadRequestException('Visit plan slot not found on this plan');

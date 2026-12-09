@@ -196,6 +196,7 @@ export class CarerHoursReductionService {
         canUnassign:
           start.getTime() > now.getTime() &&
           row.scheduledJob.status !== ScheduledJobStatus.COMPLETED &&
+          row.scheduledJob.status !== ScheduledJobStatus.NOT_DELIVERED &&
           row.scheduledJob.status !== ScheduledJobStatus.IN_PROGRESS &&
           row.scheduledJob.status !== ScheduledJobStatus.CALLED_OFF,
       });

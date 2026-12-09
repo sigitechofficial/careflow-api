@@ -14,6 +14,7 @@ import { VisitAlertsService } from '../notifications/visit-alerts.service';
 
 const CLOSED: ScheduledJobStatus[] = [
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.CANCELLED,
   ScheduledJobStatus.CALLED_OFF,
   ScheduledJobStatus.MISSED,

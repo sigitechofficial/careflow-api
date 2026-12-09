@@ -25,6 +25,10 @@ import {
   ServiceUserMedicalConditionStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CLOSED_AFTER_ATTENDANCE_JOB_STATUSES,
+  isClosedAfterAttendanceStatus,
+} from '../scheduling/visit-status-groups.util';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import {
   formatHmInTimeZone,
@@ -1455,9 +1459,11 @@ function mapVisitStatus(
   if (jobStatus === ScheduledJobStatus.IN_PROGRESS || visitStatus === ScheduledVisitStatus.STARTED) {
     return 'in_progress';
   }
+  // Every finished-after-attendance status is "completed" here (partly done and not delivered
+  // used to fall through to "upcoming"); the visit's own label says what happened (D1).
   if (
-    jobStatus === ScheduledJobStatus.COMPLETED ||
-    visitStatus === ScheduledVisitStatus.COMPLETED
+    CLOSED_AFTER_ATTENDANCE_JOB_STATUSES.includes(jobStatus) ||
+    isClosedAfterAttendanceStatus(visitStatus)
   ) {
     return 'completed';
   }

@@ -412,7 +412,7 @@ export class CarerTimebankService {
                   notes: job.cancellation.reasonNotes?.trim() || null,
                 }
               : null,
-            careNotDelivered: timebankCareNotDelivered(job.metadata),
+            careNotDelivered: timebankCareNotDelivered(job.metadata, job.status),
           } satisfies CarerTimebankVisit,
         };
       }),

@@ -1,4 +1,5 @@
 import { ScheduledJobStatus, VisitReconciliationStatus } from '@prisma/client';
+import { resolveCareNotDelivered } from '../scheduling/visit-care-not-delivered-reason.util';
 import {
   addDaysToOperationalIso,
   dayKeyInTimeZone,
@@ -36,6 +37,7 @@ export const TIMEBANK_REJECTED_RECON: VisitReconciliationStatus[] = [
 /** A job that has ended on the rota (no longer expected to happen). */
 const ENDED_JOB_STATUSES: ScheduledJobStatus[] = [
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.PARTIALLY_COMPLETED,
   ScheduledJobStatus.MISSED,
   ScheduledJobStatus.CALLED_OFF,
@@ -214,21 +216,17 @@ export type TimebankWeek = {
   overCareTakenBack: TimebankOverCare | null;
 };
 
-/** "Unable to start" / care not delivered, as the completion stores it on the job metadata. */
+/**
+ * "Unable to start" / care not delivered. The job status NOT_DELIVERED is the record (D1); the
+ * reason and notes are still read from the job metadata, which the completion keeps writing for
+ * one release alongside the typed visit columns. Pay and billing treat it exactly as before D1.
+ */
 export function timebankCareNotDelivered(
   metadata: unknown,
+  jobStatus?: string | null,
 ): TimebankJob['careNotDelivered'] {
-  const meta = (metadata ?? {}) as Record<string, unknown>;
-  const reasonCode =
-    typeof meta.careNotDeliveredReasonCode === 'string'
-      ? meta.careNotDeliveredReasonCode
-      : null;
-  if (meta.careNotDelivered !== true && !reasonCode) return null;
-  const notes =
-    typeof meta.careNotDeliveredNotes === 'string'
-      ? meta.careNotDeliveredNotes.trim()
-      : '';
-  return { reasonCode, notes: notes || null };
+  const record = resolveCareNotDelivered({ jobStatus, metadata });
+  return record ? { reasonCode: record.reasonCode, notes: record.notes } : null;
 }
 
 /** Cancellation party from the stored party, else from the reason (older rows have no party). */

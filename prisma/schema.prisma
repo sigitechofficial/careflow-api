@@ -8363,6 +8363,8 @@ enum ScheduledJobStatus {
   CANCELLED
   CALLED_OFF
   NEEDS_ATTENTION
+  /// Carer attended (or tried to) but care was not delivered (D1). Pay/billing as before.
+  NOT_DELIVERED
 
   @@schema("scheduling")
 }
@@ -8385,6 +8387,17 @@ enum ScheduledVisitStatus {
   CALLED_OFF
   PARTIALLY_COMPLETED
   NEEDS_ATTENTION
+  /// Carer attended (or tried to) but care was not delivered (D1). Pay/billing as before.
+  NOT_DELIVERED
+
+  @@schema("scheduling")
+}
+
+/// What the carer declared at clock-out (RC11 / X24).
+enum VisitDeliveryOutcome {
+  FULLY_DELIVERED
+  PARTIALLY_MET
+  NOT_MET
 
   @@schema("scheduling")
 }
@@ -8688,6 +8701,16 @@ model ScheduledVisit {
    * Survives call-off / reschedule; shared with VisitReconciliation.visitRef.
    */
   visitRef               String?              @unique
+  /// Carer's clock-out declaration (RC11 / X24).
+  deliveryOutcome          VisitDeliveryOutcome?
+  deliveryOutcomeNotes     String?
+  /// "Before you leave" confirmations exactly as answered ({ key: boolean }).
+  leavingSafeChecks        Json?
+  /// Set when status is NOT_DELIVERED (D1).
+  notDeliveredReasonCode   String?               @db.VarChar(64)
+  notDeliveredNotes        String?
+  notDeliveredAt           DateTime?
+  notDeliveredByEmployeeId String?               @db.Uuid
   isActive               Boolean              @default(true)
   createdAt              DateTime             @default(now())
   updatedAt              DateTime             @updatedAt
@@ -8716,6 +8739,7 @@ model ScheduledVisit {
   @@index([scheduledStartDateTime])
   @@index([deletedAt])
   @@index([isActive])
+  @@index([deliveryOutcome])
   @@schema("scheduling")
 }
 

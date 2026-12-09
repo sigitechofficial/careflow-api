@@ -26,6 +26,7 @@ import {
 import { loadVisitRefsByScheduledVisitIds } from '../scheduling/visit-ref-lookup.util';
 import { VisitReconciliationsService } from '../billing/visit-reconciliations.service';
 import { carerHomeUiStatus, resolveCarerRole } from './employee-app-multi-carer.util';
+import { isNotDeliveredStatus } from '../scheduling/visit-status-groups.util';
 import {
   loadVisitTaskPlacement,
 } from '../visit-tasks/visit-task-window.util';
@@ -237,6 +238,8 @@ export class EmployeeAppHomeService {
         visitRef: null as string | null,
         clientId: su.id,
         status: uiStatus,
+        notDelivered:
+          isNotDeliveredStatus(primaryVisit?.status) || isNotDeliveredStatus(job.status),
         scheduledStart,
         scheduledEnd,
         scheduledStartIso,
@@ -313,9 +316,14 @@ export class EmployeeAppHomeService {
         subtitle: buildVisitSubtitle(row),
         travelMinutes: row.travelMinutes,
         distanceMiles: row.distanceMiles,
+        // `status` stays 'completed' for a not-delivered visit so every app build treats it as
+        // finished; the label and `deliveryStatus` say what happened (U13).
         status: row.status,
-        statusLabel: listStatusLabel(row.status, row.scheduledStart),
-        statusTone: statusTone(row.status),
+        deliveryStatus: row.notDelivered ? ('not_delivered' as const) : null,
+        statusLabel: row.notDelivered
+          ? 'Not delivered'
+          : listStatusLabel(row.status, row.scheduledStart),
+        statusTone: row.notDelivered ? ('danger' as const) : statusTone(row.status),
         tags,
         tasksDone: row.tasksDone,
         tasksTotal: row.tasksTotal,
@@ -535,6 +543,8 @@ type VisitRow = {
   visitRef?: string | null;
   clientId: string;
   status: HomeVisitUiStatus;
+  /** Closed as NOT_DELIVERED (D1): finished (`status: 'completed'`), but care did not happen. */
+  notDelivered: boolean;
   scheduledStart: string;
   scheduledEnd: string | null;
   scheduledStartIso: string;
@@ -736,9 +746,12 @@ function mapUiStatus(
   if (
     jobStatus === ScheduledJobStatus.COMPLETED ||
     jobStatus === ScheduledJobStatus.PARTIALLY_COMPLETED ||
+    jobStatus === ScheduledJobStatus.NOT_DELIVERED ||
     visitStatus === ScheduledVisitStatus.COMPLETED ||
-    visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED
+    visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
+    visitStatus === ScheduledVisitStatus.NOT_DELIVERED
   ) {
+    // Finished. A not-delivered visit is labelled separately by the caller (D1).
     return 'completed';
   }
   if (jobStatus === ScheduledJobStatus.MISSED || visitStatus === ScheduledVisitStatus.MISSED) {

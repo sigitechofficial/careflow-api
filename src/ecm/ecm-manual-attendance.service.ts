@@ -158,7 +158,8 @@ export class EcmManualAttendanceService {
     // different, the difference is flagged for review rather than one side silently winning.
     if (
       visit.status !== ScheduledVisitStatus.COMPLETED &&
-      visit.status !== ScheduledVisitStatus.PARTIALLY_COMPLETED
+      visit.status !== ScheduledVisitStatus.PARTIALLY_COMPLETED &&
+      visit.status !== ScheduledVisitStatus.NOT_DELIVERED
     ) {
       const { record } = await recordOfficeAttendanceTime(this.prisma, {
         scheduledJobId: job.id,

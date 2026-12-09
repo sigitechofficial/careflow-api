@@ -3,7 +3,7 @@ import { formatScheduleDate } from '../schedules/schedules-date.util';
 import { jobDurationMinutes } from './schedule-date-range.util';
 import { assessVisitDeliveryFromJobLike } from './visit-delivery-assessment.util';
 import { resolveAllocationWindow } from '../job-allocations/allocation-window.util';
-import { visitCareNotDeliveredReasonLabel } from './visit-care-not-delivered-reason.util';
+import { resolveCareNotDelivered } from './visit-care-not-delivered-reason.util';
 import {
   buildAdminCheckInSummary,
   extractEmployeeAppCheckIn,
@@ -37,6 +37,12 @@ export const timelineVisitSelect = {
   scheduledEndDateTime: true,
   actualStartDateTime: true,
   actualEndDateTime: true,
+  // Typed delivery record (D1 / RC11).
+  deliveryOutcome: true,
+  deliveryOutcomeNotes: true,
+  notDeliveredReasonCode: true,
+  notDeliveredNotes: true,
+  notDeliveredAt: true,
   visitPlanSlot: {
     select: {
       id: true,
@@ -208,20 +214,14 @@ function parseJobMetadata(raw: Prisma.JsonValue | null | undefined): Record<stri
 }
 
 function mapCareNotDelivered(row: TimelineJobRow) {
-  const meta = parseJobMetadata(row.metadata);
-  const reasonCode =
-    typeof meta.careNotDeliveredReasonCode === 'string'
-      ? meta.careNotDeliveredReasonCode
-      : null;
-  if (meta.careNotDelivered !== true && !reasonCode) return null;
-  return {
-    reasonCode,
-    reasonLabel:
-      typeof meta.careNotDeliveredReasonLabel === 'string'
-        ? meta.careNotDeliveredReasonLabel
-        : visitCareNotDeliveredReasonLabel(reasonCode),
-    notes: typeof meta.careNotDeliveredNotes === 'string' ? meta.careNotDeliveredNotes : null,
-  };
+  const visit = row.visits[0];
+  return resolveCareNotDelivered({
+    jobStatus: row.status,
+    visitStatus: visit?.status,
+    notDeliveredReasonCode: visit?.notDeliveredReasonCode,
+    notDeliveredNotes: visit?.notDeliveredNotes,
+    metadata: row.metadata,
+  });
 }
 
 export function mapTimelineJob(row: TimelineJobRow) {

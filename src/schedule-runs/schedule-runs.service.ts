@@ -43,6 +43,7 @@ const ACTIVE_ALLOCATION: AllocationStatus[] = [
 
 const SYNC_SKIP_JOB_STATUSES = new Set<ScheduledJobStatus>([
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.CANCELLED,
   ScheduledJobStatus.CALLED_OFF,
 ]);

@@ -17,6 +17,7 @@ export type VisitLifecycleStatusCode =
   | 'IN_PROGRESS'
   | 'COMPLETED'
   | 'PARTIALLY_COMPLETED'
+  | 'NOT_DELIVERED'
   | 'MISSED'
   | 'CANCELLED'
   | 'CALLED_OFF'
@@ -92,6 +93,7 @@ const LIFECYCLE_LABELS: Record<VisitLifecycleStatusCode, string> = {
   IN_PROGRESS: 'In progress',
   COMPLETED: 'Completed',
   PARTIALLY_COMPLETED: 'Partially completed',
+  NOT_DELIVERED: 'Not delivered',
   MISSED: 'Missed',
   CANCELLED: 'Cancelled',
   CALLED_OFF: 'Called off',
@@ -165,6 +167,7 @@ function classifyLifecycle(input: VisitDeliveryAssessmentInput): VisitLifecycleS
   if (combined === 'CANCELLED' || job === 'CANCELLED') return 'CANCELLED';
   if (combined === 'CALLED_OFF' || job === 'CALLED_OFF') return 'CALLED_OFF';
   if (combined === 'MISSED' || job === 'MISSED') return 'MISSED';
+  if (combined === 'NOT_DELIVERED' || job === 'NOT_DELIVERED') return 'NOT_DELIVERED';
   if (combined === 'PARTIALLY_COMPLETED' || job === 'PARTIALLY_COMPLETED') {
     return 'PARTIALLY_COMPLETED';
   }
@@ -383,6 +386,24 @@ export function assessVisitDelivery(input: VisitDeliveryAssessmentInput): VisitD
       severity: 'info',
       detail:
         startVarianceMinutes != null ? `Started ${startVarianceMinutes} min` : undefined,
+    });
+  }
+
+  if (lifecycleStatus === 'NOT_DELIVERED') {
+    // D1: the length of a visit where care did not happen says nothing about care, so no
+    // short / early-end / zero-length verdicts; the not-delivered flag is the exception.
+    const timeOnly = new Set<string>(['ACTUAL_SHORT_VISIT', 'EARLY_END', 'ZERO_DURATION']);
+    for (let i = durationExceptions.length - 1; i >= 0; i--) {
+      if (timeOnly.has(durationExceptions[i])) durationExceptions.splice(i, 1);
+    }
+    for (let i = flags.length - 1; i >= 0; i--) {
+      if (timeOnly.has(flags[i].code)) flags.splice(i, 1);
+    }
+    flags.unshift({
+      code: 'NOT_DELIVERED',
+      label: LIFECYCLE_LABELS.NOT_DELIVERED,
+      severity: 'critical',
+      detail: 'Carer attended or tried to, but care was not delivered',
     });
   }
 

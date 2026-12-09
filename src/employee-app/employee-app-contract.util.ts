@@ -1,5 +1,5 @@
 import { ConflictException, BadRequestException } from '@nestjs/common';
-import { MedicationAdministrationStatus } from '@prisma/client';
+import { MedicationAdministrationStatus, VisitDeliveryOutcome } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { ScheduledVisitStatus } from '../scheduled-visits/enums/scheduled-visit-status.enum';
 
@@ -22,12 +22,41 @@ export function mapVisitOutcomeToStatus(
       case 'partially_met':
         return ScheduledVisitStatus.PARTIALLY_COMPLETED;
       case 'not_met':
-        return ScheduledVisitStatus.MISSED;
+        // The carer attended: care not delivered (D1), never "did not attend" (MISSED).
+        return ScheduledVisitStatus.NOT_DELIVERED;
       default:
         validationError(`Unknown visitOutcome: ${visitOutcome}`);
     }
   }
   return status ?? ScheduledVisitStatus.COMPLETED;
+}
+
+/** Contract `visitOutcome` → the typed declaration stored on the visit (RC11 / X24). */
+export function deliveryOutcomeFromContract(
+  visitOutcome: string | undefined,
+): VisitDeliveryOutcome | undefined {
+  switch (visitOutcome) {
+    case 'fully_delivered':
+      return VisitDeliveryOutcome.FULLY_DELIVERED;
+    case 'partially_met':
+      return VisitDeliveryOutcome.PARTIALLY_MET;
+    case 'not_met':
+      return VisitDeliveryOutcome.NOT_MET;
+    default:
+      return undefined;
+  }
+}
+
+/** The "Before you leave" answers as a plain `{ key: boolean }` record (only keys answered). */
+export function leavingSafeChecksRecord(
+  checks: object | null | undefined,
+): Record<string, boolean> | undefined {
+  if (!checks) return undefined;
+  const out: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(checks)) {
+    if (typeof value === 'boolean') out[key] = value;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 export function statusToContractLabel(status: string): string {

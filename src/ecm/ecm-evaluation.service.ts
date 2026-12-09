@@ -6,6 +6,7 @@ import {
   VisitAttendanceEventType,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { isVisitNotDelivered } from '../scheduling/visit-status-groups.util';
 import {
   DEFAULT_OPERATIONAL_TIMEZONE,
   getOperationalTimeZone,
@@ -211,10 +212,14 @@ export class EcmEvaluationService {
       earliestAllocationStart ??
       null;
     const visitStatus = String(visit?.status ?? '').toUpperCase();
+    // D1: not delivered is judged on its own (no duration verdict, never potential missed).
+    const careNotDelivered =
+      isVisitNotDelivered(visitStatus, jobMeta) || job.status === ScheduledJobStatus.NOT_DELIVERED;
     const completedOutcome =
       job.status === ScheduledJobStatus.COMPLETED ||
       visitStatus === 'COMPLETED' ||
-      visitStatus === 'PARTIALLY_COMPLETED';
+      visitStatus === 'PARTIALLY_COMPLETED' ||
+      careNotDelivered;
     // Checkout actuals only for completed outcomes (or a real mobile CHECK_OUT event).
     // Draft/planned ends left on STARTED/IN_PROGRESS must not drive ECM classifications.
     const actualEnd =
@@ -265,6 +270,7 @@ export class EcmEvaluationService {
       attendanceClaimedWithoutEvidence: options.attendanceClaimedWithoutEvidence,
       falseEcmAlert: options.falseEcmAlert,
       disputed: options.disputed,
+      careNotDelivered,
     });
 
     const operationalExceptionCodes: string[] = [];

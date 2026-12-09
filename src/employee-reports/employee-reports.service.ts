@@ -382,6 +382,8 @@ export class EmployeeReportsService {
         employee: employeeOut(e),
         visits: mine.length,
         completed: status([ScheduledJobStatus.COMPLETED]),
+        // Closed after attendance but care did not happen (D1); not part of "completed".
+        notDelivered: status([ScheduledJobStatus.NOT_DELIVERED]),
         missed: status([ScheduledJobStatus.MISSED]),
         cancelled: status([
           ScheduledJobStatus.CANCELLED,

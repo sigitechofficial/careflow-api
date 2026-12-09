@@ -837,7 +837,14 @@ export class ServiceUserPortalService {
         serviceUserId,
         deletedAt: null,
         isActive: true,
-        status: { in: [ScheduledVisitStatus.COMPLETED, ScheduledVisitStatus.PARTIALLY_COMPLETED] },
+        // Not delivered is shown with its own status (it used to appear as completed, D1).
+        status: {
+          in: [
+            ScheduledVisitStatus.COMPLETED,
+            ScheduledVisitStatus.PARTIALLY_COMPLETED,
+            ScheduledVisitStatus.NOT_DELIVERED,
+          ],
+        },
         scheduledStartDateTime: { gte: since },
       },
       orderBy: { scheduledStartDateTime: 'desc' },
