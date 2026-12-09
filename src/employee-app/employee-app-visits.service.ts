@@ -5990,7 +5990,14 @@ export class EmployeeAppVisitsService {
     }
 
     const primaryVisit = job.visits[0];
-    if (!primaryVisit) throw new BadRequestException('Visit has no scheduled visit rows');
+    if (!primaryVisit) {
+      // Can't happen for jobs created since RC9 (job and visit are written together); a
+      // data problem the carer can't fix, so tell them who can.
+      throw new ConflictException({
+        code: 'VISIT_NOT_SET_UP',
+        message: "This visit isn't set up yet. Call the office.",
+      });
+    }
 
     const metadata = this.parseMetadata(job.metadata);
     const employeeAppMeta =

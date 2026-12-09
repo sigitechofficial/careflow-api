@@ -30,6 +30,7 @@ import {
   parseIsoDateTime,
 } from '../scheduling/scheduling-validation.util';
 import { deriveJobStatusFromVisits } from '../scheduling/scheduling-job-status.util';
+import { createScheduledJobWithVisits } from './scheduled-job-visit.factory';
 import { ScheduledJobQueryDto } from './dto/scheduled-job-query.dto';
 import { CreateScheduledJobDto } from './dto/create-scheduled-job.dto';
 import { UpdateScheduledJobDto } from './dto/update-scheduled-job.dto';
@@ -282,7 +283,9 @@ export class ScheduledJobsService {
     await this.careStart.assertCanRoster(this.prisma, dto.serviceUserId);
 
     return this.prisma.$transaction(async (tx) => {
-      const created = await tx.scheduledJob.create({
+      // The job and its primary visit are written together (W1): the carer app, ECM and
+      // the MAR all work on the visit row.
+      const { job: createdJob } = await createScheduledJobWithVisits(tx, {
         data: {
           scheduleBatchId: dto.scheduleBatchId,
           scheduleAreaId: dto.scheduleAreaId ?? null,
@@ -304,18 +307,16 @@ export class ScheduledJobsService {
           notes: dto.notes?.trim() ?? null,
           createdById: userId,
         },
-        include: jobInclude,
+        auditContext: {
+          audit: this.audit,
+          userId,
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        },
       });
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.SCHEDULING,
-        action: AuditAction.SCHEDULED_JOB_CREATED,
-        recordType: 'ScheduledJob',
-        recordId: created.id,
-        newValues: auditSnapshot(created),
-        ipAddress: meta?.ipAddress,
-        userAgent: meta?.userAgent,
+      const created = await tx.scheduledJob.findUniqueOrThrow({
+        where: { id: createdJob.id },
+        include: jobInclude,
       });
       await this.ecmScheduleVersions.ensureOriginal({
         tx,
@@ -571,7 +572,34 @@ export class ScheduledJobsService {
       await ensureScheduleArea(tx, item.scheduleAreaId);
       await ensureScheduleRun(tx, item.scheduleRunId, scheduleBatchId);
 
-      const job = await tx.scheduledJob.create({
+      // Parse and check each visit's times before writing anything for this job.
+      const visitSources = item.visits?.length
+        ? item.visits
+        : [
+            {
+              visitName: item.jobName,
+              scheduledStartDateTime: item.scheduledStartDateTime,
+              scheduledEndDateTime: item.scheduledEndDateTime,
+              requiredCarers: item.requiredCarers,
+            },
+          ];
+      const visitInputs = visitSources.map((v) => {
+        const vStart = parseIsoDateTime(v.scheduledStartDateTime, 'scheduledStartDateTime');
+        const vEnd = v.scheduledEndDateTime
+          ? parseIsoDateTime(v.scheduledEndDateTime, 'scheduledEndDateTime')
+          : null;
+        assertDateRange(vStart, vEnd);
+        return {
+          visitName: v.visitName,
+          scheduledStartDateTime: vStart,
+          scheduledEndDateTime: vEnd,
+          status: ('status' in v && v.status ? v.status : 'PLANNED') as PrismaVisitStatus,
+          requiredCarers: v.requiredCarers ?? item.requiredCarers ?? 1,
+          notes: 'notes' in v ? (v.notes ?? null) : null,
+        };
+      });
+
+      const { job, visits: createdVisits } = await createScheduledJobWithVisits(tx, {
         data: {
           scheduleBatchId,
           scheduleAreaId: item.scheduleAreaId ?? null,
@@ -588,69 +616,22 @@ export class ScheduledJobsService {
           metadata: { source: 'schedule_build', phase: 2 } as Prisma.InputJsonValue,
           createdById: userId,
         },
-      });
-      jobIds.push(job.id);
-
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.SCHEDULING,
-        action: AuditAction.SCHEDULED_JOB_CREATED,
-        recordType: 'ScheduledJob',
-        recordId: job.id,
-        newValues: auditSnapshot(job),
-        metadata: { source: 'schedule_build' },
-        ipAddress: meta?.ipAddress,
-        userAgent: meta?.userAgent,
-      });
-
-      const visits = item.visits?.length
-        ? item.visits
-        : [
-            {
-              visitName: item.jobName,
-              scheduledStartDateTime: item.scheduledStartDateTime,
-              scheduledEndDateTime: item.scheduledEndDateTime,
-              requiredCarers: item.requiredCarers,
-            },
-          ];
-
-      for (const v of visits) {
-        const vStart = parseIsoDateTime(v.scheduledStartDateTime, 'scheduledStartDateTime');
-        const vEnd = v.scheduledEndDateTime
-          ? parseIsoDateTime(v.scheduledEndDateTime, 'scheduledEndDateTime')
-          : null;
-        assertDateRange(vStart, vEnd);
-
-        const visit = await tx.scheduledVisit.create({
-          data: {
-            scheduledJobId: job.id,
-            serviceUserId: item.serviceUserId,
-            visitName: v.visitName.trim(),
-            scheduledStartDateTime: vStart,
-            scheduledEndDateTime: vEnd,
-            status: (v.status ?? 'PLANNED') as PrismaVisitStatus,
-            requiredCarers: v.requiredCarers ?? item.requiredCarers ?? 1,
-            notes: v.notes?.trim() ?? null,
-            createdById: userId,
-          },
-        });
-        visitCount += 1;
-
-        await this.audit.logAudit({
-          tx,
+        visits: visitInputs,
+        auditContext: {
+          audit: this.audit,
           userId,
-          module: AuditModule.SCHEDULING,
-          action: AuditAction.SCHEDULED_VISIT_CREATED,
-          recordType: 'ScheduledVisit',
-          recordId: visit.id,
-          newValues: auditSnapshot(visit),
-          metadata: { source: 'schedule_build' },
+          source: 'schedule_build',
           ipAddress: meta?.ipAddress,
           userAgent: meta?.userAgent,
-        });
+        },
+      });
+      jobIds.push(job.id);
+      visitCount += createdVisits.length;
 
-        for (const action of v.actions ?? []) {
+      for (const [index, visit] of createdVisits.entries()) {
+        const source = visitSources[index];
+        const actions = source && 'actions' in source ? (source.actions ?? []) : [];
+        for (const action of actions) {
           await tx.visitAction.create({
             data: {
               scheduledVisitId: visit.id,
