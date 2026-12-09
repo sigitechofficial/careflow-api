@@ -454,7 +454,7 @@ Severity:
 
 ---
 
-### Open findings (logged, not fixed in this batch)
+### Findings NTF-023 to NTF-038 (open after round 1; resolved in round 2, see §7)
 
 These were read in the code by this session; the file:line references were checked. They need separate fix batches, either because another session owns the code (see §6) or because they are a feature, not a defect.
 
@@ -511,7 +511,7 @@ These were read in the code by this session; the file:line references were check
 | NTF-020 | Low | Fixed | Reset leaves old alerts; slot code |
 | NTF-021 | Low | Fixed | Mojibake in preferences |
 | NTF-022 | Low | Fixed | Carer late push shows slot code |
-| NTF-023…038 | — | Open | See the table in §3 |
+| NTF-023…038 | — | Round 2 | 14 fixed, NTF-038 partly fixed, NTF-034 queued: see §7 |
 
 \* The cause of the SOS exception deletion is still open (§6).
 
@@ -552,3 +552,224 @@ These were read in the code by this session; the file:line references were check
   2. **People and compliance:** NTF-028, NTF-029, NTF-030, NTF-036. Kinds, subjects and resolve for learning, compliance, supervision, policy and hours.
   3. **Care records:** NTF-026, NTF-027, NTF-031, NTF-033, NTF-034. Surveys digest, incidents, calendar, flash and medication text. Wait for the JRY-158/196/205 owner.
   4. **Housekeeping:** NTF-032, NTF-035, NTF-037, NTF-038.
+
+## 7. Round 2: resolving NTF-023 to NTF-038 (8–9 Dec 2026)
+
+The user asked for the open findings to be resolved under the work rules, with decisions made here and documented for review.
+
+**How the work was split.** Three commits on the API branch and two on the admin branch:
+
+| Batch | API commit | Admin commit | Findings |
+|---|---|---|---|
+| 2: channels and types | `507b79b9` (with batch 3) | `26beb1f1` (with batch 3) | NTF-023, 024, 025, plus the allocation-confirmation part of 036 |
+| 3: people reminders | `507b79b9` | `26beb1f1` | NTF-028, 029, 030, 036 |
+| 4: care records | `dab7b105` | none | NTF-026, 027, 031, 033 |
+| 5: housekeeping and gaps | see the final commit | see the final commit | NTF-032, 035, 037, 038 (CQC part) |
+
+Batches 2 and 3 share files, `notification-kinds.ts` and the admin preferences panel, so they are one commit with a combined message.
+
+**Queueing.**
+- My file claim was extended in `coordination/ownership.md` and announced to the "Project repositories" session before any file was touched.
+- Two items stay queued behind other sessions, not done in parallel:
+  - **NTF-034, medication.** `medication-notification.hook.ts` is in that session's active branch `fix-mar-append-only`.
+  - **NTF-038, billing failures and new-referral alerts.** Billing and `referral-mailbox` are in the `journey-financial-controls` batch.
+
+### Decisions made (for review)
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | Personal choices are stored **per alert kind** (`NotificationKindPreference`), and the shared notification types stay as they are. | This removes the cause of JRY-149 for every existing and future kind without migrating types or old rows. Muting "Other rota messages" no longer mutes late, missed or safeguarding alerts. |
+| D2 | **Safety alerts always reach the bell.** A user can turn off their sound, email or text, but not the bell itself. Turning one off for everyone stays a Manager+ decision with a reason (round 1). | A carer's SOS or a missed visit must never disappear because one person muted it. The organisation-level gate keeps the Manager+ override rule. |
+| D3 | **Email** for visit alerts follows the organisation's existing Dom Care "email" setting, and each person can opt out per alert. **Text** is opt-in per person, sent to the mobile number on their staff record. Both go out once per newly raised alert. | Email was already configured as "on", so it should now really be sent. Texts cost money and interrupt people, so nobody should get them without choosing to. Sending only on a newly raised alert means a re-run never emails twice. On-call routing (JRY-180) is left to its owner. |
+| D4 | Carers get **one channel per change**: the Care app push. The bell copy goes only to carers the push could not reach. | The same news arrived twice, worded differently. Falling back to the bell keeps carers without a device informed. |
+| D5 | Carer push wording comes from **one template per change**, built from the visit: client, day and time. | Five files used different words for the same event, and all of them showed the slot name. |
+| D6 | **Survey answers**: one notice per survey per day that **updates in place** (`refreshOpen`, quiet, shown as new). | One notice per answer to every results user was the volume problem. A daily running count keeps the information without the flood, and matches the existing daily digest for unlinked answers. |
+| D7 | The engine **derives a kind and a subject** for any notification that does not give them, from `metadata.eventType` and the record. | Every notice in CareFlow, including ones added later, can then be grouped in the bell and resolved, without editing each sender. |
+| D8 | **Calendar**: one "added" notice per event, plus a real reminder at the reminder time, both run by a job. | The old code sent "reminders" on create and on every edit, and never at the reminder time. |
+| D9 | One new background job, **`office-reminders`**, every 5 minutes. It covers calendar reminders, visits with no carer, and CQC deadlines. The Azure Function trigger, deploy list and README are updated. | One job instead of three keeps the infrastructure small. The job is in the catalogue, so it shows on the System jobs screen and is logged in `JobRun`. |
+| D10 | **"Visit has no carer"** is a safety alert, sent by default 24 hours before the visit. The number of hours is set in Settings › Alerts (1–168). It resolves when a carer is allocated. | An unallocated visit used to surface only as a "potential missed visit" after the start time, which is too late to act on. |
+| D11 | **CQC notification deadlines** alert the branch managers 6 hours before the 24-hour target (configurable 1–23) and again when overdue, until the notification is submitted. | Missing a statutory notification is an offence, and nothing in CareFlow warned about it. |
+| D12 | **Audit views**: identical view events from the same user, for the same record and route, within 60 seconds are written once. | One page load wrote "Schedule Timeline Viewed" eight times. The access is still recorded. Every other event is always written. |
+| D13 | Learning courses get their **own due-soon window** (`LearningSettings.assignmentDueSoonDays`, default 7), shown in Learning settings. | The certificate-expiry window (30 days) was being reused, so carers were told every day for a month. |
+
+### What changed, per finding
+
+**NTF-023: muting a shared type silenced safety alerts.** Fixed (D1, D2).
+- **Model and migration:** `NotificationKindPreference` (userId, kind, bell, sound, email, text), migration `20270309020000_notification_kind_preferences`.
+- **Engine:** `effectiveFor()` prefers the per-kind choice over the per-type one, and safety kinds are always on the bell.
+- **API:** `GET/PATCH /notification-preferences/kinds`. Trying to take a safety alert off your own bell is refused with an explanation.
+- **Admin:** Notification preferences has a new "Alerts" section, one row per kind, grouped. Other notification types now show plain names instead of codes such as `SCHEDULE_UNALLOCATED_VISIT`.
+- **New kinds:** allocation-confirmation (`schedule.allocation_confirmation`) and rota-impact (`schedule.rota_impact`), so they can be muted on their own.
+- **Tests:** `notification-channels.spec.ts`.
+
+**NTF-024: email and text for visit alerts were only log lines.** Fixed (D3).
+- `VisitAlertsService.sendChannels()` sends the same title and body as the bell.
+  - **Email:** to recipients who have not opted out, with an escaped HTML version and an "Open in CareFlow" link.
+  - **Text:** to people who opted in, at their staff-record mobile.
+- **Message kinds:** EMAIL `visit-alerts` is now LIVE, and there is a new TEXT `visit-alerts` (LIVE). Administration › Message delivery switches and allowed lists still apply.
+- **Callers:** the ECM alert and the late-visit alert, for a newly raised alert only.
+- **Tests:** `notification-channels.spec.ts`.
+
+**NTF-025: carers got push and bell copies in different words.** Fixed (D4, D5).
+- **Wording:** `carer-push-text.ts` holds the templates: ASSIGNED, REMOVED, CALLED_OFF, CANCELLED, TIME_CHANGED, DETAILS_CHANGED, LEAD_NOW, LEAD_CHANGED. The push hook builds the text from the visit and falls back to a generic message if the visit is gone.
+- **Call sites now using a template:** job-allocations (removed, time changed), schedule-lifecycle-impact, scheduled-jobs-housekeeping, scheduled-jobs, rota-reset, visit-plan-date-changes, service-user-over-care, schedule-allocation-notification (assigned, lead), and call-off.
+- **Bell copy:** call-off and allocation send it only when no push was delivered.
+- **Removed:** `visitAssignPushBody` and its test.
+- **Not changed:** two `push.title` sites in `service-user-visit-plans.service.ts` and `visit-plan-date-changes.service.ts` (extra-visit assignment), which build their own text. They are outside this claim and are noted for the next pass.
+
+**NTF-026: survey notices.** Fixed (D6, D7).
+- **Answer notices:** one running notice per survey and day, not one per answer.
+- **Text:** titles are not repeated in bodies; the follow-up due date uses the org date format; the call-list "phone them by" date is no longer a raw `YYYY-MM-DD`; "Survey sent: some people need a call" names the survey.
+- **Reassignment:** reassigning a follow-up resolves the previous role's notice.
+- **Reconciler:** `SurveyNoticesReconciler` runs inside the survey job every minute, up to 200 notices per run. It resolves when:
+  - a follow-up has an outcome;
+  - an action is closed or given to someone else;
+  - the event-due or call-list task is done;
+  - a later send succeeded after a "not sent" notice;
+  - the survey closed (collect-asked and answer-count notices).
+- **Tests:** `care-records-notices.spec.ts`, plus updated `surveys.service.spec.ts`, `survey-alerts.service.spec.ts` and `survey-reminders.service.spec.ts`.
+
+**NTF-027: incident notices.** Fixed.
+- **Links:** every incident notice now links to `/incidents/:id`.
+- **Text:** descriptions are cut at a word, with an ellipsis (`incidentSnippet`).
+- **Review flag:**
+  - It has its own kind, `incident.review_flag`, in the Safeguarding group.
+  - It names the person once, in the title.
+  - It never names the person on a confidential incident, the same rule as the new-incident notice.
+  - Severity shows as a label ("High"), not the stored code.
+- **Lifecycle:** starting a review resolves "new incident" for the other managers ("Review started by …"), and closing the incident resolves all its notices.
+- **Out of scope:** the missing incident and action notifications (JRY-196/205) belong to their owner.
+
+**NTF-028: learning.** Fixed (D13).
+- **Sending:** one `send()` wrapper gives every learning notice:
+  - its kind (`learning.<event>`);
+  - its subject (the assignment or certificate);
+  - a link (`/learning` for carers; `/learning/assignments` or `/learning/certificates` for managers);
+  - a de-duplication key per record and event, so "due soon" is no longer sent every night.
+- **Supersession:** overdue resolves due soon; expired resolves expiring; completed late resolves the open due and overdue notices.
+- **Resolution:** completing a course resolves its notices. A nightly `reconcileOpen()` resolves notices for completed or removed courses, and for certificates that have been renewed.
+- **Text:** the course title is shown, never the certificate number.
+- **Setting:** new `assignmentDueSoonDays` (migration `20270309030000_learning_due_soon_window`), shown in admin Learning settings.
+- **Tests:** `reminder-lifecycle.spec.ts`, and an updated `learning-notification-expiry.spec.ts`.
+
+**NTF-029: compliance and supervision.** Fixed.
+- **Names:** name plus staff number, never an id fragment.
+- **Dates:** in the org date format, stated once ("Expires in 30 days, on 05/12/2026"; "Due 14/12/2026 (3 days ago)").
+- **Supersession:** each stage resolves the previous one, so there is one current reminder per document or per review.
+- **Resolution:** run before each pass, it resolves when:
+  - **compliance:** a later expiry date is recorded, or the check is removed;
+  - **supervision:** the next due date moved on, or a session is booked.
+- **Tests:** `reminder-lifecycle.spec.ts`, plus updated compliance and supervision specs.
+
+**NTF-030: policies.** Fixed.
+- One notice per reader (subject `PolicyReader`), resolved when that person acknowledges (in `policy-acknowledgements.service.acknowledge`).
+- A reminder replaces the same person's earlier notice.
+- **Text:** titles name the policy; bodies say "by when" once and give the reference; the push reads "Read and acknowledge it by …"; the manager summary is titled "Policy overdue: <title>".
+- **Tests:** updated `policy-acknowledgement-notifications.service.spec.ts`.
+
+**NTF-031: calendar.** Fixed (D8, D9).
+- **Hook:** `service-user-calendar-notification.hook.ts` was rewritten.
+  - "Added" is sent once per event, edits update it in place, and cancel or delete resolves it.
+  - The person who added the event is not notified.
+- **Reminders:** the `office-reminders` job sends them at start minus `reminderBeforeMinutes`, once per event and start time, and resolves them once the event starts, is cancelled or is removed.
+- **Recipients:** managers are the client's branch managers (`resolveManagerUserIds`), not the first 20 holders of a role.
+- **Tests:** `care-records-notices.spec.ts`.
+
+**NTF-032: platform costs.** Fixed.
+- Date in the org format, stated once.
+- `metadata.href` replaces `route`, which the bell never followed.
+- Own kind: `platform.cost_anomaly`.
+
+**NTF-033: flash messages.** Fixed (text and lifecycle).
+- The notice carries the flash message itself, plus "Shown until …".
+- One current notice per client: edits update it in place, and clearing resolves it.
+- Links to the client.
+- **Not changed:** recipients. JRY-158 belongs to the "Project repositories" session.
+
+**NTF-034: medication.** Queued, not changed. The file is in another session's active branch. The fix is ready to apply once that branch lands: use the visit-alert text module, and send controlled-drug "given" at INFO.
+
+**NTF-035: audit log views.** Fixed (D12). The logic is in `audit-logs.service.ts` (`isRepeatView`). Tests: `office-reminders.spec.ts` ("audit log views").
+
+**NTF-036: hours approvals and rota impact.** Fixed.
+- **Text:**
+  - "Over contract by 3h a week — <name>" and "Extra hours to approve — <name>", replacing the "+3h extra hours" wording.
+  - "to be set to 20h" when there was no previous value, instead of "0h →".
+  - The name is not repeated in the body.
+- **Kinds:** `hours.request`, `hours.decision`, `hours.auto_approved`, `hours.over_care`.
+- **Rota-impact notices:** name the person in the title, link to the rota, and are not sent to the person who made the change.
+- **Allocation confirmation:**
+  - goes to the visit's branch managers, not the person who allocated;
+  - links to the visit;
+  - one per carer and visit;
+  - resolved when confirmed or when the carer is taken off.
+
+**NTF-037: visit with no carer.** Fixed (D10). The new kind `visit.unallocated` is raised by `office-reminders` within the configured hours before the visit. The reconciler resolves it once a carer is allocated ("Carer allocated: Amina Yusuf") or the visit is cancelled. Tests: `office-reminders.spec.ts`.
+
+**NTF-038: missing notifications.** Partly fixed.
+- **Added:** CQC statutory-notification deadline alerts (D11), kind `cqc.deadline`, with the hours setting in Settings › Alerts.
+- **Queued behind `journey-financial-controls`:** billing-failure and new-referral alerts.
+- **Owned by "Project repositories":** incident and action notifications (JRY-196/205).
+
+**Settings with numbers.**
+- `NotificationKindSetting.config` holds them (migration `20270309040000_notification_kind_config`).
+- Kinds declare their own `params` with limits.
+- The settings API validates the values and records them in the audit description, e.g. `Turned on the "Visit has no carer" alert (Hours before the visit: 12)`.
+- The admin Office alerts panel shows a number field and Save button per setting.
+
+### Summary after round 2
+
+| Severity | Found | Fixed | Partly fixed | Queued behind another session |
+|---|---|---|---|---|
+| High | 5 | 5 | 0 | 0 |
+| Medium | 15 | 15 | 0 | 0 |
+| Low | 17 | 16 | 0 | 1 (NTF-034) |
+| Info | 1 | 0 | 1 (NTF-038) | billing and referral parts |
+| **Total** | **38** | **36** | **1** | **1** |
+
+### Verification (round 2)
+
+- **API type check** (`tsc -p tsconfig.build.json`): no errors in `src/`.
+- **Suites per batch** (results of the runs in this session):
+  - Batch 2 (notifications, job-allocations, call-off, ecm, visit-attendance, schedule-lifecycle-impact, scheduled-jobs, housekeeping, visit plans): pass, after updating one spec that asserted the old push title.
+  - Batch 3 (learning, employee-compliance, supervision, policies, hours approvals, rota impact, job-allocations, notifications): **574 tests pass**, after updating specs that asserted old wording or lacked the new mocks.
+  - Batch 4 (surveys, incidents, calendar, flash, jobs, notifications): **1,486 pass, 2 fail**. Both failures predate this work:
+    - `20261212090000_survey_audience_service_users › matches the Prisma model`: the regex expects single spaces, but the schema line is column-aligned in the base commit too.
+    - `outside people: sending › honours opt-outs…`: it hard-codes a last-survey date of 10 Nov 2026, which is now more than 4 weeks ago, so the hold-back no longer applies. This is a date-dependent test, not a defect from this batch.
+  - Batch 5: `office-reminders.spec.ts`, 4 tests pass.
+- **Full API suite:** results in §8.
+- **Admin:** type check clean for the changed files; notifications vitest 5 files, 20 tests pass after batch 2.
+
+### Deployment steps
+
+1. Run the migrations: `20270309020000_notification_kind_preferences`, `20270309030000_learning_due_soon_window`, `20270309040000_notification_kind_config`.
+2. Deploy the Azure Functions app. The new timer `office-reminders` runs every 5 minutes; the deploy workflow's `EXPECTED_FUNCTIONS` list includes it.
+3. Turn on email or text for visit alerts in Dom Care settings, if wanted. Staff then choose per alert in Notification preferences.
+
+## 8. Final verification (9 Dec 2026)
+
+**Full API suite** (`jest`, all 709 suites, on the batch-5 working tree): **6,798 passed, 7 failed, 15 skipped**.
+
+| Failing test | Cause | From this work? |
+|---|---|---|
+| `notification kind settings › switching off a safety alert…` | The spec expected the old audit `oldValues` shape (batch 5 adds `config`). | Yes; spec updated, all 72 notification tests pass. |
+| `outside people: sending › honours opt-outs…` | Hard-coded date (10 Nov 2026), now more than 4 weeks ago. | No; date-dependent. |
+| `20261212090000_survey_audience_service_users › matches the Prisma model` | The regex expects single spaces; the schema line is column-aligned in the base commit `57c5c109`. | No |
+| `secret column coverage (schema guard)` | `CqcMockInspectionTemplate.contentHash` and `QualityAuditTemplate.contentHash` are in the base schema. | No |
+| `Medication OpenAPI contract` (3 tests) | Passes on its own (3/3, 25 s); times out under full-suite load. | No |
+
+The four failures not caused by this work should go to the owners of those areas; they are not changed here.
+
+**Live round-2 checks** on the test build (:3810 / :5810, `careadmin_notif_review`, `notif-review` data):
+
+| Check | Result |
+|---|---|
+| Unallocated visit starting in 3 h, `office-reminders` cron at 09:30 | "Visit has no carer — Margaret Okafor-NotifReview" / "Planned 09/12/2026, 12:23–13:23. Allocate a carer in the rota." Manual re-runs sent nothing more. |
+| Carer allocated, then the missed-visit scan | Resolved "Carer allocated: Amina Yusuf-NotifReview". |
+| Late visit with Dom Care email on | Bell alert, and **one** email in the delivery log: `EMAIL visit-alerts admin@careadmin.local SENT "Late visit not started — Margaret Okafor-NotifReview"`. No repeat on re-runs. |
+| `PATCH /notification-preferences/kinds` with Carer SOS bell off | Refused: "\"Carer SOS\" is a safety alert and always shows in the bell. You can turn its sound, email or text off; a Manager can switch it off for the organisation in Settings › Alerts." |
+| The same for "Rota updated by a change" | Saved (bell and sound off). |
+| Settings › Alerts (admin :5810) | Grouped kinds; "Visit has no carer" marked as a safety alert, with "Hours before the visit: 24" and Save. |
+
+Found during the live check and fixed before commit: "Visit has no carer" declared email and text but the job did not send them. It now uses the same Dom Care switches and personal choices as the other visit alerts, with a test.
+
+**Not run live:** the survey, calendar, incident, policy, learning, compliance and supervision paths need people, courses, policies and surveys that the empty test database does not have. They are covered by unit tests only (listed per finding in §7).

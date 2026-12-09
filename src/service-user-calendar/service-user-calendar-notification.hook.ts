@@ -1,5 +1,4 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { Cron } from '@nestjs/schedule';
 import {
   NotificationModule,
   NotificationSeverity,
@@ -7,9 +6,6 @@ import {
   ServiceUserCalendarEventStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { JobHandler } from '../jobs/job-handler.registry';
-import { JobRunner, runCronTick } from '../jobs/job-runner.service';
-import { jobSuccess, type JobOutcome } from '../jobs/job-run.types';
 import { NotificationsService } from '../notifications/notifications.service';
 import { resolveManagerUserIds } from '../notifications/resolve-manager-recipients';
 import { clientDisplayName } from '../notifications/visit-alert-text.util';
@@ -66,7 +62,6 @@ export class ServiceUserCalendarNotificationHook {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly notifications?: NotificationsService,
-    @Optional() private readonly jobRunner?: JobRunner,
   ) {}
 
   /** Key worker / named nurse (when ticked) and the client's branch managers (when ticked). */
@@ -155,17 +150,7 @@ export class ServiceUserCalendarNotificationHook {
       .catch((err) => this.logger.warn(`Calendar notice resolve failed for ${eventId}: ${String(err)}`));
   }
 
-  @Cron('*/5 * * * *', { timeZone: 'UTC' })
-  async handleReminders(): Promise<void> {
-    await runCronTick(this.jobRunner, 'calendar-reminders', () => this.runReminderJob());
-  }
-
-  @JobHandler('calendar-reminders')
-  async runReminderJob(): Promise<JobOutcome> {
-    return jobSuccess(await this.runReminders());
-  }
-
-  /** Every 5 minutes: send due reminders, and resolve reminders whose event has passed. */
+  /** Run by the office-reminders job (every 5 minutes): send due reminders, resolve passed ones. */
   async runReminders(now = new Date()): Promise<{ sent: number; resolved: number }> {
     const out = { sent: 0, resolved: 0 };
     if (!this.notifications) return out;

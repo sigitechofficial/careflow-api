@@ -25,7 +25,7 @@ export const JOB_NAMES = [
   'recruitment-application-summary',
   'invoice-run-calculation-recovery',
   'conversion-side-effects',
-  'calendar-reminders',
+  'office-reminders',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -312,10 +312,10 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     retentionDays: MINUTE_JOB_RETENTION_DAYS,
   },
   {
-    name: 'calendar-reminders',
-    label: 'Calendar reminders',
+    name: 'office-reminders',
+    label: 'Office reminders',
     description:
-      'Sends each client calendar event’s reminder at its reminder time (once per event and time) and resolves reminders whose event has started, been cancelled or removed.',
+      'Client calendar reminders at their reminder time; "visit has no carer" before unallocated visits; CQC notifications coming due or overdue. Each once, and resolved when no longer true.',
     trigger: 'function',
     schedule: { cron: '*/5 * * * *', human: 'Every 5 minutes' },
     expectedIntervalMinutes: 5,

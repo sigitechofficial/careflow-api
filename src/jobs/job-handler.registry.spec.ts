@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { ServiceUserCalendarNotificationHook } from '../service-user-calendar/service-user-calendar-notification.hook';
+import { OfficeRemindersJob } from '../notifications/office-reminders.job';
 import { DiscoveryModule } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import {
@@ -87,7 +87,7 @@ describe('job classes', () => {
       ApplicationSummaryJob,
       InvoiceRunCalculationRecoveryJob,
       ConversionSideEffectsService,
-      ServiceUserCalendarNotificationHook,
+      OfficeRemindersJob,
     ];
     const found: string[] = [];
     for (const cls of classes) {

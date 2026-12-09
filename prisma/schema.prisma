@@ -7944,6 +7944,8 @@ model NotificationKindPreference {
 model NotificationKindSetting {
   kind        String   @id
   enabled     Boolean  @default(true)
+  /// Numbers for the kind (its params), e.g. { "hoursBefore": 24 }.
+  config      Json?
   reason      String?
   updatedById String?  @db.Uuid
   createdAt   DateTime @default(now())

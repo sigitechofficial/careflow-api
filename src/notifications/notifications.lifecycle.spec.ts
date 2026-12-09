@@ -204,7 +204,7 @@ describe('notification kind settings', () => {
       expect.objectContaining({
         action: 'notification_kind_setting_updated',
         description: 'Turned off the "Potential missed visit" alert: Covered by the on-call rota this week',
-        oldValues: { kind: 'ecm.potential_missed', enabled: true },
+        oldValues: expect.objectContaining({ kind: 'ecm.potential_missed', enabled: true }),
       }),
     );
   });

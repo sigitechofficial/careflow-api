@@ -23,6 +23,8 @@ export type NotificationKindSettingView = {
   reason: string | null;
   updatedAt: string | null;
   updatedByName: string | null;
+  /** Numbers this kind takes, with the organisation's values (or the defaults). */
+  params: Array<{ key: string; label: string; min: number; max: number; value: number }>;
 };
 
 /**
@@ -59,13 +61,35 @@ export class NotificationKindSettingsService {
         reason: row?.reason ?? null,
         updatedAt: row?.updatedAt.toISOString() ?? null,
         updatedByName: row?.updatedById ? nameOf.get(row.updatedById) ?? null : null,
+        params: (k.params ?? []).map((p) => {
+          const raw = row?.config && typeof row.config === 'object' ? (row.config as Record<string, unknown>)[p.key] : undefined;
+          return { key: p.key, label: p.label, min: p.min, max: p.max, value: typeof raw === 'number' ? raw : p.default };
+        }),
       };
     });
   }
 
-  async update(user: RequestUser, kind: string, enabled: boolean, reason?: string | null) {
+  async update(
+    user: RequestUser,
+    kind: string,
+    enabled: boolean,
+    reason?: string | null,
+    config?: Record<string, number> | null,
+  ) {
     const def = notificationKindDef(kind);
     if (!def) throw new NotFoundException('Unknown notification kind');
+    let cleanConfig: Record<string, number> | undefined;
+    if (config) {
+      cleanConfig = {};
+      for (const [key, value] of Object.entries(config)) {
+        const p = def.params?.find((x) => x.key === key);
+        if (!p) throw new BadRequestException(`"${def.label}" has no setting "${key}"`);
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < p.min || value > p.max) {
+          throw new BadRequestException(`${p.label} must be between ${p.min} and ${p.max}`);
+        }
+        cleanConfig[key] = Math.round(value);
+      }
+    }
     const trimmed = reason?.trim() || null;
     if (!enabled && def.safetyCritical) {
       if (maxSystemRoleRank(user.roleKeys) < MANAGER_RANK) {
@@ -81,19 +105,20 @@ export class NotificationKindSettingsService {
     }
     const before = await this.prisma.notificationKindSetting.findUnique({ where: { kind } });
     const previous = before ? before.enabled : def.defaultEnabled;
+    const configData = cleanConfig ? { config: { ...((before?.config as Record<string, number> | null) ?? {}), ...cleanConfig } } : {};
     const row = await this.prisma.notificationKindSetting.upsert({
       where: { kind },
-      create: { kind, enabled, reason: trimmed, updatedById: user.id },
-      update: { enabled, reason: trimmed, updatedById: user.id },
+      create: { kind, enabled, reason: trimmed, updatedById: user.id, ...configData },
+      update: { enabled, reason: trimmed, updatedById: user.id, ...configData },
     });
     await this.auditLogs.logAudit({
       userId: user.id,
       module: AuditModule.NOTIFICATION,
       action: AuditAction.NOTIFICATION_KIND_SETTING_UPDATED,
       recordType: 'NotificationKindSetting',
-      description: `${enabled ? 'Turned on' : 'Turned off'} the "${def.label}" alert${trimmed ? `: ${trimmed}` : ''}`,
-      oldValues: { kind, enabled: previous },
-      newValues: { kind, enabled, reason: trimmed },
+      description: `${enabled ? 'Turned on' : 'Turned off'} the "${def.label}" alert${cleanConfig ? ` (${Object.entries(cleanConfig).map(([k, v]) => `${def.params?.find((p) => p.key === k)?.label ?? k}: ${v}`).join(', ')})` : ''}${trimmed ? `: ${trimmed}` : ''}`,
+      oldValues: { kind, enabled: previous, config: before?.config ?? null },
+      newValues: { kind, enabled, reason: trimmed, ...(cleanConfig ? { config: cleanConfig } : {}) },
     });
     return { kind: row.kind, enabled: row.enabled };
   }

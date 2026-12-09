@@ -145,7 +145,7 @@ export class NotificationKindSettingsController {
     @Param('kind') kind: string,
     @Body() dto: UpdateNotificationKindSettingDto,
   ) {
-    const data = await this.settings.update(user, kind, dto.enabled, dto.reason);
+    const data = await this.settings.update(user, kind, dto.enabled, dto.reason, dto.config);
     return { data, message: dto.enabled ? 'Alert turned on' : 'Alert turned off' };
   }
 }

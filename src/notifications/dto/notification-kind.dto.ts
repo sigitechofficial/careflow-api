@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsBoolean, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsObject, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
 
 export class NotificationKindPreferenceItemDto {
   @ApiProperty()
@@ -34,4 +34,10 @@ export class UpdateNotificationKindSettingDto {
   @IsString()
   @MaxLength(500)
   reason?: string;
+
+  /** Numbers for this kind, e.g. { "hoursBefore": 24 } (limits per kind). */
+  @ApiPropertyOptional({ type: 'object', additionalProperties: { type: 'number' } })
+  @IsOptional()
+  @IsObject()
+  config?: Record<string, number>;
 }

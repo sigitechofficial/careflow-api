@@ -5,6 +5,7 @@ import { NotificationsService } from './notifications.service';
 import {
   SAFEGUARDING_MISSED_VISIT_KIND,
   VISIT_LATE_START_KIND,
+  VISIT_UNALLOCATED_KIND,
   ecmKindLabel,
 } from './notification-kinds';
 import {
@@ -324,7 +325,18 @@ export class VisitAlertsService {
     let resolved = 0;
     for (const n of open) {
       let reason: string | null = null;
-      if (n.kind === VISIT_LATE_START_KIND) {
+      if (n.kind === VISIT_UNALLOCATED_KIND) {
+        const allocated = await this.prisma.jobAllocation.findFirst({
+          where: { scheduledJobId, deletedAt: null, isActive: true, status: { in: ACTIVE_ALLOCATION } },
+          select: { employeeId: true },
+        });
+        if (allocated) {
+          const [name] = await this.employeeNames([allocated.employeeId]);
+          reason = `Carer allocated${name ? `: ${name}` : ''}`;
+        } else if (!job || job.deletedAt || !job.isActive || (status && ENDED_STATUSES.has(status))) {
+          reason = visitMovedOn();
+        }
+      } else if (n.kind === VISIT_LATE_START_KIND) {
         reason = visitMovedOn();
         if (!reason && openEscalation) reason = `Escalated to ${ecmKindLabel(openEscalation.kind)}`;
       } else if (n.kind === SAFEGUARDING_MISSED_VISIT_KIND) {

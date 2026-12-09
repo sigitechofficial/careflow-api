@@ -28,6 +28,8 @@ export type NotificationKindDef = {
    * setting (each user can opt out); texts are opt-in per user.
    */
   channels?: Array<'EMAIL' | 'TEXT'>;
+  /** Numbers the organisation can set for this kind (Settings › Alerts), e.g. how many hours before. */
+  params?: Array<{ key: string; label: string; min: number; max: number; default: number }>;
 };
 
 /** ECM exception kinds → office label. The one place these words live. */
@@ -89,6 +91,25 @@ export const VISIT_RESET_KIND = 'visit.reset';
 export const SAFEGUARDING_MISSED_VISIT_KIND = 'safeguarding.missed_visit';
 export const SCHEDULE_ALLOCATION_CONFIRMATION_KIND = 'schedule.allocation_confirmation';
 export const SCHEDULE_ROTA_IMPACT_KIND = 'schedule.rota_impact';
+export const VISIT_UNALLOCATED_KIND = 'visit.unallocated';
+export const CQC_DEADLINE_KIND = 'cqc.deadline';
+
+/**
+ * A number the organisation set for a kind (NotificationKindSetting.config), within the kind's
+ * limits; the kind's default when not set.
+ */
+export async function kindConfigNumber(
+  prisma: { notificationKindSetting: { findUnique(args: { where: { kind: string } }): Promise<{ config: unknown } | null> } },
+  kind: string,
+  key: string,
+  fallback: number,
+): Promise<number> {
+  const def = notificationKindDef(kind)?.params?.find((p) => p.key === key);
+  const row = await prisma.notificationKindSetting.findUnique({ where: { kind } });
+  const raw = row?.config && typeof row.config === 'object' ? (row.config as Record<string, unknown>)[key] : undefined;
+  const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : (def?.default ?? fallback);
+  return def ? Math.min(def.max, Math.max(def.min, value)) : value;
+}
 
 const SAFETY_CRITICAL_ECM = new Set([
   'POTENTIAL_MISSED',
@@ -160,6 +181,25 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     description: 'A visit landed on the missed-visit review list. Resolved when the decision is recorded or the visit turns out to have happened.',
     safetyCritical: true,
     defaultEnabled: true,
+  },
+  {
+    key: VISIT_UNALLOCATED_KIND,
+    label: 'Visit has no carer',
+    group: 'Visits',
+    description: 'A visit is coming up with nobody allocated, so it can be covered before it becomes a missed visit. Resolved when a carer is allocated or the visit is cancelled.',
+    safetyCritical: true,
+    defaultEnabled: true,
+    channels: ['EMAIL', 'TEXT'],
+    params: [{ key: 'hoursBefore', label: 'Hours before the visit', min: 1, max: 168, default: 24 }],
+  },
+  {
+    key: CQC_DEADLINE_KIND,
+    label: 'CQC notification due or overdue',
+    group: 'Safeguarding',
+    description: 'A statutory notification to CQC is coming up to its 24-hour target, or past it, and has not been submitted. Resolved when it is submitted, not required or cancelled.',
+    safetyCritical: true,
+    defaultEnabled: true,
+    params: [{ key: 'hoursBefore', label: 'Hours before the deadline', min: 1, max: 23, default: 6 }],
   },
   {
     key: SCHEDULE_ALLOCATION_CONFIRMATION_KIND,
@@ -342,6 +382,14 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     label: 'Appointment reminder',
     group: 'Care records',
     description: 'Sent at the reminder time set on the event; resolved when it starts or is cancelled.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  {
+    key: 'platform.cost_anomaly',
+    label: 'Hosting cost spike',
+    group: 'Approvals',
+    description: 'Daily hosting spend jumped well above the 7-day average (platform team).',
     safetyCritical: false,
     defaultEnabled: true,
   },
