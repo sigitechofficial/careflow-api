@@ -377,6 +377,12 @@ export enum AuditAction {
   SCHEDULED_JOB_REINSTATED = 'scheduled_job_reinstated',
   SCHEDULED_JOB_DELIVERY_RESET = 'scheduled_job_delivery_reset',
   SCHEDULED_JOB_TASK_RESET = 'scheduled_job_task_reset',
+  /** RP-93: one visit task reset by the manager override (setting off or outside the window). */
+  SCHEDULED_JOB_TASK_RESET_BY_OVERRIDE = 'scheduled_job_task_reset_by_override',
+  /** RP-94: a visit's consent-to-care record voided so consent is recorded again (kept, never deleted). */
+  VISIT_CARE_CONSENT_VOIDED = 'visit_care_consent_voided',
+  /** RP-94: the same by the manager override (setting off or outside the window). */
+  VISIT_CARE_CONSENT_VOIDED_BY_OVERRIDE = 'visit_care_consent_voided_by_override',
   CALL_OFF_VISIT_CREATED = 'call_off_visit_created',
   CALL_OFF_VISIT_UPDATED = 'call_off_visit_updated',
   CALL_OFF_VISIT_DELETED = 'call_off_visit_deleted',

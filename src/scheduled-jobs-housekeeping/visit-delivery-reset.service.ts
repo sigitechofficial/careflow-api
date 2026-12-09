@@ -94,6 +94,7 @@ const SUPERSEDE_TABLES = [
   'lateVisitAlerts',
   'pushReceipts',
   'reconciliations',
+  'verifications',
 ] as const;
 type SupersedeTable = (typeof SUPERSEDE_TABLES)[number];
 /** Rows only a delivery creates (monitoring exceptions and alerts are raised by the system without one). */
@@ -111,9 +112,33 @@ const SUPERSEDE_LABEL: Record<SupersedeTable, string> = {
   lateVisitAlerts: 'late-visit alerts sent',
   pushReceipts: 'carer app notices sent',
   reconciliations: 'pay and charge records (never paid or invoiced)',
+  verifications: 'attendance time checks',
 };
 
 type Assessment = Awaited<ReturnType<VisitDeliveryResetService['assess']>>;
+
+export type VisitResetConsequence = { code: 'POTENTIAL_MISSED_ALERT'; label: string };
+
+/**
+ * A visit put back to planned after its time has passed has nobody clocked in, so visit monitoring raises
+ * a "potential missed visit" alert for it (to the people set to get monitoring alerts for the branch) as
+ * soon as it is next checked. The preview says so, so the manager is not surprised by it.
+ */
+export function missedVisitConsequence(plannedStart: Date, thresholdMinutes: number | null, now: Date): VisitResetConsequence[] {
+  const elapsed = Math.floor((now.getTime() - plannedStart.getTime()) / 60_000);
+  if (elapsed < 0) return [];
+  if (thresholdMinutes != null && elapsed < thresholdMinutes) return [];
+  const threshold = thresholdMinutes != null ? `${thresholdMinutes} minutes` : 'the missed-visit time set in visit monitoring';
+  return [
+    {
+      code: 'POTENTIAL_MISSED_ALERT',
+      label:
+        `The visit was due to start ${elapsed >= 120 ? `${Math.floor(elapsed / 60)} hours` : `${elapsed} minutes`} ago and nobody will be clocked in after the reset, ` +
+        `so a "potential missed visit" alert will be raised for it straight away (it is due ${threshold} after the planned start) ` +
+        'and sent to the people who get visit monitoring alerts for this branch. Ask the carer to deliver it, or record why it was not.',
+    },
+  ];
+}
 
 function hasPermission(user: Pick<RequestUser, 'roleKeys' | 'permissions'>, key: string): boolean {
   return Boolean(isSuperAdmin(user) || user.permissions?.includes(key));
@@ -174,7 +199,9 @@ export class VisitDeliveryResetService {
           where: { deletedAt: null, isActive: true },
           select: { id: true, employeeId: true, status: true, actualStartDateTime: true, actualEndDateTime: true },
         },
+        // RP-93: task resets are numbered per task; visit attempts count visit resets only.
         deliveryResets: {
+          where: { scope: 'VISIT' },
           orderBy: { attemptNumber: 'asc' },
           select: { id: true, attemptNumber: true, resetAt: true, reason: true, overrideUsed: true, resetById: true },
         },
@@ -200,10 +227,13 @@ export class VisitDeliveryResetService {
       observations,
       bodyMaps,
       timebankCharges,
+      verifications,
+      evaluation,
     ] = await Promise.all([
       db.visitAttendanceEvent.findMany({ where: current, select: { id: true } }),
       db.scheduledVisitTaskCompletion.findMany({ where: current, select: { id: true } }),
-      db.visitCareConsent.findMany({ where: current, select: { id: true } }),
+      // RP-94: a voided consent is already set aside with its own reason; only the current record is superseded.
+      db.visitCareConsent.findMany({ where: { ...current, voidedAt: null }, select: { id: true } }),
       db.visitTimelineEvent.findMany({ where: current, select: { id: true } }),
       db.visitAreaLock.findMany({ where: current, select: { id: true } }),
       db.visitCheckInMethodGrant.findMany({ where: current, select: { id: true } }),
@@ -240,6 +270,8 @@ export class VisitDeliveryResetService {
         select: { id: true },
       }),
       db.serviceUserTimebankCharge.count({ where: { scheduledJobId: jobId } }),
+      db.visitAttendanceVerification.findMany({ where: current, select: { id: true } }),
+      db.ecmVisitEvaluation.findUnique({ where: { scheduledJobId: jobId }, select: { missedVisitThresholdMinutes: true } }),
     ]);
 
     const safeguarding = exceptions.filter((e) => SAFEGUARDING_EXCEPTION_KINDS.includes(e.kind));
@@ -262,6 +294,7 @@ export class VisitDeliveryResetService {
       lateVisitAlerts: lateVisitAlerts.map((r) => r.id),
       pushReceipts: pushReceipts.map((r) => r.id),
       reconciliations: reconciliations.map((r) => r.id),
+      verifications: verifications.map((r) => r.id),
     };
 
     // Hard holds: never overridable.
@@ -306,10 +339,14 @@ export class VisitDeliveryResetService {
       });
     }
 
+    // What follows the reset that a manager should expect (not a block).
+    const consequences = missedVisitConsequence(job.scheduledStartDateTime, evaluation?.missedVisitThresholdMinutes ?? null, now);
+
     return {
       job,
       visitIds,
       ids,
+      consequences,
       exceptions: supersededExceptions,
       safeguarding,
       openSafeguarding,
@@ -336,6 +373,7 @@ export class VisitDeliveryResetService {
       },
       holds: a.holds.map((code) => ({ code, label: HOLD_LABEL[code] })),
       blocks: a.blocks,
+      consequences: a.consequences,
       setting: policy,
     };
   }
@@ -500,6 +538,7 @@ export class VisitDeliveryResetService {
         await tx.ecmNotificationEvidence.updateMany({ where: byIds('ecmNotificationEvidence'), data: mark });
         await tx.lateVisitAlertLog.updateMany({ where: byIds('lateVisitAlerts'), data: mark });
         await tx.carerVisitPushReceipt.updateMany({ where: byIds('pushReceipts'), data: mark });
+        await tx.visitAttendanceVerification.updateMany({ where: byIds('verifications'), data: mark });
         if (a.ids.reconciliations.length) {
           await tx.visitReconciliation.updateMany({
             where: byIds('reconciliations'),

@@ -367,6 +367,8 @@ async function main() {
     // JRY-183: reset one visit to planned (earlier delivery kept as superseded) and its manager override.
     'scheduling.visit.reset',
     'scheduling.visit.reset.override',
+    // RP-94: void a visit's consent-to-care record (kept with who, when and why) so it is recorded again.
+    'scheduling.visit.consent.void',
     'service_users.initial_assessment.read',
     'service_users.initial_assessment.create',
     'service_users.initial_assessment.update',
@@ -810,7 +812,7 @@ async function main() {
   }
   // JRY-183: visit reset is a manager action too (Staff Allocation and coordinators do not get it).
   for (const role of ['Admin', 'Manager', 'Registered Manager']) {
-    await assignPermKeys(role, ['scheduling.visit.reset', 'scheduling.visit.reset.override']);
+    await assignPermKeys(role, ['scheduling.visit.reset', 'scheduling.visit.reset.override', 'scheduling.visit.consent.void']);
   }
   // Complaints & compliments — coordinators see them, managers and admins record and manage them
   await assignPermKeys('Care Coordinator', ['complaints.read']);

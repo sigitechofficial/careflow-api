@@ -81,6 +81,7 @@ function setup(o: Opts = {}) {
     },
     lateVisitAlertLog: rec('lateAlerts'),
     carerVisitPushReceipt: rec('push'),
+    visitAttendanceVerification: rec('verifications'),
     visitReconciliation: {
       findMany: jest.fn(async () => [
         {
@@ -106,7 +107,7 @@ function setup(o: Opts = {}) {
     bodyMapRecord: { findMany: jest.fn(async () => []), deleteMany: jest.fn(async () => deletes.push('bodyMap')) },
     serviceUserTimebankCharge: { count: jest.fn(async () => 0) },
     ecmVisitEvaluation: {
-      findUnique: jest.fn(async () => ({ id: 'eval-1', actualCheckInAt: start, actualCheckOutAt: start, actualDurationMinutes: 30, startVarianceMinutes: 1, endVarianceMinutes: 1, durationVarianceMinutes: 0 })),
+      findUnique: jest.fn(async () => ({ id: 'eval-1', missedVisitThresholdMinutes: 60, actualCheckInAt: start, actualCheckOutAt: start, actualDurationMinutes: 30, startVarianceMinutes: 1, endVarianceMinutes: 1, durationVarianceMinutes: 0 })),
       update: jest.fn(async () => ({})),
     },
     visitAction: { findMany: jest.fn(async () => []), updateMany: jest.fn() },
@@ -136,7 +137,7 @@ describe('VisitDeliveryResetService (JRY-183)', () => {
     const created = tx.visitDeliveryReset.create.mock.calls[0][0].data;
     expect(created).toMatchObject({ scheduledJobId: JOB, attemptNumber: 1, reason: REASON, overrideUsed: false, priorJobStatus: 'COMPLETED' });
     expect(created.priorSnapshot.job.delivery).toMatchObject({ extraCareNotes: 'kept in snapshot' });
-    for (const t of ['attendance', 'tasks', 'consent', 'timeline', 'areaLocks', 'grants', 'lateAlerts', 'push']) {
+    for (const t of ['attendance', 'tasks', 'consent', 'timeline', 'areaLocks', 'grants', 'lateAlerts', 'push', 'verifications']) {
       expect(updates[t][0].data).toEqual({ supersededByResetId: out.resetId, supersededAt: expect.any(Date) });
     }
     // pay and charge record: superseded status, never paid or invoiced
@@ -221,5 +222,29 @@ describe('VisitDeliveryResetService (JRY-183)', () => {
     expect(data.supersede.find((r) => r.key === 'attendanceEvents')?.count).toBe(2);
     expect(data.kept.safeguardingAlerts).toHaveLength(1);
     expect(data.reasonMinLength).toBe(20);
+  });
+
+  it('RP-95: supersedes the carers’ attendance time checks so the next delivery gets its own', async () => {
+    const { service, updates } = setup();
+    const out = await service.reset(RESETTER as never, JOB, { reason: REASON });
+    expect(updates.verifications[0].where).toEqual({ id: { in: ['verifications-1', 'verifications-2'] }, supersededByResetId: null });
+    expect(updates.verifications[0].data).toEqual({ supersededByResetId: out.resetId, supersededAt: expect.any(Date) });
+  });
+
+  it('RP-92 follow-up: the preview warns that a "potential missed visit" alert follows once the visit is past its missed time', async () => {
+    const past = setup({ startedHoursAgo: 2 });
+    const p1 = await past.service.preview(RESETTER as never, JOB);
+    expect(p1.data.consequences).toEqual([expect.objectContaining({ code: 'POTENTIAL_MISSED_ALERT' })]);
+    expect(p1.data.consequences[0].label).toMatch(/potential missed visit/);
+
+    const future = setup({ startedHoursAgo: -3 });
+    const p2 = await future.service.preview(RESETTER as never, JOB);
+    expect(p2.data.consequences).toEqual([]);
+  });
+
+  it('numbers visit attempts from visit resets only (task resets are numbered per task)', async () => {
+    const { service, tx } = setup();
+    await service.preview(RESETTER as never, JOB);
+    expect(tx.scheduledJob.findFirst.mock.calls[0][0].select.deliveryResets.where).toEqual({ scope: 'VISIT' });
   });
 });

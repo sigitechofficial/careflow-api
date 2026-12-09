@@ -8417,6 +8417,13 @@ model VisitDeliveryReset {
   resetById        String   @db.Uuid
   resetAt          DateTime @default(now())
   createdAt        DateTime @default(now())
+  /// RP-93: VISIT (the whole delivery) or TASK (one task of the visit, taskKey set). Attempts are numbered
+  /// per visit for VISIT and per task for TASK (partial unique indexes VisitDeliveryReset_visit_attempt_key /
+  /// VisitDeliveryReset_task_attempt_key).
+  scope            String   @default("VISIT") @db.VarChar(16)
+  /// TASK scope: the visit task's key (planned assignment id, or extra:<catalogue task id>)
+  taskKey          String?
+  taskName         String?
 
   scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
 
@@ -8431,8 +8438,9 @@ model VisitDeliveryReset {
   supersededEcmExceptions        EcmException[]                 @relation("supersededEcmExceptions")
   supersededAttendanceEvents     VisitAttendanceEvent[]         @relation("supersededAttendanceEvents")
   supersededReconciliations      VisitReconciliation[]          @relation("supersededReconciliations")
+  supersededVerifications        VisitAttendanceVerification[]  @relation("supersededVerifications")
 
-  @@unique([scheduledJobId, attemptNumber])
+  @@index([scheduledJobId])
   @@index([resetAt])
   @@schema("scheduling")
 }
@@ -8929,7 +8937,13 @@ model VisitAttendanceVerification {
 
   entries VisitAttendanceVerificationEntry[]
 
-  @@unique([scheduledJobId, employeeId])
+  /// RP-95: set when "Reset to planned" superseded this verification (kept; the next delivery gets a new row).
+  supersededByResetId String?             @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededVerifications", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index VisitAttendanceVerification_scheduledJobId_employeeId_key).
+  @@index([supersededByResetId])
   @@index([scheduledJobId])
   @@index([employeeId])
   @@index([needsReview])
@@ -9173,11 +9187,19 @@ model VisitCareConsent {
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededConsents", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
+  /// RP-94: set when the office voided this record so consent is recorded again (kept, never deleted;
+  /// a voided record never changes again: trigger visit_care_consent_void_guard).
+  voidedAt           DateTime?
+  voidedById         String?   @db.Uuid
+  voidReason         String?
+  voidOverrideReason String?
+
   @@index([scheduledJobId])
   @@index([serviceUserId])
   @@index([capturedByEmployeeId])
+  @@index([voidedAt])
   @@schema("scheduling")
-  /// Unique among current rows only (partial index VisitCareConsent_scheduledVisitId_key).
+  /// Unique among current, not voided rows only (partial index VisitCareConsent_scheduledVisitId_key).
   @@index([scheduledVisitId])
   @@index([supersededByResetId])
 }
