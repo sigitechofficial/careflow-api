@@ -1,3 +1,6 @@
+import { SosEscalationJob } from './sos-escalation.job';
+import { OfficeAlertDigestJob } from './office-alert-digest.job';
+import { OfficeAlertDeliveryService } from './office-alert-delivery.service';
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
 import { OfficeTestAlertsController } from './office-test-alerts.controller';
 import { OfficeTestAlertsService } from './office-test-alerts.service';
@@ -50,6 +53,9 @@ import { VisitCheckInMethodGrantService } from './visit-check-in-method-grant.se
     EcmScheduleVersionService,
     EcmAlertService,
     EcmExceptionLifecycleService,
+    OfficeAlertDeliveryService,
+    SosEscalationJob,
+    OfficeAlertDigestJob,
     OfficeTestAlertsService,
     EcmExceptionsService,
     EcmThresholdLookupsService,

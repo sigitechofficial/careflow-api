@@ -28,6 +28,8 @@ export const FUNCTION_JOBS = [
   { name: 'invoice-run-calculation-recovery', schedule: '0 */5 * * * *', description: 'every 5 minutes' },
   { name: 'conversion-side-effects', schedule: '0 */2 * * * *', description: 'every 2 minutes' },
   { name: 'office-reminders', schedule: '0 */5 * * * *', description: 'every 5 minutes' },
+  { name: 'sos-escalation', schedule: '0 * * * * *', description: 'every minute' },
+  { name: 'office-alert-digest', schedule: '0 50 * * * *', description: 'hourly at :50' },
 ] as const;
 
 export type FunctionJobName = (typeof FUNCTION_JOBS)[number]['name'];

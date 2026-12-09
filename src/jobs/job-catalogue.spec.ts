@@ -33,6 +33,8 @@ describe('job catalogue', () => {
       'invoice-run-calculation-recovery',
       'conversion-side-effects',
       'office-reminders',
+      'sos-escalation',
+      'office-alert-digest',
     ]);
     expect(
       JOB_CATALOGUE.filter((j) => j.trigger === 'container-job').map(

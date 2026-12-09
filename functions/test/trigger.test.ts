@@ -163,6 +163,8 @@ describe('job catalogue', () => {
         ['invoice-run-calculation-recovery', '0 */5 * * * *'],
         ['conversion-side-effects', '0 */2 * * * *'],
         ['office-reminders', '0 */5 * * * *'],
+        ['sos-escalation', '0 * * * * *'],
+        ['office-alert-digest', '0 50 * * * *'],
       ],
     );
   });

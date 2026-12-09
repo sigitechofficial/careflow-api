@@ -781,6 +781,154 @@ const alertMinutesRules: NumberRule[] = ALERT_CRITICALITIES.flatMap((c) => [
   alertMinutesRule(c, 'ESCALATION'),
 ]);
 
+/* A6 / A12 (D6): how office alerts leave CareFlow. */
+const urgentAlertEmail = choiceRule(
+  {
+    key: 'URGENT_ALERT_EMAIL',
+    group: 'ALERTS',
+    label: 'Email urgent alerts',
+    description:
+      'Urgent alerts (SOS, a welfare concern on arrival, "no answer" or unsafe at the door, and care alerts routed Urgent) are emailed at once to the branch office team who get the bell.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'SEND',
+    decision: 'D6 (A6)',
+    options: [
+      { value: 'SEND', label: 'Email the branch office team at once' },
+      { value: 'OFF', label: 'Off: bell and pop-up only' },
+    ],
+  },
+  'Choose whether urgent alerts are emailed.',
+);
+
+const urgentAlertText = choiceRule(
+  {
+    key: 'URGENT_ALERT_TEXT',
+    group: 'ALERTS',
+    label: 'Text urgent alerts to on-call',
+    description:
+      'Urgent alerts are texted to whoever is on call for the branch now (Scheduling › On call). Needs a text provider; until one is set up the text is written to the API log and ECM health says so.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'ON_CALL',
+    decision: 'D6 (A12)',
+    options: [
+      { value: 'ON_CALL', label: 'Text the on-call person' },
+      { value: 'OFF', label: 'Off' },
+    ],
+  },
+  'Choose whether urgent alerts are texted.',
+);
+
+export const DEFAULT_SOS_ESCALATION_MINUTES = 2;
+
+const sosEscalationMinutes: NumberRule = {
+  kind: 'number',
+  key: 'SOS_ESCALATION_MINUTES',
+  group: 'ALERTS',
+  label: 'Re-alert an SOS nobody has acknowledged',
+  description:
+    'If nobody acknowledges a carer SOS within this time, every office user for the branch is alerted again and the on-call person is texted again. What happens each time it passes again is the next setting. Every escalation is in the visit audit.',
+  levels: ['ORGANISATION', 'BRANCH'],
+  default: DEFAULT_SOS_ESCALATION_MINUTES,
+  decision: 'D6 (A12)',
+  min: 1,
+  max: 60,
+  unit: 'minutes',
+  allowOff: true,
+  parse(raw) {
+    if (raw === null) return null;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      throw new CarePolicyValueError(
+        'Enter a number of minutes, or switch it off.',
+      );
+    }
+    const v = Math.floor(raw);
+    if (v < 1 || v > 60)
+      throw new CarePolicyValueError('Minutes must be between 1 and 60.');
+    return v;
+  },
+};
+
+const sosRepeatEscalation = choiceRule(
+  {
+    key: 'SOS_REPEAT_ESCALATION',
+    group: 'ALERTS',
+    label: 'After the first SOS re-alert',
+    description:
+      'If the SOS is still not acknowledged after the first re-alert: log each further interval in the visit audit (D6), or alert the branch and text on-call again each time.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'LOG_ONLY',
+    decision: 'D6 (A12)',
+    options: [
+      { value: 'LOG_ONLY', label: 'Log it in the visit audit' },
+      { value: 'REALERT', label: 'Alert and text again each time' },
+    ],
+  },
+  'Choose what happens after the first re-alert.',
+);
+
+const alertDigest = choiceRule(
+  {
+    key: 'ALERT_DIGEST',
+    group: 'ALERTS',
+    label: 'Daily alert digest email',
+    description:
+      "One email a day per branch to the branch office team: yesterday's operational alerts (late, early, short, check-in requests and the like) and everything still open.",
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'DAILY',
+    decision: 'D6 (A6)',
+    options: [
+      { value: 'DAILY', label: 'Send it every day' },
+      { value: 'OFF', label: 'Off' },
+    ],
+  },
+  'Choose whether the digest is sent.',
+);
+
+export const DEFAULT_ALERT_DIGEST_HOUR = 8;
+
+const alertDigestHour: NumberRule = {
+  kind: 'number',
+  key: 'ALERT_DIGEST_HOUR',
+  group: 'ALERTS',
+  label: 'Digest send time (hour)',
+  description:
+    "The hour of the day (organisation's time zone, 0–23) the daily digest goes out.",
+  levels: ['ORGANISATION'],
+  default: DEFAULT_ALERT_DIGEST_HOUR,
+  decision: 'D6 / D19 (A6)',
+  min: 0,
+  max: 23,
+  unit: 'hour',
+  allowOff: false,
+  parse(raw) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      throw new CarePolicyValueError('Enter an hour from 0 to 23.');
+    }
+    const v = Math.floor(raw);
+    if (v < 0 || v > 23)
+      throw new CarePolicyValueError('The hour must be from 0 to 23.');
+    return v;
+  },
+};
+
+const alertOrgWideRoles = choiceRule(
+  {
+    key: 'ALERT_ORG_WIDE_ROLES',
+    group: 'ALERTS',
+    label: 'Alerts for organisation-wide admins',
+    description:
+      'Admins and super admins cover every branch. "Urgent only" keeps routine alerts with the branch team. If a branch has nobody else to tell, the admins get the alert anyway.',
+    levels: ['ORGANISATION'],
+    default: 'URGENT_ONLY',
+    decision: 'D6 (A6)',
+    options: [
+      { value: 'URGENT_ONLY', label: 'Urgent alerts only' },
+      { value: 'ALL', label: 'All alerts' },
+    ],
+  },
+  'Choose which alerts admins get.',
+);
+
 export const HANDLED_ALERT_IN_BELL_OPTIONS: CarePolicyOption[] = [
   { value: 'KEEP', label: 'Keep it, greyed, as "Handled by …"' },
   { value: 'REMOVE_FOR_OTHERS', label: "Remove it from everyone else's bell" },
@@ -817,6 +965,13 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   taskConsentMode,
   handledAlertInBell,
   ...alertMinutesRules,
+  urgentAlertEmail,
+  urgentAlertText,
+  sosEscalationMinutes,
+  sosRepeatEscalation,
+  alertDigest,
+  alertDigestHour,
+  alertOrgWideRoles,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

@@ -13,11 +13,13 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EcmAuditService } from './ecm-audit.service';
-import { resolveSlaTargets, slaTargetsForCriticality } from './ecm-sla.util';
+import { resolveSlaTargets } from './ecm-sla.util';
 import { isUrgentOfficeAlertKind, isUrgentOfficeDialogKind } from './ecm-urgent-alert.util';
 import { VisitAlertsService, VISIT_SUBJECT, OFFICE_ALERT_ROLE_KEYS } from '../notifications/visit-alerts.service';
 import { ecmAlertBody, ecmAlertTitle, visitAlertHref, visitAlertTitle } from '../notifications/visit-alert-text.util';
 import { ECM_KIND_LABEL, ecmKindLabel, ecmNotificationKind } from '../notifications/notification-kinds';
+import { OfficeAlertDeliveryService } from './office-alert-delivery.service';
+import { officeAlertTier } from './office-alert-tier.util';
 
 /** Built-in office roles alerted about ECM exceptions (by system key). Shared with late-visit alerts. */
 export { OFFICE_ALERT_ROLE_KEYS };
@@ -55,6 +57,7 @@ type AlertExceptionRow = {
   context: Prisma.JsonValue | null;
   scheduledJob: {
     jobName: string;
+    serviceUserId?: string | null;
     serviceUser: {
       firstName: string | null;
       lastName: string | null;
@@ -97,7 +100,19 @@ export class EcmAlertService {
     @Optional() private readonly visitAlerts?: VisitAlertsService,
     /** A10 / D19: response targets from the organisation's alert settings. */
     @Optional() private readonly slaSource?: CarePolicyService,
+    /** A6 / A12: email and on-call texts (D6). */
+    @Optional() private readonly delivery?: OfficeAlertDeliveryService,
   ) {}
+
+  /** A care policy value; its catalogue default when settings aren't available. */
+  private async policy<T>(key: string, scope: { serviceUserId?: string | null }, fallback: T): Promise<T> {
+    if (!this.slaSource) return fallback;
+    try {
+      return await this.slaSource.value<T>(key, scope);
+    } catch {
+      return fallback;
+    }
+  }
 
   async applySlaAndAlert(params: {
     exceptionId: string;
@@ -315,15 +330,32 @@ export class EcmAlertService {
         ? visitAlertTitle(`${ecmKindLabel(row.kind)}: ${reasonLabel}`, visit, testTitle)
         : ecmAlertTitle(row.kind, visit, testTitle);
 
+    // D6: urgent alerts follow their own settings; operational ones the Late visit alert switches.
+    const tier = officeAlertTier(row.kind, context, route?.urgent);
+    const policyScope = { serviceUserId: row.scheduledJob.serviceUserId };
+    if (tier === 'URGENT') {
+      channels.email = (await this.policy('URGENT_ALERT_EMAIL', policyScope, 'SEND')) === 'SEND';
+      channels.text = (await this.policy('URGENT_ALERT_TEXT', policyScope, 'ON_CALL')) === 'ON_CALL';
+    }
+    const includeOrgWide =
+      urgent ||
+      tier === 'URGENT' ||
+      (await this.policy('ALERT_ORG_WIDE_ROLES', {}, 'URGENT_ONLY')) === 'ALL';
+    const locationId = row.scheduledJob.serviceUser.locationId ?? null;
+    // Office users for the client's branch, not everyone (A6); admins per ALERT_ORG_WIDE_ROLES.
+    const recipients =
+      onlyTo ??
+      (channels.notification || channels.email
+        ? await this.visitAlerts.officeRecipients({
+            locationId,
+            excludeUserIds: [recorder?.userId],
+            excludeCompanyWide: !includeOrgWide,
+          })
+        : []);
+
     let recipientCount = 0;
     if (channels.notification && this.notifications) {
       try {
-        const recipients =
-          onlyTo ??
-          (await this.visitAlerts.officeRecipients({
-            locationId: visit.locationId,
-            excludeUserIds: [recorder?.userId],
-          }));
         if (recipients.length) {
           const sent = await this.notifications.notifyUsers({
             recipientUserIds: recipients,
@@ -384,8 +416,15 @@ export class EcmAlertService {
       );
       return recipientCount;
     }
+    // A6: the on-call manager is texted about urgent alerts (setting URGENT_ALERT_TEXT); email and the
+    // texts office users chose in their preferences go out with the bell alert above.
+    const outside: Record<string, unknown> = {};
+    if (channels.text && tier === 'URGENT' && this.delivery) {
+      outside.text = await this.delivery.textOnCall(locationId, `CareFlow urgent: ${title}. ${message}`.slice(0, 450));
+    }
+
     this.logger.log(
-      `ECM alert routed exception=${exceptionId} channels=${JSON.stringify(channels)} recipients=${recipientCount}`,
+      `ECM alert routed exception=${exceptionId} tier=${tier} channels=${JSON.stringify(channels)} recipients=${recipientCount} outside=${JSON.stringify(outside)}`,
     );
     return recipientCount;
   }

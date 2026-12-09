@@ -26,6 +26,8 @@ export const JOB_NAMES = [
   'invoice-run-calculation-recovery',
   'conversion-side-effects',
   'office-reminders',
+  'sos-escalation',
+  'office-alert-digest',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -320,6 +322,28 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     schedule: { cron: '*/5 * * * *', human: 'Every 5 minutes' },
     expectedIntervalMinutes: 5,
     period: { kind: 'minutes', minutes: 5 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'sos-escalation',
+    label: 'SOS escalation',
+    description:
+      'Re-alerts the branch office team and texts on-call when nobody has acknowledged a carer SOS within SOS_ESCALATION_MINUTES (D6, A12). Later escalations are logged in the visit audit.',
+    trigger: 'function',
+    schedule: { cron: '* * * * *', human: 'Every minute' },
+    expectedIntervalMinutes: 1,
+    period: { kind: 'minutes', minutes: 1 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'office-alert-digest',
+    label: 'Daily office alert digest',
+    description:
+      "Hourly check; in the ALERT_DIGEST_HOUR hour (organisation time) emails each branch office team yesterday's operational alerts and everything still open (D6, A6).",
+    trigger: 'function',
+    schedule: { cron: '50 * * * *', human: 'Hourly at :50 (sends in the digest hour, organisation time)' },
+    expectedIntervalMinutes: 60,
+    period: { kind: 'minutes', minutes: 60 },
     retentionDays: MINUTE_JOB_RETENTION_DAYS,
   },
 ];

@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EcmAlertService } from './ecm-alert.service';
+import { OfficeAlertDeliveryService } from './office-alert-delivery.service';
 
 /**
  * ECM health endpoint (BE1.33 / GAP6).
@@ -11,6 +12,7 @@ export class EcmHealthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly alerts: EcmAlertService,
+    @Optional() private readonly delivery?: OfficeAlertDeliveryService,
   ) {}
 
   async getHealth() {
@@ -66,6 +68,8 @@ export class EcmHealthService {
           overdueExceptions,
           lateAlertLogsLast24h: lateAlertLogsToday,
         },
+        /** D6: email and text set-up, so a quiet inbox is never mistaken for a working channel (A6, A12). */
+        channels: this.delivery?.channelStatus() ?? null,
         guidance:
           status === 'DEGRADED'
             ? 'No recent ECM evaluations or attendance events — verify monitoring jobs and mobile sync before treating a quiet board as all-clear.'

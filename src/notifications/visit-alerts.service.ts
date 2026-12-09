@@ -212,6 +212,8 @@ export class VisitAlertsService {
     excludeUserIds?: (string | null | undefined)[];
     /** A narrower audience than the office roles (e.g. who may confirm allocations). */
     roleKeys?: SystemRoleKey[];
+    /** A6 (setting ALERT_ORG_WIDE_ROLES): leave out company-wide roles for alerts that are not urgent. */
+    excludeCompanyWide?: boolean;
   }): Promise<string[]> {
     const users = await this.prisma.user.findMany({
       where: {
@@ -236,7 +238,7 @@ export class VisitAlertsService {
       .filter((u) => {
         if (exclude.has(u.id)) return false;
         const companyWide = u.userRoles.some((ur) => COMPANY_WIDE_SYSTEM_ROLES.includes(ur.role.systemKey as SystemRoleKey));
-        if (companyWide) return true;
+        if (companyWide) return !opts.excludeCompanyWide;
         const branches = branchesOf.get(u.id);
         if (!branches?.length || !opts.locationId) return true;
         return branches.includes(opts.locationId);

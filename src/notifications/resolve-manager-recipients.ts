@@ -16,6 +16,11 @@ export async function resolveManagerUserIds(
     excludeUserId?: string
     /** Roles to include (system keys). Default: the manager-attention roles. */
     roleKeys?: readonly string[]
+    /**
+     * D6 / ALERT_ORG_WIDE_ROLES: leave out organisation-wide admins, unless that would leave nobody,
+     * so an alert is never dropped for want of a branch team.
+     */
+    excludeOrgWide?: boolean
   },
 ): Promise<string[]> {
   const roleKeys = opts?.roleKeys?.length ? [...opts.roleKeys] : [...MANAGER_ATTENTION_ROLE_KEYS]
@@ -65,5 +70,10 @@ export async function resolveManagerUserIds(
     return locs.includes(locationId)
   })
 
-  return scoped.filter((id) => id !== opts?.excludeUserId)
+  const result = scoped.filter((id) => id !== opts?.excludeUserId)
+  if (opts?.excludeOrgWide) {
+    const branchOnly = result.filter((id) => !adminUserIds.has(id))
+    if (branchOnly.length) return branchOnly
+  }
+  return result
 }
