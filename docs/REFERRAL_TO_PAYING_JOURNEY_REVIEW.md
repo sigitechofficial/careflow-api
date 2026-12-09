@@ -111,6 +111,7 @@ This table summarises the dated Status entries under each item in section 2. Tho
 | RP-94 | High | "Unmark" consent hard-deleted the visit's consent-to-care record with no reason, actor, audit or branch check | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212`; admin `bea3fb73` | A carer re-recording consent on the same delivery still overwrites the record in place (next batch) |
 | RP-95 | Medium | A carer's attendance verification was overwritten by the next delivery after a visit reset | Fixed | Hotfix `hotfix-task-reset-consent` | API `4131a212` | — |
 | RP-96 | High | Tests that should have caught batch 5 and journey regressions were not running or checked behaviour that no longer exists | Fixed | Batch 5 merge | API and admin: see the RP-96 entry | `pay-card-conflicts.int-spec.ts` (payroll, already failing on main) |
+| RP-97 | High | Finished work on GitHub branches never reached main (inspector read-only access, survey responses for outside people, visit medicines, staff script, calendar week view) | Fixed | Branch recovery 2026-12-10 | API and admin: see the RP-97 entry | — |
 
 ---
 
@@ -2284,6 +2285,32 @@ This table summarises the dated Status entries under each item in section 2. Tho
 - **Left (outside this journey, already failing on main `f8a57cce`):** the payroll integration suite fails on main in 17 or more files (`e2e-gate-a`, `carer-app-attendance`, `mileage-settlement`, `mileage-corrections`, `attendance*`, `approval-evidence`, `non-visit-holds`, `calendar-holds`, `lock-attendance-failures`, `audit-atomic-*`, `pay-card-conflicts`, and the pay-run steps of `charge-audit-pay-time` / `pay-charge-separation`). The common symptoms: a completed visit stays Pending review instead of being approved, so `PayrollRunsService.approve` refuses with "Only runs ready for review can be approved"; and a re-evaluation on read withdraws a manual invoice approval. `http-payroll-api` SI-15 / R-12 still expect Super Admin to have no financial powers, which commit `1cb8d954` deliberately gave it. Recorded for the payroll owner. The remaining type errors in specs and scripts are RP-70.
 - **Status (2026-12-09): Fixed** in the batch 5 merge.
   - Test runs (batch 5 with main merged): API jest 6,819 passed before these fixes, with 4 failures (2 already failing on main, the medication contract time-out, and the survey date); `enquiry-quotations.int-spec.ts` 20/20 (was 5 failing on main); admin vitest 2,583/2,583 (400 files).
+
+#### RP-97 — High — Finished work on GitHub branches never reached main
+- **Found:** 2026-12-10, checking every GitHub branch not merged into main (commit by commit: patch match, then whether each commit's change already exists in main's files, then each commit's substantive added lines found on main).
+- **Problem:** six branches held work that was not on main. Open PRs (API #51, #46; admin #47, #48, #49, #43) were never merged, and one branch had no PR.
+  - `fix/inspector-read-only-access`: a temporary inspector session could reach more than the chosen service users' care records. None of `inspector-access.ts`, the inspector view-audit interceptor or the admin `InspectorAccessBanner` was on main.
+  - `feature/record-response-and-visit-medicines`:
+    - an office user could not record a survey answer for an outside person the survey was sent to;
+    - the Visit Completion script did not record the medicines due on each visit.
+  - `fix/calendar-week-view`: the service user calendar week view showed the previous day's events east of UTC (it keyed columns by `toISOString()`); cards were cut off; "â€“" appeared in place of a dash.
+  - `feature/staff-creation-script`: the Staff Creation script.
+  - `notes/handover-2026-11-13`: the 13 November handover note.
+- **Fix:** each branch was merged onto current main, one at a time, and tested.
+  - Inspector access (API):
+    - the inspector check in `JwtAuthGuard` runs before main's reviewer-only check, which now takes the user (system keys);
+    - `AuditLogsService.logAudit` keeps main's repeat-view de-duplication and the branch's inspector rows (no office user linked, the inspector named in metadata);
+    - two areas added on main since then are never shown to an inspector: `funding-splits` and `quote-billing-check` (`inspector-access.spec.ts` covers them).
+  - Inspector access (admin): `inspectorAccess` is carried next to main's `backendRoleKeys`.
+  - Visit medicines: the script's MAR payload was checked field by field against the current `CreateMedicationAdministrationEventDto` (append-only MAR).
+  - Staff script: its level-to-role table matches the API's built-in role names (`RBAC_LEVEL_TO_SYSTEM_ROLE`). Those names cannot be renamed since RP-91.
+  - No branch adds a migration.
+- **Branches with nothing missing:**
+  - `azure`: the Azure deployment branch; its only own change (two MCA lines) is on main; it is behind main.
+  - `fix/ia-mca-skippable-azure` and `merge/main-into-azure-*`: already in azure and main.
+  - `feature/visit-cancel-reinstate`: on main and reworked since (356 of 401 added lines present).
+  - `production` (admin, September): an obsolete deploy branch for allforcare.sigisolutions.net, including a login-page hint showing a client email.
+- **Status (2026-12-10): Fixed.**
 
 **RP-92 follow-ups in the same hotfix (2026-12-08):**
 - The visit reset preview warns when a "potential missed visit" alert will follow (the planned start is past the visit's missed-visit time and nobody is clocked in after the reset) and who receives it; the admin dialog shows it under "After the reset". Raised by the main-branch session on visit `4970cb05…`. Live: on visit `8faf26bb…` the dialog shows "The visit was due to start 22 hours ago … a "potential missed visit" alert will be raised for it straight away…".
