@@ -34,6 +34,9 @@ describe('check-in-display.util', () => {
       timingExceptionNotes: null,
       outsideGeofenceReason: null,
       nfcTagLabel: null,
+      manualOverrideReasonLabel: null,
+      checkInMethodGrantId: null,
+      authorisedByName: null,
     });
     expect(extractEmployeeAppCheckIn({})).toBeNull();
   });
@@ -101,7 +104,7 @@ describe('check-in-display.util', () => {
         manualOverrideReasonCode: 'DEVICE_ISSUE',
         manualOverrideNotes: 'Phone GPS frozen',
       }),
-    ).toBe('Manual clock-in\nReason: Device issue\nClock in notes: Phone GPS frozen');
+    ).toBe('Manual (Device issue)\nClock in notes: Phone GPS frozen');
   });
 
   it('labels late and early arrival instead of generic timing', () => {

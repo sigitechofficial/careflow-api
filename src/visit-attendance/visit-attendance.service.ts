@@ -34,6 +34,8 @@ export type RecordAttendanceEventInput = {
   notes?: string | null;
   /** Office user who entered the time (MANUAL_OFFICE); shown as Office + name in the visit Log. */
   recordedByUserId?: string | null;
+  /** RC2 / A2: the office authorisation this check-in used. */
+  checkInMethodGrantId?: string | null;
 };
 
 @Injectable()
@@ -73,10 +75,15 @@ export class VisitAttendanceService {
     });
   }
 
-  async recordEvent(input: RecordAttendanceEventInput) {
+  /**
+   * Write one attendance event (idempotent by clientEventId). With `tx`, the event is part of the
+   * caller's transaction (RC2: the carer check-in writes the visit, the event and the grant together).
+   */
+  async recordEvent(input: RecordAttendanceEventInput, tx?: Prisma.TransactionClient) {
+    const db = tx ?? this.prisma;
     const clientEventId = input.clientEventId?.trim() || null;
     if (clientEventId) {
-      const existing = await this.prisma.visitAttendanceEvent.findFirst({
+      const existing = await db.visitAttendanceEvent.findFirst({
         where: {
           supersededByResetId: null,
           scheduledJobId: input.scheduledJobId,
@@ -89,7 +96,7 @@ export class VisitAttendanceService {
     }
 
     try {
-      const created = await this.prisma.visitAttendanceEvent.create({
+      const created = await db.visitAttendanceEvent.create({
         data: {
           scheduledJobId: input.scheduledJobId,
           scheduledVisitId: input.scheduledVisitId ?? null,
@@ -115,6 +122,7 @@ export class VisitAttendanceService {
           distanceMeters: input.distanceMeters ?? null,
           identityConfirmed: input.identityConfirmed ?? false,
           notes: input.notes?.trim() || null,
+          checkInMethodGrantId: input.checkInMethodGrantId ?? null,
         },
       });
       await this.logOfficeClockTime(created, input.recordedByUserId);
@@ -123,7 +131,9 @@ export class VisitAttendanceService {
       if (
         err instanceof Prisma.PrismaClientKnownRequestError &&
         err.code === 'P2002' &&
-        clientEventId
+        clientEventId &&
+        // Inside a transaction the failed insert has aborted it; the caller retries as a whole.
+        !tx
       ) {
         const existing = await this.prisma.visitAttendanceEvent.findFirst({
           where: {

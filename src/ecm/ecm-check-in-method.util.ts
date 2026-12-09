@@ -1,10 +1,32 @@
 import type { PrismaClient } from '@prisma/client';
 import { attendanceEventMethodLabel } from './ecm-attendance-method.util';
+import {
+  buildAttendanceTrust,
+  type AttendanceTrust,
+  type AttendanceTrustInput,
+} from './attendance-trust.util';
 
 /** How a visit was clocked in, for the ECM table and reports. */
 export type VisitCheckInMethodCode = 'GPS' | 'NFC' | 'QR' | 'MANUAL' | 'OFFICE' | 'NONE';
 
-export type VisitCheckInMethod = { code: VisitCheckInMethodCode; label: string };
+export type VisitCheckInMethod = {
+  code: VisitCheckInMethodCode;
+  label: string;
+  /** RC2: how far the clock-in can be trusted (method, office authorisation, mock, area). */
+  trust?: AttendanceTrust;
+  /** RC2: the inputs of `trust`, so a caller that knows the confidence can rebuild it (A8). */
+  trustInput?: AttendanceTrustInput;
+};
+
+/** The first CHECK_IN event's fields the trust summary needs. */
+export type CheckInEventForTrust = {
+  verificationMethod: string;
+  employeeId: string;
+  isMockLocation?: boolean | null;
+  outsideGeofence?: boolean | null;
+  distanceMeters?: number | null;
+  checkInMethodGrant?: { decidedByName: string | null; officeReason: { label: string } | null } | null;
+};
 
 export type CheckInMethodCounts = {
   gps: number;
@@ -22,22 +44,32 @@ export type CheckInMethodCounts = {
 export function carerAppCheckIn(
   metadata: unknown,
   employeeId: string,
-): { method: string | null; nfcTagLabel: string | null } | null {
+): {
+  method: string | null;
+  nfcTagLabel: string | null;
+  manualOverrideReasonLabel: string | null;
+  authorisedByName: string | null;
+} | null {
   const app = (metadata as { employeeApp?: Record<string, unknown> } | null)?.employeeApp;
   if (!app || typeof app !== 'object') return null;
   const perCarer = (app.checkIns as Record<string, unknown> | undefined)?.[employeeId];
   const raw = (perCarer ?? app.checkIn) as Record<string, unknown> | undefined;
   if (!raw || typeof raw !== 'object') return null;
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
-  return { method: str(raw.method), nfcTagLabel: str(raw.nfcTagLabel) };
+  return {
+    method: str(raw.method),
+    nfcTagLabel: str(raw.nfcTagLabel),
+    manualOverrideReasonLabel: str(raw.manualOverrideReasonLabel),
+    authorisedByName: str(raw.authorisedByName),
+  };
 }
 
 /**
- * Method of the visit's first CHECK_IN event. Carer-app Manual is stored as
- * MOBILE_GPS in the attendance log, so the check-in record decides app methods.
+ * Method of the visit's first CHECK_IN event. Before RC2 carer-app Manual was stored as MOBILE_GPS,
+ * so the check-in record still decides app methods for older events.
  */
 export function resolveVisitCheckInMethod(input: {
-  checkIn: { verificationMethod: string; employeeId: string } | null;
+  checkIn: CheckInEventForTrust | null;
   metadata: unknown;
 }): VisitCheckInMethod {
   const ev = input.checkIn;
@@ -53,9 +85,25 @@ export function resolveVisitCheckInMethod(input: {
       ? 'NFC'
       : appMethod === 'QR' || stored === 'QR'
         ? 'QR'
-        : appMethod === 'MANUAL'
+        : appMethod === 'MANUAL' || stored === 'MOBILE_MANUAL'
           ? 'MANUAL'
           : 'GPS';
+  const grant = ev.checkInMethodGrant ?? null;
+  const trustInput: AttendanceTrustInput = {
+    verificationMethod: ev.verificationMethod,
+    appMethod,
+    isMockLocation: ev.isMockLocation ?? false,
+    outsideGeofence: ev.outsideGeofence ?? false,
+    distanceMeters: ev.distanceMeters ?? null,
+    nfcTagLabel: app?.nfcTagLabel ?? null,
+    manualReasonLabel: app?.manualOverrideReasonLabel ?? null,
+    officeAuthorisation: grant
+      ? {
+          byName: grant.decidedByName ?? app?.authorisedByName ?? null,
+          reasonLabel: grant.officeReason?.label ?? app?.manualOverrideReasonLabel ?? null,
+        }
+      : null,
+  };
   return {
     code,
     label: attendanceEventMethodLabel({
@@ -63,6 +111,8 @@ export function resolveVisitCheckInMethod(input: {
       appCheckInMethod: appMethod,
       nfcTagLabel: app?.nfcTagLabel,
     }),
+    trust: buildAttendanceTrust(trustInput),
+    trustInput,
   };
 }
 
@@ -92,9 +142,19 @@ export async function loadCheckInMethodsByJobIds(
   const events = await db.visitAttendanceEvent.findMany({
     where: { supersededByResetId: null, scheduledJobId: { in: unique }, eventType: 'CHECK_IN' },
     orderBy: { occurredAt: 'asc' },
-    select: { scheduledJobId: true, verificationMethod: true, employeeId: true },
+    select: {
+      scheduledJobId: true,
+      verificationMethod: true,
+      employeeId: true,
+      isMockLocation: true,
+      outsideGeofence: true,
+      distanceMeters: true,
+      checkInMethodGrant: {
+        select: { decidedByName: true, officeReason: { select: { label: true } } },
+      },
+    },
   });
-  const firstByJob = new Map<string, { verificationMethod: string; employeeId: string }>();
+  const firstByJob = new Map<string, CheckInEventForTrust>();
   for (const ev of events) {
     if (!firstByJob.has(ev.scheduledJobId)) firstByJob.set(ev.scheduledJobId, ev);
   }

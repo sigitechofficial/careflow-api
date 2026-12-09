@@ -1,3 +1,4 @@
+import { buildAttendanceTrust, type AttendanceTrust } from './attendance-trust.util';
 import { isSyncedLate } from '../employee-app/employee-app-device-time.util';
 import {
   BadRequestException,
@@ -1342,6 +1343,7 @@ export class EcmVisitsService {
       })(),
     ]);
     const shaped = this.shapeDetail(job, evaluation, timingSummary, {
+      attendanceTrust: await this.attendanceTrustForDetail(job.id, evaluation.confidence),
       visitRef: visitId ? visitRefs.get(visitId) ?? null : null,
     });
     return this.withVisitDetailGrants(
@@ -1488,7 +1490,11 @@ export class EcmVisitsService {
       requiredCarers: number;
     },
     timingSummary: string,
-    opts?: { visitRef?: string | null },
+    opts?: {
+      visitRef?: string | null;
+      /** RC2 / A8: built by the caller (needs the database). */
+      attendanceTrust?: AttendanceTrust | null;
+    },
   ) {
     const su = job.serviceUser;
     const serviceUserName =
@@ -1551,6 +1557,9 @@ export class EcmVisitsService {
           lifecycleStatus: evaluation.lifecycleStatus,
           criticality: evaluation.criticality,
           confidence: evaluation.confidence,
+          // RC2 / A8: the confidence in words ("Location not trusted: mock location detected"),
+          // with how the visit was clocked in and whether the office authorised it.
+          attendanceTrust: opts?.attendanceTrust ?? null,
           missedClassification: evaluation.missedClassification,
           operationalExceptionCodes: this.detailExceptionCodes(
             evaluation.operationalExceptionCodes,
@@ -1908,6 +1917,15 @@ export class EcmVisitsService {
       ? row.buckets
       : [...row.buckets, 'leftVisitArea'];
     return { ...row, operationalExceptionCodes: codes, buckets };
+  }
+
+  /** RC2 / A8: trust summary of the first check-in, read with the evaluated confidence. */
+  private async attendanceTrustForDetail(jobId: string, confidence: string | null) {
+    const method = (await loadCheckInMethodsByJobIds(this.prisma, [jobId])).get(jobId);
+    if (!method?.trustInput) {
+      return buildAttendanceTrust({ confidence });
+    }
+    return buildAttendanceTrust({ ...method.trustInput, confidence });
   }
 
   private detailExceptionCodes(

@@ -20,7 +20,8 @@ describe('employee-app-nfc-check-in.util', () => {
     expect(toAttendanceVerificationMethod('NFC')).toBe(VisitAttendanceVerificationMethod.NFC);
     expect(toAttendanceVerificationMethod('QR')).toBe(VisitAttendanceVerificationMethod.QR);
     expect(toAttendanceVerificationMethod('GPS')).toBe(VisitAttendanceVerificationMethod.MOBILE_GPS);
-    expect(toAttendanceVerificationMethod('MANUAL')).toBe(VisitAttendanceVerificationMethod.MOBILE_GPS);
+    // RC2 / A2: carer-app Manual has its own value.
+    expect(toAttendanceVerificationMethod('MANUAL')).toBe(VisitAttendanceVerificationMethod.MOBILE_MANUAL);
   });
 
   it('names the tag in the timeline line', () => {

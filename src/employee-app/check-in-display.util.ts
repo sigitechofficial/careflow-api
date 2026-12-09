@@ -1,7 +1,11 @@
 import { visitTimingExceptionReasonLabel } from '../scheduling/visit-timing-exception-reason.util';
 import { normalizeCheckInMethod } from './employee-app-check-in-methods.util';
+import { buildAttendanceTrust } from '../ecm/attendance-trust.util';
 
-/** Matches the carer-app `ManualOverrideReasons` catalogue. */
+/**
+ * Labels of the old built-in carer-app reasons, for check-ins recorded before RC2. New check-ins store
+ * the catalogue label (`manualOverrideReasonLabel`); this list is only a fallback.
+ */
 export const MANUAL_CHECK_IN_REASON_LABELS: Record<string, string> = {
   GPS_UNAVAILABLE: 'GPS unavailable',
   GPS_INACCURATE: 'GPS inaccurate',
@@ -24,6 +28,11 @@ export type EmployeeAppCheckInBlob = {
   outsideGeofenceReason?: string | null;
   /** Name of the NFC tag scanned at an NFC check-in. */
   nfcTagLabel?: string | null;
+  /** RC2: catalogue label of the Manual reason (the office reason when authorised). */
+  manualOverrideReasonLabel?: string | null;
+  /** RC2: set when the office authorised this Manual check-in. */
+  checkInMethodGrantId?: string | null;
+  authorisedByName?: string | null;
 };
 
 export type AdminCheckInSummary = {
@@ -41,6 +50,9 @@ export type AdminCheckInSummary = {
   timingExceptionReasonLabel: string | null;
   timingExceptionNotes: string | null;
   outsideGeofenceReason: string | null;
+  /** RC2: who in the office authorised a Manual check-in (null when not authorised). */
+  authorisedByName: string | null;
+  officeAuthorised: boolean;
 };
 
 export function checkInMethodLabel(method?: string | null): string {
@@ -124,6 +136,9 @@ function parseCheckInBlob(raw: unknown): EmployeeAppCheckInBlob | null {
   const timingExceptionNotes = readString(row.timingExceptionNotes);
   const outsideGeofenceReason = readString(row.outsideGeofenceReason);
   const nfcTagLabel = readString(row.nfcTagLabel);
+  const manualOverrideReasonLabel = readString(row.manualOverrideReasonLabel);
+  const checkInMethodGrantId = readString(row.checkInMethodGrantId);
+  const authorisedByName = readString(row.authorisedByName);
   if (
     !method &&
     !manualOverrideReasonCode &&
@@ -144,6 +159,9 @@ function parseCheckInBlob(raw: unknown): EmployeeAppCheckInBlob | null {
     timingExceptionNotes,
     outsideGeofenceReason,
     nfcTagLabel,
+    manualOverrideReasonLabel,
+    checkInMethodGrantId,
+    authorisedByName,
   };
 }
 
@@ -216,7 +234,7 @@ export function buildAdminCheckInSummary(
     methodLabel: nfcTagLabel ? `NFC (${nfcTagLabel})` : checkInMethodLabel(method),
     nfcTagLabel,
     reasonCode,
-    reasonLabel: manualCheckInReasonLabel(reasonCode),
+    reasonLabel: blob.manualOverrideReasonLabel?.trim() || manualCheckInReasonLabel(reasonCode),
     notes,
     timingStatus,
     timingKindLabel: checkInArrivalKindLabel(timingStatus),
@@ -225,6 +243,8 @@ export function buildAdminCheckInSummary(
     timingExceptionReasonLabel: visitTimingExceptionReasonLabel(timingExceptionReasonCode),
     timingExceptionNotes,
     outsideGeofenceReason,
+    authorisedByName: blob.authorisedByName?.trim() || null,
+    officeAuthorised: Boolean(blob.checkInMethodGrantId || blob.authorisedByName),
   };
 }
 
@@ -235,9 +255,24 @@ export function formatCheckInTimelineDetail(
 ): string {
   const method = blob?.method ?? methodFallback;
   const tag = normalizeCheckInMethod(method) === 'NFC' ? blob?.nfcTagLabel?.trim() : null;
-  const lines = [tag ? `NFC confirmed · ${tag}` : checkInMethodDetailLine(method)];
-  const reason = manualCheckInReasonLabel(blob?.manualOverrideReasonCode);
-  if (reason) lines.push(`Reason: ${reason}`);
+  const reason =
+    blob?.manualOverrideReasonLabel?.trim() || manualCheckInReasonLabel(blob?.manualOverrideReasonCode);
+  const lines: string[] = [];
+  if (normalizeCheckInMethod(method) === 'MANUAL') {
+    // U1: "Manual, authorised by office (GPS not working)" and "Authorised by X", from the trust summary.
+    const authorised = Boolean(blob?.checkInMethodGrantId || blob?.authorisedByName);
+    const trust = buildAttendanceTrust({
+      appMethod: 'MANUAL',
+      manualReasonLabel: reason,
+      officeAuthorisation: authorised
+        ? { byName: blob?.authorisedByName?.trim() || null, reasonLabel: reason }
+        : null,
+    });
+    lines.push(...trust.lines);
+  } else {
+    lines.push(tag ? `NFC confirmed · ${tag}` : checkInMethodDetailLine(method));
+    if (reason) lines.push(`Reason: ${reason}`);
+  }
   const notes = blob?.manualOverrideNotes?.trim();
   if (notes) lines.push(`Clock in notes: ${notes}`);
   const kind = normalizeCheckInArrivalKind(blob?.timingStatus);

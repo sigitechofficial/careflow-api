@@ -1,3 +1,8 @@
+import {
+  resolveManualCheckInReason,
+  type ResolvedManualCheckInReason,
+} from './manual-check-in-reason.util';
+import { formatCheckInTimelineDetail } from './check-in-display.util';
 import { OBS_ENTRY_MAX_FIELDS } from '../care-policies/care-policy.catalog';
 import {
   evaluateObservationEntryMax,
@@ -828,6 +833,9 @@ export class EmployeeAppVisitsService {
             : [],
           checkInMethodRequest: latestGrant,
           checkInMethodRequests: methodGrants,
+          // RC2 / U10: the office catalogue is the only Manual reason list. With an authorised
+          // request the app shows its reason (officeReasonLabel) and asks only for a note (X1).
+          manualReasons: await this.manualCheckInReasonsForApp(),
           ...(await this.getClockInArrivalReasons()),
         },
         clockOutSettings: {
@@ -1430,7 +1438,8 @@ export class EmployeeAppVisitsService {
     // Double-up: each carer clocks in independently via allocation actualStart.
     await this.assertCheckInArrivalReason(dto);
     await this.assertCheckInMethodEnabled(dto.method, jobId, employeeId);
-    this.assertManualCheckInReason(dto);
+    // RC2 / U10 / X1: one reason catalogue; with an office authorisation the reason is the office's.
+    const manualReason = await this.resolveManualReasonForCheckIn(dto, jobId, employeeId);
 
     const alreadyCheckedIn = multi
       ? Boolean(myAllocation?.actualStartDateTime)
@@ -1490,8 +1499,14 @@ export class EmployeeAppVisitsService {
       timingStatus: dto.timingStatus ?? null,
       timingExceptionReasonCode: dto.timingExceptionReasonCode ?? null,
       timingExceptionNotes: dto.timingExceptionNotes ?? null,
-      manualOverrideReasonCode: dto.manualOverrideReasonCode ?? null,
+      manualOverrideReasonCode: manualReason?.code ?? dto.manualOverrideReasonCode ?? null,
+      manualOverrideReasonLabel: manualReason?.label ?? null,
+      carerReasonCode: manualReason?.carerReasonCode ?? null,
       manualOverrideNotes: dto.manualOverrideNotes ?? null,
+      checkInMethodGrantId: manualReason?.checkInMethodGrantId ?? null,
+      authorisedByName: manualReason?.authorisedByName ?? null,
+      authorisedAt: manualReason?.authorisedAt ?? null,
+      officeNote: manualReason?.officeNote ?? null,
       welfareOutcomeId: dto.welfareOutcomeId ?? null,
       personSeen: dto.personSeen ?? null,
       accessViaKeySafe: dto.accessViaKeySafe ?? null,
@@ -1504,7 +1519,15 @@ export class EmployeeAppVisitsService {
       nfcTagLabel: nfcTag?.label ?? null,
     };
 
+    // RC2 / A2: the visit, the attendance event and the office authorisation are written together,
+    // so a check-in can never be recorded without the authorisation it used (or the other way round).
+    const grantId = manualReason?.checkInMethodGrantId ?? null;
     await this.prisma.$transaction(async (tx) => {
+      if (grantId && !(await this.checkInMethodGrants.claimForCheckIn(tx, grantId, now))) {
+        validationError(
+          'The office authorisation for Manual check-in has expired or was already used. Ask the office again.',
+        );
+      }
       await tx.scheduledVisit.update({
         where: { id: visit.id },
         data: {
@@ -1560,29 +1583,33 @@ export class EmployeeAppVisitsService {
           metadata: { ...previousMeta, employeeApp } as Prisma.InputJsonValue,
         },
       });
+
+      await this.attendance.recordEvent(
+        {
+          scheduledJobId: jobId,
+          scheduledVisitId: visit.id,
+          jobAllocationId: ctx.allocationId,
+          employeeId,
+          eventType: VisitAttendanceEventType.CHECK_IN,
+          verificationMethod: toAttendanceVerificationMethod(checkInMethod),
+          occurredAt: checkInAt,
+          deviceCapturedAt: new Date(deviceRecordedAt),
+          clientEventId: idempotencyKey ?? undefined,
+          latitude: dto.latitude,
+          longitude: dto.longitude,
+          accuracyMeters: dto.accuracyMeters,
+          isMockLocation: dto.isMockedLocation ?? dto.isMockLocation ?? false,
+          outsideGeofence: !geofence.withinArea,
+          outsideGeofenceReason: dto.outsideGeofenceReason,
+          distanceMeters: geofence.distanceMeters,
+          identityConfirmed: dto.identityConfirmed ?? false,
+          checkInMethodGrantId: grantId,
+        },
+        tx,
+      );
     });
 
-    await this.attendance.recordEvent({
-      scheduledJobId: jobId,
-      scheduledVisitId: visit.id,
-      jobAllocationId: ctx.allocationId,
-      employeeId,
-      eventType: VisitAttendanceEventType.CHECK_IN,
-      verificationMethod: toAttendanceVerificationMethod(checkInMethod),
-      occurredAt: checkInAt,
-      deviceCapturedAt: new Date(deviceRecordedAt),
-      clientEventId: idempotencyKey ?? undefined,
-      latitude: dto.latitude,
-      longitude: dto.longitude,
-      accuracyMeters: dto.accuracyMeters,
-      isMockLocation: dto.isMockedLocation ?? dto.isMockLocation ?? false,
-      outsideGeofence: !geofence.withinArea,
-      outsideGeofenceReason: dto.outsideGeofenceReason,
-      distanceMeters: geofence.distanceMeters,
-      identityConfirmed: dto.identityConfirmed ?? false,
-    });
-
-    await this.checkInMethodGrants.consumeOnSuccessfulCheckIn(jobId, employeeId);
+    await this.checkInMethodGrants.consumeOnSuccessfulCheckIn(jobId, employeeId, grantId);
 
     if (nfcTag) {
       await this.prisma.serviceUserNfcTag.update({
@@ -1612,7 +1639,18 @@ export class EmployeeAppVisitsService {
       sourceType: 'check_in',
       sourceId: `check_in:${employeeId}`,
       title: 'Clocked in',
-      detail: nfcTag ? nfcCheckInTimelineDetail(nfcTag.label) : checkInTimelineDetail(dto.method),
+      detail: nfcTag
+        ? nfcCheckInTimelineDetail(nfcTag.label)
+        : checkInMethod === 'MANUAL'
+          ? formatCheckInTimelineDetail({
+              method: 'MANUAL',
+              manualOverrideReasonCode: checkInPayload.manualOverrideReasonCode,
+              manualOverrideReasonLabel: checkInPayload.manualOverrideReasonLabel,
+              manualOverrideNotes: checkInPayload.manualOverrideNotes,
+              checkInMethodGrantId: checkInPayload.checkInMethodGrantId,
+              authorisedByName: checkInPayload.authorisedByName,
+            })
+          : checkInTimelineDetail(dto.method),
       tone: 'primary',
       occurredAt,
       createdByEmployeeId: employeeId,
@@ -6924,15 +6962,36 @@ export class EmployeeAppVisitsService {
     );
   }
 
-  private assertManualCheckInReason(dto: EmployeeAppVisitCheckInDto) {
-    if (normalizeCheckInMethod(dto.method) !== 'MANUAL') return;
-    const code = dto.manualOverrideReasonCode?.trim();
-    if (!code) {
-      validationError('A reason is required for manual check-in.');
-    }
-    if (code.toUpperCase() === 'OTHER' && !dto.manualOverrideNotes?.trim()) {
-      validationError('Notes are required when the manual reason is Other.');
-    }
+  /** RC2 / U10 / X1: the reason for a carer-app Manual check-in (null for other methods). */
+  private async resolveManualReasonForCheckIn(
+    dto: EmployeeAppVisitCheckInDto,
+    jobId: string,
+    employeeId: string,
+  ): Promise<ResolvedManualCheckInReason | null> {
+    if (normalizeCheckInMethod(dto.method) !== 'MANUAL') return null;
+    const [grant, catalogue] = await Promise.all([
+      this.checkInMethodGrants.findActiveAuthorised(jobId, employeeId),
+      this.prisma.visitManualAuthorisationReasonCatalog.findMany({
+        select: { code: true, label: true, requiresNotes: true, isActive: true },
+      }),
+    ]);
+    const verdict = resolveManualCheckInReason({
+      carerReasonCode: dto.manualOverrideReasonCode,
+      carerNotes: dto.manualOverrideNotes,
+      grant: grant ?? null,
+      catalogue,
+    });
+    if (!verdict.ok) validationError(verdict.message);
+    return verdict.reason;
+  }
+
+  /** RC2 / U10: the one manual-reason list (office catalogue) for the app's Manual check-in. */
+  private async manualCheckInReasonsForApp() {
+    return this.prisma.visitManualAuthorisationReasonCatalog.findMany({
+      where: { isActive: true },
+      orderBy: [{ sortOrder: 'asc' }, { label: 'asc' }],
+      select: { code: true, label: true, requiresNotes: true },
+    });
   }
 
   private buildProgress(

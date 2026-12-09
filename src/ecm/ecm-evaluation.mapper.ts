@@ -105,6 +105,8 @@ export function mapConfidence(input: {
 
   const method = String(input.verificationMethod ?? '').toUpperCase();
   if (method === 'MANUAL_OFFICE') return EcmAttendanceConfidence.MANUALLY_VERIFIED;
+  // RC2: a carer-app Manual check-in (office-authorised or not) never proves the location.
+  if (method === 'MOBILE_MANUAL') return EcmAttendanceConfidence.PARTIALLY_VERIFIED;
 
   const highAccuracy =
     input.accuracyMeters == null || Number(input.accuracyMeters) <= 100;

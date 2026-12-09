@@ -9028,6 +9028,8 @@ enum VisitAttendanceEventType {
 
 enum VisitAttendanceVerificationMethod {
   MOBILE_GPS
+  /// RC2 / A2: the carer chose Manual in the app (office-authorised when checkInMethodGrantId is set).
+  MOBILE_MANUAL
   MANUAL_OFFICE
   NFC
   QR
@@ -9062,6 +9064,9 @@ model VisitAttendanceEvent {
   identityConfirmed     Boolean                           @default(false)
   notes                 String?
   createdAt             DateTime                          @default(now())
+  /// RC2 / A2: the office authorisation this check-in used (consumed in the same transaction).
+  checkInMethodGrantId  String?                           @db.Uuid
+  checkInMethodGrant    VisitCheckInMethodGrant?          @relation(fields: [checkInMethodGrantId], references: [id], onDelete: SetNull)
 
   scheduledJob   ScheduledJob    @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
   scheduledVisit ScheduledVisit? @relation(fields: [scheduledVisitId], references: [id], onDelete: SetNull)
@@ -9082,6 +9087,7 @@ model VisitAttendanceEvent {
   @@index([occurredAt])
   @@index([outsideGeofence])
   @@index([isMockLocation])
+  @@index([checkInMethodGrantId])
   @@index([supersededByResetId])
   @@schema("scheduling")
 }
@@ -9775,6 +9781,7 @@ model VisitCheckInMethodGrant {
   scheduledJob ScheduledJob                           @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
   ecmException EcmException?                          @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
   officeReason VisitManualAuthorisationReasonCatalog? @relation(fields: [officeReasonId], references: [id], onDelete: SetNull)
+  attendanceEvents VisitAttendanceEvent[]
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
   supersededByResetId String?             @db.Uuid

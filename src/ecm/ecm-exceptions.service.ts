@@ -182,6 +182,24 @@ const QUEUE_INCLUDE = {
 
 type EcmQueueRow = Prisma.EcmExceptionGetPayload<{ include: typeof QUEUE_INCLUDE }>;
 
+/** RC2 / D3: reason code on an outside-area exception the office had already authorised. */
+export const OFFICE_AUTHORISED_REASON_CODE = 'OFFICE_AUTHORISED';
+
+export type OfficeAuthorisedCheckIn = {
+  grantId: string;
+  byName: string | null;
+  reasonLabel: string | null;
+  officeNote: string | null;
+};
+
+/** "Office authorised Manual check-in (GPS not working) · by Sam Office — note". */
+export function officeAuthorisedNote(auth: OfficeAuthorisedCheckIn): string {
+  const reason = auth.reasonLabel ? ` (${auth.reasonLabel})` : '';
+  const by = auth.byName ? ` · by ${auth.byName}` : '';
+  const note = auth.officeNote ? ` — ${auth.officeNote}` : '';
+  return `Office authorised Manual check-in${reason}${by}${note}`;
+}
+
 @Injectable()
 export class EcmExceptionsService {
   constructor(
@@ -235,6 +253,8 @@ export class EcmExceptionsService {
       title: string;
       detail?: string;
       reasonCode?: string | null;
+      /** RC2 / D3: the office already authorised this (Manual check-in outside the area). */
+      officeAuthorised?: OfficeAuthorisedCheckIn;
     }[] = [];
 
     if (evaluation.arrivalClassification === EcmArrivalClassification.LATE_ARRIVAL) {
@@ -290,9 +310,11 @@ export class EcmExceptionsService {
       });
     }
     if (evaluation.operationalExceptionCodes.includes('OUTSIDE_GEOFENCE')) {
+      const officeAuthorised = await this.officeAuthorisedLeadCheckIn(evaluation.scheduledJobId);
       desired.push({
         kind: EcmExceptionKind.OUTSIDE_GEOFENCE,
         title: 'Outside geofence attendance',
+        ...(officeAuthorised ? { officeAuthorised } : {}),
       });
     }
     if (evaluation.operationalExceptionCodes.includes('MANUAL_ATTENDANCE')) {
@@ -321,6 +343,11 @@ export class EcmExceptionsService {
 
     const createdOrExisting = [];
     for (const item of desired) {
+      if (item.officeAuthorised) {
+        const row = await this.recordOfficeAuthorisedException(evaluation, item, item.officeAuthorised);
+        if (row) createdOrExisting.push(row);
+        continue;
+      }
       const sla = await resolveSlaTargets(this.slaSource, evaluation.criticality, {
         scheduledJobId: evaluation.scheduledJobId,
       });
@@ -402,6 +429,89 @@ export class EcmExceptionsService {
     // Alerts follow the visit: anything this evaluation cleared is resolved in the bell too.
     await this.visitAlerts?.reconcileSafe(evaluation.scheduledJobId);
     return createdOrExisting;
+  }
+
+  /**
+   * RC2 / D3: the visit's first current check-in, when it used an office authorisation (Manual
+   * check-in authorised by the office), with who authorised it and why.
+   */
+  private async officeAuthorisedLeadCheckIn(
+    scheduledJobId: string,
+  ): Promise<OfficeAuthorisedCheckIn | null> {
+    const event = await this.prisma.visitAttendanceEvent.findFirst({
+      where: { scheduledJobId, eventType: 'CHECK_IN', supersededByResetId: null },
+      orderBy: { occurredAt: 'asc' },
+      select: {
+        checkInMethodGrant: {
+          select: {
+            id: true,
+            decidedByName: true,
+            officeNote: true,
+            officeReason: { select: { label: true } },
+          },
+        },
+      },
+    });
+    const grant = event?.checkInMethodGrant;
+    if (!grant) return null;
+    return {
+      grantId: grant.id,
+      byName: grant.decidedByName,
+      reasonLabel: grant.officeReason?.label ?? null,
+      officeNote: grant.officeNote?.trim() || null,
+    };
+  }
+
+  /**
+   * RC2 / D3: an office-authorised Manual check-in outside the area is still recorded (evidence for
+   * inspections and commissioners), but already resolved and closed, naming who authorised it and
+   * why, and nobody is alerted (the office already decided; A2). Recorded once per visit.
+   */
+  private async recordOfficeAuthorisedException(
+    evaluation: { id: string; scheduledJobId: string },
+    item: { kind: EcmExceptionKind; title: string },
+    auth: OfficeAuthorisedCheckIn,
+  ) {
+    const note = officeAuthorisedNote(auth);
+    const { existing, created } = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ecm-exception:${evaluation.scheduledJobId}:${item.kind}`}))`;
+      const found = await tx.ecmException.findFirst({
+        where: {
+          scheduledJobId: evaluation.scheduledJobId,
+          kind: item.kind,
+          OR: [{ lifecycle: { in: OPEN_LIFECYCLES } }, { reasonCode: OFFICE_AUTHORISED_REASON_CODE }],
+        },
+      });
+      if (found) return { existing: found, created: null };
+      const now = new Date();
+      const row = await tx.ecmException.create({
+        data: {
+          scheduledJobId: evaluation.scheduledJobId,
+          ecmVisitEvaluationId: evaluation.id,
+          kind: item.kind,
+          lifecycle: EcmExceptionLifecycle.CLOSED,
+          title: `${item.title} (office authorised)`,
+          detail: note,
+          reasonCode: OFFICE_AUTHORISED_REASON_CODE,
+          resolutionNote: note,
+          firstActionAt: now,
+          resolvedAt: now,
+          closedAt: now,
+          escalationDeadlineAt: now,
+          context: { officeAuthorised: true, checkInMethodGrantId: auth.grantId },
+        },
+      });
+      return { existing: null, created: row };
+    });
+    if (existing) return existing;
+    await this.audit.append({
+      eventType: EcmAuditEventType.EXCEPTION_DETECTED,
+      scheduledJobId: evaluation.scheduledJobId,
+      ecmExceptionId: created.id,
+      summary: `Exception recorded as office authorised: ${created.kind}`,
+      detail: { title: created.title, detail: note, checkInMethodGrantId: auth.grantId },
+    });
+    return created;
   }
 
   /**
@@ -870,10 +980,12 @@ export class EcmExceptionsService {
     const checkInLocations = await this.loadCheckInLocationsByJobIds(
       rows.map((row) => row.scheduledJobId),
     );
-    // Shown next to the clock-in location, e.g. NFC-verified but GPS outside the area.
-    const checkInMethods = await loadCheckInMethodsByJobIds(this.prisma, [
-      ...checkInLocations.keys(),
-    ]);
+    // Shown next to the clock-in location, e.g. NFC-verified but GPS outside the area, and (RC2)
+    // the trust summary for every visit with a check-in, also a Manual one without a location.
+    const checkInMethods = await loadCheckInMethodsByJobIds(
+      this.prisma,
+      rows.map((row) => row.scheduledJobId),
+    );
     const visitIds = rows
       .map((row) => row.scheduledJob.visits[0]?.id)
       .filter((id): id is string => Boolean(id));
@@ -1002,6 +1114,8 @@ export class EcmExceptionsService {
               methodLabel: method?.label ?? null,
             };
           })(),
+          // RC2 / A3: "Office authorised Manual · by X" / "Mock location" on the queue card.
+          attendanceTrust: checkInMethods.get(r.scheduledJobId)?.trust ?? null,
           sos:
             r.kind === EcmExceptionKind.CARER_SOS
               ? mapCarerSosAlert(r, {

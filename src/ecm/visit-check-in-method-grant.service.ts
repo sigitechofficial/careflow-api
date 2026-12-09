@@ -75,6 +75,7 @@ export class VisitCheckInMethodGrantService {
     const rows = await this.prisma.visitCheckInMethodGrant.findMany({
       where: { supersededByResetId: null, scheduledJobId, employeeId },
       orderBy: { requestedAt: 'desc' },
+      include: { officeReason: { select: { code: true, label: true } } },
     });
     if (rows.length === 0) return [];
     const employeeName = await this.employeeName(employeeId);
@@ -113,6 +114,7 @@ export class VisitCheckInMethodGrantService {
         expiresAt: { gt: now },
       },
       orderBy: { decidedAt: 'desc' },
+      include: { officeReason: { select: { code: true, label: true } } },
     });
     return row;
   }
@@ -121,6 +123,7 @@ export class VisitCheckInMethodGrantService {
     const rows = await this.prisma.visitCheckInMethodGrant.findMany({
       where: { supersededByResetId: null, scheduledJobId },
       orderBy: { requestedAt: 'desc' },
+      include: { officeReason: { select: { code: true, label: true } } },
     });
     const names = await this.employeeNames(rows.map((row) => row.employeeId));
     return rows.map((row) =>
@@ -494,7 +497,37 @@ export class VisitCheckInMethodGrantService {
     };
   }
 
-  async consumeOnSuccessfulCheckIn(scheduledJobId: string, employeeId: string) {
+  /**
+   * RC2 / A2: mark the grant used, inside the carer's check-in transaction, so the attendance event
+   * and the grant can never disagree. False when it was used, superseded or expired meanwhile.
+   */
+  async claimForCheckIn(
+    tx: Prisma.TransactionClient,
+    grantId: string,
+    now = new Date(),
+  ): Promise<boolean> {
+    const res = await tx.visitCheckInMethodGrant.updateMany({
+      where: {
+        id: grantId,
+        supersededByResetId: null,
+        status: VisitCheckInMethodGrantStatus.AUTHORISED,
+        consumedAt: null,
+        expiresAt: { gt: now },
+      },
+      data: { status: VisitCheckInMethodGrantStatus.CONSUMED, consumedAt: now },
+    });
+    return res.count === 1;
+  }
+
+  /**
+   * After a successful check-in: any other authorisation still open for this carer is used up, and
+   * the office request alert of each (and of the grant claimed in the check-in) is closed.
+   */
+  async consumeOnSuccessfulCheckIn(
+    scheduledJobId: string,
+    employeeId: string,
+    claimedGrantId?: string | null,
+  ) {
     const now = new Date();
     const open = await this.prisma.visitCheckInMethodGrant.findMany({
       where: {
@@ -505,8 +538,6 @@ export class VisitCheckInMethodGrantService {
         consumedAt: null,
       },
     });
-    if (open.length === 0) return;
-
     for (const grant of open) {
       await this.prisma.visitCheckInMethodGrant.update({
         where: { id: grant.id },
@@ -515,6 +546,13 @@ export class VisitCheckInMethodGrantService {
           consumedAt: now,
         },
       });
+    }
+    const claimed = claimedGrantId
+      ? await this.prisma.visitCheckInMethodGrant.findUnique({ where: { id: claimedGrantId } })
+      : null;
+    const toClose = claimed ? [...open, claimed] : open;
+
+    for (const grant of toClose) {
       if (!grant.ecmExceptionId) continue;
       const exception = await this.prisma.ecmException.findUnique({
         where: { id: grant.ecmExceptionId },
