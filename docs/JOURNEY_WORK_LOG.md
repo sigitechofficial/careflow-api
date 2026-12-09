@@ -28,10 +28,10 @@ workaround · **Low** polish or code health.
 
 | Section | Critical | High | Medium | Low | Total |
 |---|---|---|---|---|---|
-| **JRY** | 32 | 107 | 71 | 18 | 228 |
+| **JRY** | 32 | 107 | 74 | 19 | 232 |
 | **SSOT** | 8 | 19 | 12 | 1 | 40 |
 | **JMAP** | 3 | 17 | 14 | 1 | 35 |
-| **All** | 43 | 143 | 97 | 20 | 303 |
+| **All** | 43 | 143 | 100 | 21 | 307 |
 
 Walkthrough (6 Dec 2026), one fictional referral end to end: referral → enquiry → assessment booking → quote → acceptance → service user → initial assessment → visit plan activation → rota generation → allocation (UI crashed; done via the same API the dialog calls) → carer check-in and completion (carer API, seeded carer) → call-monitoring alerts → visit reconciliation → invoice run. Round 3 added care plan → carer tasks, medication → MAR, incident → CQC candidate, payroll set-up and recording a death (JRY-54..61). Round 4 added carer sickness and holidays against allocations, pre-employment compliance at allocation, and reconciliation approval and override (JRY-62..69). Round 5 added a carer safeguarding concern and the family portal (JRY-70..74). Round 6 added a live package change: amendment, weekly-hours gate and carer notice (JRY-75..77). Round 7 added carer medication recording (eMAR) for scheduled, PRN and controlled medicines (JRY-78..81). Round 8 added carer observations and complaints (JRY-82..84). Round 9 added access control for carers and branch-scoped office staff, and clock-out gates (JRY-85). Round 10 added leavers (JRY-86) and three parallel testers: workforce (JRY-87..99), finance (JRY-100..120) and scheduling operations (JRY-121..133). Round 11 added clinical records (JRY-134..148), information governance (JRY-149..161) and CRM and reporting (JRY-162..173); re-verification on the updated code (merge 83000607) added JRY-174..178. Re-verified items: 1 fixed, 7 partly fixed, 87 still open (JRY-183 since fixed by the security hotfix, merge 5d00f9bd). Round 12 added carer app robustness and lone-worker safety (JRY-179..194), incidents and hospital stays (JRY-195..209), and night, live-in and household care with the hours-approvals queue (JRY-210..223).
 
@@ -1212,7 +1212,8 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 - **Related:** SSOT-10, SSOT-11, JRY-30
 - **Verified:** observed via DB queries of visits and approvals, and in the running app
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open (DB; rolling rota not yet run on new code)** — Doris Clarke (read only), 7 Dec–3 Jan: - Mon–Thu have 2 visits a day. - **Sat 12, Sun 13, and every Fri/Sat/Sun from 18 Dec to 3 Jan have 0 visits.** Fri 11 has 2. - 23 `SERVICE_USER_VISIT_OVER_HOURS` approvals are PENDING, the latest from 13:43 UTC.
-- **Also observed in round 12 (tester I, merged here):** Never drop planned care on rejection or expiry of an over-hours request without a care-gap decision. 
+- **Also observed in round 12 (tester I, merged here):** Never drop planned care on rejection or expiry of an over-hours request without a care-gap decision
+. 
 ### JRY-76 — Make live package amendments effective-dated, apply them as previewed, and separate request from approval
 - **Severity:** High
 - **Journey stage:** care package change
@@ -1273,6 +1274,12 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
 - **Related:** JRY-79, JRY-80, JRY-81
 - **Verified:** observed via the carer API, DB and audit log; code read
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — Chloe on `917c6df4` (17:56–17:57): - **Three PRN Paracetamol doses** (max 1 per time, 4 h gap) all returned 201 with the **same** `administrationId 63fb0bc4`. The DB holds **one** event. - Metformin was recorded `ZZ` and then `G` 21 s later, with no correction reason. Same event `afd693f5`, now G; the ZZ is gone. - The first PRN record (17:57:11) and the first Metformin record (17:56:58) have **no audit row**; only the overwrites are audited. Their returned `auditRecordId`s match no audit row.
+- **Status on fix branch `fix-mar-append-only` (careflow-api `da639e6b` + `4381ee4f`, admin `16417e91` + `f8747591`; not merged; tested on API :3800, DB `careadmin_fixes`, 9 Dec 2026):** **Fixed on the branch, awaiting merge**:
+  - Three PRN Paracetamol doses gave three MAR records, and Codeine doses 2 and 3 were flagged over the limit.
+  - Changing Metformin from G needs `correctionReason` (409 `MAR_CORRECTION_REASON_REQUIRED`). The original row is kept and marked superseded by the new one.
+  - A database trigger refuses any change to a superseded row's outcome, notes, times or link.
+  - Every new record is audited inside the same transaction.
+  - The office correction (`PATCH /service-users/:id/medication-events/:eventId`) creates a replacement in the same way and refuses a superseded row (409 `MAR_RECORD_SUPERSEDED`).
 
 ### JRY-79 — Only accept administrations within the dose window, during the visit
 - **Severity:** High
@@ -1288,6 +1295,11 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] The stored scheduled time equals the dose's due time.
 - **Related:** JRY-40, JRY-78
 - **Verified:** observed via the carer API and DB
+- **Status on fix branch `fix-mar-append-only` (careflow-api `da639e6b` + `4381ee4f`, admin `16417e91` + `f8747591`; not merged; tested on API :3800, DB `careadmin_fixes`, 9 Dec 2026):** **Fixed on the branch, awaiting merge**:
+  - Recording before check-in returns 409 `NOT_CHECKED_IN`.
+  - The time-critical Metformin given 2190 minutes late returned 409 `MAR_TIMING_REASON_REQUIRED` (window ±30 min). With a reason, it saved `scheduledDateTime` 17:30 (the dose's due time), `minutesFromDue` 2190 and the reason.
+  - The office received the CRITICAL alert "Time-critical medication given 2190 min late — Doris".
+  - Settings (Dom Care › Medication recording): `marRequireCheckIn` (on), `marDoseWindowMode` REASON / BLOCK / OFF and `marDoseWindowMinutes` (60; 5–720). Decisions D5–D7 are in `docs/fix-batches/DECISIONS.md` on the branch.
 
 ### JRY-80 — Validate outcomes, require reasons, and make the "medication not given" alert real
 - **Severity:** High
@@ -1303,6 +1315,9 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] With the setting on, a not-given required medicine creates an alert.
 - **Related:** JRY-53, JRY-78
 - **Verified:** observed via the carer API and DB; code read
+- **Status on fix branch `fix-mar-append-only` (careflow-api `da639e6b` + `4381ee4f`, admin `16417e91` + `f8747591`; not merged; tested on API :3800, DB `careadmin_fixes`, 9 Dec 2026):** **Fixed on the branch, awaiting merge**:
+  - Outcome "ZZ" is refused with the allowed list. "Refused" without a catalogue reason is refused.
+  - With `alertRequiredMedicationNotGiven` on, a not-given required dose raises an alert, at CRITICAL for a time-critical medicine.
 
 ### JRY-81 — Require PRN limits and keep a controlled-drug register
 - **Severity:** High
@@ -1317,6 +1332,12 @@ The local API reads 81 environment variables; 57 are unset in the local `.env` (
   - [ ] Every controlled-drug administration updates a running balance that the office can reconcile.
 - **Related:** JRY-60, JRY-78
 - **Verified:** observed via the carer API, admin API and DB
+- **Status on fix branch `fix-mar-append-only` (careflow-api `da639e6b` + `4381ee4f`, admin `16417e91` + `f8747591`; not merged; tested on API :3800, DB `careadmin_fixes`, 9 Dec 2026):** **Fixed on the branch, awaiting merge**:
+  - A PRN medicine without its indication, minimum gap and maximums returns 400 (setting `marPrnLimitsRequired`, on).
+  - Stock ledger on the controlled Codeine: a delivery of 2 opened the register. Three carer doses wrote three USED rows (balance −1) and raised one CRITICAL alert, "Controlled drug stock discrepancy — Doris".
+  - A count correction needs a witness for a controlled drug. It takes the number counted (0), records the difference (+1) and audits the balance before and after (`medication_stock_movement_recorded`).
+  - A MAR correction (carer or office) reverses the dose's stock use. A medicine with no delivery or count keeps no balance.
+  - The one-alert-for-three-doses issue is JRY-229. Liquid units are JRY-230.
 
 ### Walkthrough notes (6 Dec 2026, round 7)
 
@@ -2436,6 +2457,17 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** SSOT-26 (allergy severity), JRY-60 (US dictionary), SSOT-31
 - **Verified:** UI (allergy tick, add medication, toast, Records list), network (`medication-schedule-preview`, create), DB (`ServiceUserAllergy`, `ServiceUserMedication`, `AuditLog` metadata), carer API (medication list, administration), code read — tested on old API code (before the 47-commit update)
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — re-confirmed live by tester D on the updated code.
+- **Status on fix branch `fix-mar-append-only` (careflow-api `da639e6b` + `4381ee4f`, admin `16417e91` + `f8747591`; not merged; tested on API :3800, DB `careadmin_fixes`, 9 Dec 2026):** **Fixed on the branch, awaiting merge**:
+  - Penicillin allergy recorded for Doris:
+    - Amoxicillin returned 409 `MEDICATION_ALLERGY_CONFLICT` (Penicillins) with `canOverride: true` for the admin.
+    - Cefalexin is a "possible cross-sensitivity".
+    - Paracetamol saved.
+    - Amoxicillin with a manager reason saved, and the reason is in the `medication_created` audit.
+  - A Care Coordinator (no `service_users.medications.allergy_override`) is refused with "A manager can prescribe it". Renaming a medicine to Co-amoxiclav is refused; a notes-only edit is not.
+  - WARN mode saves the medicine with the warning.
+  - The carer MAR shows "Allergy: recorded Penicillin allergy (Penicillins)" for Co-amoxiclav. The client-detail list and blister packs use the same matcher.
+  - Admin: the add, blister-pack and edit dialogs show the conflict and ask a permitted user for a reason (component tests). The setting is in Dom Care › Medication recording.
+  - The admin dialog was not checked in a browser, because sign-in to the fix admin (:5198) was not done in this session.
 
 ### JRY-135 — Let the office confirm a DNACPR / ReSPECT decision, and show the confirmed decision to carers on the visit screen
 - **Severity:** Critical
@@ -4352,7 +4384,7 @@ Round 11 was run by three parallel testers: clinical records (JRY-134..148), inf
 
 ### Walkthrough notes (7 Dec 2026, round 12)
 
-Round 12 was run by three parallel testers on the updated code (merge `83000607`): carer app robustness and lone-worker safety (JRY-179..194), incidents to closure and hospital stays (JRY-195..209), and night care, live-in care, household visits and the hours-approvals queue (JRY-210..223). Batch 4 (readiness, conversion, stages, onboarding) was re-verified against 48 front-door items: 4 fixed, 9 partly fixed, 35 still open, each with a "Status on batch 4 code (merge e97220b8, 7 Dec 2026)" line; it added JRY-224..227. Tester I's late finding on overnight visits after midnight is JRY-228. Reproduction steps for every open item are in `C:\Users\DELL\Documents\careflow-sigi\coordination\jry-batch4-reverify.md`. Two findings duplicated existing items and were merged there: recording a death through an incident or an absence (JRY-54) and dropping planned care when an over-hours request is rejected or expires (JRY-75). Reviewer spot checks: JRY-183 ("Reset to planned" hard-deletes ECM exceptions including SOS, `scheduled-jobs-housekeeping.service.ts:2240`; the reset visit had 0 exceptions and 0 timeline events afterwards) and JRY-195 (person Hazel AgentH-Test: absence ends 12 Dec but every visit 13–20 Dec is still CALLED_OFF). Batch 4 (readiness, conversion, stages, onboarding) was merged into the running API after this round (merge `e97220b8`).
+Round 12 was run by three parallel testers on the updated code (merge `83000607`): carer app robustness and lone-worker safety (JRY-179..194), incidents to closure and hospital stays (JRY-195..209), and night care, live-in care, household visits and the hours-approvals queue (JRY-210..223). Batch 4 (readiness, conversion, stages, onboarding) was re-verified against 48 front-door items: 4 fixed, 9 partly fixed, 35 still open, each with a "Status on batch 4 code (merge e97220b8, 7 Dec 2026)" line; it added JRY-224..227. Tester I's late finding on overnight visits after midnight is JRY-228. Testing the medication fix branch (`fix-mar-append-only`, 9 Dec 2026) added JRY-229..232. Reproduction steps for every open item are in `C:\Users\DELL\Documents\careflow-sigi\coordination\jry-batch4-reverify.md`. Two findings duplicated existing items and were merged there: recording a death through an incident or an absence (JRY-54) and dropping planned care when an over-hours request is rejected or expires (JRY-75). Reviewer spot checks: JRY-183 ("Reset to planned" hard-deletes ECM exceptions including SOS, `scheduled-jobs-housekeeping.service.ts:2240`; the reset visit had 0 exceptions and 0 timeline events afterwards) and JRY-195 (person Hazel AgentH-Test: absence ends 12 Dec but every visit 13–20 Dec is still CALLED_OFF). Batch 4 (readiness, conversion, stages, onboarding) was merged into the running API after this round (merge `e97220b8`).
 
 #### Tester G (carer app) notes
 #### Evidence for existing items (one line each)
@@ -4549,6 +4581,68 @@ Round 12 was run by three parallel testers on the updated code (merge `83000607`
   - [ ] Today lists every visit overlapping the day, including ones that started yesterday.
 - **Related:** JRY-210, JRY-42
 - **Verified:** carer API (home for 6 and 7 Dec, before and after midnight), code read
+
+### JRY-229 — Alert the office for every controlled-drug dose, not once per visit
+- **Severity:** Medium
+- **Journey stage:** visit delivery (eMAR), controlled drugs
+- **Where:** `src/medications/medication-notification.hook.ts`, the controlled-drug notification and its de-duplication key (the notification session's area, NTF)
+- **Current behaviour (fix branch, 9 Dec 2026):** three Codeine 30 mg doses in one visit for Doris raised "Controlled medication given — Doris" once. "PRN given over limit" fired twice and the stock discrepancy alert once, as expected.
+- **Root cause:** the alert is de-duplicated by person and visit (inferred from the counts), not by administration event.
+- **Why it matters:** a controlled-drug register is reviewed dose by dose. A manager reading alerts sees one dose where three were given.
+- **Enterprise fix:** key the controlled-drug alert on the MAR event id. Group several doses into one alert only if the alert lists each dose.
+- **Acceptance criteria:**
+  - [ ] Three controlled doses in one visit produce three alerts, or one alert listing all three.
+- **Related:** JRY-81, NTF-034
+- **Verified:** DB notification rows on `careadmin_fixes`. Passed to the notification session on 9 Dec 2026.
+
+### JRY-230 — Give each medicine a stock unit so liquids and patches can be balanced
+- **Severity:** Medium
+- **Journey stage:** medication supply
+- **Where:** `src/medications/medication-stock-ledger.util.ts` `parseDoseQuantity` (fix branch); `MedicationStockRecord.unit` exists but nothing sets it
+- **Current behaviour:**
+  - A dose of "5ml" is counted as 5 against stock.
+  - A delivery of "1 bottle" entered as quantity 1 would go negative after the first dose.
+  - Ranges such as "1-2 tablets" are left uncounted.
+- **Root cause:** the medicine has no stock unit (tablet, ml, patch, puff), so doses and deliveries cannot be put in the same unit.
+- **Why it matters:** liquid controlled drugs (Oramorph) need a running ml balance. Today they would raise false discrepancies, or none.
+- **Enterprise fix:**
+  - Give each medicine record a stock unit, taken from dm+d once medicines are coded (JRY-60).
+  - Enter deliveries and doses in that unit.
+  - Have the ledger refuse a dose given in another unit.
+- **Acceptance criteria:**
+  - [ ] An Oramorph 10 mg/5 ml record with stock unit ml balances a 100 ml delivery against 5 ml doses.
+- **Related:** JRY-60, JRY-81
+- **Verified:** code read; unit test `medication-stock-ledger.util.spec.ts`
+
+### JRY-231 — Use only the medicine's time-critical flag on the carer's client screen
+- **Severity:** Low
+- **Journey stage:** carer app, client detail
+- **Where:** `src/employee-app/employee-app-client-detail.service.ts` (`/insulin|lantus/i.test(m.medicationName)`)
+- **Current behaviour:** the carer's client screen marks any medicine named "insulin" or "lantus" as time-critical, even when the office has not set the flag. The visit MAR and the office use only `timeCritical`.
+- **Root cause:** a name check added as a safety net on one screen.
+- **Why it matters:** the carer and the office see different time-critical lists. The dose-window check (JRY-79) uses the flag, so an unflagged insulin is not window-checked.
+- **Enterprise fix:**
+  - Make the office flag the single source.
+  - When a medicine is added or imported, suggest the flag for known time-critical classes (insulin, Parkinson's medicines).
+  - Report active medicines whose class suggests the flag but which are not flagged.
+- **Acceptance criteria:**
+  - [ ] Every carer screen and the dose-window check use the same time-critical value.
+- **Related:** JRY-79
+- **Verified:** code read
+
+### JRY-232 — Save a blister pack's medicines in one step
+- **Severity:** Medium
+- **Journey stage:** medication set-up
+- **Where:** `careflow-admin/src/features/service-users/medication/AddMedicationDialog.tsx` `saveBlisterPack` (one `POST /service-users/:id/medications` per item)
+- **Current behaviour:** each pack item is saved separately. If one is refused (for example an allergy conflict, JRY-134), the items before it are already in the pack. On the fix branch, the dialog now says which item was not added.
+- **Root cause:** the API has no pack-level create.
+- **Why it matters:** a partly saved pack does not match the pharmacy's pack, and the carer's compartments are wrong until someone notices.
+- **Enterprise fix:** `POST /service-users/:id/medication-packs/:packId/items` takes every item in one transaction, and runs the allergy and PRN checks on each item before anything is saved.
+- **Acceptance criteria:**
+  - [ ] A pack with one conflicting item saves nothing until the conflict is overridden or removed.
+- **Related:** JRY-134
+- **Verified:** code read
+
 
 ---
 
