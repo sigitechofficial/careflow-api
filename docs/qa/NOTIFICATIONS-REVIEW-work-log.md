@@ -846,3 +846,27 @@ None comes from this work.
 **Tests.**
 - `office-reminders.spec.ts`: raised, the family/self exemption, and resolved, plus the earlier 4 tests (7 in total).
 - Notifications, medications, medication-schedules, medication-charts, service-user-medications, medication-administration, jobs and visit-plan-jobs suites: 36 suites, **281 tests pass**. The full-suite result in §10 was run before this rebase.
+
+## 12. Re-stacked on `fced3dbf` (9 Dec 2026)
+
+**Rebase.** `fix-mar-append-only` moved on to `fced3dbf`, adding:
+- `9ac0453c`: Medication OpenAPI contract timeout fixed.
+- `be028d18`: JRY-145, recorded medicine stops.
+- `fced3dbf`: JRY-146, the `medication-review-reminders` job.
+
+This branch was rebased onto it (`git rebase --onto fced3dbf 9865da62`) with no conflicts. A backup of the pre-rebase head is kept as `backup/notif-review-before-fced3dbf`. Merge order is unchanged: theirs first.
+
+**Job catalogue.** Both new jobs are kept: their `medication-review-reminders` (hourly at :35) and this branch's `office-reminders`. `job-catalogue.spec.ts` now expects **22 jobs: 17 functions and 5 container jobs**.
+
+**Open item (theirs, not changed here).** The catalogue marks `medication-review-reminders` as an Azure Function, but on their branch it is missing from:
+- `functions/src/jobs.ts` (the timer trigger);
+- `.github/workflows/deploy-azure-functions.yml` (the deploy list).
+
+As it stands it would never run in production. This was reported to the "Project repositories" session, which owns that job.
+
+**Full suite.** 717 suites: **6,855 passed, 3 failed, 15 skipped**. The 3 failures are the older issues from §8:
+- survey_audience migration regex;
+- outside-people date-dependent test;
+- secret-column guard on `contentHash`.
+
+The Medication OpenAPI timeout is fixed by `9ac0453c`.
