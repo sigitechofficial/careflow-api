@@ -1,6 +1,7 @@
 import { MedicationAdministrationStatus, MedicationStatusCode } from '@prisma/client';
 
-export type MarCellState = 'due' | 'na' | 'prn' | 'recorded';
+/** not_on_visit (JRY-144): due, but no visit that day covers the time, so no carer will give it. */
+export type MarCellState = 'due' | 'na' | 'prn' | 'recorded' | 'not_on_visit';
 
 export type MarStatusDisplay = {
   code: string;
@@ -23,6 +24,24 @@ const DEFAULT_DUE: MarStatusDisplay = {
   label: 'Due',
   color: '#FEF3C7',
   textColor: '#92400E',
+  requiresReview: false,
+};
+
+/** JRY-144: a dose time no visit covers that day. */
+export const NOT_ON_VISIT_DISPLAY: MarStatusDisplay = {
+  code: 'NV',
+  label: 'No visit',
+  color: '#FFE4E6',
+  textColor: '#9F1239',
+  requiresReview: false,
+};
+
+/** JRY-144: a dose the office recorded as given by family or the person themselves. */
+export const FAMILY_OR_SELF_DISPLAY: MarStatusDisplay = {
+  code: 'FS',
+  label: 'Family / self',
+  color: '#E0F2FE',
+  textColor: '#075985',
   requiresReview: false,
 };
 
@@ -145,5 +164,7 @@ export function legendFromStatusCodes(rows: MedicationStatusCode[]): MarStatusDi
   return rows
     .filter((r) => r.isActive)
     .sort((a, b) => a.sortOrder - b.sortOrder)
-    .map((r) => displayForCode(r.code, buildStatusCodeMap([r])));
+    .map((r) => displayForCode(r.code, buildStatusCodeMap([r])))
+    // JRY-144: shown on the chart but not recordable outcomes, so not in the status-code catalogue.
+    .concat([NOT_ON_VISIT_DISPLAY, FAMILY_OR_SELF_DISPLAY]);
 }

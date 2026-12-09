@@ -1,4 +1,5 @@
 import { describeAllergyMatches, matchMedicationAllergies } from '../medications/medication-allergy-match.util';
+import { assertDosesCovered } from '../medication-schedules/medication-visit-coverage.util';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   MedicationKind,
@@ -352,6 +353,19 @@ export class ServiceUserMedicationsService {
    * recording › "Medicine conflicts with a recorded allergy": BLOCK (default) refuses unless a user
    * with service_users.medications.allergy_override gives a reason; WARN saves and returns the warning.
    */
+  /** The edit form sends times only; weekly medicines keep the weekdays already saved. */
+  private async dosesForCoverage(
+    medicationId: string,
+    schedules: Array<{ dueTime: string; daysOfWeek?: string[] }>,
+  ): Promise<Array<{ dueTime: string; daysOfWeek: string[] }>> {
+    const saved = await this.prisma.medicationSchedule.findMany({
+      where: { serviceUserMedicationId: medicationId, deletedAt: null },
+      select: { daysOfWeek: true },
+    });
+    const savedDays = [...new Set(saved.flatMap((s) => s.daysOfWeek))];
+    return schedules.map((s) => ({ dueTime: s.dueTime, daysOfWeek: s.daysOfWeek?.length ? s.daysOfWeek : savedDays }));
+  }
+
   private async checkAllergyConflict(
     serviceUserId: string,
     medicationName: string,
@@ -414,6 +428,14 @@ export class ServiceUserMedicationsService {
       maxDosePerTime: dto.prnMaxDosePerTime,
       indication: dto.reasonForMedication,
     });
+    // JRY-144: every dose time must fall in a visit, or the user says how it will be given.
+    const coverage = await assertDosesCovered(this.prisma, {
+      serviceUserId,
+      medicationKind: dto.medicationKind,
+      doses: (dto.schedules ?? []).map((s) => ({ dueTime: s.dueTime, daysOfWeek: s.daysOfWeek })),
+      resolution: dto.doseCoverageResolution,
+      note: dto.doseCoverageNote,
+    });
 
     const allergies = await this.prisma.serviceUserAllergy.findMany({
       where: { serviceUserId, deletedAt: null, isActive: true },
@@ -461,6 +483,8 @@ export class ServiceUserMedicationsService {
           ...prnLimitColumns(dto.medicationKind, dto),
           timeCritical: dto.timeCritical ?? false,
           timeToleranceMinutes: dto.timeToleranceMinutes ?? 30,
+          doseCoverageResolution: coverage.resolution,
+          doseCoverageNote: coverage.note,
           medicationKind: dto.medicationKind,
           status: dto.status ?? MedicationRecordStatus.ACTIVE,
           createdById: userId,
@@ -539,13 +563,16 @@ export class ServiceUserMedicationsService {
         allergyWarnings: warnings,
         allergyOverrideReason: allergy.overrideReason,
         scheduleCount: dto.schedules?.length ?? 0,
+        doseCoverage: coverage.uncoveredCount
+          ? { notOnAVisit: coverage.uncoveredSummary, resolution: coverage.resolution, note: coverage.note }
+          : undefined,
       },
       ...meta,
     });
 
     return {
       data: created,
-      meta: { allergyWarnings: warnings, scheduleCount: dto.schedules?.length ?? 0 },
+      meta: { allergyWarnings: warnings, scheduleCount: dto.schedules?.length ?? 0, visitCoverage: coverage },
     };
   }
 
@@ -588,6 +615,17 @@ export class ServiceUserMedicationsService {
     if (dto.schedules !== undefined) {
       this.validateSchedules(nextKind, dto.schedules);
     }
+    // JRY-144: new dose times must fall in a visit, or the user says how they will be given.
+    const coverage =
+      dto.schedules !== undefined && nextKind !== MedicationKind.PRN
+        ? await assertDosesCovered(this.prisma, {
+            serviceUserId,
+            medicationKind: nextKind,
+            doses: await this.dosesForCoverage(medicationId, dto.schedules),
+            resolution: dto.doseCoverageResolution,
+            note: dto.doseCoverageNote,
+          })
+        : null;
     const convertingToPrn =
       existing.medicationKind !== MedicationKind.PRN && nextKind === MedicationKind.PRN;
 
@@ -690,6 +728,7 @@ export class ServiceUserMedicationsService {
       ...prnLimitColumns(nextKind, dto),
       timeCritical: dto.timeCritical,
       timeToleranceMinutes: dto.timeToleranceMinutes,
+      ...(coverage ? { doseCoverageResolution: coverage.resolution, doseCoverageNote: coverage.note } : {}),
       medicationKind: dto.medicationKind,
       ...(convertingToPrn
         ? {
@@ -787,6 +826,9 @@ export class ServiceUserMedicationsService {
         controlledMedication: updated.isControlledMedication,
         serviceUserId,
         allergyOverrideReason: allergy.overrideReason,
+        doseCoverage: coverage?.uncoveredCount
+          ? { notOnAVisit: coverage.uncoveredSummary, resolution: coverage.resolution, note: coverage.note }
+          : undefined,
       },
       ...meta,
     });
@@ -797,7 +839,7 @@ export class ServiceUserMedicationsService {
     });
     const warnings = buildAllergyWarnings(nameForWarn, allergies);
 
-    return { data: updated, meta: { allergyWarnings: warnings } };
+    return { data: updated, meta: { allergyWarnings: warnings, ...(coverage ? { visitCoverage: coverage } : {}) } };
   }
 
   async remove(userId: string, serviceUserId: string, medicationId: string, meta: RequestAuditMeta) {

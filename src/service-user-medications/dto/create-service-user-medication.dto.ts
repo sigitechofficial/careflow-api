@@ -15,7 +15,12 @@ import {
   MaxLength,
   Min,
   ValidateNested,
+  IsIn,
 } from 'class-validator';
+import {
+  DOSE_COVERAGE_RESOLUTIONS,
+  type DoseCoverageResolution,
+} from '../../medication-schedules/medication-visit-coverage.util';
 import {
   MedicationKind,
   MedicationRecordStatus,
@@ -232,4 +237,19 @@ export class CreateServiceUserMedicationDto {
   @IsString()
   @MaxLength(500)
   allergyOverrideReason?: string;
+
+  @ApiPropertyOptional({
+    enum: DOSE_COVERAGE_RESOLUTIONS,
+    description:
+      'JRY-144: how dose times that no visit covers will be given: FAMILY_OR_SELF (family or the person themselves) or VISIT_TO_BE_ADDED (the office will add a visit). Needs doseCoverageNote.',
+  })
+  @IsOptional()
+  @IsIn([...DOSE_COVERAGE_RESOLUTIONS])
+  doseCoverageResolution?: DoseCoverageResolution;
+
+  @ApiPropertyOptional({ description: 'JRY-144: why, and who gives these doses (min 10 characters).', maxLength: 500 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  doseCoverageNote?: string;
 }

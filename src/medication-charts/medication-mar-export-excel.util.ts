@@ -466,7 +466,7 @@ function applyCellStyle(cell: ExcelJS.Cell, marCell: MarChartCell): void {
   cell.font = { size: 9, bold: true };
   cell.border = THIN_BORDER;
 
-  if (marCell.cellState === 'recorded' && marCell.color) {
+  if ((marCell.cellState === 'recorded' || marCell.cellState === 'not_on_visit') && marCell.color) {
     const bg = hexToArgb(marCell.color);
     const fg = hexToArgb(marCell.textColor ?? '#FFFFFF');
     if (bg) {

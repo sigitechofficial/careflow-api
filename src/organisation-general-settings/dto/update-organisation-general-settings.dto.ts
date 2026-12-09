@@ -515,6 +515,15 @@ export class UpdateOrganisationGeneralSettingsDto {
   marAllergyConflictMode?: 'BLOCK' | 'WARN';
 
   @ApiPropertyOptional({
+    enum: ['BLOCK', 'WARN'],
+    description:
+      'JRY-144: a regular medicine whose dose times no visit covers. BLOCK (default): saved only with a resolution (family or self, or a visit to be added) and a note. WARN: saved, and shown as not on a visit on the MAR.',
+  })
+  @IsOptional()
+  @IsIn(['BLOCK', 'WARN'])
+  marUncoveredDoseMode?: 'BLOCK' | 'WARN';
+
+  @ApiPropertyOptional({
     description:
       'JRY-183: allow "Reset to planned" on one visit (the earlier delivery is kept and marked superseded). On by ' +
       'default; while off a manager with scheduling.visit.reset.override can still reset with an override reason. ' +

@@ -40,6 +40,18 @@ export class SchedulePreviewResultDto {
 
   @ApiPropertyOptional()
   prnNote?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'JRY-144: per dose time, the visit-plan slots that cover it and the days no visit does (null for PRN). planStatus NO_ACTIVE_PLAN when the person has no active visit plan.',
+    example: {
+      planStatus: 'ACTIVE',
+      uncoveredCount: 1,
+      uncoveredSummary: '08:00 (every day)',
+      doses: [{ dueTime: '08:00', coveredBy: [], uncoveredDays: ['SUNDAY', 'MONDAY'] }],
+    },
+  })
+  visitCoverage?: Record<string, unknown> | null;
 }
 
 export class MedicationSchedulePreviewResponseDto {

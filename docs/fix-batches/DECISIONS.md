@@ -114,7 +114,35 @@ Where a choice would normally need the user, the decision is taken here and reco
 ## Found while testing, logged rather than fixed here
 
 **D17: These were found during the live tests. They are outside this batch's files or owners, so they are logged as follow-ups, not patched here.**
-- The carer "Controlled medication given" alert fired once for three controlled-drug doses in the same visit. That is the notification session's de-duplication rule (NTF area); passed to that session.
+- The carer "Controlled medication given" alert fired once for three controlled-drug doses. The notification session found there was no de-duplication: each dose had one alert, titled by its most serious part (two were "PRN given over limit" without saying "controlled"). It is fixed in their `d7c0dbc6` (stacked on this branch) as JRY-229.
 - A liquid dose of "5ml" is counted as 5 units against stock delivered in bottles. The ledger needs a stock unit per medicine (tablets, ml, patches) before liquids can be balanced. Until then, liquid stock counts should be read as ml only when deliveries are also entered in ml.
 - The carer client-detail screen marks a medicine time-critical when its name contains "insulin" or "lantus". It should use only the medicine's `timeCritical` flag, which the office sets (the name check is a safety net, but it hides a missing flag from the office).
 - Blister-pack items are saved one at a time (see D15). An atomic pack save needs a pack-level API.
+
+## Dose times with no visit (JRY-144)
+
+**D18: A dose time is judged against the visit windows, using the same rule the carer app uses (the due time falls inside the visit's planned start and end).**
+- On save, the check uses the active visit plan's enabled weekly slots, because future visits are generated from them. Monthly slots are not counted.
+- On the MAR, the check uses each day's real visits (cancelled and called-off visits excluded) up to the last day the rota has been generated. After that day it uses the plan slots.
+
+*Why:* the carer only ever sees doses that fall in a visit, so the MAR must agree with what carers see. Real visits also catch days the rota leaves empty: on the fix DB, Doris has no visits on 12–13 Dec.
+
+**D19: Saving a regular medicine whose dose times no visit covers is blocked by default (setting `marUncoveredDoseMode`: BLOCK or WARN).**
+- To save, the user chooses how the doses will be given, "family or the person themselves" or "a visit will be added", and writes a note of at least 10 characters.
+- The choice is kept on the medicine (`doseCoverageResolution`, `doseCoverageNote`) and in the audit.
+- No manager permission is needed. This is a care arrangement, not an override of a safety check: the doses are still shown, as "No visit" or "Family / self", never as given.
+- When the person has no active visit plan, nothing is blocked, because medicines are often set up before the plan is activated.
+- The same check runs on the medicine form and on the single-schedule add and edit endpoints.
+
+*Why:* this follows the gates rule (a configurable gate with a safe default) without making a coordinator wait for a manager to record that a family member gives a dose.
+
+**D20: An uncovered dose shows "No visit" (NV) on the MAR, or "Family / self" (FS) when that is the recorded arrangement.**
+- It is not counted as due, missed or in MAR completion.
+- Today's NV count is in the chart summary (`notOnVisit`). The office can still record an outcome on such a cell, for example F (given by family).
+- An alert to the office for "a visit to be added" is not built here. Medication alerts now belong to the notification session's branch, so it is logged for them rather than added to the hook.
+
+*Why:* counting doses nobody will give as due made compliance figures false (JRY-145 saw 25%). Hiding them would lose the record of the gap, so they stay visible.
+
+**D21: The schedule preview reuses the save form's schedule item, so the dialog sends one payload shape to both.**
+
+*Why:* the root cause of the "property dose should not exist" 400 was a second, narrower copy of the item DTO.

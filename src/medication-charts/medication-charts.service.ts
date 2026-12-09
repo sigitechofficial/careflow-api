@@ -18,6 +18,8 @@ import {
   legendFromStatusCodes,
   resolveEventMarStatusCode,
   type MarCellState,
+  FAMILY_OR_SELF_DISPLAY,
+  NOT_ON_VISIT_DISPLAY,
 } from './medication-chart-display.util';
 import {
   createMarMonthStatsAccumulator,
@@ -49,6 +51,11 @@ import {
 } from './medication-chart-rounds.util';
 import { groupMedicationsByName } from '../medications/medication-name-dedupe.util';
 import { scheduleAppliesOnDay } from '../medications/medication-schedule-applies.util';
+import {
+  doseOnAVisitOnDay,
+  loadActivePlanSlots,
+  loadVisitWindowsByDay,
+} from '../medication-schedules/medication-visit-coverage.util';
 import { MedicationSupplyService } from '../medication-supply/medication-supply.service';
 import type { MedicationSupplySummary } from '../medication-supply/medication-supply-summary.util';
 import {
@@ -366,6 +373,12 @@ export class MedicationChartsService {
       }
     }
 
+    // JRY-144: a dose is only due on a day a visit covers its time.
+    const [visitWindows, planSlots] = await Promise.all([
+      loadVisitWindowsByDay(this.prisma, serviceUserId, daySpecs[0]!.date, lastSpec.date),
+      loadActivePlanSlots(this.prisma, serviceUserId),
+    ]);
+
     const todayKey = utcDayKey(new Date());
     const todaySpec = daySpecs.find(s => s.date === todayKey);
     const todayDay = todaySpec?.columnDay ?? null;
@@ -373,6 +386,7 @@ export class MedicationChartsService {
     let summaryDue = 0;
     let summaryRecorded = 0;
     let summaryMissed = 0;
+    let summaryNotOnVisit = 0;
     let summaryReview = 0;
 
     const rows: {
@@ -581,6 +595,19 @@ export class MedicationChartsService {
               textColor: na.textColor,
               requiresReview: false,
             };
+          } else if (slot.dueTime && !doseOnAVisitOnDay(date, slot.dueTime, visitWindows, planSlots)) {
+            const shown = med.doseCoverageResolution === 'FAMILY_OR_SELF' ? FAMILY_OR_SELF_DISPLAY : NOT_ON_VISIT_DISPLAY;
+            cell = {
+              day: d,
+              date,
+              cellState: 'not_on_visit',
+              recordId: null,
+              statusCode: shown.code,
+              statusLabel: shown.label,
+              color: shown.color,
+              textColor: shown.textColor,
+              requiresReview: false,
+            };
           } else {
             const due = displayForCode('Due', statusByCode);
             cell = {
@@ -598,9 +625,13 @@ export class MedicationChartsService {
 
           days.push(cell);
 
+          if (cell.cellState === 'not_on_visit' && todayDay === d && med.doseCoverageResolution !== 'FAMILY_OR_SELF') {
+            summaryNotOnVisit += 1;
+          }
           if (
             activeOnDay &&
             scheduleApplies &&
+            cell.cellState !== 'not_on_visit' &&
             dateInMarCompletionWindow(date, periodStart, periodEnd, todayKey)
           ) {
             recordScheduledMarCompletion(monthStatsAcc, cell);
@@ -688,6 +719,8 @@ export class MedicationChartsService {
         recorded: summaryRecorded,
         missed: summaryMissed,
         reviewToday: summaryReview,
+        /** JRY-144: doses due today that no visit covers (not counted as due or missed). */
+        notOnVisit: summaryNotOnVisit,
       },
       monthStats,
       medications: rows.map(({ roundSortOrder: _sort, ...row }) => row),
