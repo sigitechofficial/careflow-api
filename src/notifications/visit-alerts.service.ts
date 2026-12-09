@@ -14,6 +14,22 @@ import {
 } from '../common/utils/notification-display.util';
 import { type VisitAlertVisit, clientDisplayName } from './visit-alert-text.util';
 import { COMPANY_WIDE_SYSTEM_ROLES, SYSTEM_ROLE, type SystemRoleKey } from '../common/auth/system-roles';
+import { MailService } from '../mail/mail.service';
+import { MAX_TEXT_MESSAGE_LENGTH, TextMessageService } from '../text-messages/text-message.service';
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/** Plain, readable alert email: the same title and words as the bell, and one button to open it. */
+export function visitAlertEmailHtml(title: string, message: string, link: string | null): string {
+  return `<div style="font-family:Arial,sans-serif;font-size:14px;color:#1f2937;max-width:560px">
+<p style="font-size:16px;font-weight:bold;margin:0 0 8px">${escapeHtml(title)}</p>
+<p style="margin:0 0 16px">${escapeHtml(message)}</p>
+${link ? `<p style="margin:0 0 16px"><a href="${escapeHtml(link)}" style="background:#0f766e;color:#fff;padding:8px 14px;border-radius:6px;text-decoration:none">Open in CareFlow</a></p>` : ''}
+<p style="font-size:12px;color:#6b7280;margin:0">You can change which alerts you get by email in CareFlow: Notifications › Preferences.</p>
+</div>`;
+}
 
 /** Built-in office roles alerted about visits (by system key, never by display name). */
 export const OFFICE_ALERT_ROLE_KEYS: SystemRoleKey[] = [
@@ -75,7 +91,78 @@ export class VisitAlertsService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private readonly mail?: MailService,
+    @Optional() private readonly texts?: TextMessageService,
   ) {}
+
+  /**
+   * Email and text copies of an office alert (NTF-024), sent only when the bell alert was newly raised,
+   * so a re-run never emails twice. Email goes to the alert's recipients who have not opted out of it;
+   * texts only to those who opted in and have a mobile number on their staff record. Both honour
+   * Administration › Message delivery (kind "visit-alerts"). Never throws.
+   */
+  async sendChannels(params: {
+    kind: string;
+    title: string;
+    message: string;
+    href: string | null;
+    recipientUserIds: string[];
+    email: boolean;
+    text: boolean;
+  }): Promise<{ emailed: number; texted: number }> {
+    const out = { emailed: 0, texted: 0 };
+    if (!this.notifications || !params.recipientUserIds.length) return out;
+    try {
+      if (params.email && this.mail) {
+        const ids = await this.notifications.channelRecipients(params.recipientUserIds, params.kind, 'EMAIL');
+        const users = ids.length
+          ? await this.prisma.user.findMany({
+              where: { id: { in: ids }, deletedAt: null, isActive: true },
+              select: { email: true },
+            })
+          : [];
+        const base = (process.env.ADMIN_APP_URL ?? '').trim().replace(/\/+$/, '');
+        const link = params.href && base ? `${base}${params.href}` : null;
+        for (const u of users) {
+          if (!u.email) continue;
+          try {
+            await this.mail.send({
+              to: u.email,
+              subject: params.title,
+              text: `${params.message}${link ? `\n\nOpen it: ${link}` : ''}\n\nYou can change which alerts you get by email in CareFlow: Notifications › Preferences.`,
+              html: visitAlertEmailHtml(params.title, params.message, link),
+              kind: 'visit-alerts',
+            });
+            out.emailed++;
+          } catch (err) {
+            this.logger.warn(`Visit alert email not sent (${(err as Error).name}): ${(err as Error).message}`);
+          }
+        }
+      }
+      if (params.text && this.texts) {
+        const ids = await this.notifications.channelRecipients(params.recipientUserIds, params.kind, 'TEXT');
+        const users = ids.length
+          ? await this.prisma.user.findMany({ where: { id: { in: ids }, deletedAt: null, isActive: true }, select: { email: true } })
+          : [];
+        const emails = users.map((u) => u.email).filter(Boolean);
+        const people = emails.length
+          ? await this.prisma.employeePersonalDetail.findMany({
+              where: { email: { in: emails, mode: 'insensitive' }, deletedAt: null },
+              select: { mobileTelephone: true },
+            })
+          : [];
+        const body = `${params.title}. ${params.message}`.slice(0, MAX_TEXT_MESSAGE_LENGTH);
+        for (const p of people) {
+          if (!p.mobileTelephone) continue;
+          const r = await this.texts.send({ to: p.mobileTelephone, body, kind: 'visit-alerts' });
+          if (r.sent) out.texted++;
+        }
+      }
+    } catch (err) {
+      this.logger.warn(`Visit alert channels failed (${params.kind}): ${String(err)}`);
+    }
+    return out;
+  }
 
   display(): Promise<NotificationDisplay> {
     return loadNotificationDisplay(this.prisma);
@@ -119,12 +206,17 @@ export class VisitAlertsService {
    * visit's branch. Company-wide roles (Super Admin, Admin, Master Staff Allocation) and users with
    * no branch rows see every branch. The person who caused the event is left out.
    */
-  async officeRecipients(opts: { locationId: string | null; excludeUserIds?: (string | null | undefined)[] }): Promise<string[]> {
+  async officeRecipients(opts: {
+    locationId: string | null;
+    excludeUserIds?: (string | null | undefined)[];
+    /** A narrower audience than the office roles (e.g. who may confirm allocations). */
+    roleKeys?: SystemRoleKey[];
+  }): Promise<string[]> {
     const users = await this.prisma.user.findMany({
       where: {
         deletedAt: null,
         isActive: true,
-        userRoles: { some: { role: { systemKey: { in: OFFICE_ALERT_ROLE_KEYS }, deletedAt: null } } },
+        userRoles: { some: { role: { systemKey: { in: opts.roleKeys ?? OFFICE_ALERT_ROLE_KEYS }, deletedAt: null } } },
       },
       select: {
         id: true,

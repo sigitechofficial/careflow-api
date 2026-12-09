@@ -534,8 +534,7 @@ export class ServiceUserOverCareService {
       this.carerPush?.notify({
         employeeIds,
         kind: CarerVisitPushKind.VISIT_CALLED_OFF,
-        title: 'Visit cancelled',
-        body: `Your visit "${job.jobName}" has been cancelled.`,
+        template: 'CANCELLED',
         scheduledJobId: job.id,
         serviceUserId: job.serviceUserId,
       });

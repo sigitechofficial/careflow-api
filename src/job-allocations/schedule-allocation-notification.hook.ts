@@ -7,14 +7,13 @@ import {
   NotificationType,
 } from '@prisma/client';
 import { resolveLeadEmployeeId } from '../employee-app/employee-app-multi-carer.util';
-import { planLeadChangePushes, visitAssignPushBody } from './lead-carer.util';
+import { planLeadChangePushes } from './lead-carer.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
-import {
-  formatHmInTimeZone,
-  getOperationalTimeZone,
-} from '../common/utils/operational-day.util';
+import { VisitAlertsService } from '../notifications/visit-alerts.service';
+import { clientDisplayName } from '../notifications/visit-alert-text.util';
+import { SCHEDULE_ALLOCATION_CONFIRMATION_KIND } from '../notifications/notification-kinds';
 import {
   formatNotificationDateTime,
   loadNotificationDisplay,
@@ -46,6 +45,7 @@ export class ScheduleAllocationNotificationHook implements OnModuleDestroy {
     private readonly prisma: PrismaService,
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() private readonly carerPush?: CarerVisitPushHook,
+    @Optional() private readonly visitAlerts?: VisitAlertsService,
   ) {}
 
   onModuleDestroy() {
@@ -143,8 +143,7 @@ export class ScheduleAllocationNotificationHook implements OnModuleDestroy {
         this.carerPush.notify({
           employeeIds: [plan.newLeadEmployeeId],
           kind: CarerVisitPushKind.VISIT_CHANGE,
-          title: 'You are now the lead carer',
-          body: `You are the lead carer for "${job.jobName}".`,
+          template: 'LEAD_NOW',
           scheduledJobId,
           serviceUserId: job.serviceUserId,
         });
@@ -154,8 +153,8 @@ export class ScheduleAllocationNotificationHook implements OnModuleDestroy {
         this.carerPush.notify({
           employeeIds: plan.informEmployeeIds,
           kind: CarerVisitPushKind.VISIT_CHANGE,
-          title: 'Lead carer changed',
-          body: `${leadName} is now the lead carer for "${job.jobName}".`,
+          template: 'LEAD_CHANGED',
+          leadName,
           scheduledJobId,
           serviceUserId: job.serviceUserId,
         });
@@ -190,21 +189,6 @@ export class ScheduleAllocationNotificationHook implements OnModuleDestroy {
     return [...new Set(links.map((l) => l.userId))];
   }
 
-  /** ` (09:00–10:00)` in the organisation's operational timezone. */
-  private async visitTimeSuffix(start?: Date, end?: Date): Promise<string> {
-    if (!start || !end) return '';
-    try {
-      const settings = await this.prisma.organisationGeneralSettings.findFirst({
-        select: { timezone: true },
-      });
-      const timeZone = getOperationalTimeZone(settings?.timezone);
-      return ` (${formatHmInTimeZone(start, timeZone)}–${formatHmInTimeZone(end, timeZone)})`;
-    } catch (err) {
-      this.logger.warn(`Allocation time format failed: ${(err as Error).message}`);
-      return '';
-    }
-  }
-
   async notifyAllocated(params: {
     employeeId: string;
     scheduledJobId: string;
@@ -215,31 +199,26 @@ export class ScheduleAllocationNotificationHook implements OnModuleDestroy {
     /** Multi-carer visits only: the carer's role, added to the push text. */
     role?: 'lead' | 'support' | null;
   }): Promise<void> {
-    const timeSuffix = await this.visitTimeSuffix(
-      params.scheduledStartDateTime,
-      params.scheduledEndDateTime,
-    );
-    const body = visitAssignPushBody(params.jobName, timeSuffix, params.role);
-    this.logger.debug(
-      `VISIT_ASSIGN push job=${params.scheduledJobId} employee=${params.employeeId}: ${body}`,
-    );
-    this.carerPush?.notify({
+    // One channel per carer: the Care app push; the bell copy only when the push could not reach them.
+    const report = await this.carerPush?.notifySafe({
       employeeIds: [params.employeeId],
       kind: CarerVisitPushKind.VISIT_ASSIGN,
-      title: 'New visit assigned',
-      body,
+      template: 'ASSIGNED',
+      role: params.role ?? null,
       scheduledJobId: params.scheduledJobId,
       serviceUserId: params.serviceUserId,
     });
+    if (report && report.sent > 0) return;
     if (!this.notifications) return;
     try {
       const userId = await this.userIdForEmployee(params.employeeId);
       if (userId) {
+        const label = await this.visitLabel(params.serviceUserId, params.scheduledStartDateTime);
         await this.notifications.notifyUsers({
           recipientUserIds: [userId],
           type: NotificationType.SYSTEM_MESSAGE,
-          title: 'New schedule allocation',
-          message: `You have been allocated to "${params.jobName}"${timeSuffix}.`,
+          title: 'New visit',
+          message: `You have been put on the visit to ${label}.`,
           module: NotificationModule.SCHEDULING,
           recordType: 'ScheduledJob',
           recordId: params.scheduledJobId,
@@ -256,11 +235,18 @@ export class ScheduleAllocationNotificationHook implements OnModuleDestroy {
     }
   }
 
-  /** Visit label for office alerts, e.g. `"Morning — Harry" on 28/09/2026 at 07:00`. */
-  private async visitLabel(jobName: string, start?: Date | null): Promise<string> {
-    if (!start) return `"${jobName}"`;
+  /** "Harry Max on 28/09/2026 at 07:00": client and time, never the internal slot name. */
+  private async visitLabel(serviceUserId?: string | null, start?: Date | null): Promise<string> {
+    const su = serviceUserId
+      ? await this.prisma.serviceUser.findFirst({
+          where: { id: serviceUserId },
+          select: { firstName: true, lastName: true, preferredName: true },
+        })
+      : null;
+    const name = su ? clientDisplayName(su) : 'the client';
+    if (!start) return name;
     const display = await loadNotificationDisplay(this.prisma);
-    return `"${jobName}" on ${formatNotificationDateTime(start, display)}`;
+    return `${name} on ${formatNotificationDateTime(start, display)}`;
   }
 
   private async employeeName(employeeId: string): Promise<string> {
@@ -271,17 +257,27 @@ export class ScheduleAllocationNotificationHook implements OnModuleDestroy {
     return pd ? `${pd.firstName} ${pd.lastName}`.trim() : 'A carer';
   }
 
-  /** Title with the client preferred name when known, e.g. `Allocation needs confirmation — Harry`. */
-  private async confirmationTitle(serviceUserId?: string): Promise<string> {
-    if (!serviceUserId) return 'Allocation needs confirmation';
-    const su = await this.prisma.serviceUser.findFirst({
-      where: { id: serviceUserId },
-      select: { firstName: true, lastName: true, preferredName: true },
-    });
-    const name =
-      su?.preferredName?.trim() ||
-      [su?.firstName, su?.lastName].filter(Boolean).join(' ').trim();
-    return name ? `Allocation needs confirmation — ${name}` : 'Allocation needs confirmation';
+  /**
+   * The allocation was confirmed, changed or the carer taken off: the managers' "needs confirmation"
+   * alert for that carer on that visit is resolved. Never throws.
+   */
+  async allocationSettled(scheduledJobId: string, employeeId: string, reason: string, byUserId?: string): Promise<void> {
+    if (!this.notifications) return;
+    try {
+      const open = await this.prisma.notification.findMany({
+        where: {
+          subjectType: 'ScheduledJob',
+          subjectId: scheduledJobId,
+          kind: SCHEDULE_ALLOCATION_CONFIRMATION_KIND,
+          resolvedAt: null,
+          metadata: { path: ['employeeId'], equals: employeeId },
+        },
+        select: { id: true },
+      });
+      if (open.length) await this.notifications.resolve({ ids: open.map((n) => n.id), reason, resolvedById: byUserId });
+    } catch (err) {
+      this.logger.warn(`Allocation confirmation resolve failed: ${(err as Error).message}`);
+    }
   }
 
   /**
@@ -295,23 +291,44 @@ export class ScheduleAllocationNotificationHook implements OnModuleDestroy {
     serviceUserId?: string;
     scheduledStartDateTime?: Date | null;
     warningMessages?: string[];
+    /** The office user who made the allocation (not alerted about their own action). */
+    allocatedById?: string | null;
   }): Promise<void> {
     if (!this.notifications) return;
     try {
-      const managers = await this.managerUserIds();
+      const su = params.serviceUserId
+        ? await this.prisma.serviceUser.findFirst({
+            where: { id: params.serviceUserId },
+            select: { firstName: true, lastName: true, preferredName: true, locationId: true },
+          })
+        : null;
+      // Managers of the visit's branch; the person who made the allocation is not alerted about it.
+      const managers = this.visitAlerts
+        ? await this.visitAlerts.officeRecipients({
+            locationId: su?.locationId ?? null,
+            roleKeys: [SYSTEM_ROLE.SUPER_ADMIN, SYSTEM_ROLE.ADMIN, SYSTEM_ROLE.BRANCH_ADMIN, SYSTEM_ROLE.MANAGER, SYSTEM_ROLE.STAFF_ALLOCATION, SYSTEM_ROLE.MASTER_STAFF_ALLOCATION],
+            excludeUserIds: [params.allocatedById],
+          })
+        : await this.managerUserIds();
       if (!managers.length) return;
+      const display = await loadNotificationDisplay(this.prisma);
+      const warnings = (params.warningMessages ?? []).map((w) => w.trim().replace(/\.+$/, '')).filter(Boolean);
       await this.notifications.notifyUsers({
         recipientUserIds: managers,
         type: NotificationType.SCHEDULE_UNALLOCATED_VISIT,
-        title: await this.confirmationTitle(params.serviceUserId),
-        message: `${await this.employeeName(params.employeeId)} was allocated to ${await this.visitLabel(params.jobName, params.scheduledStartDateTime)} and needs manager confirmation.${
-          params.warningMessages?.length ? ` Warnings: ${params.warningMessages.join('; ')}.` : ''
-        }`,
+        title: `Allocation needs confirmation${su ? ` — ${clientDisplayName(su)}` : ''}`,
+        message: `${await this.employeeName(params.employeeId)} was put on the visit${
+          params.scheduledStartDateTime ? ` on ${formatNotificationDateTime(params.scheduledStartDateTime, display)}` : ''
+        }. Confirm or change it in the rota.${warnings.length ? ` Warnings: ${warnings.join('; ')}.` : ''}`,
         module: NotificationModule.SCHEDULING,
         severity: NotificationSeverity.WARNING,
         recordType: 'ScheduledJob',
         recordId: params.scheduledJobId,
-        metadata: { employeeId: params.employeeId },
+        kind: SCHEDULE_ALLOCATION_CONFIRMATION_KIND,
+        subject: { type: 'ScheduledJob', id: params.scheduledJobId },
+        dedupeKey: `allocation-confirmation:${params.scheduledJobId}:${params.employeeId}`,
+        createdById: params.allocatedById ?? undefined,
+        metadata: { employeeId: params.employeeId, scheduledJobId: params.scheduledJobId, href: `/scheduling/visits/${params.scheduledJobId}` },
       });
     } catch (err) {
       this.logger.warn(`Allocation notify manager failed: ${(err as Error).message}`);

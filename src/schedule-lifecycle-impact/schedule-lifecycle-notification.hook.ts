@@ -4,6 +4,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import type { ScheduleImpactSource } from './schedule-lifecycle-impact.util';
 import { SYSTEM_ROLE } from '../common/auth/system-roles';
+import { clientDisplayName } from '../notifications/visit-alert-text.util';
+import { SCHEDULE_ROTA_IMPACT_KIND } from '../notifications/notification-kinds';
 
 @Injectable()
 export class ScheduleLifecycleNotificationHook {
@@ -24,40 +26,29 @@ export class ScheduleLifecycleNotificationHook {
     });
     if (!roles.length) return [];
     const links = await this.prisma.userRole.findMany({
-      where: { roleId: { in: roles.map((r) => r.id) } },
+      where: { roleId: { in: roles.map((r) => r.id) }, user: { deletedAt: null, isActive: true } },
       select: { userId: true },
     });
     return [...new Set(links.map((l) => l.userId))];
   }
 
-  /** `Harry Max: 2 visits were cancelled or called off. Reason: Hospital admission.` */
-  private async buildImpactMessage(
-    params: { reason: string; serviceUserId?: string; employeeId?: string },
-    parts: string[],
-  ): Promise<string> {
-    let who: string | null = null;
+  /** The person (client or carer) the change is about, by name. */
+  private async who(params: { serviceUserId?: string; employeeId?: string }): Promise<string | null> {
     if (params.serviceUserId) {
       const su = await this.prisma.serviceUser.findFirst({
         where: { id: params.serviceUserId },
         select: { firstName: true, lastName: true, preferredName: true },
       });
-      who =
-        [su?.firstName, su?.lastName].filter(Boolean).join(' ').trim() ||
-        su?.preferredName?.trim() ||
-        null;
-    } else if (params.employeeId) {
+      return su ? clientDisplayName(su) : null;
+    }
+    if (params.employeeId) {
       const pd = await this.prisma.employeePersonalDetail.findFirst({
         where: { employeeId: params.employeeId },
         select: { firstName: true, lastName: true },
       });
-      who = pd ? `${pd.firstName} ${pd.lastName}`.trim() : null;
+      return pd ? `${pd.firstName} ${pd.lastName}`.trim() : null;
     }
-    const summary = parts.join('; ');
-    const reason = params.reason?.trim();
-    return `${who ? `${who}: ` : ''}${summary}.${reason ? ` Reason: ${reason}.` : ''}`.replace(
-      /\.\.$/,
-      '.',
-    );
+    return null;
   }
 
   async notifyBulkScheduleImpact(params: {
@@ -75,7 +66,8 @@ export class ScheduleLifecycleNotificationHook {
     if (total === 0 && !(params.planSkipExceptionsAdded ?? 0)) return;
 
     try {
-      const recipientUserIds = await this.coordinatorUserIds();
+      // The person who made the change already knows: they are not told about it.
+      const recipientUserIds = (await this.coordinatorUserIds()).filter((id) => id !== params.actorUserId);
       if (!recipientUserIds.length) return;
 
       const parts: string[] = [];
@@ -95,27 +87,33 @@ export class ScheduleLifecycleNotificationHook {
         );
       }
 
-      const title =
+      const cause =
         params.source === 'service_user_absence'
-          ? 'Rota updated — client absence'
+          ? 'client absence'
           : params.source === 'employee_holiday' || params.source === 'employee_non_core_activity'
-            ? 'Rota updated — carer unavailable'
+            ? 'carer unavailable'
             : params.source === 'employee_inactive'
-              ? 'Rota updated — employee inactive'
+              ? 'carer no longer working'
               : params.source === 'employee_hours_reduced'
-                ? 'Rota updated — carer weekly hours reduced'
-                : 'Rota updated — visit plan change';
+                ? 'carer hours reduced'
+                : 'visit plan change';
+      const who = await this.who(params);
+      const title = `Rota updated (${cause})${who ? ` — ${who}` : ''}`;
+      const reason = params.reason?.trim().replace(/\.+$/, '');
+      const message = `${parts.join('; ')}.${reason ? ` Reason: ${reason}.` : ''}${params.jobsUnallocated ? ' Cover the open visits in the rota.' : ''}`;
 
       await this.notifications.notifyUsers({
         recipientUserIds,
         type: NotificationType.SCHEDULE_UNALLOCATED_VISIT,
         title,
-        message: await this.buildImpactMessage(params, parts),
+        message: message.charAt(0).toUpperCase() + message.slice(1),
         module: NotificationModule.SCHEDULING,
-        severity: NotificationSeverity.WARNING,
+        severity: params.jobsUnallocated ? NotificationSeverity.WARNING : NotificationSeverity.INFO,
         recordType: 'ScheduleLifecycleImpact',
         recordId: params.serviceUserId ?? params.employeeId ?? undefined,
+        kind: SCHEDULE_ROTA_IMPACT_KIND,
         metadata: {
+          href: '/scheduling/schedule-jobs',
           source: params.source,
           jobsCancelled: params.jobsCancelled,
           jobsUnallocated: params.jobsUnallocated,

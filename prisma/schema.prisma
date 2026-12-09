@@ -626,6 +626,7 @@ model User {
   uploadedServiceUserDocumentRecords   ServiceUserDocumentRecord[]           @relation("ServiceUserDocumentRecordUploadedBy")
   notificationRecipients               NotificationRecipient[]
   notificationPreferences              NotificationPreference[]
+  notificationKindPreferences          NotificationKindPreference[]
   notificationsCreated                 Notification[]                        @relation("NotificationCreatedBy")
   initialAssessmentsSubmitted          InitialAssessmentSubmission[]         @relation("InitialAssessmentSubmittedBy")
   initialAssessmentsReviewed           InitialAssessmentSubmission[]         @relation("InitialAssessmentReviewedBy")
@@ -7917,6 +7918,27 @@ model Notification {
   @@schema("notifications")
 }
 
+/// One user's choice for one notification kind (bell, sound, email, text). No row = the kind's defaults.
+/// Safety-critical kinds always reach the bell: a user can only turn their sound, email or text off.
+model NotificationKindPreference {
+  userId       String   @db.Uuid
+  kind         String
+  inAppEnabled Boolean  @default(true)
+  soundEnabled Boolean  @default(true)
+  /// null = follow the organisation (email goes out when the organisation sends this alert by email).
+  emailEnabled Boolean?
+  /// Texts are opt-in: null/false = none.
+  smsEnabled   Boolean?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, kind])
+  @@index([kind])
+  @@schema("notifications")
+}
+
 /// Organisation-wide switch for one notification kind (Settings › Notifications). No row = the kind's default.
 /// Turning off a safety-critical kind needs a Manager+ user and a reason; every change is audited.
 model NotificationKindSetting {
@@ -14036,6 +14058,8 @@ model LearningSettings {
   id                                        String   @id @default(uuid()) @db.Uuid
   defaultExpiryWarningDays                  Int      @default(30)
   defaultAssignmentDueDays                  Int      @default(14)
+  /// Days before a course's due date that the carer is told it is due soon (once per course).
+  assignmentDueSoonDays                     Int      @default(7)
   allowEmployeeExternalTrainingSubmission   Boolean  @default(true)
   requireManagerApprovalForExternalTraining Boolean  @default(false)
   automaticRefresherAssignment              Boolean  @default(true)

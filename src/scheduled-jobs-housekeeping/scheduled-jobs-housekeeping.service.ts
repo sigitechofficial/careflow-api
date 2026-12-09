@@ -1873,10 +1873,7 @@ export class ScheduledJobsHousekeepingService {
     this.carerPush.notify({
       employeeIds,
       kind: CarerVisitPushKind.VISIT_CALLED_OFF,
-      title: calledOff ? 'Visit called off' : 'Visit cancelled',
-      body: calledOff
-        ? `Your visit "${existing.jobName}" has been called off.`
-        : `Your visit "${existing.jobName}" has been cancelled.`,
+      template: calledOff ? 'CALLED_OFF' : 'CANCELLED',
       scheduledJobId: id,
       serviceUserId: existing.serviceUserId,
     });

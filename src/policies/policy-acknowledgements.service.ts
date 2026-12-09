@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { NotificationsService } from '../notifications/notifications.service';
 import { existsSync } from 'fs';
 import { PolicyAcknowledgementStatus, PolicyStatus, Prisma } from '@prisma/client';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -115,7 +116,28 @@ export class PolicyAcknowledgementsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
+
+  /** Acknowledged: this person's "read this policy" notices for the policy are answered. Never throws. */
+  private async resolveReadNotices(userId: string | null | undefined, documentId: string) {
+    if (!userId || !this.notifications) return;
+    try {
+      const open = await this.prisma.notification.findMany({
+        where: {
+          kind: 'policy.read',
+          subjectType: 'PolicyReader',
+          subjectId: userId,
+          resolvedAt: null,
+          metadata: { path: ['documentId'], equals: documentId },
+        },
+        select: { id: true },
+      });
+      if (open.length) await this.notifications.resolve({ ids: open.map((n) => n.id), reason: 'Acknowledged' });
+    } catch {
+      // the acknowledgement itself is what matters
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // Subjects (employees) and their match context
@@ -546,6 +568,7 @@ export class PolicyAcknowledgementsService {
     });
 
     const versionLabel = formatVersionLabel(version.versionMajor, version.versionMinor);
+    await this.resolveReadNotices(subject.linkedUserId ?? actor.userId, documentId);
     await this.audit.logAudit({
       userId: actor.userId ?? undefined,
       module: AuditModule.POLICY,

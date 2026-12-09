@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { formatNotificationDate, loadNotificationDisplay } from '../common/utils/notification-display.util';
 import { ConfigService } from '@nestjs/config';
 import { NotificationModule, NotificationSeverity, NotificationType, Prisma, PrismaClient } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -44,6 +45,9 @@ const OPEN_STATUSES = ['SCHEDULED', 'IN_PROGRESS', 'AWAITING_SIGN_OFF'] as const
  * probation and induction milestones from the start date, and follow-ups of event types. New
  * starters are covered before anything has been recorded for them.
  */
+
+/** One current reminder per carer and review type (NTF-029). */
+const SUPERVISION_REMINDER_KIND = 'supervision.due';
 @Injectable()
 export class SupervisionRemindersService {
   private readonly logger = new Logger(SupervisionRemindersService.name);
@@ -57,7 +61,47 @@ export class SupervisionRemindersService {
     @Optional() private readonly mail?: MailService,
   ) {}
 
+  /**
+   * Reminders stop being current when the supervision is done (the next due date moved on), a
+   * session is booked, or the carer is no longer tracked. Run before each reminder pass.
+   */
+  async reconcileOpenReminders(): Promise<number> {
+    const open = await this.prisma.notification.findMany({
+      where: { resolvedAt: null, kind: SUPERVISION_REMINDER_KIND },
+      select: { id: true, subjectId: true, recordType: true, metadata: true },
+      take: 1000,
+    });
+    let resolved = 0;
+    for (const n of open) {
+      const meta = (n.metadata ?? {}) as Record<string, unknown>;
+      const employeeId = typeof meta.employeeId === 'string' ? meta.employeeId : null;
+      const reviewTypeId = typeof meta.reviewTypeId === 'string' ? meta.reviewTypeId : null;
+      const remindedFor = typeof meta.dueDate === 'string' ? new Date(meta.dueDate) : null;
+      let reason: string | null = null;
+      if (n.recordType === 'EmployeeReview' && n.subjectId) {
+        const t = await this.prisma.employeeReview.findUnique({ where: { id: n.subjectId }, select: { nextDue: true, deletedAt: true, isActive: true } });
+        if (!t || t.deletedAt || !t.isActive) reason = 'No longer tracked';
+        else if (t.nextDue && remindedFor && t.nextDue.getTime() > remindedFor.getTime()) reason = 'Done: the next one is now due later';
+      }
+      if (!reason && employeeId) {
+        const booked = await this.prisma.supervisionSession.findFirst({
+          where: {
+            deletedAt: null,
+            status: { in: [...OPEN_STATUSES] },
+            ...(reviewTypeId ? { reviewTypeId } : {}),
+            attendees: { some: { employeeId } },
+          },
+          select: { id: true },
+        });
+        if (booked) reason = 'A session is booked';
+      }
+      if (reason) resolved += await this.notifications.resolve({ ids: [n.id], reason });
+    }
+    return resolved;
+  }
+
   async sendDueReminders(now = new Date()): Promise<SupervisionReminderSummary> {
+    await this.reconcileOpenReminders().catch((e) => this.logger.warn(`Supervision reminder reconcile failed: ${String(e)}`));
     const [settings, timeZone] = await Promise.all([
       this.orgSettings.getSupervisionSettings(),
       this.orgSettings.getOperationalTimezone(),
@@ -145,13 +189,12 @@ export class SupervisionRemindersService {
     });
     const map = new Map<string, CarerInfo>();
     for (const e of rows) {
-      const name = [e.personalDetail?.firstName, e.personalDetail?.lastName].filter(Boolean).join(' ') || 'Carer';
+      const name = [e.personalDetail?.firstName, e.personalDetail?.lastName].filter(Boolean).join(' ') || 'A carer';
       const number = e.employment?.employeeNumber?.trim();
-      const username = e.personalDetail?.username?.trim();
-      const ref = number ? `#${number}` : username ? `@${username}` : `ID ${e.id.slice(0, 8)}`;
       const sup = e.employment?.supervisor;
       map.set(e.id, {
-        label: `${name} (${ref})`,
+        // Name, and the staff number when there is one: never an id fragment.
+        label: number ? `${name} (#${number})` : name,
         addedAt: e.createdAt,
         locationId: e.employment?.locationId ?? e.employment?.baseLocationId ?? null,
         supervisor: sup && sup.isActive && !sup.deletedAt ? { id: sup.id, email: sup.email } : null,
@@ -213,14 +256,15 @@ export class SupervisionRemindersService {
       throw err;
     }
 
-    const fmt = (d: Date) =>
-      new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'short', year: 'numeric' }).format(d);
+    const display = { ...(await loadNotificationDisplay(this.prisma)), timeZone };
+    const fmt = (d: Date) => formatNotificationDate(d, display);
     const when = dueText(reminder.days);
     const title = reminder.escalation
       ? `Escalation: ${c.typeName} ${when} — ${carer.label}`
       : `${c.typeName} ${when} — ${carer.label}`;
+    // Type and person are in the title; the body gives the date once, and the booking.
     const message =
-      `${c.typeName} for ${carer.label} is ${when} (due ${fmt(c.nextDue)}). ` +
+      `Due ${fmt(c.nextDue)}${reminder.days < 0 ? ` (${-reminder.days} day${reminder.days === -1 ? '' : 's'} ago)` : ''}. ` +
       (bookedAt ? `A session is booked for ${fmt(bookedAt)}.` : 'No session is booked yet.') +
       (reminder.escalation ? ' Sent to branch managers because it is overdue.' : '');
     const href = `/employee/${c.employeeId}/edit?tab=staff-reviews`;
@@ -242,9 +286,19 @@ export class SupervisionRemindersService {
           severity: reminder.days < 0 ? NotificationSeverity.WARNING : NotificationSeverity.INFO,
           recordType: c.trackerId ? 'EmployeeReview' : 'Employee',
           recordId: c.trackerId ?? c.employeeId,
+          kind: SUPERVISION_REMINDER_KIND,
+          subject: { type: 'SupervisionDue', id: c.trackerId ?? c.employeeId },
           metadata: { href, employeeId: c.employeeId, reviewTypeId: c.reviewTypeId, reminderKind: reminder.kind, dueDate: c.nextDue },
         });
         notified = staff;
+        // One current reminder per carer and review type: this one replaces the earlier ones.
+        await this.notifications.resolve({
+          subjectType: 'SupervisionDue',
+          subjectId: c.trackerId ?? c.employeeId,
+          kinds: [SUPERVISION_REMINDER_KIND],
+          createdBefore: new Date(Date.now() - 1),
+          reason: reminder.days < 0 ? 'Now overdue' : 'A later reminder was sent',
+        });
       } catch (err) {
         sendError = true;
         this.logger.warn(`Supervision reminder ${c.employeeId}/${c.reviewTypeId} ${reminder.kind}: in-app failed: ${(err as Error).message}`);

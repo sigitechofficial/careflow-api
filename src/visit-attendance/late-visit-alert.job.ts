@@ -201,6 +201,17 @@ export class LateVisitAlertJob {
             },
           });
           recipientCount = sent.recipientCount;
+          if (sent.id && !sent.deduped && (settings.domLateVisitAlertEmail || settings.domLateVisitAlertText)) {
+            await this.visitAlerts.sendChannels({
+              kind: VISIT_LATE_START_KIND,
+              title,
+              message,
+              href: visitAlertHref(visit, display),
+              recipientUserIds: recipients,
+              email: Boolean(settings.domLateVisitAlertEmail),
+              text: Boolean(settings.domLateVisitAlertText),
+            });
+          }
         } catch (err) {
           this.logger.warn(`Failed to notify for late job ${job.id}: ${String(err)}`);
         }
@@ -220,13 +231,6 @@ export class LateVisitAlertJob {
         serviceUserId: job.serviceUserId,
         once: true,
       });
-
-      if (settings.domLateVisitAlertEmail) {
-        this.logger.warn(`[ECM late alert EMAIL channel enabled] ${title}. ${message}`);
-      }
-      if (settings.domLateVisitAlertText) {
-        this.logger.warn(`[ECM late alert SMS channel enabled] ${title}. ${message}`);
-      }
 
       try {
         await this.prisma.lateVisitAlertLog.create({

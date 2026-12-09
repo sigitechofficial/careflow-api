@@ -484,8 +484,7 @@ export class RotaResetService {
         this.carerPush.notify({
           employeeIds,
           kind: CarerVisitPushKind.VISIT_REMOVED,
-          title: 'Visit removed',
-          body: `"${j.jobName}" has been removed from your rota.`,
+          template: 'REMOVED',
           scheduledJobId: j.id,
           serviceUserId,
         });

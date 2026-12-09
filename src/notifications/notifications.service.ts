@@ -23,7 +23,7 @@ import { NotificationQueryDto } from './dto/notification-query.dto';
 import { UpdateNotificationPreferencesDto } from './dto/update-notification-preferences.dto';
 import { NotificationsGateway } from './notifications.gateway';
 import type { NotificationNewSocketPayload } from './types/notification-event.type';
-import { notificationKindDef } from './notification-kinds';
+import { NOTIFICATION_KINDS, notificationKindDef } from './notification-kinds';
 
 /** Every type a user can switch on or off for themselves (the enum, in display order). */
 const ALL_NOTIFICATION_TYPES: NotificationType[] = [
@@ -152,6 +152,109 @@ export class NotificationsService {
     };
   }
 
+  /**
+   * A user's effective choice for one notification. With a kind, their per-kind choice wins over the
+   * coarse per-type one, so muting "unallocated visit" no longer mutes late, missed and safeguarding
+   * alerts that share that type. Safety-critical kinds always reach the bell; only sound can be off.
+   */
+  private async effectiveFor(
+    userId: string,
+    type: NotificationType,
+    kind?: string,
+  ): Promise<{ inAppEnabled: boolean; soundEnabled: boolean }> {
+    const byType = await this.effectivePreference(userId, type);
+    if (!kind) return byType;
+    const def = notificationKindDef(kind);
+    const row = await this.prisma.notificationKindPreference.findUnique({
+      where: { userId_kind: { userId, kind } },
+    });
+    const safety = Boolean(def?.safetyCritical);
+    const inAppEnabled = safety ? true : row ? row.inAppEnabled : byType.inAppEnabled;
+    const soundEnabled = inAppEnabled && (row ? row.soundEnabled : safety ? true : byType.soundEnabled);
+    return { inAppEnabled, soundEnabled };
+  }
+
+  /**
+   * Who of these users takes this kind by email or text. Email follows the organisation's setting
+   * unless the user opted out; texts are opt-in. Returns user ids.
+   */
+  async channelRecipients(userIds: string[], kind: string, channel: 'EMAIL' | 'TEXT'): Promise<string[]> {
+    const def = notificationKindDef(kind);
+    if (!def?.channels?.includes(channel) || !userIds.length) return [];
+    const rows = await this.prisma.notificationKindPreference.findMany({
+      where: { userId: { in: userIds }, kind },
+      select: { userId: true, emailEnabled: true, smsEnabled: true },
+    });
+    const byUser = new Map(rows.map((r) => [r.userId, r]));
+    return userIds.filter((id) => {
+      const r = byUser.get(id);
+      return channel === 'EMAIL' ? r?.emailEnabled !== false : r?.smsEnabled === true;
+    });
+  }
+
+  /** Every alert kind with this user's choices (Notification preferences › Alerts). */
+  async getMyKindPreferences(userId: string) {
+    const [rows, org] = await Promise.all([
+      this.prisma.notificationKindPreference.findMany({ where: { userId } }),
+      this.prisma.notificationKindSetting.findMany(),
+    ]);
+    const byKind = new Map(rows.map((r) => [r.kind, r]));
+    const orgByKind = new Map(org.map((r) => [r.kind, r.enabled]));
+    return NOTIFICATION_KINDS.map((k) => {
+      const r = byKind.get(k.key);
+      const channels = k.channels ?? [];
+      return {
+        kind: k.key,
+        label: k.label,
+        group: k.group,
+        description: k.description,
+        safetyCritical: k.safetyCritical,
+        organisationEnabled: orgByKind.get(k.key) ?? k.defaultEnabled,
+        channels,
+        inAppEnabled: k.safetyCritical ? true : (r?.inAppEnabled ?? true),
+        soundEnabled: r?.soundEnabled ?? true,
+        emailEnabled: channels.includes('EMAIL') ? r?.emailEnabled !== false : false,
+        smsEnabled: channels.includes('TEXT') ? r?.smsEnabled === true : false,
+      };
+    });
+  }
+
+  async updateMyKindPreferences(
+    userId: string,
+    rows: Array<{ kind: string; inAppEnabled?: boolean; soundEnabled?: boolean; emailEnabled?: boolean; smsEnabled?: boolean }>,
+  ) {
+    for (const p of rows) {
+      const def = notificationKindDef(p.kind);
+      if (!def) throw new BadRequestException(`Unknown alert: ${p.kind}`);
+      if (def.safetyCritical && p.inAppEnabled === false) {
+        throw new BadRequestException(
+          `"${def.label}" is a safety alert and always shows in the bell. You can turn its sound, email or text off; a Manager can switch it off for the organisation in Settings › Alerts.`,
+        );
+      }
+      const channels = def.channels ?? [];
+      const inAppEnabled = def.safetyCritical ? true : (p.inAppEnabled ?? true);
+      const data = {
+        inAppEnabled,
+        soundEnabled: (p.soundEnabled ?? true) && inAppEnabled,
+        emailEnabled: channels.includes('EMAIL') ? (p.emailEnabled ?? null) : null,
+        smsEnabled: channels.includes('TEXT') ? (p.smsEnabled ?? null) : null,
+      };
+      await this.prisma.notificationKindPreference.upsert({
+        where: { userId_kind: { userId, kind: p.kind } },
+        create: { userId, kind: p.kind, ...data },
+        update: data,
+      });
+    }
+    await this.auditLogs.logAudit({
+      userId,
+      module: AuditModule.NOTIFICATION,
+      action: AuditAction.NOTIFICATION_PREFERENCES_UPDATED,
+      description: `Changed personal alert choices (${rows.length})`,
+      newValues: rows,
+    });
+    return this.getMyKindPreferences(userId);
+  }
+
   private toItem(n: NotificationRow, recipient: { readAt: Date | null; dismissedAt: Date | null }) {
     return {
       id: n.id,
@@ -240,7 +343,7 @@ export class NotificationsService {
 
     const eligible: string[] = [];
     for (const uid of active) {
-      const pref = await this.effectivePreference(uid, type);
+      const pref = await this.effectiveFor(uid, type, kind);
       if (pref.inAppEnabled) eligible.push(uid);
     }
     if (!eligible.length) {
@@ -287,7 +390,7 @@ export class NotificationsService {
     }
 
     for (const recipient of notification.recipients) {
-      const pref = await this.effectivePreference(recipient.userId, notification.type);
+      const pref = await this.effectiveFor(recipient.userId, notification.type, kind);
       const payload = this.buildNewPayload(notification, recipient, pref.soundEnabled);
       await this.prisma.notificationRecipient.update({
         where: { id: recipient.id },

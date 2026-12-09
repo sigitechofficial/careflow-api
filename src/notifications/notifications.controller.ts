@@ -1,6 +1,5 @@
 import { Body, Controller, ForbiddenException, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
-import { IsBoolean, IsOptional, IsString, MaxLength } from 'class-validator';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { AnyPermission, Permissions } from '../common/decorators/permissions.decorator';
@@ -9,6 +8,10 @@ import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { CreateNotificationDto } from './dto/create-notification.dto';
 import { NotificationQueryDto } from './dto/notification-query.dto';
 import { UpdateNotificationPreferencesDto } from './dto/update-notification-preferences.dto';
+import {
+  UpdateNotificationKindPreferencesDto,
+  UpdateNotificationKindSettingDto,
+} from './dto/notification-kind.dto';
 import { NotificationsService } from './notifications.service';
 import { NotificationKindSettingsService } from './notification-kind-settings.service';
 
@@ -103,19 +106,22 @@ export class NotificationPreferencesController {
     const data = await this.notifications.updateMyPreferences(user.id, dto);
     return { data, message: 'Preferences updated' };
   }
-}
 
-class UpdateNotificationKindSettingDto {
-  @ApiProperty()
-  @IsBoolean()
-  enabled!: boolean;
+  /** Personal choices per alert kind: bell, sound, email, text. */
+  @Get('kinds')
+  @Permissions('notifications.preferences.read')
+  async getKinds(@CurrentUser() user: RequestUser) {
+    assertNotificationsUser(user);
+    return { data: await this.notifications.getMyKindPreferences(user.id) };
+  }
 
-  /** Required (10+ characters) to turn off a safety-critical kind. */
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
-  reason?: string;
+  @Patch('kinds')
+  @Permissions('notifications.preferences.update')
+  async patchKinds(@CurrentUser() user: RequestUser, @Body() dto: UpdateNotificationKindPreferencesDto) {
+    assertNotificationsUser(user);
+    const data = await this.notifications.updateMyKindPreferences(user.id, dto.preferences);
+    return { data, message: 'Alert choices updated' };
+  }
 }
 
 /** Settings › Notifications: which alert kinds the organisation receives (organisation-wide). */

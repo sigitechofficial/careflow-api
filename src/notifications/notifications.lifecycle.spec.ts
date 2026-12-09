@@ -19,6 +19,7 @@ function make() {
     notificationRecipient: { update: jest.fn(), count: jest.fn().mockResolvedValue(0) },
     notificationPreference: { findUnique: jest.fn().mockResolvedValue(null) },
     notificationKindSetting: { findUnique: jest.fn().mockResolvedValue(null), upsert: jest.fn() },
+    notificationKindPreference: { findUnique: jest.fn().mockResolvedValue(null) },
   };
   const gateway: any = {
     emitNotificationNew: jest.fn(),

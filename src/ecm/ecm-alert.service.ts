@@ -307,6 +307,17 @@ export class EcmAlertService {
             },
           });
           recipientCount = sent.recipientCount;
+          if (sent.id && !sent.deduped && !onlyTo && (channels.email || channels.text)) {
+            await this.visitAlerts.sendChannels({
+              kind: ecmNotificationKind(row.kind),
+              title,
+              message,
+              href: visitAlertHref(visit, display),
+              recipientUserIds: recipients,
+              email: channels.email,
+              text: channels.text,
+            });
+          }
           // A later stage replaces an earlier one ("not started" then "potential missed" then "confirmed missed").
           await this.visitAlerts.reconcileSafe(row.scheduledJobId);
         } else {
@@ -324,13 +335,6 @@ export class EcmAlertService {
       this.logger.log(`ECM test alert routed exception=${exceptionId} recipients=${recipientCount}`);
       return;
     }
-    if (channels.email) {
-      this.logger.warn(`[ECM alert EMAIL channel] ${title}. ${message}`);
-    }
-    if (channels.text) {
-      this.logger.warn(`[ECM alert SMS channel] ${title}. ${message}`);
-    }
-
     this.logger.log(
       `ECM alert routed exception=${exceptionId} channels=${JSON.stringify(channels)} recipients=${recipientCount}`,
     );

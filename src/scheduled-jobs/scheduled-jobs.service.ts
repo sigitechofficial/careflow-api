@@ -419,8 +419,7 @@ export class ScheduledJobsService {
         this.carerPush.notify({
           employeeIds,
           kind: CarerVisitPushKind.VISIT_CHANGE,
-          title: 'Visit updated',
-          body: `Time or address changed for "${updated.jobName}".`,
+          template: 'DETAILS_CHANGED',
           scheduledJobId: id,
           serviceUserId: updated.serviceUserId,
         });

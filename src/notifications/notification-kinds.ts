@@ -12,7 +12,7 @@ import { ECM_REASON_CODES } from '../ecm/ecm-reason-codes';
 
 const REASON_LABEL_BY_CODE = new Map(ECM_REASON_CODES.map((r) => [r.code.toUpperCase(), r.label]));
 
-export type NotificationKindGroup = 'Visits' | 'Urgent' | 'Safeguarding' | 'Approvals';
+export type NotificationKindGroup = 'Visits' | 'Urgent' | 'Safeguarding' | 'Approvals' | 'People' | 'Care records';
 
 export type NotificationKindDef = {
   key: string;
@@ -23,6 +23,11 @@ export type NotificationKindDef = {
   safetyCritical: boolean;
   /** On unless the organisation turns it off. */
   defaultEnabled: boolean;
+  /**
+   * Channels besides the bell this kind can use. Email follows the organisation's visit-alert email
+   * setting (each user can opt out); texts are opt-in per user.
+   */
+  channels?: Array<'EMAIL' | 'TEXT'>;
 };
 
 /** ECM exception kinds → office label. The one place these words live. */
@@ -70,6 +75,11 @@ export function humaniseCode(code: string | null | undefined): string {
     .join(' ');
 }
 
+/** learning.<event>, e.g. learning.due_soon. */
+export function learningKind(eventType: string): string {
+  return `learning.${eventType.toLowerCase()}`;
+}
+
 export function ecmNotificationKind(kind: string): string {
   return `ecm.${kind.toLowerCase()}`;
 }
@@ -77,6 +87,8 @@ export function ecmNotificationKind(kind: string): string {
 export const VISIT_LATE_START_KIND = 'visit.late_start';
 export const VISIT_RESET_KIND = 'visit.reset';
 export const SAFEGUARDING_MISSED_VISIT_KIND = 'safeguarding.missed_visit';
+export const SCHEDULE_ALLOCATION_CONFIRMATION_KIND = 'schedule.allocation_confirmation';
+export const SCHEDULE_ROTA_IMPACT_KIND = 'schedule.rota_impact';
 
 const SAFETY_CRITICAL_ECM = new Set([
   'POTENTIAL_MISSED',
@@ -130,6 +142,7 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     description: 'A visit is past its start time and nobody has checked in. Resolved when someone checks in.',
     safetyCritical: true,
     defaultEnabled: true,
+    channels: ['EMAIL', 'TEXT'],
   },
   ...Object.keys(ECM_KIND_LABEL).map<NotificationKindDef>((k) => ({
     key: ecmNotificationKind(k),
@@ -138,6 +151,7 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     description: ECM_DESCRIPTION[k] ?? '',
     safetyCritical: SAFETY_CRITICAL_ECM.has(k),
     defaultEnabled: true,
+    channels: ['EMAIL', 'TEXT'],
   })),
   {
     key: SAFEGUARDING_MISSED_VISIT_KIND,
@@ -145,6 +159,22 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     group: 'Safeguarding',
     description: 'A visit landed on the missed-visit review list. Resolved when the decision is recorded or the visit turns out to have happened.',
     safetyCritical: true,
+    defaultEnabled: true,
+  },
+  {
+    key: SCHEDULE_ALLOCATION_CONFIRMATION_KIND,
+    label: 'Allocation needs confirmation',
+    group: 'Approvals',
+    description: 'A carer was put on a visit with warnings and a manager must confirm it. Resolved when it is confirmed, changed or removed.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  {
+    key: SCHEDULE_ROTA_IMPACT_KIND,
+    label: 'Rota updated by a change',
+    group: 'Visits',
+    description: 'An absence, leaving date, hours change or visit plan change cancelled or uncovered visits.',
+    safetyCritical: false,
     defaultEnabled: true,
   },
   {
@@ -176,6 +206,82 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     label: 'Initial assessment needs manager review',
     group: 'Approvals',
     description: 'A submitted initial assessment needs a manager. Resolved when it is reviewed. The person who submitted it is not alerted.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  ...([
+    ['ASSIGNMENT_CREATED', 'Training assigned to you', 'A course was given to you.'],
+    ['DUE_SOON', 'Your training is due soon', 'Once per course, when it enters the due-soon window (Learning settings). Resolved when you finish it.'],
+    ['OVERDUE', 'Your training is overdue', 'Once, when a course passes its due date. Replaces "due soon"; resolved when you finish it.'],
+    ['CERTIFICATE_EXPIRING', 'Your certificate is expiring', 'Once per certificate. Resolved when it is renewed.'],
+    ['CERTIFICATE_EXPIRED', 'Your certificate has expired', 'Once per certificate. Resolved when it is renewed.'],
+    ['OVERDUE_MANAGER', 'A carer’s training is overdue', 'To the carer’s training managers. Resolved when the course is finished.'],
+    ['CERTIFICATE_EXPIRING_MANAGER', 'A carer’s certificate is expiring', 'To the carer’s training managers. Resolved when renewed.'],
+    ['CERTIFICATE_EXPIRED_MANAGER', 'A carer’s certificate has expired', 'To the carer’s training managers. Resolved when renewed.'],
+    ['COMPLETED_LATE', 'Training completed late', 'To the carer’s training managers.'],
+    ['CARER_LATE_REASON', 'Reason given for overdue training', 'To the carer’s training managers.'],
+    ['AWAITING_OUTCOME', 'Training outcome to record', 'A face-to-face course is finished and needs a pass or fail. Resolved when recorded.'],
+  ] as const).map<NotificationKindDef>(([e, label, description]) => ({
+    key: learningKind(e),
+    label,
+    group: 'People',
+    description,
+    safetyCritical: false,
+    defaultEnabled: true,
+  })),
+  {
+    key: 'hours.request',
+    label: 'Hours request to approve',
+    group: 'Approvals',
+    description: 'A carer or visit plan goes over the agreed hours and needs an approver. Resolved for every approver when it is decided.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  {
+    key: 'hours.decision',
+    label: 'Your hours request was decided',
+    group: 'Approvals',
+    description: 'To the person who asked, when someone else approves or rejects it.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  {
+    key: 'hours.auto_approved',
+    label: 'Hours requests approved automatically',
+    group: 'Approvals',
+    description: 'A carer went back within their hours, so their waiting requests were approved.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  {
+    key: 'hours.over_care',
+    label: 'Over care to review',
+    group: 'Approvals',
+    description: 'The weekly check found care given over the weekly hours.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  {
+    key: 'compliance.reminder',
+    label: 'Staff document expiring or expired',
+    group: 'People',
+    description: 'One current reminder per staff document: each stage replaces the last; resolved when a new expiry date is recorded.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  {
+    key: 'supervision.due',
+    label: 'Supervision or appraisal due',
+    group: 'People',
+    description: 'One current reminder per carer and review type; resolved when a session is booked or done.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  {
+    key: 'policy.read',
+    label: 'Policy to read and acknowledge',
+    group: 'People',
+    description: 'Each person gets their own; resolved when they acknowledge it, and replaced by a later reminder.',
     safetyCritical: false,
     defaultEnabled: true,
   },

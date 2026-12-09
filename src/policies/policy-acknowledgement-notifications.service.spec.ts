@@ -32,7 +32,7 @@ function setup(options: { pushFails?: boolean; managers?: Record<string, string[
       metadata: params.metadata,
       recipients: params.recipientUserIds.map((userId: string) => ({ userId })),
     });
-    return {};
+    return { id: `n-${store.notifications.length}`, recipientCount: params.recipientUserIds.length };
   });
   const sendToEmployees = jest.fn(async (employeeIds: string[], _payload: { title: string; body: string; data?: Record<string, string> }) => {
     if (options.pushFails) throw new Error('FCM down');
@@ -79,7 +79,7 @@ describe('PolicyAcknowledgementNotificationsService — on publish', () => {
 
     expect(sendToEmployees).toHaveBeenCalledWith(['emp-ben'], {
       title: 'New policy to read: Safeguarding',
-      body: expect.stringMatching(/^Please read and acknowledge POL-1 \(v1\.1\) by \d+ \w+ \d{4}\.$/),
+      body: expect.stringMatching(/^Read and acknowledge it by \d+ \w+ \d{4}\.$/),
       data: { type: 'POLICY_ACKNOWLEDGEMENT', documentId: 'doc-1' },
     }, 'policies');
     // Ben has no web account.
@@ -173,7 +173,8 @@ describe('PolicyAcknowledgementNotificationsService — daily reminders', () => 
     const pol2Push = sendToEmployees.mock.calls.find((call) => call[1].data?.documentId === 'doc-2');
     expect(pol2Push).toBeDefined();
     expect(pol2Push![1]).toMatchObject({ title: 'Policy to read: Infection control' });
-    expect(pol2Push![1].body).toContain('due in 2 days');
+    // The title names the policy; the body says by when, once (NTF-030).
+    expect(pol2Push![1].body).toMatch(/^Read and acknowledge it by \d+ \w+ \d{4}\. Reference POL-2\.$/);
     expect(notifyUsers).toHaveBeenCalledWith(
       expect.objectContaining({ recipientUserIds: ['user-Cara@care.test'], metadata: expect.objectContaining({ reminderKind: 'DUE_IN_3' }) }),
     );
@@ -207,7 +208,7 @@ describe('PolicyAcknowledgementNotificationsService — weekly manager summary',
     // Ben (Branch B) is the only overdue carer: Branch A's manager gets nothing.
     expect(summaryCalls[0]![0]).toMatchObject({
       recipientUserIds: ['mgr-all', 'mgr-b'],
-      title: 'Overdue: 1 staff member has not acknowledged POL-1',
+      title: 'Policy overdue: Safeguarding',
       metadata: expect.objectContaining({
         href: '/policies/doc-1#staff-acknowledgements',
         documentId: 'doc-1',
