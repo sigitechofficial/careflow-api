@@ -10,6 +10,8 @@ import { OverCareReviewJob } from '../service-user-visit-plans/over-care-review.
 import { LateVisitAlertJob } from '../visit-attendance/late-visit-alert.job';
 import { VisitStartReminderJob } from '../visit-attendance/visit-start-reminder.job';
 import { ServiceUserHoursModule } from '../service-user-hours/service-user-hours.module';
+import { ServiceUserCalendarModule } from '../service-user-calendar/service-user-calendar.module';
+import { OfficeRemindersJob } from '../notifications/office-reminders.job';
 
 @Module({
   imports: [
@@ -19,6 +21,7 @@ import { ServiceUserHoursModule } from '../service-user-hours/service-user-hours
     OrganisationGeneralSettingsModule,
     EmployeeHoursApprovalsModule,
     ServiceUserHoursModule,
+    ServiceUserCalendarModule,
   ],
   providers: [
     VisitPlanScheduledEndJob,
@@ -27,6 +30,8 @@ import { ServiceUserHoursModule } from '../service-user-hours/service-user-hours
     VisitStartReminderJob,
     // Over care reviews: its own daily job, after the rota job, whatever auto-extend rota says.
     OverCareReviewJob,
+    // Calendar reminders, visits with no carer, CQC notification deadlines (NTF-031/037/038).
+    OfficeRemindersJob,
   ],
 })
 export class VisitPlanJobsModule {}

@@ -13,6 +13,7 @@ import {
   loadNotificationDisplay,
 } from '../common/utils/notification-display.util';
 import { resolveManagerUserIds } from '../notifications/resolve-manager-recipients';
+import { clientDisplayName } from '../notifications/visit-alert-text.util';
 
 const STATUS_LABEL: Record<MedicationAdministrationStatus, string> = {
   GIVEN: 'given',
@@ -77,8 +78,10 @@ export class MedicationNotificationHook {
         params.status === MedicationAdministrationStatus.CANCELLED) &&
       (await this.requiredNotGivenAlertOn());
     const offWindow = params.outsideWindowMinutes != null;
-    if (!missed && !refused && !notGiven && !offWindow && !params.controlled && !overLimit) return;
     if (!this.notifications) return;
+    // A correction replaces an earlier record: that record's alert is answered (NTF-034).
+    await this.resolveCorrected(params.serviceUserId);
+    if (!missed && !refused && !notGiven && !offWindow && !params.controlled && !overLimit) return;
 
     try {
       const su = await this.prisma.serviceUser.findFirst({
@@ -109,38 +112,47 @@ export class MedicationNotificationHook {
       }
       if (!recipientIds.size) return;
 
-      const fullName =
-        [su.firstName, su.lastName].filter(Boolean).join(' ').trim() ||
-        su.preferredName?.trim() ||
-        'Service user';
-      const suName = su.preferredName?.trim() || fullName;
+      // The client is named once, in the title; the body says what, when and why (NTF-034).
+      const client = clientDisplayName(su);
       const statusLabel = STATUS_LABEL[params.status] ?? params.status.toLowerCase();
-
+      const cd = params.controlled ? ' (controlled drug)' : '';
       const critical = params.timeCritical ? 'Time-critical medication' : 'Medication';
-      const title = missed
-        ? `${critical} missed — ${suName}`
+      const offBy = offWindow
+        ? `${Math.abs(params.outsideWindowMinutes!)} min ${params.outsideWindowMinutes! < 0 ? 'early' : 'late'}`
+        : '';
+      // One alert per MAR record, titled by its most serious part; a controlled drug says so in
+      // every title (one over-limit controlled dose used to read only "PRN given over limit").
+      const { kind, event } = missed
+        ? { kind: 'medication.missed', event: `${critical} missed` }
         : refused
-          ? `${critical} refused — ${suName}`
+          ? { kind: 'medication.refused', event: `${critical} refused` }
           : notGiven
-            ? `${critical} not given — ${suName}`
+            ? { kind: 'medication.not_given', event: `${critical} not given` }
             : offWindow
-              ? `${critical} given ${Math.abs(params.outsideWindowMinutes!)} min ${params.outsideWindowMinutes! < 0 ? 'early' : 'late'} — ${suName}`
+              ? { kind: 'medication.off_window', event: `${critical} given ${offBy}` }
               : overLimit
-              ? `PRN given over limit — ${suName}`
-              : `Controlled medication ${statusLabel} — ${suName}`;
+                ? { kind: 'medication.prn_over_limit', event: 'PRN given over its limit' }
+                : { kind: 'medication.controlled_given', event: 'Controlled drug given' };
+      const title = `${event}${kind === 'medication.controlled_given' ? '' : cd} — ${client}`;
 
       let when = '';
       if (params.occurredAt) {
         const display = await loadNotificationDisplay(this.prisma);
         when = ` at ${formatNotificationTime(params.occurredAt, display)} on ${formatNotificationDate(params.occurredAt, display)}`;
       }
-      const drug = params.controlled
-        ? `${params.medicationName} (controlled)`
-        : params.medicationName;
-      const timing = offWindow
-        ? ` Given ${Math.abs(params.outsideWindowMinutes!)} min ${params.outsideWindowMinutes! < 0 ? 'early' : 'late'}${params.timingExceptionReason ? `: ${params.timingExceptionReason}` : ''}.`
-        : '';
-      const message = `${drug} was ${statusLabel}${when} — ${fullName}.${overLimit ? ` ${overLimit}.` : ''}${timing}`;
+      const reason = offWindow && params.timingExceptionReason ? ` Reason: ${params.timingExceptionReason}.` : '';
+      const message = `${params.medicationName} ${statusLabel}${when}.${overLimit ? ` ${overLimit.replace(/\.$/, '')}.` : ''}${reason}`;
+
+      // Severity by what the office must do: a routine controlled "given" is a record to see (it is
+      // in the CD register); a dose missed, refused, not given or off time is to act on.
+      const severity =
+        kind === 'medication.controlled_given'
+          ? NotificationSeverity.INFO
+          : params.timeCritical && (missed || refused || notGiven || offWindow)
+            ? NotificationSeverity.CRITICAL
+            : params.controlled && overLimit
+              ? NotificationSeverity.CRITICAL
+              : NotificationSeverity.WARNING;
 
       await this.notifications.notifyUsers({
         recipientUserIds: [...recipientIds],
@@ -148,12 +160,12 @@ export class MedicationNotificationHook {
         title,
         message,
         module: NotificationModule.SERVICE_CARE,
-        severity:
-          params.timeCritical && (missed || refused || notGiven || offWindow)
-            ? NotificationSeverity.CRITICAL
-            : NotificationSeverity.WARNING,
+        severity,
         recordType: 'MedicationAdministrationEvent',
         recordId: params.eventId,
+        kind,
+        subject: { type: 'MedicationAdministrationEvent', id: params.eventId },
+        dedupeKey: `mar-event:${params.eventId}`,
         metadata: {
           // Opens Medication › Exceptions (missed, refused and over-limit doses).
           href: '/medication/exceptions',
@@ -188,20 +200,55 @@ export class MedicationNotificationHook {
       if (!su) return;
       const recipientUserIds = await resolveManagerUserIds(this.prisma, { locationId: su.locationId });
       if (!recipientUserIds.length) return;
-      const name = su.preferredName?.trim() || [su.firstName, su.lastName].filter(Boolean).join(' ').trim() || 'Service user';
       await this.notifications.notifyUsers({
         recipientUserIds,
         type: NotificationType.MEDICATION_ALERT,
-        title: `Controlled drug stock discrepancy — ${name}`,
-        message: `${params.medicationName} (controlled): the register balance is ${params.balance}. More has been recorded as given than received. Count the stock and record a count correction with a witness.`,
+        title: `Controlled drug stock discrepancy — ${clientDisplayName(su)}`,
+        message: `${params.medicationName}: the register balance is ${params.balance}. More has been recorded as given than received. Count the stock and record a count correction with a witness.`,
         module: NotificationModule.SERVICE_CARE,
         severity: NotificationSeverity.CRITICAL,
         recordType: 'ServiceUserMedication',
         recordId: params.medicationId,
-        metadata: { serviceUserId: params.serviceUserId, medicationId: params.medicationId, balance: params.balance },
+        kind: 'medication.stock_discrepancy',
+        subject: { type: 'ServiceUserMedication', id: params.medicationId },
+        // One open discrepancy per medication, kept up to date with the latest balance.
+        dedupeKey: `cd-stock:${params.medicationId}`,
+        refreshOpen: true,
+        metadata: { serviceUserId: params.serviceUserId, medicationId: params.medicationId, balance: params.balance, href: '/medication/exceptions' },
       });
     } catch (err) {
       this.logger.warn(`Stock discrepancy notification failed: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * Corrected MAR records (append-only: the old record is superseded, JRY-78): an open alert about
+   * the replaced record is resolved, so the bell never shows "missed" for a dose that was in fact given.
+   */
+  private async resolveCorrected(serviceUserId: string): Promise<void> {
+    if (!this.notifications) return;
+    try {
+      const open = await this.prisma.notification.findMany({
+        where: {
+          resolvedAt: null,
+          recordType: 'MedicationAdministrationEvent',
+          kind: { startsWith: 'medication.' },
+          metadata: { path: ['serviceUserId'], equals: serviceUserId },
+        },
+        select: { id: true, recordId: true },
+        take: 200,
+      });
+      const ids = open.map((n) => n.recordId).filter((x): x is string => Boolean(x));
+      if (!ids.length) return;
+      const replaced = await this.prisma.medicationAdministrationEvent.findMany({
+        where: { id: { in: ids }, supersededAt: { not: null } },
+        select: { id: true },
+      });
+      const replacedIds = new Set(replaced.map((r) => r.id));
+      const toResolve = open.filter((n) => n.recordId && replacedIds.has(n.recordId)).map((n) => n.id);
+      if (toResolve.length) await this.notifications.resolve({ ids: toResolve, reason: 'The record was corrected' });
+    } catch (err) {
+      this.logger.warn(`Medication alert resolve failed: ${(err as Error).message}`);
     }
   }
 

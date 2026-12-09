@@ -2,13 +2,18 @@ import { Body, Controller, ForbiddenException, Get, Param, Patch, Post, Query, U
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
-import { Permissions } from '../common/decorators/permissions.decorator';
+import { AnyPermission, Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { CreateNotificationDto } from './dto/create-notification.dto';
 import { NotificationQueryDto } from './dto/notification-query.dto';
 import { UpdateNotificationPreferencesDto } from './dto/update-notification-preferences.dto';
+import {
+  UpdateNotificationKindPreferencesDto,
+  UpdateNotificationKindSettingDto,
+} from './dto/notification-kind.dto';
 import { NotificationsService } from './notifications.service';
+import { NotificationKindSettingsService } from './notification-kind-settings.service';
 
 function assertNotificationsUser(user: RequestUser) {
   if (user.accountKind === 'temporary_inspector') {
@@ -100,5 +105,47 @@ export class NotificationPreferencesController {
     assertNotificationsUser(user);
     const data = await this.notifications.updateMyPreferences(user.id, dto);
     return { data, message: 'Preferences updated' };
+  }
+
+  /** Personal choices per alert kind: bell, sound, email, text. */
+  @Get('kinds')
+  @Permissions('notifications.preferences.read')
+  async getKinds(@CurrentUser() user: RequestUser) {
+    assertNotificationsUser(user);
+    return { data: await this.notifications.getMyKindPreferences(user.id) };
+  }
+
+  @Patch('kinds')
+  @Permissions('notifications.preferences.update')
+  async patchKinds(@CurrentUser() user: RequestUser, @Body() dto: UpdateNotificationKindPreferencesDto) {
+    assertNotificationsUser(user);
+    const data = await this.notifications.updateMyKindPreferences(user.id, dto.preferences);
+    return { data, message: 'Alert choices updated' };
+  }
+}
+
+/** Settings › Notifications: which alert kinds the organisation receives (organisation-wide). */
+@ApiTags('Notification kind settings')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+@Controller('settings/notification-kinds')
+export class NotificationKindSettingsController {
+  constructor(private readonly settings: NotificationKindSettingsService) {}
+
+  @Get()
+  @AnyPermission('settings.general.read', 'lookups.read')
+  async list() {
+    return { data: await this.settings.list() };
+  }
+
+  @Patch(':kind')
+  @AnyPermission('settings.general.update', 'lookups.manage')
+  async update(
+    @CurrentUser() user: RequestUser,
+    @Param('kind') kind: string,
+    @Body() dto: UpdateNotificationKindSettingDto,
+  ) {
+    const data = await this.settings.update(user, kind, dto.enabled, dto.reason, dto.config);
+    return { data, message: dto.enabled ? 'Alert turned on' : 'Alert turned off' };
   }
 }

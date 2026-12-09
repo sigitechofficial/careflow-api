@@ -54,8 +54,11 @@ export class LearningJobs {
     const progressRecalculated = await this.recalculateOpenProgress();
     // My tasks: open / close Learning tasks after overdue, expiry and reminders (18 Nov 2026).
     const tasksChecked = await this.tasks.reconcileAll();
+    // Learning notices whose course or certificate moved on are resolved (NTF-028).
+    const noticesResolved = await this.notifications.reconcileOpen().catch(() => 0);
     this.logger.log('Learning daily maintenance completed');
     return jobSuccess({
+      noticesResolved,
       certificatesExpired,
       progressRecalculated,
       tasksChecked,
@@ -88,6 +91,7 @@ export class LearningJobs {
         employeeId: cert.employeeId,
         certificateId: cert.id,
         certificateNumber: cert.certificateNumber,
+        courseTitle: cert.course?.title,
       });
       try {
         await this.notifications.notifyManagersCertificateExpired({
@@ -238,6 +242,7 @@ export class LearningJobs {
           assignmentId: row.id,
           courseTitle: row.course.title,
           eventType: 'OVERDUE',
+          dueAt: row.dueAt,
         });
         // Sent once: the assignment only becomes OVERDUE once.
         await this.push.overdue(row.employeeId, row.id, row.course.title);
@@ -263,10 +268,12 @@ export class LearningJobs {
     const settings = await this.settingsService.getOrCreate();
     const now = new Date();
     const horizon = new Date(now.getTime() + settings.defaultExpiryWarningDays * 86_400_000);
+    // Courses use their own due-soon window; the certificate expiry window is for certificates.
+    const dueSoonHorizon = new Date(now.getTime() + settings.assignmentDueSoonDays * 86_400_000);
 
     const dueSoon = await this.prisma.learningAssignment.findMany({
       where: {
-        dueAt: { gte: now, lte: horizon },
+        dueAt: { gte: now, lte: dueSoonHorizon },
         status: { in: this.notifications.activeAssignmentStatuses() },
         employeeId: { not: null },
       },
@@ -280,6 +287,7 @@ export class LearningJobs {
         assignmentId: row.id,
         courseTitle: row.course.title,
         eventType: 'DUE_SOON',
+        dueAt: row.dueAt,
       });
     }
 
@@ -299,6 +307,7 @@ export class LearningJobs {
           certificateId: cert.id,
           certificateNumber: cert.certificateNumber,
           expiresAt: cert.expiresAt!,
+          courseTitle: cert.course?.title,
         });
       } catch (e) {
         this.logger.warn(`Expiry warning to carer failed for certificate ${cert.id}: ${e instanceof Error ? e.message : e}`);

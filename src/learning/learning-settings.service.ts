@@ -10,6 +10,7 @@ export class LearningSettingsService {
     id: string;
     defaultExpiryWarningDays: number;
     defaultAssignmentDueDays: number;
+    assignmentDueSoonDays: number;
     allowEmployeeExternalTrainingSubmission: boolean;
     requireManagerApprovalForExternalTraining: boolean;
     automaticRefresherAssignment: boolean;
@@ -25,6 +26,7 @@ export class LearningSettingsService {
       id: row.id,
       defaultExpiryWarningDays: row.defaultExpiryWarningDays,
       defaultAssignmentDueDays: row.defaultAssignmentDueDays,
+      assignmentDueSoonDays: row.assignmentDueSoonDays,
       allowEmployeeExternalTrainingSubmission: row.allowEmployeeExternalTrainingSubmission,
       requireManagerApprovalForExternalTraining: row.requireManagerApprovalForExternalTraining,
       automaticRefresherAssignment: row.automaticRefresherAssignment,

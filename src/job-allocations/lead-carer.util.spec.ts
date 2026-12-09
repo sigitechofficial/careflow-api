@@ -4,7 +4,6 @@ import {
   fullVisitMessage,
   pickPromotedLead,
   planLeadChangePushes,
-  visitAssignPushBody,
   sortByAssignedOrder,
   teamCompositionError,
 } from './lead-carer.util';
@@ -251,20 +250,6 @@ describe('planLeadChangePushes', () => {
         newlyAssignedEmployeeIds: ['n'],
       }),
     ).toEqual({ newLeadEmployeeId: 'b', informEmployeeIds: ['a'] });
-  });
-});
-
-describe('visitAssignPushBody', () => {
-  it('adds the role on multi-carer visits only', () => {
-    expect(visitAssignPushBody('Morning', ' (09:00–10:00)', 'lead')).toBe(
-      'You have been allocated to "Morning" (09:00–10:00) — you are Lead.',
-    );
-    expect(visitAssignPushBody('Morning', '', 'support')).toBe(
-      'You have been allocated to "Morning" — you are Support.',
-    );
-    expect(visitAssignPushBody('Morning', ' (09:00–10:00)', null)).toBe(
-      'You have been allocated to "Morning" (09:00–10:00).',
-    );
   });
 });
 

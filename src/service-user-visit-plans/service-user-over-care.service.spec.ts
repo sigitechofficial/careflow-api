@@ -418,7 +418,7 @@ describe('ServiceUserOverCareService', () => {
         scheduledJobIds: ['job-special'],
       });
       expect(carerPush.notify).toHaveBeenCalledWith(
-        containing({ employeeIds: ['emp-1'], title: 'Visit cancelled' }),
+        containing({ employeeIds: ['emp-1'], template: 'CANCELLED' }),
       );
     });
 

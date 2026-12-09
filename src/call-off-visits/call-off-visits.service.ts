@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { clientDisplayName } from '../notifications/visit-alert-text.util';
 import {
   AllocationStatus,
   CallOffVisitStatus as PrismaCallOffStatus,
@@ -287,6 +288,9 @@ export class CallOffVisitsService {
       serviceUserId: links.serviceUserId,
       reason: dto.reason,
       jobName: links.jobName,
+      clientName: clientDisplayName(created.serviceUser),
+      visitStart: created.scheduledJob?.scheduledStartDateTime ?? created.scheduledVisit?.scheduledStartDateTime ?? created.callOffDate,
+      requestedById: userId,
     });
 
     return { message: 'Call-off visit created', data: this.mapCallOff(created) };
@@ -364,6 +368,7 @@ export class CallOffVisitsService {
       userAgent: meta?.userAgent,
     });
 
+    await this.notifications.resolveCallOffRequest(id, 'Call-off request deleted', userId);
     return { message: 'Call-off visit deleted', data: this.mapCallOff(deleted) };
   }
 
@@ -380,7 +385,7 @@ export class CallOffVisitsService {
       throw new BadRequestException(`Cannot approve call-off in status ${existing.status}`);
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const employeeIds = await this.applyCallOffToSchedule(tx, userId, {
         scheduledJobId: existing.scheduledJobId,
         scheduledVisitId: existing.scheduledVisitId,
@@ -409,16 +414,19 @@ export class CallOffVisitsService {
         userAgent: meta?.userAgent,
       });
 
-      if (existing.scheduledJobId && employeeIds.length) {
-        await this.notifications.notifyJobCalledOff({
-          scheduledJobId: existing.scheduledJobId,
-          jobName: existing.scheduledJob?.jobName ?? 'Scheduled job',
-          employeeIds,
-        });
-      }
-
-      return { message: 'Call-off visit approved', data: this.mapCallOff(updated) };
+      return { employeeIds, updated };
     });
+
+    // Sent after the commit, so a rolled-back approval never tells a carer their visit was called off.
+    await this.notifications.resolveCallOffRequest(id, 'Call-off approved', userId);
+    if (existing.scheduledJobId && result.employeeIds.length) {
+      await this.notifications.notifyJobCalledOff({
+        scheduledJobId: existing.scheduledJobId,
+        jobName: existing.scheduledJob?.jobName ?? 'Scheduled job',
+        employeeIds: result.employeeIds,
+      });
+    }
+    return { message: 'Call-off visit approved', data: this.mapCallOff(result.updated) };
   }
 
   async reject(user: RequestUser, id: string, meta?: RequestAuditMeta) {
@@ -451,6 +459,7 @@ export class CallOffVisitsService {
       userAgent: meta?.userAgent,
     });
 
+    await this.notifications.resolveCallOffRequest(id, 'Call-off rejected', userId);
     return { message: 'Call-off visit rejected', data: this.mapCallOff(updated) };
   }
 }

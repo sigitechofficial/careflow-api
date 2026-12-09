@@ -1,8 +1,9 @@
 import {
   BadRequestException,
   Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+  NotFoundException, Optional } from '@nestjs/common';
+import { NotificationsService } from '../notifications/notifications.service';
+import { SAFEGUARDING_MISSED_VISIT_KIND } from '../notifications/notification-kinds';
 import {
   AllocationStatus,
   AuditEventType,
@@ -383,6 +384,7 @@ export class SafeguardingService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly orgScope: OrgScopeService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   /* ─── helpers ───────────────────────────────────────────────────────── */
@@ -842,6 +844,17 @@ export class SafeguardingService {
         } as Prisma.InputJsonValue,
       },
     });
+
+    // The "decision needed" alert is answered: it is resolved for every safeguarding manager.
+    await this.notifications
+      ?.resolve({
+        subjectType: 'ScheduledJob',
+        subjectId: scheduledJobId,
+        kinds: [SAFEGUARDING_MISSED_VISIT_KIND],
+        reason: dto.decision === 'RAISE' ? 'Safeguarding concern raised' : 'Reviewed: no safeguarding concern needed',
+        resolvedById: actor.id,
+      })
+      .catch(() => 0);
 
     if (dto.decision === 'NOT_REQUIRED') {
       await this.audit.logAudit({

@@ -342,6 +342,11 @@ export class VisitCheckInMethodGrantService {
           ownerUserId: adminUserId,
         },
       });
+      await this.alerts.resolveAlert(
+        grant.ecmExceptionId,
+        `Manual check-in approved${decidedByName ? ` by ${decidedByName}` : ''}`,
+        adminUserId,
+      );
     }
 
     await this.audit.append({
@@ -443,6 +448,11 @@ export class VisitCheckInMethodGrantService {
           closedById: adminUserId,
         },
       });
+      await this.alerts.resolveAlert(
+        grant.ecmExceptionId,
+        `Manual check-in declined${decidedByName ? ` by ${decidedByName}` : ''}`,
+        adminUserId,
+      );
     }
 
     await this.audit.append({

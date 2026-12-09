@@ -12,6 +12,9 @@ import {
   buildInitialAssessmentSubmittedNotification,
 } from './initial-assessment-notification.util';
 
+/** An initial assessment waiting for a manager's review (resolved when reviewed). */
+const IA_REVIEW_KIND = 'ia.review';
+
 @Injectable()
 export class InitialAssessmentNotificationHook {
   private readonly logger = new Logger(InitialAssessmentNotificationHook.name);
@@ -64,7 +67,9 @@ export class InitialAssessmentNotificationHook {
       serviceUserShortName: names.short,
       serviceUserFullName: names.full ?? params.serviceUserName,
     });
-    const recipients = new Set<string>([params.submittedById]);
+    // Managers are told when it needs their review. The person who submitted it already saw it
+    // succeed on screen, so they are not sent a notice about their own action.
+    const recipients = new Set<string>();
     const notifyManagers = params.notifyManagers !== false && params.managerReviewRequired;
 
     if (notifyManagers) {
@@ -72,6 +77,7 @@ export class InitialAssessmentNotificationHook {
         if (id !== params.submittedById) recipients.add(id);
       }
     }
+    if (!recipients.size) return;
 
     try {
       await this.notifications.notifyUsers({
@@ -85,7 +91,9 @@ export class InitialAssessmentNotificationHook {
         module: NotificationModule.SERVICE_USER,
         recordType: 'InitialAssessmentSubmission',
         recordId: params.submissionId,
-        metadata: params,
+        kind: IA_REVIEW_KIND,
+        subject: { type: 'InitialAssessmentSubmission', id: params.submissionId },
+        metadata: { serviceUserId: params.serviceUserId, href: '/initial-assessments/review-queue' },
         createdById: params.submittedById,
       });
     } catch (e) {
@@ -102,6 +110,16 @@ export class InitialAssessmentNotificationHook {
       this.logger.debug(`[TODO] Initial assessment reviewed ${params.submissionId}: no notification service`);
       return;
     }
+    // Reviewed: the managers' "needs manager review" notices are answered, whoever reviewed it.
+    await this.notifications
+      .resolve({
+        subjectType: 'InitialAssessmentSubmission',
+        subjectId: params.submissionId,
+        kinds: [IA_REVIEW_KIND],
+        reason: 'Reviewed',
+        resolvedById: params.reviewedById,
+      })
+      .catch((e) => this.logger.warn(`Initial assessment review notice resolve failed: ${e}`));
     try {
       const submission = await this.prisma.initialAssessmentSubmission.findUnique({
         where: { id: params.submissionId },
@@ -154,7 +172,7 @@ export class InitialAssessmentNotificationHook {
         module: NotificationModule.SERVICE_USER,
         recordType: 'InitialAssessmentSubmission',
         recordId: params.submissionId,
-        metadata: params,
+        metadata: { serviceUserId: params.serviceUserId, href: `/service-users/${params.serviceUserId}/initial-assessment` },
         createdById: params.reviewedById,
       });
     } catch (e) {

@@ -17,7 +17,6 @@ import { GlobalCalendarEventsQueryDto } from './dto/global-calendar-events-query
 import { CalendarView } from './enums/calendar-view.enum';
 import { CalendarEventStatus } from './enums/calendar-event-status.enum';
 import { ServiceUserCalendarNotificationHook } from './service-user-calendar-notification.hook';
-import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 const eventInclude = {
   eventType: true,
@@ -252,43 +251,6 @@ export class ServiceUserCalendarService {
     });
   }
 
-  private async userIdForEmployee(employeeId: string): Promise<string | null> {
-    const emp = await this.prisma.employee.findFirst({
-      where: { id: employeeId, deletedAt: null },
-      include: { personalDetail: { select: { email: true } } },
-    });
-    const email = emp?.personalDetail?.email?.trim();
-    if (!email) return null;
-    const user = await this.prisma.user.findFirst({
-      where: { email: { equals: email, mode: 'insensitive' }, deletedAt: null, isActive: true },
-      select: { id: true },
-    });
-    return user?.id ?? null;
-  }
-
-  private async resolveNotificationRecipients(
-    serviceUser: { keyWorkerId: string | null; namedNurseId: string | null },
-    flags: { notifyKeyWorker: boolean; notifyNamedNurse: boolean; notifyManager: boolean },
-  ): Promise<string[]> {
-    const ids = new Set<string>();
-    if (flags.notifyKeyWorker && serviceUser.keyWorkerId) {
-      const uid = await this.userIdForEmployee(serviceUser.keyWorkerId);
-      if (uid) ids.add(uid);
-    }
-    if (flags.notifyNamedNurse && serviceUser.namedNurseId) {
-      const uid = await this.userIdForEmployee(serviceUser.namedNurseId);
-      if (uid) ids.add(uid);
-    }
-    if (flags.notifyManager) {
-      const managers = await this.prisma.userRole.findMany({
-        where: { role: { systemKey: { in: [SYSTEM_ROLE.MANAGER, SYSTEM_ROLE.ADMIN] }, deletedAt: null } },
-        select: { userId: true },
-        take: 20,
-      });
-      for (const m of managers) ids.add(m.userId);
-    }
-    return [...ids];
-  }
 
   async getEventsForServiceUser(
     serviceUserId: string,
@@ -400,20 +362,9 @@ export class ServiceUserCalendarService {
       return row;
     });
 
-    const recipients = await this.resolveNotificationRecipients(su, {
-      notifyKeyWorker: created.notifyKeyWorker,
-      notifyNamedNurse: created.notifyNamedNurse,
-      notifyManager: created.notifyManager,
-    });
-    await this.calendarNotifications.createReminderNotificationIfNeeded({
-      event: created,
-      serviceUser: su,
-      recipientUserIds: recipients,
-      notifyKeyWorker: created.notifyKeyWorker,
-      notifyNamedNurse: created.notifyNamedNurse,
-      notifyManager: created.notifyManager,
-      reminderBeforeMinutes: created.reminderBeforeMinutes,
-    });
+    // One "added" notice per event, kept up to date; the reminder itself is sent at its time by a job.
+
+    await this.calendarNotifications.onEventSaved(created, su, currentUser.id);
 
     return { message: 'Calendar event created', data: mapEvent(created) };
   }
@@ -487,20 +438,8 @@ export class ServiceUserCalendarService {
     });
 
     const su = await this.ensureServiceUserExists(serviceUserId);
-    const recipients = await this.resolveNotificationRecipients(su, {
-      notifyKeyWorker: updated.notifyKeyWorker,
-      notifyNamedNurse: updated.notifyNamedNurse,
-      notifyManager: updated.notifyManager,
-    });
-    await this.calendarNotifications.createReminderNotificationIfNeeded({
-      event: updated,
-      serviceUser: su,
-      recipientUserIds: recipients,
-      notifyKeyWorker: updated.notifyKeyWorker,
-      notifyNamedNurse: updated.notifyNamedNurse,
-      notifyManager: updated.notifyManager,
-      reminderBeforeMinutes: updated.reminderBeforeMinutes,
-    });
+    // One "added" notice per event, kept up to date; the reminder itself is sent at its time by a job.
+    await this.calendarNotifications.onEventSaved(updated, su, currentUser.id);
 
     return { message: 'Calendar event updated', data: mapEvent(updated) };
   }
@@ -531,6 +470,7 @@ export class ServiceUserCalendarService {
         userAgent: meta?.userAgent,
       });
     });
+    await this.calendarNotifications.onEventGone(eventId, 'Removed from the calendar', currentUser.id);
     return { message: 'Calendar event deleted', data: {} };
   }
 
@@ -578,6 +518,9 @@ export class ServiceUserCalendarService {
       });
       return row;
     });
+    if (updated.status !== ServiceUserCalendarEventStatus.SCHEDULED) {
+      await this.calendarNotifications.onEventGone(updated.id, `Now ${updated.status.toLowerCase()}`, currentUser.id);
+    }
     return { message: 'Calendar event status updated', data: mapEvent(updated) };
   }
 

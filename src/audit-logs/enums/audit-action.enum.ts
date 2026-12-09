@@ -318,6 +318,8 @@ export enum AuditAction {
   ON_CALL_CALL_CLOSED = 'on_call_call_closed',
   NOTIFICATION_SOCKET_CONNECTED = 'notification_socket_connected',
   NOTIFICATION_SOCKET_DISCONNECTED = 'notification_socket_disconnected',
+  /** Organisation switched a notification kind on or off (Settings › Notifications). */
+  NOTIFICATION_KIND_SETTING_UPDATED = 'notification_kind_setting_updated',
 
   SCHEDULE_BATCH_CREATED = 'schedule_batch_created',
   SCHEDULE_BATCH_UPDATED = 'schedule_batch_updated',

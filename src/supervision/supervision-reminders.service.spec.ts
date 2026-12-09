@@ -37,9 +37,11 @@ function setup(opts: { nextDue: string; addedAt: string; pushSent: number; manag
       delete: jest.fn().mockResolvedValue({}),
     },
     userNotificationPreference: { findMany: jest.fn().mockResolvedValue([]) },
+    organisationGeneralSettings: { findFirst: jest.fn().mockResolvedValue({ timezone: 'Europe/London', dateDisplayFormat: null }) },
+    notification: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const orgSettings = { getSupervisionSettings: jest.fn().mockResolvedValue(SETTINGS), getOperationalTimezone: jest.fn().mockResolvedValue('Europe/London') };
-  const notifications = { notifyUsers: jest.fn().mockResolvedValue(undefined) };
+  const notifications = { notifyUsers: jest.fn().mockResolvedValue(undefined), resolve: jest.fn().mockResolvedValue(0) };
   const push = { sendToEmployees: jest.fn().mockResolvedValue({ sent: opts.pushSent }) };
   const svc = new SupervisionRemindersService(prisma as never, orgSettings as never, notifications as never, { get: () => undefined } as never, push as never);
   return { svc, prisma, push };

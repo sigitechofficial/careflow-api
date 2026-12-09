@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { formatNotificationCalendarDay, loadNotificationDisplay } from '../common/utils/notification-display.util';
 import { ConfigService } from '@nestjs/config';
 import {
   ComplianceReminderStatus,
@@ -65,6 +66,9 @@ type ReminderRecord = Prisma.EmployeeComplianceGetPayload<{ select: typeof recor
  * ComplianceReminder (unique per record, stage and expiry date) before sending, so it goes out once;
  * renewing the record with a new expiry date starts the stages again.
  */
+
+/** One current reminder per staff document (NTF-029). */
+const COMPLIANCE_REMINDER_KIND = 'compliance.reminder';
 @Injectable()
 export class ComplianceExpiryRemindersService {
   private readonly logger = new Logger(ComplianceExpiryRemindersService.name);
@@ -86,6 +90,8 @@ export class ComplianceExpiryRemindersService {
     ]);
     // Keep the stored status (EXPIRING_SOON / EXPIRED) in step for reports that read it.
     const { updated } = await this.compliance.runDailyComplianceCheck();
+    // Renewed documents: their reminders are answered before any new ones go out.
+    await this.reconcileOpenReminders().catch((e) => this.logger.warn(`Compliance reminder reconcile failed: ${String(e)}`));
     const summary: ComplianceExpiryReminderSummary = {
       timeZone,
       statusesUpdated: updated,
@@ -173,11 +179,13 @@ export class ComplianceExpiryRemindersService {
 
     const person = this.employeeLabel(record);
     const typeName = record.complianceType?.name ?? 'Compliance check';
-    const expiryLabel = new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'short', year: 'numeric' }).format(expiry);
+    const display = await loadNotificationDisplay(this.prisma);
+    const expiryLabel = formatNotificationCalendarDay(expiry, { ...display, timeZone });
     const when = expiryText(daysLeft, expiryLabel);
     const expired = stage === ComplianceReminderType.EXPIRED;
+    // The person and the check are in the title; the body says when and what to do.
     const title = `${typeName} ${expired ? 'expired' : 'expiring'} — ${person}`;
-    const message = `${typeName} for ${person} ${when}. Upload the renewed document and update the expiry date on the staff record.`;
+    const message = `${when.charAt(0).toUpperCase()}${when.slice(1)}. Upload the renewed document and update the expiry date on the staff record.`;
     const href = `/employee/${record.employeeId}/edit?tab=compliance`;
     const type = expired ? NotificationType.COMPLIANCE_EXPIRED : NotificationType.COMPLIANCE_EXPIRING;
 
@@ -193,9 +201,19 @@ export class ComplianceExpiryRemindersService {
           severity: expired || daysLeft <= 7 ? NotificationSeverity.WARNING : NotificationSeverity.INFO,
           recordType: 'EmployeeCompliance',
           recordId: record.id,
+          kind: COMPLIANCE_REMINDER_KIND,
+          subject: { type: 'EmployeeCompliance', id: record.id },
           metadata: { href, employeeId: record.employeeId, reminderType: stage, expiryDate: expiry },
         });
         notified = staffUserIds;
+        // This stage replaces the earlier ones (90, 60, 30… days): one current reminder per document.
+        await this.notifications.resolve({
+          subjectType: 'EmployeeCompliance',
+          subjectId: record.id,
+          kinds: [COMPLIANCE_REMINDER_KIND],
+          createdBefore: new Date(Date.now() - 1),
+          reason: expired ? 'Now expired' : 'A later reminder was sent',
+        });
       } catch (err) {
         this.logger.warn(`Compliance reminder ${record.id} ${stage}: in-app failed: ${(err as Error).message}`);
       }
@@ -233,13 +251,40 @@ export class ComplianceExpiryRemindersService {
     return 'sent';
   }
 
+  /** "Amina Yusuf (#1042)" or just the name: never an id fragment. */
   private employeeLabel(record: ReminderRecord): string {
     const pd = record.employee.personalDetail;
-    const name = [pd?.firstName, pd?.lastName].filter(Boolean).join(' ') || 'Employee';
+    const name = [pd?.firstName, pd?.lastName].filter(Boolean).join(' ') || 'A staff member';
     const number = record.employee.employment?.employeeNumber?.trim();
-    const username = pd?.username?.trim();
-    const ref = number ? `#${number}` : username ? `@${username}` : `ID ${record.employeeId.slice(0, 8)}`;
-    return `${name} (${ref})`;
+    return number ? `${name} (#${number})` : name;
+  }
+
+  /**
+   * Reminders stop being current when the document is renewed (a later expiry date), the record is
+   * removed, or the check no longer applies. Run before each reminder pass. Returns how many were resolved.
+   */
+  async reconcileOpenReminders(): Promise<number> {
+    const open = await this.prisma.notification.findMany({
+      where: { resolvedAt: null, kind: COMPLIANCE_REMINDER_KIND },
+      select: { id: true, subjectId: true, metadata: true },
+      take: 1000,
+    });
+    let resolved = 0;
+    for (const n of open) {
+      if (!n.subjectId) continue;
+      const rec = await this.prisma.employeeCompliance.findUnique({
+        where: { id: n.subjectId },
+        select: { expiryDate: true, deletedAt: true, isActive: true },
+      });
+      const meta = (n.metadata ?? {}) as Record<string, unknown>;
+      const remindedFor = typeof meta.expiryDate === 'string' ? new Date(meta.expiryDate) : null;
+      let reason: string | null = null;
+      if (!rec || rec.deletedAt || rec.isActive === false) reason = 'The check was removed';
+      else if (!rec.expiryDate) reason = 'The document no longer expires';
+      else if (remindedFor && rec.expiryDate.getTime() > remindedFor.getTime()) reason = 'Renewed: a new expiry date was recorded';
+      if (reason) resolved += await this.notifications.resolve({ ids: [n.id], reason });
+    }
+    return resolved;
   }
 
   /** Emails staff who have not turned this notification type off. */

@@ -7,6 +7,9 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { FcmPushService } from './fcm-push.service';
 import { fcmReport, type FcmSendReport } from './fcm-send-report';
+import { CARER_PUSH_TITLE, type CarerPushTemplate, carerPushText } from './carer-push-text';
+import { clientDisplayName } from './visit-alert-text.util';
+import { loadNotificationDisplay } from '../common/utils/notification-display.util';
 
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
@@ -17,8 +20,17 @@ const ACTIVE_ALLOCATION: AllocationStatus[] = [
 export type CarerVisitPushParams = {
   employeeIds: string[];
   kind: CarerVisitPushKind;
-  title: string;
-  body: string;
+  /**
+   * Standard visit change: the hook writes the title and body from the visit (client, day, time),
+   * so the same change reads the same whoever made it. Give either a template or title + body.
+   */
+  template?: CarerPushTemplate;
+  /** ASSIGNED only: the carer's role on a multi-carer visit. */
+  role?: 'lead' | 'support' | null;
+  /** LEAD_CHANGED only: who is the lead now. */
+  leadName?: string | null;
+  title?: string;
+  body?: string;
   scheduledJobId: string;
   serviceUserId?: string | null;
   once?: boolean;
@@ -32,6 +44,35 @@ export class CarerVisitPushHook {
     private readonly prisma: PrismaService,
     private readonly fcm: FcmPushService,
   ) {}
+
+  private async templateText(
+    template: CarerPushTemplate,
+    scheduledJobId: string,
+    role?: 'lead' | 'support' | null,
+    leadName?: string | null,
+  ): Promise<{ title: string; body: string }> {
+    const job = await this.prisma.scheduledJob.findUnique({
+      where: { id: scheduledJobId },
+      select: {
+        scheduledStartDateTime: true,
+        scheduledEndDateTime: true,
+        serviceUser: { select: { firstName: true, lastName: true, preferredName: true } },
+      },
+    });
+    // The visit is gone: still tell the carer, without details.
+    if (!job) return { title: CARER_PUSH_TITLE[template], body: 'Open the Care app to see your visits.' };
+    const display = await loadNotificationDisplay(this.prisma);
+    return carerPushText(
+      template,
+      {
+        clientName: clientDisplayName(job.serviceUser),
+        plannedStart: job.scheduledStartDateTime,
+        plannedEnd: job.scheduledEndDateTime,
+      },
+      display,
+      { role, leadName },
+    );
+  }
 
   async activeEmployeeIdsForJob(scheduledJobId: string): Promise<string[]> {
     const rows = await this.prisma.jobAllocation.findMany({
@@ -104,9 +145,12 @@ export class CarerVisitPushHook {
       });
     }
 
+    const text = params.template
+      ? await this.templateText(params.template, params.scheduledJobId, params.role, params.leadName)
+      : { title: params.title ?? '', body: params.body ?? '' };
     return this.fcm.sendToEmployees(targets, {
-      title: params.title,
-      body: params.body,
+      title: text.title,
+      body: text.body,
       data: {
         type: params.kind,
         scheduledJobId: params.scheduledJobId,

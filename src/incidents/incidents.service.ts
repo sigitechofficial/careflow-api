@@ -121,7 +121,7 @@ import {
   sanitizeChangesMadeDetails,
   sanitizeLinkedItems,
 } from './incident-factor-details.util';
-import { buildIncidentReviewFlagNotification } from './incident-review-flag-notification.util';
+import { buildIncidentReviewFlagNotification, incidentSnippet } from './incident-review-flag-notification.util';
 import {
   applyCandourToSharing,
   sanitizeOutcomeSharing,
@@ -2049,6 +2049,13 @@ export class IncidentsService {
       return next;
     });
 
+    // Closed: its "new incident" and review-flag alerts are answered for every manager.
+    if (dto.status === IncidentStatus.CLOSED) {
+      await this.notifications
+        .resolve({ recordType: 'Incident', recordIds: [id], reason: 'Incident closed', resolvedById: user.id })
+        .catch(() => 0);
+    }
+
     return {
       message: 'Incident status updated',
       data: this.mapIncident(updated),
@@ -2102,6 +2109,16 @@ export class IncidentsService {
       });
       return next;
     });
+    // Picked up: the other managers' "new incident" alert is answered (the review flag stays).
+    await this.notifications
+      .resolve({
+        recordType: 'Incident',
+        recordIds: [id],
+        kinds: ['incident.reported'],
+        reason: `Review started by ${[user.firstName, user.lastName].filter(Boolean).join(' ') || 'a manager'}`,
+        resolvedById: user.id,
+      })
+      .catch(() => 0);
     return { message: 'Review started', data: this.mapIncident(updated) };
   }
 
@@ -4411,10 +4428,10 @@ export class IncidentsService {
       escalationRequired: Boolean(review.escalationRequired),
       referenceNumber: incident.referenceNumber,
       categoryLabel: incident.category?.label,
-      severity: incident.severity,
+      severityLabel: incident.severity ? INCIDENT_SEVERITY_LABELS[incident.severity] : null,
       occurredAtLabel: formatNotificationDateTime(incident.occurredAt, display),
-      personShortName,
-      personFullName,
+      personName: personFullName ?? personShortName,
+      confidential: incident.privacyLevel !== IncidentPrivacyLevel.NORMAL,
       reviewerName:
         [reviewer?.firstName, reviewer?.lastName].filter(Boolean).join(' ').trim() || null,
     });
@@ -4424,9 +4441,12 @@ export class IncidentsService {
       title,
       message,
       module: NotificationModule.SERVICE_CARE,
-      severity: NotificationSeverity.ERROR,
+      severity: review.safeguardingConcern ? NotificationSeverity.ERROR : NotificationSeverity.WARNING,
       recordType: 'Incident',
       recordId: incidentId,
+      // Its own kind, so it can be switched or muted apart from "new incident" (NTF-027).
+      kind: 'incident.review_flag',
+      metadata: { href: `/incidents/${incidentId}`, eventType: 'INCIDENT_REVIEW_FLAG', referenceNumber: incident.referenceNumber },
       createdById: actorId,
     });
   }
@@ -5609,13 +5629,15 @@ export class IncidentsService {
       type: NotificationType.INCIDENT_REPORTED,
       title: `${incident.category.label} reported — ${incident.referenceNumber}`,
       message: normal
-        ? incident.description.slice(0, 240) || 'A new incident has been reported.'
+        ? incidentSnippet(incident.description, 240) || 'A new incident has been reported.'
         : 'A confidential incident has been reported. Open it to view the details.',
       module: NotificationModule.SERVICE_CARE,
       severity: severityToNotify[incident.severity],
       recordType: 'Incident',
       recordId: incident.id,
       metadata: {
+        href: `/incidents/${incident.id}`,
+        eventType: 'INCIDENT_REPORTED',
         referenceNumber: incident.referenceNumber,
         severity: incident.severity,
         severityLabel: INCIDENT_SEVERITY_LABELS[incident.severity],

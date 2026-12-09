@@ -1,6 +1,7 @@
 import { dayKeyInTimeZone, getOperationalTimeZone } from '../common/utils/operational-day.util';
 import {
   BadRequestException,
+  Optional,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -29,6 +30,8 @@ import { buildEcmCarerReasons, ecmKindUsesCarerReasons } from './ecm-carer-reaso
 import { loadVisitRefsByScheduledVisitIds } from '../scheduling/visit-ref-lookup.util';
 import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
 import { fcmReport, type FcmSendReport } from '../notifications/fcm-send-report';
+import { VisitAlertsService } from '../notifications/visit-alerts.service';
+import { ecmKindLabel, humaniseCode } from '../notifications/notification-kinds';
 
 /** Open queue includes RESOLVED so managers can still Close (audit close gate). */
 const OPEN_LIFECYCLES: EcmExceptionLifecycle[] = [
@@ -61,6 +64,7 @@ export class EcmExceptionsService {
     private readonly audit: EcmAuditService,
     private readonly alerts: EcmAlertService,
     private readonly carerPush: CarerVisitPushHook,
+    @Optional() private readonly visitAlerts?: VisitAlertsService,
   ) {}
 
   /**
@@ -205,7 +209,8 @@ export class EcmExceptionsService {
             ecmVisitEvaluationId: evaluation.id,
             kind: item.kind,
             lifecycle: EcmExceptionLifecycle.DETECTED,
-            title: item.title,
+            // One vocabulary: the queue, the bell and the audit trail name the kind the same way.
+            title: ecmKindLabel(item.kind),
             detail: item.detail,
             reasonCode: item.reasonCode ?? null,
             responseTargetMinutes: sla.responseTargetMinutes,
@@ -241,7 +246,7 @@ export class EcmExceptionsService {
         eventType: EcmAuditEventType.EXCEPTION_DETECTED,
         scheduledJobId: evaluation.scheduledJobId,
         ecmExceptionId: row.id,
-        summary: `Exception detected: ${row.kind}`,
+        summary: `${ecmKindLabel(row.kind)} detected`,
         detail: { title: row.title, detail: row.detail },
       });
       await this.alerts.applySlaAndAlert({
@@ -259,6 +264,8 @@ export class EcmExceptionsService {
       evaluation.missedClassification,
     );
 
+    // Alerts follow the visit: anything this evaluation cleared is resolved in the bell too.
+    await this.visitAlerts?.reconcileSafe(evaluation.scheduledJobId);
     return createdOrExisting;
   }
 
@@ -335,7 +342,7 @@ export class EcmExceptionsService {
         eventType: EcmAuditEventType.EXCEPTION_CLOSED,
         scheduledJobId,
         ecmExceptionId: row.id,
-        summary: `${row.kind} exception cleared by re-evaluation`,
+        summary: `${ecmKindLabel(row.kind)} cleared: no longer applies after the visit was re-checked`,
         detail: {
           reasonCode: 'CLEARED_BY_REEVALUATION',
           previousLifecycle: row.lifecycle,
@@ -938,7 +945,7 @@ export class EcmExceptionsService {
       scheduledJobId: updated.scheduledJobId,
       ecmExceptionId: updated.id,
       actorUserId: userId,
-      summary: `Exception acknowledged: ${updated.kind}`,
+      summary: `${ecmKindLabel(updated.kind)} acknowledged`,
       detail: { note: note ?? null },
     });
     let fcm: FcmSendReport;
@@ -994,9 +1001,10 @@ export class EcmExceptionsService {
       scheduledJobId: updated.scheduledJobId,
       ecmExceptionId: updated.id,
       actorUserId: userId,
-      summary: `Exception resolved: ${updated.kind} (${reasonCode.trim()})`,
+      summary: `${ecmKindLabel(updated.kind)} resolved: ${humaniseCode(reasonCode.trim())}`,
       detail: { reasonCode: reasonCode.trim(), note: note ?? null },
     });
+    await this.visitAlerts?.reconcileSafe(updated.scheduledJobId);
     return updated;
   }
 
@@ -1043,7 +1051,7 @@ export class EcmExceptionsService {
       scheduledJobId: updated.scheduledJobId,
       ecmExceptionId: updated.id,
       actorUserId: userId,
-      summary: `SOS resolved: ${updated.kind} (${parsed.outcomeCode})`,
+      summary: `${ecmKindLabel(updated.kind)} resolved: ${humaniseCode(parsed.outcomeCode)}`,
       detail: {
         actionCode: parsed.actionCode,
         reasonCode: parsed.outcomeCode,
@@ -1055,13 +1063,14 @@ export class EcmExceptionsService {
       scheduledJobId: updated.scheduledJobId,
       ecmExceptionId: updated.id,
       actorUserId: userId,
-      summary: `SOS closed: ${parsed.outcomeCode}`,
+      summary: `${ecmKindLabel(updated.kind)} closed: ${humaniseCode(parsed.outcomeCode)}`,
       detail: {
         actionCode: parsed.actionCode,
         reasonCode: parsed.outcomeCode,
         note: parsed.note,
       },
     });
+    await this.visitAlerts?.reconcileSafe(updated.scheduledJobId);
     return updated;
   }
 
@@ -1134,9 +1143,10 @@ export class EcmExceptionsService {
       scheduledJobId: updated.scheduledJobId,
       ecmExceptionId: updated.id,
       actorUserId: userId,
-      summary: `Exception closed: ${updated.kind}`,
+      summary: `${ecmKindLabel(updated.kind)} closed`,
       detail: { note: note ?? null },
     });
+    await this.visitAlerts?.reconcileSafe(updated.scheduledJobId);
     return updated;
   }
 

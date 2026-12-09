@@ -35,7 +35,8 @@ describe('NotificationsGateway.handleConnection', () => {
     expect(client.join).toHaveBeenCalledWith('user:u1');
     expect(client.join).toHaveBeenCalledWith('role:Manager');
     expect(client.data.userId).toBe('u1');
-    expect(auditLogs.logAudit).toHaveBeenCalled();
+    // Transport events are not user actions: they stay out of the audit log.
+    expect(auditLogs.logAudit).not.toHaveBeenCalled();
   });
 
   it('refuses an independent reviewer account before joining any room', async () => {

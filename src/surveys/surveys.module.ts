@@ -44,6 +44,7 @@ import {
 } from './survey-actions.controller';
 import { SurveyInsightController, SurveyInsightOverviewController } from './survey-insight.controller';
 import { SurveyDistributionJob } from './survey-distribution.job';
+import { SurveyNoticesReconciler } from './survey-notices.reconciler';
 import { SurveyLibraryController } from './survey-library.controller';
 import { SurveyLibraryService } from './survey-library.service';
 import { SurveyAlertsService } from './survey-alerts.service';
@@ -116,7 +117,7 @@ import {
     SurveyBenchmarksController,
     SurveyBenchmarkHubController,
   ],
-  providers: [SurveysService, SurveyDistributionJob, SurveyLibraryService, SurveyAlertsService, SurveyAccessService, SurveyShareLinksService, SurveyRecipientLinksService, SurveyLinkGuard, SurveySectionsService, SurveyRemindersService, SurveyTextRepliesService, SurveyManagerCopiesService, SurveyContactRuleService, SurveyReviewersService, SurveyEventTriggersService, SurveyOutsidePeopleService, SurveyUnsubscribeService, SurveyInsightService, SurveyActionsService, SurveyPlatformService, SurveyTranslationsService, SurveyApplicantInvitesService, SurveyBenchmarksService],
+  providers: [SurveysService, SurveyDistributionJob, SurveyNoticesReconciler, SurveyLibraryService, SurveyAlertsService, SurveyAccessService, SurveyShareLinksService, SurveyRecipientLinksService, SurveyLinkGuard, SurveySectionsService, SurveyRemindersService, SurveyTextRepliesService, SurveyManagerCopiesService, SurveyContactRuleService, SurveyReviewersService, SurveyEventTriggersService, SurveyOutsidePeopleService, SurveyUnsubscribeService, SurveyInsightService, SurveyActionsService, SurveyPlatformService, SurveyTranslationsService, SurveyApplicantInvitesService, SurveyBenchmarksService],
   // SurveyLibraryService: mock CQC inspections show the ready-made surveys for each quality statement.
   exports: [SurveysService, SurveyAlertsService, SurveyLibraryService],
 })

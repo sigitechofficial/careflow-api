@@ -2472,8 +2472,7 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
           this.carerPush.notify({
             employeeIds: removed.map((a) => a.employeeId),
             kind: CarerVisitPushKind.VISIT_REMOVED,
-            title: 'Removed from visit',
-            body: `You have been taken off "${job.jobName}".`,
+            template: 'REMOVED',
             scheduledJobId: job.id,
             serviceUserId,
           });
@@ -2483,8 +2482,7 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
           this.carerPush.notify({
             employeeIds: keptIds,
             kind: CarerVisitPushKind.VISIT_CHANGE,
-            title: 'Visit updated',
-            body: `Time changed for "${job.jobName}".`,
+            template: 'TIME_CHANGED',
             scheduledJobId: job.id,
             serviceUserId,
           });
@@ -2637,8 +2635,7 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
         this.carerPush.notify({
           employeeIds: carerIds,
           kind: CarerVisitPushKind.VISIT_REMOVED,
-          title: 'Visit removed',
-          body: `"${job.jobName}" has been removed from your rota.`,
+          template: 'REMOVED',
           scheduledJobId: job.id,
           serviceUserId,
         });

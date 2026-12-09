@@ -27,6 +27,7 @@ export const FUNCTION_JOBS = [
   { name: 'recruitment-application-summary', schedule: '0 40 * * * *', description: 'hourly at :40' },
   { name: 'invoice-run-calculation-recovery', schedule: '0 */5 * * * *', description: 'every 5 minutes' },
   { name: 'conversion-side-effects', schedule: '0 */2 * * * *', description: 'every 2 minutes' },
+  { name: 'office-reminders', schedule: '0 */5 * * * *', description: 'every 5 minutes' },
 ] as const;
 
 export type FunctionJobName = (typeof FUNCTION_JOBS)[number]['name'];

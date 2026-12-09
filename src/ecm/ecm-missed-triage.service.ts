@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { EcmAuditEventType, EcmMissedClassification } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { humaniseCode } from '../notifications/notification-kinds';
 import { EcmAuditService } from './ecm-audit.service';
 import { EcmEvaluationService } from './ecm-evaluation.service';
 
@@ -54,7 +55,7 @@ export class EcmMissedTriageService {
       eventType: EcmAuditEventType.MANUAL_OVERRIDE,
       scheduledJobId,
       actorUserId: userId,
-      summary: `Missed-visit triage → ${outcome}`,
+      summary: `Missed-visit review: ${humaniseCode(outcome)}`,
       detail: { outcome, note: note ?? null },
     });
 
