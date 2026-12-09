@@ -57,6 +57,8 @@ export type AlertRouteRule = RuleBase<CareAlertRoute> & {
   alertKind: CareAlertKind;
   /** Safety floor: the tier can't be set lower than this. */
   minTier: CareAlertTier;
+  tierOptions: CarePolicyOption[];
+  carerActionOptions: CarePolicyOption[];
 };
 
 export type NumberRule = RuleBase<number | null> & {
@@ -70,6 +72,7 @@ export type NumberRule = RuleBase<number | null> & {
 
 export type IncidentLookbackRule = RuleBase<IncidentVisitLookback> & {
   kind: 'incidentLookback';
+  modeOptions: CarePolicyOption[];
 };
 
 export type CarePolicyRule = AlertRouteRule | NumberRule | IncidentLookbackRule;
@@ -169,6 +172,8 @@ function alertRouteRule(kind: CareAlertKind): AlertRouteRule {
     default: DEFAULT_CARE_ALERT_ROUTES[kind],
     decision: 'D21 (RC4 routing matrix)',
     minTier,
+    tierOptions: CARE_ALERT_TIER_OPTIONS,
+    carerActionOptions: CARER_ACTION_OPTIONS,
     parse(raw) {
       const r = asRecord(raw);
       const tier = r.tier as CareAlertTier;
@@ -201,6 +206,7 @@ const incidentLookback: IncidentLookbackRule = {
   levels: ['ORGANISATION'],
   default: DEFAULT_INCIDENT_VISIT_LOOKBACK,
   decision: 'D21 (IN1)',
+  modeOptions: INCIDENT_LOOKBACK_OPTIONS,
   parse(raw) {
     const r = asRecord(raw);
     const mode = r.mode;
