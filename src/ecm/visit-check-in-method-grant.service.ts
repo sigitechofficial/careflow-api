@@ -1,8 +1,10 @@
+import { EcmExceptionLifecycleService } from './ecm-exception-lifecycle.service';
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   CarerVisitPushKind,
@@ -54,7 +56,13 @@ export class VisitCheckInMethodGrantService {
     private readonly alerts: EcmAlertService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
     private readonly carerPush: CarerVisitPushHook,
+    @Optional() private lifecycle?: EcmExceptionLifecycleService,
   ) {}
+
+  /** A1: every alert state change goes through the lifecycle service (bell follows, D5). */
+  private get exceptionLifecycle(): EcmExceptionLifecycleService {
+    return (this.lifecycle ??= new EcmExceptionLifecycleService(this.prisma, undefined));
+  }
 
   async listForCarerVisit(
     scheduledJobId: string,
@@ -333,10 +341,8 @@ export class VisitCheckInMethodGrantService {
     });
 
     if (grant.ecmExceptionId) {
-      await this.prisma.ecmException.update({
-        where: { id: grant.ecmExceptionId },
+      await this.exceptionLifecycle.transition(grant.ecmExceptionId, EcmExceptionLifecycle.ACTION_TAKEN, { userId: adminUserId }, {
         data: {
-          lifecycle: EcmExceptionLifecycle.ACTION_TAKEN,
           resolutionNote: officeNote,
           firstActionAt: decidedAt,
           ownerUserId: adminUserId,
@@ -428,10 +434,8 @@ export class VisitCheckInMethodGrantService {
     });
 
     if (grant.ecmExceptionId) {
-      await this.prisma.ecmException.update({
-        where: { id: grant.ecmExceptionId },
+      await this.exceptionLifecycle.transition(grant.ecmExceptionId, EcmExceptionLifecycle.RESOLVED, { userId: adminUserId }, {
         data: {
-          lifecycle: EcmExceptionLifecycle.RESOLVED,
           reasonCode: 'OFFICE_REJECTED',
           resolutionNote: officeNote,
           resolvedAt: decidedAt,
@@ -440,10 +444,8 @@ export class VisitCheckInMethodGrantService {
           ownerUserId: adminUserId,
         },
       });
-      await this.prisma.ecmException.update({
-        where: { id: grant.ecmExceptionId },
+      await this.exceptionLifecycle.transition(grant.ecmExceptionId, EcmExceptionLifecycle.CLOSED, { userId: adminUserId }, {
         data: {
-          lifecycle: EcmExceptionLifecycle.CLOSED,
           closedAt: decidedAt,
           closedById: adminUserId,
         },
@@ -511,19 +513,15 @@ export class VisitCheckInMethodGrantService {
         where: { id: grant.ecmExceptionId },
       });
       if (!exception || exception.lifecycle === EcmExceptionLifecycle.CLOSED) continue;
-      await this.prisma.ecmException.update({
-        where: { id: exception.id },
+      await this.exceptionLifecycle.transition(exception.id, EcmExceptionLifecycle.RESOLVED, { systemLabel: "the carer's check-in" }, {
         data: {
-          lifecycle: EcmExceptionLifecycle.RESOLVED,
           reasonCode: 'CHECK_IN_COMPLETED',
           resolutionNote: exception.resolutionNote ?? 'Carer checked in after office authorisation.',
           resolvedAt: now,
         },
       });
-      await this.prisma.ecmException.update({
-        where: { id: exception.id },
+      await this.exceptionLifecycle.transition(exception.id, EcmExceptionLifecycle.CLOSED, { systemLabel: "the carer's check-in" }, {
         data: {
-          lifecycle: EcmExceptionLifecycle.CLOSED,
           closedAt: now,
         },
       });

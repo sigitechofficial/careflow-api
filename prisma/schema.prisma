@@ -8001,6 +8001,12 @@ model Notification {
   resolvedAt     DateTime?
   resolvedReason String?
   resolvedById   String?           @db.Uuid
+  /// A1 / D5: someone handled what this is about (e.g. acknowledged the alert). Shown to every
+  /// recipient as "Handled by {handledByName}"; it no longer counts as unread.
+  handledAt     DateTime?
+  handledByName String?              @db.VarChar(200)
+  /// What was done: ACKNOWLEDGED, ACTION_TAKEN, RESOLVED, MANAGER_REVIEWED or CLOSED.
+  handledAction String?              @db.VarChar(32)
   createdAt   DateTime             @default(now())
   updatedAt   DateTime             @updatedAt
 

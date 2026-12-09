@@ -1,0 +1,162 @@
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
+import {
+  EcmExceptionLifecycle,
+  Prisma,
+  type EcmException,
+} from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
+
+type Db = PrismaService | Prisma.TransactionClient;
+
+/** Who moved the alert: an office user, or the system (with a reason the office can read). */
+export type EcmLifecycleActor = {
+  userId?: string | null;
+  /** Shown as "Handled by …" when there is no user (e.g. "the carer's check-in"). */
+  systemLabel?: string;
+};
+
+/** Once an alert reaches one of these, nobody else needs to act on it (D5). */
+export const HANDLED_LIFECYCLES: readonly EcmExceptionLifecycle[] = [
+  EcmExceptionLifecycle.ACKNOWLEDGED,
+  EcmExceptionLifecycle.ACTION_TAKEN,
+  EcmExceptionLifecycle.RESOLVED,
+  EcmExceptionLifecycle.MANAGER_REVIEWED,
+  EcmExceptionLifecycle.CLOSED,
+];
+
+const STAMP_FIELDS = {
+  acknowledgedAt: true,
+  acknowledgedById: true,
+  firstActionAt: true,
+  resolvedAt: true,
+  resolvedById: true,
+  closedAt: true,
+  closedById: true,
+} as const;
+
+type StampRow = Pick<EcmException, keyof typeof STAMP_FIELDS>;
+
+/**
+ * The timestamps a transition sets. A value already on the alert is kept (the first
+ * acknowledgement stays the first), and an explicit value from the caller always wins.
+ */
+export function lifecycleStamps(
+  to: EcmExceptionLifecycle,
+  current: StampRow,
+  userId: string | null,
+  at: Date,
+): Prisma.EcmExceptionUncheckedUpdateInput {
+  const out: Prisma.EcmExceptionUncheckedUpdateInput = {};
+  const handled = HANDLED_LIFECYCLES.includes(to);
+  if (handled && !current.firstActionAt) out.firstActionAt = at;
+  if (to === EcmExceptionLifecycle.ACKNOWLEDGED && !current.acknowledgedAt) {
+    out.acknowledgedAt = at;
+    out.acknowledgedById = userId;
+  }
+  // Closing does not imply resolving (an alert can be closed as not needed): no resolvedAt here.
+  if (to === EcmExceptionLifecycle.RESOLVED && !current.resolvedAt) {
+    out.resolvedAt = at;
+    out.resolvedById = userId;
+  }
+  if (to === EcmExceptionLifecycle.CLOSED && !current.closedAt) {
+    out.closedAt = at;
+    out.closedById = userId;
+  }
+  return out;
+}
+
+/**
+ * A1: the one way an ECM alert changes state. Every acknowledge, action, resolve and close goes
+ * through here, so the office bell always follows: each recipient's notification about the
+ * alert is shown as "Handled by {name} · {time}" (D5) instead of waiting for someone else to act.
+ * Callers keep their own ECM audit events (what was decided and why).
+ */
+@Injectable()
+export class EcmExceptionLifecycleService {
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notifications?: NotificationsService,
+  ) {}
+
+  async transition(
+    id: string,
+    to: EcmExceptionLifecycle,
+    actor: EcmLifecycleActor,
+    opts: {
+      data?: Prisma.EcmExceptionUncheckedUpdateInput;
+      tx?: Prisma.TransactionClient;
+      at?: Date;
+    } = {},
+  ): Promise<EcmException> {
+    const db: Db = opts.tx ?? this.prisma;
+    const at = opts.at ?? new Date();
+    const current = await db.ecmException.findUnique({
+      where: { id },
+      select: STAMP_FIELDS,
+    });
+    if (!current) throw new NotFoundException('Exception not found');
+    const updated = await db.ecmException.update({
+      where: { id },
+      data: {
+        ...lifecycleStamps(to, current, actor.userId ?? null, at),
+        ...(opts.data ?? {}),
+        lifecycle: to,
+      },
+    });
+    // Inside a caller's transaction the bell is updated by publishHandled() after commit.
+    if (!opts.tx && HANDLED_LIFECYCLES.includes(to)) {
+      await this.publishHandled([id], to, actor, at);
+    }
+    return updated;
+  }
+
+  /** Several alerts at once (e.g. a visit reset closes every open alert on it). */
+  async transitionMany(
+    ids: string[],
+    to: EcmExceptionLifecycle,
+    actor: EcmLifecycleActor,
+    opts: {
+      data?: Prisma.EcmExceptionUncheckedUpdateInput;
+      tx?: Prisma.TransactionClient;
+      at?: Date;
+    } = {},
+  ): Promise<void> {
+    for (const id of ids) {
+      await this.transition(id, to, actor, opts);
+    }
+  }
+
+  /** Marks the bell notifications about these alerts as handled, for every recipient. */
+  async publishHandled(
+    ids: string[],
+    to: EcmExceptionLifecycle,
+    actor: EcmLifecycleActor,
+    at: Date = new Date(),
+  ): Promise<void> {
+    if (!ids.length || !this.notifications || !HANDLED_LIFECYCLES.includes(to))
+      return;
+    try {
+      await this.notifications.markHandledForRecords('EcmException', ids, {
+        action: to,
+        byName: await this.actorName(actor),
+        at,
+      });
+    } catch {
+      // The alert's own state is already saved; a bell refresh failure must not undo it.
+    }
+  }
+
+  private async actorName(actor: EcmLifecycleActor): Promise<string> {
+    if (actor.userId) {
+      const u = await this.prisma.user.findUnique({
+        where: { id: actor.userId },
+        select: { firstName: true, lastName: true, email: true },
+      });
+      const name = [u?.firstName, u?.lastName].filter(Boolean).join(' ').trim();
+      if (name) return name;
+      if (u?.email) return u.email;
+    }
+    return actor.systemLabel ?? 'the system';
+  }
+}

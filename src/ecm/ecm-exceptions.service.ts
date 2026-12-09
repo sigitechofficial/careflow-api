@@ -1,9 +1,11 @@
+import { EcmExceptionLifecycleService } from './ecm-exception-lifecycle.service';
 import { dayKeyInTimeZone, getOperationalTimeZone } from '../common/utils/operational-day.util';
 import {
   BadRequestException,
   Optional,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AllocationStatus,
@@ -65,7 +67,13 @@ export class EcmExceptionsService {
     private readonly alerts: EcmAlertService,
     private readonly carerPush: CarerVisitPushHook,
     @Optional() private readonly visitAlerts?: VisitAlertsService,
+    @Optional() private lifecycle?: EcmExceptionLifecycleService,
   ) {}
+
+  /** A1: every alert state change goes through the lifecycle service (bell follows, D5). */
+  private get exceptionLifecycle(): EcmExceptionLifecycleService {
+    return (this.lifecycle ??= new EcmExceptionLifecycleService(this.prisma, undefined));
+  }
 
   /**
    * Ensure open exceptions exist for classifications on the evaluation (idempotent by kind).
@@ -313,10 +321,8 @@ export class EcmExceptionsService {
         row.lifecycle === EcmExceptionLifecycle.RESOLVED ||
         row.lifecycle === EcmExceptionLifecycle.MANAGER_REVIEWED
           ? row
-          : await this.prisma.ecmException.update({
-              where: { id: row.id },
+          : await this.exceptionLifecycle.transition(row.id, EcmExceptionLifecycle.RESOLVED, { systemLabel: 'the system (not needed after the visit was re-checked)' }, {
               data: {
-                lifecycle: EcmExceptionLifecycle.RESOLVED,
                 reasonCode: 'CLEARED_BY_REEVALUATION',
                 resolutionNote:
                   'Exception cleared after visit outcome / re-evaluation.',
@@ -328,10 +334,8 @@ export class EcmExceptionsService {
             });
 
       if (resolved.lifecycle !== EcmExceptionLifecycle.CLOSED) {
-        await this.prisma.ecmException.update({
-          where: { id: resolved.id },
+        await this.exceptionLifecycle.transition(resolved.id, EcmExceptionLifecycle.CLOSED, { systemLabel: 'the system (not needed after the visit was re-checked)' }, {
           data: {
-            lifecycle: EcmExceptionLifecycle.CLOSED,
             closedAt: new Date(),
             closedById: null,
           },
@@ -929,10 +933,8 @@ export class EcmExceptionsService {
   async acknowledge(id: string, userId: string, note?: string) {
     const row = await this.requireOpen(id);
     const firstAck = !row.acknowledgedAt;
-    const updated = await this.prisma.ecmException.update({
-      where: { id },
+    const updated = await this.exceptionLifecycle.transition(id, EcmExceptionLifecycle.ACKNOWLEDGED, { userId }, {
       data: {
-        lifecycle: EcmExceptionLifecycle.ACKNOWLEDGED,
         acknowledgedAt: new Date(),
         acknowledgedById: userId,
         ownerUserId: row.ownerUserId ?? userId,
@@ -985,10 +987,8 @@ export class EcmExceptionsService {
       }
       reasonCode = outcome;
     }
-    const updated = await this.prisma.ecmException.update({
-      where: { id },
+    const updated = await this.exceptionLifecycle.transition(id, EcmExceptionLifecycle.RESOLVED, { userId }, {
       data: {
-        lifecycle: EcmExceptionLifecycle.RESOLVED,
         reasonCode: reasonCode.trim(),
         resolutionNote: note?.trim() || null,
         resolvedAt: new Date(),
@@ -1032,10 +1032,8 @@ export class EcmExceptionsService {
       officeActionCode: parsed.actionCode,
       officeActionNote: parsed.actionNote,
     };
-    const updated = await this.prisma.ecmException.update({
-      where: { id },
+    const updated = await this.exceptionLifecycle.transition(id, EcmExceptionLifecycle.CLOSED, { userId }, {
       data: {
-        lifecycle: EcmExceptionLifecycle.CLOSED,
         reasonCode: parsed.outcomeCode,
         resolutionNote: parsed.note ?? row.resolutionNote,
         context: nextContext as Prisma.InputJsonValue,
@@ -1129,10 +1127,8 @@ export class EcmExceptionsService {
     ) {
       throw new BadRequestException('Resolve the exception before closing');
     }
-    const updated = await this.prisma.ecmException.update({
-      where: { id },
+    const updated = await this.exceptionLifecycle.transition(id, EcmExceptionLifecycle.CLOSED, { userId }, {
       data: {
-        lifecycle: EcmExceptionLifecycle.CLOSED,
         closedAt: new Date(),
         closedById: userId,
         resolutionNote: note?.trim() || row.resolutionNote,

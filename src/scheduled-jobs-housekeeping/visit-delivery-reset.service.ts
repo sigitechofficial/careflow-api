@@ -1,3 +1,4 @@
+import { EcmExceptionLifecycleService } from '../ecm/ecm-exception-lifecycle.service';
 import {
   BadRequestException,
   ForbiddenException,
@@ -190,7 +191,13 @@ export class VisitDeliveryResetService {
     private readonly orgSettings: OrganisationGeneralSettingsService,
     @Optional() private readonly carerPush?: CarerVisitPushHook,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private lifecycle?: EcmExceptionLifecycleService,
   ) {}
+
+  /** A1: alert state changes go through the lifecycle service (bell follows, D5). */
+  private get exceptionLifecycle(): EcmExceptionLifecycleService {
+    return (this.lifecycle ??= new EcmExceptionLifecycleService(this.prisma, this.notifications));
+  }
 
   /** Everything the preview shows and the reset re-checks inside its transaction. */
   async assess(db: Db, jobId: string, now: Date, policy: VisitResetPolicy) {
@@ -533,15 +540,18 @@ export class VisitDeliveryResetService {
         const mark = { supersededByResetId: resetId, supersededAt: now };
         const byIds = (t: SupersedeTable) => ({ id: { in: a.ids[t] }, supersededByResetId: null });
         if (openExceptionIds.length) {
-          await tx.ecmException.updateMany({
-            where: { id: { in: openExceptionIds } },
-            data: {
-              lifecycle: EcmExceptionLifecycle.CLOSED,
-              closedAt: now,
-              closedById: user.id,
-              resolutionNote: `Superseded: the visit was reset to planned (attempt ${attemptNumber}). ${reason}`.slice(0, 2000),
+          await this.exceptionLifecycle.transitionMany(
+            openExceptionIds,
+            EcmExceptionLifecycle.CLOSED,
+            { userId: user.id },
+            {
+              tx,
+              at: now,
+              data: {
+                resolutionNote: `Superseded: the visit was reset to planned (attempt ${attemptNumber}). ${reason}`.slice(0, 2000),
+              },
             },
-          });
+          );
         }
         await tx.visitAttendanceEvent.updateMany({ where: byIds('attendanceEvents'), data: mark });
         await tx.scheduledVisitTaskCompletion.updateMany({ where: byIds('taskCompletions'), data: mark });
@@ -667,7 +677,7 @@ export class VisitDeliveryResetService {
           userAgent: meta?.userAgent,
         });
 
-        return { a, attemptNumber, override, counts, nextStatus };
+        return { a, attemptNumber, override, counts, nextStatus, closedExceptionIds: openExceptionIds };
       },
       { timeout: 60_000 },
     );
@@ -682,6 +692,13 @@ export class VisitDeliveryResetService {
         resolvedById: user.id,
       })
       .catch((err) => this.logger.warn(`Visit reset alert resolve failed for job ${result.a.job.id}: ${String(err)}`));
+    // A1 / D5: after commit, the bell shows the closed alerts as handled by the person who reset.
+    await this.exceptionLifecycle.publishHandled(
+      result.closedExceptionIds,
+      EcmExceptionLifecycle.CLOSED,
+      { userId: user.id },
+      now,
+    );
     this.notify(result.a, resetId, result.attemptNumber, reason, result.override, user.id);
     return {
       resetId,

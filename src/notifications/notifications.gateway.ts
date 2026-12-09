@@ -60,6 +60,14 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     this.server.to(`user:${userId}`).emit('notification:resolved', payload);
   }
 
+  /** A1 / D5: the alert behind a notification was handled by someone. */
+  emitNotificationHandled(
+    userId: string,
+    payload: { id: string; handledAt: string; handledByName: string; handledAction: string },
+  ) {
+    this.server.to(`user:${userId}`).emit('notification:handled', payload);
+  }
+
   emitUnreadCount(userId: string, count: number) {
     this.server.to(`user:${userId}`).emit('notification:unread-count', { count });
   }

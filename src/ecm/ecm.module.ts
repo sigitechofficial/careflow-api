@@ -26,6 +26,7 @@ import { EcmMissedVisitDetectionJob } from './ecm-missed-visit.job';
 import { EcmMissingCheckoutDetectionJob } from './ecm-missing-checkout.job';
 import { EcmThresholdLookupsService } from './ecm-threshold-lookups.service';
 import { VisitAreaLockService } from './visit-area-lock.service';
+import { EcmExceptionLifecycleService } from './ecm-exception-lifecycle.service';
 import { VisitCheckInMethodGrantService } from './visit-check-in-method-grant.service';
 
 @Module({
@@ -45,6 +46,7 @@ import { VisitCheckInMethodGrantService } from './visit-check-in-method-grant.se
     EcmAuditService,
     EcmScheduleVersionService,
     EcmAlertService,
+    EcmExceptionLifecycleService,
     OfficeTestAlertsService,
     EcmExceptionsService,
     EcmThresholdLookupsService,
@@ -63,6 +65,7 @@ import { VisitCheckInMethodGrantService } from './visit-check-in-method-grant.se
     EcmMissingCheckoutDetectionJob,
   ],
   exports: [
+    EcmExceptionLifecycleService,
     EcmEvaluationService,
     EcmVisitsService,
     EcmExceptionsService,

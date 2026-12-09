@@ -1,3 +1,4 @@
+import { EcmExceptionLifecycleService } from './ecm-exception-lifecycle.service';
 import {
   BadRequestException,
   ConflictException,
@@ -38,7 +39,13 @@ export class VisitAreaLockService {
     private readonly alerts: EcmAlertService,
     private readonly carerPush: CarerVisitPushHook,
     @Optional() private readonly visitTimeline?: VisitTimelineService,
+    @Optional() private lifecycle?: EcmExceptionLifecycleService,
   ) {}
+
+  /** A1: every alert state change goes through the lifecycle service (bell follows, D5). */
+  private get exceptionLifecycle(): EcmExceptionLifecycleService {
+    return (this.lifecycle ??= new EcmExceptionLifecycleService(this.prisma, undefined));
+  }
 
   /** The visit Log shows the lock and the office's allow, so the whole visit reads in one place. */
   private async logAreaLock(
@@ -272,10 +279,8 @@ export class VisitAreaLockService {
     });
 
     if (lock.ecmExceptionId) {
-      await this.prisma.ecmException.update({
-        where: { id: lock.ecmExceptionId },
+      await this.exceptionLifecycle.transition(lock.ecmExceptionId, EcmExceptionLifecycle.ACTION_TAKEN, { userId: adminUserId }, {
         data: {
-          lifecycle: EcmExceptionLifecycle.ACTION_TAKEN,
           resolutionNote: allowNote,
           firstActionAt: allowedAt,
           ownerUserId: adminUserId,
