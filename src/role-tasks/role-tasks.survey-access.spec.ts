@@ -20,7 +20,7 @@ describe('RoleTasksService: survey alert tasks and per-survey access', () => {
     },
     surveyAlertOwnerRole: { findMany: jest.fn().mockResolvedValue([]) },
   };
-  const service = new RoleTasksService(prisma, {} as any, {} as any);
+  const service = new RoleTasksService(prisma, {} as any, {} as any, {} as any);
   const rows = [
     { id: 't1', sourceType: 'SURVEY_ALERT', sourceId: 'al-hr' },
     { id: 't2', sourceType: 'SURVEY_ALERT', sourceId: 'al-open' },

@@ -127,4 +127,14 @@ export class ListRoleTasksQueryDto {
   @IsOptional()
   @IsUUID()
   roleId?: string;
+
+  @ApiPropertyOptional({ description: 'Manager view: only tasks for this branch (and tasks for every branch)' })
+  @IsOptional()
+  @IsUUID()
+  locationId?: string;
+
+  @ApiPropertyOptional({ description: "Manager view: exactly what this person's My tasks shows (their roles and branches)" })
+  @IsOptional()
+  @IsUUID()
+  userId?: string;
 }

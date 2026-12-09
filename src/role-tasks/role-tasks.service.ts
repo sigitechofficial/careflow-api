@@ -26,6 +26,7 @@ import {
   operationalTodayIso,
 } from '../common/utils/operational-day.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { UsersService } from '../users/users.service';
 import {
   roleTaskDueDates,
   roleTaskLookaheadDays,
@@ -62,6 +63,7 @@ export class RoleTasksService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
+    private readonly users: UsersService,
   ) {}
 
   private async timeZone() {
@@ -449,14 +451,28 @@ export class RoleTasksService {
     user: RequestUser,
     status: 'open' | 'done' | 'all' = 'open',
     roleId?: string,
+    filters: { locationId?: string; userId?: string } = {},
   ) {
     const today = await this.ensureOccurrences();
+    const and: Prisma.RoleTaskWhereInput[] = [this.branchWhere(user), this.statusWhere(status)];
+    if (roleId) and.push({ roleId });
+    if (filters.locationId) {
+      if (!this.inBranchScope(user, filters.locationId)) throw new NotFoundException('Branch not found');
+      // A task for every branch is also that branch's work.
+      and.push({ OR: [{ locationId: filters.locationId }, { locationId: null }] });
+    }
+    if (filters.userId) {
+      // Exactly what that person's My tasks shows: their roles, within their branches.
+      const person = await this.users.getAuthContext(filters.userId);
+      if (!person) throw new NotFoundException('User not found');
+      const roleIds = await this.userRoleIds(person as RequestUser);
+      if (!roleIds.length) {
+        return { message: 'Role tasks', data: { today, tasks: [] } };
+      }
+      and.push({ roleId: { in: roleIds } }, this.branchWhere(person as RequestUser));
+    }
     const rows = await this.prisma.roleTask.findMany({
-      where: {
-        ...(roleId ? { roleId } : {}),
-        ...this.branchWhere(user),
-        ...this.statusWhere(status),
-      },
+      where: { AND: and },
       include: TASK_INCLUDE,
       orderBy:
         status === 'done'
@@ -577,11 +593,33 @@ export class RoleTasksService {
 
   /** Roles and branches a manager can pick when creating a task. */
   async options(user: RequestUser) {
-    const [roles, locations] = await Promise.all([
+    const [roles, users, locations] = await Promise.all([
       this.prisma.role.findMany({
         where: { deletedAt: null, isActive: true },
         select: { id: true, name: true },
         orderBy: { name: 'asc' },
+      }),
+      // Progress → Person: anyone with an active role; a branch manager only sees people in their branches.
+      this.prisma.user.findMany({
+        where: {
+          deletedAt: null,
+          isActive: true,
+          userRoles: { some: { role: { deletedAt: null, isActive: true } } },
+          ...(user.assignedLocationIds
+            ? { userLocations: { some: { locationId: { in: user.assignedLocationIds } } } }
+            : {}),
+        },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          email: true,
+          userRoles: {
+            where: { role: { deletedAt: null, isActive: true } },
+            select: { role: { select: { name: true } } },
+          },
+        },
+        take: 1000,
       }),
       this.prisma.location.findMany({
         where: {
@@ -600,6 +638,13 @@ export class RoleTasksService {
       data: {
         roles,
         locations,
+        people: users
+          .map((u) => ({
+            id: u.id,
+            name: [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.email,
+            roles: u.userRoles.map((ur) => ur.role.name).sort(),
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name)),
         branchRestricted: Boolean(user.assignedLocationIds),
       },
     };
