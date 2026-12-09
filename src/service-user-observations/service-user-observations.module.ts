@@ -1,3 +1,4 @@
+import { ObservationEscalationModule } from './observation-escalation.module';
 import { Module } from '@nestjs/common';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module';
 import { OrganisationGeneralSettingsModule } from '../organisation-general-settings/organisation-general-settings.module';
@@ -7,7 +8,7 @@ import { VisitObservationsCatalogService } from './visit-observations-catalog.se
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
 
 @Module({
-  imports: [AuditLogsModule, OrganisationGeneralSettingsModule],
+  imports: [AuditLogsModule, OrganisationGeneralSettingsModule, ObservationEscalationModule],
   controllers: [ServiceUserObservationsController],
   providers: [ServiceUserObservationsService, VisitObservationsCatalogService, VisitTimelineService],
   exports: [ServiceUserObservationsService, VisitObservationsCatalogService],

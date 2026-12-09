@@ -13,10 +13,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EcmAuditService } from './ecm-audit.service';
 import { slaTargetsForCriticality } from './ecm-sla.util';
-import { isUrgentOfficeAlertKind } from './ecm-urgent-alert.util';
+import { isUrgentOfficeAlertKind, isUrgentOfficeDialogKind } from './ecm-urgent-alert.util';
 import { VisitAlertsService, VISIT_SUBJECT, OFFICE_ALERT_ROLE_KEYS } from '../notifications/visit-alerts.service';
-import { ecmAlertBody, ecmAlertTitle, visitAlertHref } from '../notifications/visit-alert-text.util';
-import { ecmKindLabel, ecmNotificationKind } from '../notifications/notification-kinds';
+import { ecmAlertBody, ecmAlertTitle, visitAlertHref, visitAlertTitle } from '../notifications/visit-alert-text.util';
+import { ECM_KIND_LABEL, ecmKindLabel, ecmNotificationKind } from '../notifications/notification-kinds';
 
 /** Built-in office roles alerted about ECM exceptions (by system key). Shared with late-visit alerts. */
 export { OFFICE_ALERT_ROLE_KEYS };
@@ -58,6 +58,7 @@ type AlertExceptionRow = {
       firstName: string | null;
       lastName: string | null;
       preferredName: string | null;
+      locationId?: string | null;
     };
     allocations?: {
       employeeId: string;
@@ -101,6 +102,11 @@ export class EcmAlertService {
     notify?: boolean;
     /** Only these office users get the alert (test alerts: the person who asked for them). Default: the managers. */
     recipientUserIds?: string[];
+    /**
+     * Routing decided by policy (care alerts, RC4). When given it overrides the kind-based
+     * defaults: `urgent` rings the office, `dialog` opens the interruptive popup.
+     */
+    route?: { urgent: boolean; dialog: boolean };
   }) {
     const row = await this.prisma.ecmException.findUnique({
       where: { id: params.exceptionId },
@@ -178,11 +184,17 @@ export class EcmAlertService {
       },
     });
 
+    let recipientCount = 0;
     if (params.notify !== false) {
-      await this.routeChannels(updated.id, row, params.recipientUserIds);
+      recipientCount = await this.routeChannels(
+        updated.id,
+        row,
+        params.recipientUserIds,
+        params.route,
+      );
     }
 
-    return updated;
+    return Object.assign(updated, { notifiedRecipientCount: recipientCount });
   }
 
   /**
@@ -227,7 +239,13 @@ export class EcmAlertService {
     return open.length;
   }
 
-  private async routeChannels(exceptionId: string, row: AlertExceptionRow, onlyTo?: string[]) {
+  /** Routes the alert; returns how many office users were notified in-app. */
+  private async routeChannels(
+    exceptionId: string,
+    row: AlertExceptionRow,
+    onlyTo?: string[],
+    route?: { urgent: boolean; dialog: boolean },
+  ): Promise<number> {
     const settings = await this.prisma.organisationGeneralSettings.findFirst({
       select: {
         domLateVisitAlertEmail: true,
@@ -237,7 +255,8 @@ export class EcmAlertService {
     });
 
     const isCarerSos = row.kind === 'CARER_SOS';
-    const urgent = isUrgentOfficeAlertKind(row.kind);
+    const urgent = route?.urgent ?? isUrgentOfficeAlertKind(row.kind);
+    const dialog = route?.dialog ?? isUrgentOfficeDialogKind(row.kind);
     const channels: EcmAlertChannels = {
       notification: urgent || Boolean(settings?.domLateVisitAlertNotification),
       email: Boolean(settings?.domLateVisitAlertEmail),
@@ -260,7 +279,6 @@ export class EcmAlertService {
     const display = await this.visitAlerts.display();
     // An office user who recorded the attendance themselves is not alerted about it.
     const recorder = OFFICE_CAUSED_KINDS.has(row.kind) ? await this.manualAttendanceRecorder(row.scheduledJobId) : null;
-    const title = ecmAlertTitle(row.kind, visit, isTest && !row.title.startsWith('[TEST]'));
     const message = ecmAlertBody({
       kind: row.kind,
       visit,
@@ -274,6 +292,11 @@ export class EcmAlertService {
       detail: row.detail,
       recordedByName: recorder?.name ?? null,
     });
+    // RC4: care alerts (critical reading, body map, handover…) have no fixed kind label; their exception
+    // title already leads with what happened ("Critical reading: SpO2 88 %"), so it is the title.
+    const title = ECM_KIND_LABEL[row.kind]
+      ? ecmAlertTitle(row.kind, visit, isTest && !row.title.startsWith('[TEST]'))
+      : visitAlertTitle(row.title, visit, isTest && !row.title.startsWith('[TEST]'));
 
     let recipientCount = 0;
     if (channels.notification && this.notifications) {
@@ -303,6 +326,10 @@ export class EcmAlertService {
               kind: row.kind,
               scheduledJobId: row.scheduledJobId,
               href: visitAlertHref(visit, display),
+              // The admin rings / opens the popup from these flags, so routing policy
+              // lives on the server only (it used to keep its own kind lists).
+              urgent,
+              dialog,
               ...(isTest ? { test: true } : {}),
             },
           });
@@ -333,11 +360,12 @@ export class EcmAlertService {
     if (onlyTo) {
       // Test alerts never go out by email or text.
       this.logger.log(`ECM test alert routed exception=${exceptionId} recipients=${recipientCount}`);
-      return;
+      return recipientCount;
     }
     this.logger.log(
       `ECM alert routed exception=${exceptionId} channels=${JSON.stringify(channels)} recipients=${recipientCount}`,
     );
+    return recipientCount;
   }
 
   /** The office user who recorded the latest manual check-in/out on this visit (from the event approvedBy note). */

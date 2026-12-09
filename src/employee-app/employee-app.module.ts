@@ -1,3 +1,4 @@
+import { ObservationEscalationModule } from '../service-user-observations/observation-escalation.module';
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -51,6 +52,7 @@ import { EmployeeAppPoliciesController } from './employee-app-policies.controlle
     AuditLogsModule,
     BillingModule,
     ServiceUserObservationsModule,
+    ObservationEscalationModule,
     OrganisationGeneralSettingsModule,
     ScheduledJobsHousekeepingModule,
     BodyMapModule,

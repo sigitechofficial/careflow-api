@@ -1,3 +1,4 @@
+import { ObservationEscalationService } from './observation-escalation.service';
 import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
 import { Prisma } from '@prisma/client';
@@ -108,6 +109,7 @@ export class ServiceUserObservationsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     @Optional() private readonly visitTimeline?: VisitTimelineService,
+    @Optional() private readonly escalation?: ObservationEscalationService,
   ) {}
 
   /** Office observation recorded on a visit → office row in that visit Log (Office tag + who). */
@@ -290,7 +292,28 @@ export class ServiceUserObservationsService {
       typeName: result.logInfo.typeName,
       valueLabel: result.logInfo.valueLabel,
     });
-    return { message: result.message, data: result.data };
+
+    // Same server grading as the carer app (RC15): an office-entered critical reading
+    // alerts the branch too.
+    const escalation = this.escalation
+      ? await this.escalation.gradeAndEscalate({
+          observationId: result.logInfo.id,
+          observationTypeId: type.id,
+          typeCode: type.code,
+          typeName: type.name,
+          serviceUserId,
+          numericValue: dto.numericValue ?? null,
+          unit: dto.unit?.trim() || type.unitLabel,
+          payload: (dto.payload ?? {}) as Record<string, unknown>,
+          recorded: true,
+          scheduledJobId: dto.scheduledJobId ?? null,
+        })
+      : null;
+    return {
+      message: result.message,
+      data: escalation ? { ...result.data, severity: escalation.severity } : result.data,
+      escalation,
+    };
   }
 
   async remove(

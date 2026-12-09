@@ -1,3 +1,4 @@
+import { ObservationEscalationService } from '../service-user-observations/observation-escalation.service';
 import { carerPhotoConsent } from '../service-user-privacy/service-user-privacy.util';
 import {
   BadRequestException,
@@ -471,6 +472,7 @@ export class EmployeeAppVisitsService {
     private readonly incidents: IncidentsService,
     private readonly medNotifications: MedicationNotificationHook,
     private readonly auditLogs: AuditLogsService,
+    private readonly obsEscalation: ObservationEscalationService,
   ) {}
 
   /**
@@ -1975,15 +1977,35 @@ export class EmployeeAppVisitsService {
     });
     await this.persistWellbeingScores(row.id, wellbeingScores);
 
+    const escalation = await this.obsEscalation.gradeAndEscalate({
+      observationId: row.id,
+      observationTypeId: type.id,
+      typeCode: type.code,
+      typeName: type.name,
+      serviceUserId: ctx.job.serviceUserId,
+      numericValue: dto.numericValue ?? null,
+      unit: row.unit,
+      payload: (dto.payload ?? {}) as Record<string, unknown>,
+      recorded: true,
+      scheduledJobId: jobId,
+      employeeId,
+    });
+
     return {
       data: {
         id: row.id,
+        severity: escalation.severity,
+        escalation,
         observationTypeCode: row.observationType.code,
         observationTypeName: row.observationType.name,
         recordedAt: row.recordedAt.toISOString(),
         valueLabel: formatVisitObservationValue(row),
         statusLabel: inferVisitObservationStatus(row.observationType.code, row.numericValue, row.payload),
-        tone: 'success' as Tone,
+        tone: (escalation.severity === 'CRITICAL'
+          ? 'danger'
+          : escalation.severity === 'WARNING'
+            ? 'warning'
+            : 'success') as Tone,
       },
     };
   }
@@ -4259,8 +4281,10 @@ export class EmployeeAppVisitsService {
           value: dto.value ?? numericValue ?? null,
           secondaryValue: dto.secondaryValue ?? null,
           unableReasonCode: dto.outcome === 'unable' ? unableReasonCode : null,
-          abnormal: dto.abnormal ?? false,
-          critical: dto.critical ?? false,
+          // What the app thought (kept for audit). The server grades the reading itself
+          // (RC15) and writes abnormal / critical below; the app flags never escalate.
+          appAbnormal: dto.abnormal ?? false,
+          appCritical: dto.critical ?? false,
           emergencyProtocolOpened: dto.emergencyProtocolOpened ?? false,
           escalationAction: dto.escalationAction ?? null,
           deviceRecordedAt: recordedAt.toISOString(),
@@ -4272,6 +4296,22 @@ export class EmployeeAppVisitsService {
       },
     });
     await this.persistWellbeingScores(row.id, wellbeingScores);
+
+    const escalation = await this.obsEscalation.gradeAndEscalate({
+      observationId: row.id,
+      observationTypeId: type.id,
+      typeCode: type.code,
+      typeName: type.name,
+      serviceUserId: ctx.job.serviceUserId,
+      numericValue: numericValue ?? null,
+      value: dto.value,
+      secondaryValue: dto.secondaryValue,
+      unit: row.unit,
+      payload: payloadRecord,
+      recorded: dto.outcome === 'recorded',
+      scheduledJobId: jobId,
+      employeeId,
+    });
 
     // A reading completes the matching visit task only when the lead takes it —
     // tasks are the lead's on a shared visit; a support reading stays a reading.
@@ -4305,8 +4345,11 @@ export class EmployeeAppVisitsService {
       outcome: dto.outcome,
       serverConfirmedAt: new Date().toISOString(),
       auditRecordId,
-      abnormal: dto.abnormal ?? false,
-      critical: dto.critical ?? false,
+      // Server grading (RC15), not the flags the app sent.
+      abnormal: escalation.severity !== 'NORMAL',
+      critical: escalation.severity === 'CRITICAL',
+      severity: escalation.severity,
+      escalation,
     };
 
     if (dto.idempotencyKey) {
@@ -4327,8 +4370,8 @@ export class EmployeeAppVisitsService {
       value: dto.value,
       outcome: dto.outcome,
       unableReasonCode: dto.unableReasonCode,
-      abnormal: dto.abnormal,
-      critical: dto.critical,
+      abnormal: response.abnormal,
+      critical: response.critical,
     });
     await this.visitTimeline.upsertEvent({
       scheduledJobId: jobId,
@@ -4339,8 +4382,8 @@ export class EmployeeAppVisitsService {
       title: type.name,
       detail: valueSummary,
       tone: observationTimelineTone({
-        abnormal: dto.abnormal,
-        critical: dto.critical,
+        abnormal: response.abnormal,
+        critical: response.critical,
       }),
       occurredAt: parseOccurredAt(dto.deviceRecordedAt ?? dto.recordedAt, new Date()),
       createdByEmployeeId: employeeId,
@@ -4437,8 +4480,8 @@ export class EmployeeAppVisitsService {
             dto.unableReasonCode !== undefined
               ? dto.unableReasonCode
               : prevPayload.unableReasonCode ?? null,
-          abnormal: dto.abnormal ?? prevPayload.abnormal ?? false,
-          critical: dto.critical ?? prevPayload.critical ?? false,
+          appAbnormal: dto.abnormal ?? prevPayload.appAbnormal ?? false,
+          appCritical: dto.critical ?? prevPayload.appCritical ?? false,
           escalationAction:
             dto.escalationAction !== undefined
               ? dto.escalationAction
@@ -4452,6 +4495,23 @@ export class EmployeeAppVisitsService {
     });
     await this.persistWellbeingScores(updated.id, wellbeingScores);
 
+    // A corrected reading is graded again; a new or worse alert is raised if needed (RC15).
+    const escalation = await this.obsEscalation.gradeAndEscalate({
+      observationId: updated.id,
+      observationTypeId: existing.observationTypeId,
+      typeCode: existing.observationType.code,
+      typeName: existing.observationType.name,
+      serviceUserId: ctx.job.serviceUserId,
+      numericValue: updated.numericValue != null ? Number(updated.numericValue) : null,
+      value: dto.value ?? prevPayload.value,
+      secondaryValue: dto.secondaryValue ?? prevPayload.secondaryValue,
+      unit: updated.unit,
+      payload: { ...prevPayload, ...incomingPayload },
+      recorded: (dto.outcome ?? prevPayload.outcome) === 'recorded',
+      scheduledJobId: jobId,
+      employeeId,
+    });
+
     const auditRecordId = newAuditRecordId();
     const response = {
       observationId: updated.id,
@@ -4459,8 +4519,10 @@ export class EmployeeAppVisitsService {
       outcome: dto.outcome ?? String(prevPayload.outcome ?? 'recorded'),
       serverConfirmedAt: new Date().toISOString(),
       auditRecordId,
-      abnormal: Boolean(dto.abnormal ?? prevPayload.abnormal),
-      critical: Boolean(dto.critical ?? prevPayload.critical),
+      abnormal: escalation.severity !== 'NORMAL',
+      critical: escalation.severity === 'CRITICAL',
+      severity: escalation.severity,
+      escalation,
     };
 
     if (dto.idempotencyKey) {
@@ -4494,8 +4556,8 @@ export class EmployeeAppVisitsService {
         (typeof prevPayload.unableReasonCode === 'string'
           ? prevPayload.unableReasonCode
           : null),
-      abnormal: Boolean(dto.abnormal ?? prevPayload.abnormal),
-      critical: Boolean(dto.critical ?? prevPayload.critical),
+      abnormal: response.abnormal,
+      critical: response.critical,
     });
     await this.visitTimeline.upsertEvent({
       scheduledJobId: jobId,
@@ -4506,8 +4568,8 @@ export class EmployeeAppVisitsService {
       title: existing.observationType.name,
       detail: updateValueSummary,
       tone: observationTimelineTone({
-        abnormal: Boolean(dto.abnormal ?? prevPayload.abnormal),
-        critical: Boolean(dto.critical ?? prevPayload.critical),
+        abnormal: response.abnormal,
+        critical: response.critical,
       }),
       occurredAt: parseOccurredAt(dto.deviceRecordedAt, existing.recordedAt),
       createdByEmployeeId: employeeId,
