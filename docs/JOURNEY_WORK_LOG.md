@@ -2749,6 +2749,13 @@ Round 10 was run by three testers in parallel (workforce JRY-87..99, finance JRY
 - **Related:** JRY-80, JRY-94 (settings with no code behind them)
 - **Verified:** API (create), code read (no admin caller), UI (settings label) — tested on old API code (before the 47-commit update)
 - **Status on updated code (merge 83000607, 6 Dec 2026):** **Still open** — `POST /service-users/<Winifred>/medication-reviews` with `nextReviewDate 2026-11-20` (in the past) returned 201 (`d90eaf55`) with `reviewedById null`. There is still no admin caller of `medication-reviews`.
+- **Status on fix branch `fix-mar-append-only` (careflow-api `fced3dbf`, admin `6615492f`; not merged; tested on API :3800, DB `careadmin_fixes`, 9 Dec 2026):** **Fixed on the branch, awaiting merge**:
+  - The repro, a review dated 15 Nov with next review 20 Nov, now returns 400 "The next review must be in the future". A review with no reviewer is refused because the reviewer role and name are required.
+  - Doris's review by a pharmacist on 9 Dec, with findings, changes and Metformin linked, saved with its next review on 20 Dec. A GP review on 1 Dec with no next date got 30 May 2027 (180-day default).
+  - The `medication-review-reminders` job sent 2 reminders: "Medication review overdue — Winifred AgentD-Test" (WARNING, 4 recipients) and "Medication review due soon — Doris Clarke" (INFO). A second run sent none (`alreadySent: 2`).
+  - Admin: a new Meds › Medication reviews view, with the list, the next-review status and a form to record a review. The old tab is renamed "MAR review queue". The settings are on Reviews & reminders.
+  - Decisions D25 and D26 are on the branch.
+  - Not built: a reminder for people on medicines who have never had a review. There is no due date to anchor it to; it is logged as a dashboard follow-up.
 
 ### JRY-147 — Record stock movements from deliveries and administrations, or remove the stock page
 - **Severity:** Medium
