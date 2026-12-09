@@ -300,7 +300,8 @@ export class EmployeeReportsService {
           where: {
             supersededByResetId: null,
             completedById: { in: ids },
-            isCompleted: true,
+            // Delivered tasks only: partial or declined care is not "completed" (TK4).
+            outcome: 'COMPLETED',
             completedAt: { gte: range.from, lte: range.to },
           },
           _count: { _all: true },

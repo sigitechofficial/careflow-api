@@ -1653,11 +1653,13 @@ export class EmployeeAppVisitsService {
       const priority = String(task.priority ?? 'routine');
       // COMPLETED / PARTIAL / DECLINED all count as addressed for progress.
       const isCompleted = isVisitTaskAddressed({
+        outcome: typeof task.outcome === 'string' ? task.outcome : null,
         isCompleted: Boolean(task.isCompleted),
         recordedValue: task.recordedValue != null ? String(task.recordedValue) : null,
         notes: task.notes != null ? String(task.notes) : null,
       });
       const outcome = inferVisitTaskOutcome({
+        outcome: typeof task.outcome === 'string' ? task.outcome : null,
         isCompleted: Boolean(task.isCompleted),
         recordedValue: task.recordedValue != null ? String(task.recordedValue) : null,
         notes: task.notes != null ? String(task.notes) : null,
@@ -2695,7 +2697,10 @@ export class EmployeeAppVisitsService {
         title: 'Clocked out',
         detail: 'Visit complete',
         tone: 'success',
-        occurredAt: parseOccurredAt(dto.deviceRecordedAt, new Date()),
+        // A replay keeps the recorded clock-out time, not the time the retry arrived (OF3).
+        occurredAt:
+          ctx.primaryVisit.actualEndDateTime ??
+          parseOccurredAt(dto.actualEndDateTime ?? dto.deviceRecordedAt, new Date()),
         createdByEmployeeId: employeeId,
         writeIdempotencyKey: dto.idempotencyKey,
       });
@@ -2875,12 +2880,13 @@ export class EmployeeAppVisitsService {
       title: 'Clocked out',
       detail: 'Visit complete',
       tone: 'success',
-      occurredAt: parseOccurredAt(dto.deviceRecordedAt, now),
+      // When the carer clocked out (device time, trusted-time checked), not when it synced (OF3).
+      occurredAt: endDate,
       createdByEmployeeId: employeeId,
       writeIdempotencyKey: dto.idempotencyKey,
     });
 
-    await this.logMockLocationAtClockOut(jobId, ctx.primaryVisit.id, employeeId, dto.isMockedLocation ?? dto.isMockLocation ?? false, parseOccurredAt(dto.deviceRecordedAt, now));
+    await this.logMockLocationAtClockOut(jobId, ctx.primaryVisit.id, employeeId, dto.isMockedLocation ?? dto.isMockLocation ?? false, endDate);
     await this.recordClockOutHandover(employeeId, jobId, ctx, dto);
 
     await this.ecmEvaluation.evaluateJobSafe(jobId);
@@ -3057,11 +3063,12 @@ export class EmployeeAppVisitsService {
       title: 'Support clocked out',
       detail: 'Support carer left — visit remains open for lead',
       tone: 'primary',
-      occurredAt: parseOccurredAt(dto.deviceRecordedAt, endAt),
+      // Same clock-out time as the allocation (OF3).
+      occurredAt: endAt,
       createdByEmployeeId: employeeId,
       writeIdempotencyKey: dto.idempotencyKey,
     });
-    await this.logMockLocationAtClockOut(jobId, visit.id, employeeId, dto.isMockedLocation ?? dto.isMockLocation ?? false, parseOccurredAt(dto.deviceRecordedAt, endAt));
+    await this.logMockLocationAtClockOut(jobId, visit.id, employeeId, dto.isMockedLocation ?? dto.isMockLocation ?? false, endAt);
 
     await this.ecmEvaluation.evaluateJobSafe(jobId);
 
@@ -3212,6 +3219,7 @@ export class EmployeeAppVisitsService {
     const incomplete = twoPerson.filter(
       (t) =>
         !isVisitTaskAddressed({
+          outcome: typeof t.outcome === 'string' ? t.outcome : null,
           isCompleted: Boolean(t.isCompleted),
           recordedValue: t.recordedValue != null ? String(t.recordedValue) : null,
           notes: t.notes != null ? String(t.notes) : null,
@@ -3726,6 +3734,7 @@ export class EmployeeAppVisitsService {
             isCompleted: isAddressed,
             notes: notesParts.join(' · ') || undefined,
             recordedValue,
+            outcomeReasonCode: dto.outcomeReasonCode,
           },
         ],
       },
@@ -5788,6 +5797,7 @@ export class EmployeeAppVisitsService {
     const taskRows = (taskRaw.data.tasks as Array<Record<string, unknown>>) ?? [];
     const tasks = taskRows.map((task) => {
       const isCompleted = isVisitTaskAddressed({
+        outcome: typeof task.outcome === 'string' ? task.outcome : null,
         isCompleted: Boolean(task.isCompleted),
         recordedValue: task.recordedValue != null ? String(task.recordedValue) : null,
         notes: task.notes != null ? String(task.notes) : null,
@@ -6776,6 +6786,7 @@ export class EmployeeAppVisitsService {
           isAdHoc: false,
           isCompleted: true,
           recordedValue: 'COMPLETED',
+          outcome: 'COMPLETED',
           notes: null,
           completedAt: now,
           completedById: input.completedById ?? input.employeeId,
@@ -6828,6 +6839,8 @@ export class EmployeeAppVisitsService {
         data: {
           isCompleted: true,
           recordedValue: input.valueLabel?.trim() || existing.recordedValue,
+          outcome: 'COMPLETED',
+          outcomeReasonCode: null,
           notes: input.notes?.trim() || existing.notes,
           completedAt: now,
           completedById: input.employeeId,
@@ -6845,6 +6858,7 @@ export class EmployeeAppVisitsService {
         isAdHoc: false,
         isCompleted: true,
         recordedValue: input.valueLabel?.trim() || null,
+        outcome: 'COMPLETED',
         notes: input.notes?.trim() || null,
         completedAt: now,
         completedById: input.employeeId,

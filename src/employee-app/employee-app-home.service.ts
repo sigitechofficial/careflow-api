@@ -498,6 +498,7 @@ export class EmployeeAppHomeService {
           scheduledJobId: true,
           assignmentId: true,
           isCompleted: true,
+          outcome: true,
           recordedValue: true,
           notes: true,
         },

@@ -36,6 +36,7 @@ type CompletionRow = {
   scheduledJobId: string;
   assignmentId: string | null;
   isCompleted: boolean;
+  outcome?: string | null;
   recordedValue?: string | null;
   notes?: string | null;
 };
@@ -47,10 +48,13 @@ export type VisitTaskOutcome = 'completed' | 'partial' | 'declined';
  * Progress (Home / Details) counts addressed tasks, not only fully completed.
  */
 export function isVisitTaskAddressed(input: {
+  /** TK4 column; when set it decides. */
+  outcome?: string | null;
   isCompleted?: boolean | null;
   recordedValue?: string | null;
   notes?: string | null;
 }): boolean {
+  if (input.outcome) return true;
   if (input.isCompleted) return true;
   const rv = String(input.recordedValue ?? '')
     .trim()
@@ -61,10 +65,14 @@ export function isVisitTaskAddressed(input: {
 }
 
 export function inferVisitTaskOutcome(input: {
+  /** TK4 column; when set it decides (the text markers only cover rows written before it). */
+  outcome?: string | null;
   isCompleted?: boolean | null;
   recordedValue?: string | null;
   notes?: string | null;
 }): VisitTaskOutcome | null {
+  const typed = normalizeVisitTaskOutcomeCode(input.outcome);
+  if (typed) return typed.toLowerCase() as VisitTaskOutcome;
   const notes = String(input.notes ?? '');
   const rv = String(input.recordedValue ?? '')
     .trim()
@@ -278,4 +286,21 @@ export function buildVisitTaskProgressByJobId(input: {
   }
 
   return result;
+}
+
+/**
+ * TK4: the typed outcome columns for a task save. `outcome` is the source of truth
+ * (COMPLETED = delivered); `isCompleted` only means an outcome was recorded.
+ */
+export function taskOutcomeColumns(item: {
+  isCompleted: boolean;
+  outcomeCode: VisitTaskOutcomeCode | null;
+  outcomeReasonCode?: string | null;
+}): { outcome: VisitTaskOutcomeCode | null; outcomeReasonCode: string | null } {
+  if (!item.isCompleted) return { outcome: null, outcomeReasonCode: null };
+  const outcome = item.outcomeCode ?? 'COMPLETED';
+  return {
+    outcome,
+    outcomeReasonCode: outcome === 'COMPLETED' ? null : (item.outcomeReasonCode?.trim() || null),
+  };
 }

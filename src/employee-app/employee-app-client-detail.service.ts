@@ -1371,6 +1371,7 @@ export class EmployeeAppClientDetailService {
           scheduledJobId: true,
           assignmentId: true,
           isCompleted: true,
+          outcome: true,
           recordedValue: true,
           notes: true,
         },

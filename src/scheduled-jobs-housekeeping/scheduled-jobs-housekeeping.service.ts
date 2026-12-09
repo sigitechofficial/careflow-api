@@ -109,6 +109,7 @@ import {
 import {
   encodeVisitTaskOutcomeFields,
   inferVisitTaskOutcome,
+  taskOutcomeColumns,
   isVisitTaskOutcomeSentinel,
   normalizeVisitTaskOutcomeCode,
   stripVisitTaskOutcomeNotes,
@@ -2444,10 +2445,12 @@ export class ScheduledJobsHousekeepingService {
         isExtra: false,
         isCompleted: completion?.isCompleted ?? false,
         outcome: inferVisitTaskOutcome({
+          outcome: completion?.outcome ?? null,
           isCompleted: completion?.isCompleted ?? false,
           recordedValue: completion?.recordedValue ?? null,
           notes: completion?.notes ?? null,
         }),
+        outcomeReasonCode: completion?.outcomeReasonCode ?? null,
         recordedValue: completion?.recordedValue ?? null,
         notes: stripVisitTaskOutcomeNotes(completion?.notes) ?? null,
         completedAt: completion?.completedAt?.toISOString() ?? null,
@@ -2504,10 +2507,12 @@ export class ScheduledJobsHousekeepingService {
           isExtra: true,
           isCompleted: completion.isCompleted,
           outcome: inferVisitTaskOutcome({
+            outcome: completion.outcome,
             isCompleted: completion.isCompleted,
             recordedValue: completion.recordedValue ?? null,
             notes: completion.notes ?? null,
           }),
+          outcomeReasonCode: completion.outcomeReasonCode ?? null,
           recordedValue: completion.recordedValue ?? null,
           notes: stripVisitTaskOutcomeNotes(completion.notes) ?? null,
           completedAt: completion.completedAt?.toISOString() ?? null,
@@ -2630,6 +2635,7 @@ export class ScheduledJobsHousekeepingService {
       recordedValue?: string | null;
       notes?: string | null;
       outcomeCode: ReturnType<typeof normalizeVisitTaskOutcomeCode>;
+      outcomeReasonCode: string | null;
     };
 
     const normalizedTasks: NormalizedTaskItem[] = dto.tasks.map((item) => {
@@ -2660,6 +2666,7 @@ export class ScheduledJobsHousekeepingService {
           recordedValue: encoded.recordedValue,
           notes: encoded.notes,
           outcomeCode,
+          outcomeReasonCode: item.outcomeReasonCode?.trim() || null,
         };
       }
 
@@ -2679,6 +2686,7 @@ export class ScheduledJobsHousekeepingService {
               }) ?? 'COMPLETED',
             ) ?? 'COMPLETED')
           : null,
+        outcomeReasonCode: item.outcomeReasonCode?.trim() || null,
       };
     });
 
@@ -2771,12 +2779,14 @@ export class ScheduledJobsHousekeepingService {
             recordedValue: item.recordedValue?.trim() ?? null,
             notes: item.notes?.trim() ?? null,
             completedAt: item.isCompleted ? now : null,
+            ...taskOutcomeColumns(item),
           },
           update: {
             isCompleted: item.isCompleted,
             recordedValue: item.isCompleted ? item.recordedValue?.trim() ?? null : null,
             notes: item.isCompleted ? item.notes?.trim() ?? null : null,
             completedAt: item.isCompleted ? now : null,
+            ...taskOutcomeColumns(item),
           },
         });
       }
@@ -2800,6 +2810,7 @@ export class ScheduledJobsHousekeepingService {
               recordedValue: item.isCompleted ? item.recordedValue?.trim() ?? null : null,
               notes: item.isCompleted ? item.notes?.trim() ?? null : null,
               completedAt: item.isCompleted ? now : null,
+              ...taskOutcomeColumns(item),
             },
           });
         } else if (item.isCompleted) {
@@ -2814,6 +2825,7 @@ export class ScheduledJobsHousekeepingService {
               recordedValue: item.recordedValue?.trim() ?? null,
               notes: item.notes?.trim() ?? null,
               completedAt: now,
+              ...taskOutcomeColumns(item),
             },
           });
         }
