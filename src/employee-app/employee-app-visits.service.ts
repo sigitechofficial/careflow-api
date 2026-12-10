@@ -1,3 +1,4 @@
+import { carerMayUpdateBodyMapRecord } from '../body-map/body-map-carer-updates.util';
 import { VISIT_CARE_NOT_DELIVERED_REASON_CODES } from '../scheduling/visit-care-not-delivered-reason.util';
 import { consentTimelineEvent } from './visit-timeline-events.util';
 import {
@@ -2330,7 +2331,12 @@ export class EmployeeAppVisitsService {
       this.getObservations(employeeId, jobId),
     ]);
 
-    const enrichedRecords = bodyMapList.records.map(enrichBodyMapRecordForMobile);
+    const updateRule = await this.carerBodyMapUpdateRule(serviceUserId);
+    const enrichedRecords = bodyMapList.records.map((r) => ({
+      ...enrichBodyMapRecordForMobile(r),
+      /** BM-R1: the carer can add a better / same / worse update (setting BODY_MAP_CARER_UPDATES). */
+      carerCanUpdate: r.status !== 'CLOSED' && carerMayUpdateBodyMapRecord(r.recordType, updateRule),
+    }));
     const recordsThisVisit = enrichedRecords.filter((r) => r.scheduledJobId === jobId);
     const chartMaxNumber = enrichedRecords.reduce(
       (max, r) => Math.max(max, r.canvasDisplayNumber ?? 0),
@@ -2378,6 +2384,18 @@ export class EmployeeAppVisitsService {
         wizard: {
           ...employeeAppBodyMapWizardCatalog(),
           eligibleMedications,
+          /** BM-R2: open concerns to choose from for "Review existing concern" (send existingRecordId). */
+          existingConcerns: base.data.records
+            .filter((r) => r.carerCanUpdate)
+            .map((r) => ({
+              recordId: r.id,
+              recordType: r.recordType,
+              subType: r.subType ?? null,
+              label: r.title ?? r.recordType,
+              firstNoticedAt: r.firstNoticedAt ?? null,
+              recordedByName: r.recordedByName ?? r.createdByName ?? null,
+              lastUpdatedAt: r.reviews?.[0]?.reviewedAt ?? null,
+            })),
         },
       },
     };
@@ -2409,6 +2427,35 @@ export class EmployeeAppVisitsService {
       contractError('VISIT_COMPLETED', 'Visit is already closed');
     }
 
+    // BM-R2: "Review existing concern" with a chosen record is an update on that record.
+    if (dto.existingRecordId) {
+      const { record: existing } = await this.assertBodyMapRecordOnVisit(
+        employeeId,
+        jobId,
+        dto.existingRecordId,
+      );
+      await this.assertCarerMayUpdateBodyMap(existing, ctx.job.serviceUserId);
+      const reviewed = await this.bodyMap.addReview(
+        await this.carerUserId(employeeId),
+        existing.id,
+        {
+          conditionStatus: dto.existingConditionStatus ?? 'UNCHANGED',
+          reviewNote: dto.observation?.description?.trim(),
+          actionTaken: dto.action?.actionSummary?.trim(),
+          nextReviewAt: dto.action?.nextReviewAt,
+        },
+        employeeId,
+      );
+      return this.finalizeBodyMapRecordWrite({
+        employeeId,
+        jobId,
+        visitId: ctx.primaryVisit.id,
+        idempotencyKey: dto.idempotencyKey,
+        deviceRecordedAt: dto.deviceRecordedAt,
+        record: reviewed,
+      });
+    }
+
     const createDto = mapWizardSubmitToCreateDto(
       jobId,
       ctx.primaryVisit.id,
@@ -2416,10 +2463,21 @@ export class EmployeeAppVisitsService {
       employeeId,
       dto,
     );
+    // BM-R2: an older app's "Review existing concern" can't say which; keep it new but name the
+    // likely matches so the office can link them, instead of silently adding a duplicate.
+    if (/review existing/i.test(dto.type?.purpose ?? '')) {
+      const matches = await this.bodyMap.likelySameConcern(ctx.job.serviceUserId, createDto);
+      createDto.observationDetails = {
+        ...(createDto.observationDetails ?? {}),
+        reviewOfExistingConcern: { linked: false, possibleSameAs: matches },
+      };
+    }
 
     let record;
     try {
-      record = await this.bodyMap.createRecord(undefined, createDto, { actorEmployeeId: employeeId });
+      record = await this.bodyMap.createRecord(await this.carerUserId(employeeId), createDto, {
+        actorEmployeeId: employeeId,
+      });
     } catch (e) {
       if (e instanceof BadRequestException) {
         const msg =
@@ -2469,7 +2527,9 @@ export class EmployeeAppVisitsService {
     visitId: string;
     idempotencyKey: string;
     deviceRecordedAt: string;
-    record: Awaited<ReturnType<BodyMapService['createRecord']>>;
+    record:
+      | Awaited<ReturnType<BodyMapService['createRecord']>>
+      | Awaited<ReturnType<BodyMapService['addReview']>>;
   }) {
     const { employeeId, jobId, visitId, idempotencyKey, deviceRecordedAt, record } = input;
     const now = new Date().toISOString();
@@ -2639,7 +2699,9 @@ export class EmployeeAppVisitsService {
 
     let record;
     try {
-      record = await this.bodyMap.createRecord(undefined, createDto, { actorEmployeeId: employeeId });
+      record = await this.bodyMap.createRecord(await this.carerUserId(employeeId), createDto, {
+        actorEmployeeId: employeeId,
+      });
     } catch (e) {
       if (e instanceof BadRequestException) {
         const msg =
@@ -2661,6 +2723,28 @@ export class EmployeeAppVisitsService {
     });
   }
 
+  /** BM-R1: the office's BODY_MAP_CARER_UPDATES setting for this client. */
+  private async carerBodyMapUpdateRule(serviceUserId: string): Promise<string> {
+    return this.carePolicies
+      ? this.carePolicies.value<string>('BODY_MAP_CARER_UPDATES', { serviceUserId })
+      : 'ALL';
+  }
+
+  private async assertCarerMayUpdateBodyMap(
+    record: { recordType: string; status: string },
+    serviceUserId: string,
+  ) {
+    if (record.status === 'CLOSED') {
+      contractError('BODY_MAP_RECORD_CLOSED', 'This record is closed. Add a new observation instead.');
+    }
+    if (!carerMayUpdateBodyMapRecord(record.recordType, await this.carerBodyMapUpdateRule(serviceUserId))) {
+      contractError(
+        'BODY_MAP_UPDATE_NOT_ALLOWED',
+        'The office records updates for this kind of entry. Tell the office what you see.',
+      );
+    }
+  }
+
   private async assertBodyMapRecordOnVisit(
     employeeId: string,
     jobId: string,
@@ -2680,12 +2764,13 @@ export class EmployeeAppVisitsService {
     recordId: string,
     dto: CreateBodyMapReviewDto,
   ) {
-    const { ctx } = await this.assertBodyMapRecordOnVisit(employeeId, jobId, recordId);
+    const { ctx, record } = await this.assertBodyMapRecordOnVisit(employeeId, jobId, recordId);
     this.assertLeadMayWriteCareRecord(employeeId, ctx);
     if (!this.isEmployeeCheckedInForVisit(employeeId, ctx)) {
       contractError('NOT_CHECKED_IN', 'Clock in before updating a body map record');
     }
-    return { data: await this.bodyMap.addReview(undefined, recordId, dto, employeeId) };
+    await this.assertCarerMayUpdateBodyMap(record, ctx.job.serviceUserId);
+    return { data: await this.bodyMap.addReview(await this.carerUserId(employeeId), recordId, dto, employeeId) };
   }
 
   async uploadBodyMapPhoto(
@@ -2702,7 +2787,14 @@ export class EmployeeAppVisitsService {
       contractError('NOT_CHECKED_IN', 'Clock in before adding a body map photo');
     }
     return {
-      data: await this.bodyMap.uploadPhoto(undefined, recordId, file, consentStatus, caption, employeeId),
+      data: await this.bodyMap.uploadPhoto(
+        await this.carerUserId(employeeId),
+        recordId,
+        file,
+        consentStatus,
+        caption,
+        employeeId,
+      ),
     };
   }
 

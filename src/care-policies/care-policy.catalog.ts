@@ -187,6 +187,11 @@ const ALERT_LABELS: Record<
     description:
       'A body-map record with a high-risk mark (for example a pressure area).',
   },
+  BODY_MAP_PRESSURE_DAMAGE: {
+    label: 'Body map: new pressure damage',
+    description:
+      'A pressure area at or above the level set in "New pressure damage starts at" (Body map).',
+  },
   HANDOVER_URGENT: {
     label: 'Urgent handover',
     description: 'A handover the carer marked Urgent or High.',
@@ -774,6 +779,71 @@ const unableToStartFollowUpActions: ReasonListRule = {
   parse: (raw) => parseReasonList(raw, UNABLE_TO_START_FOLLOW_UP_ACTIONS_MAX),
 };
 
+/** BM-R3 (run 19): which pressure areas count as new pressure damage. */
+export const BODY_MAP_PRESSURE_DAMAGE_FROM_OPTIONS: CarePolicyOption[] = [
+  { value: 'ANY_REDNESS', label: 'Any redness or pressure concern' },
+  { value: 'NON_BLANCHING', label: 'Non-blanching redness and worse' },
+  { value: 'DAMAGE_ONLY', label: 'Suspected pressure damage or ulcer only' },
+];
+
+const bodyMapPressureDamageFrom = choiceRule(
+  {
+    key: 'BODY_MAP_PRESSURE_DAMAGE_FROM',
+    group: 'BODY_MAP',
+    label: 'New pressure damage starts at',
+    description:
+      'Judged from the sub-type the carer chose and their answers (blanching, skin broken); an answer that contradicts the sub-type never lowers it.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 'NON_BLANCHING',
+    decision: 'D39 (BM-R3)',
+    options: BODY_MAP_PRESSURE_DAMAGE_FROM_OPTIONS,
+  },
+  'Choose where new pressure damage starts.',
+);
+
+export const BODY_MAP_PRESSURE_DAMAGE_ACTION_OPTIONS: CarePolicyOption[] = [
+  { value: 'REVIEW_AND_NOTIFY', label: 'Manager review and tell the office' },
+  { value: 'REVIEW_ONLY', label: 'Manager review only' },
+  { value: 'NOTIFY_ONLY', label: 'Tell the office only' },
+];
+
+const bodyMapPressureDamageAction = choiceRule(
+  {
+    key: 'BODY_MAP_PRESSURE_DAMAGE_ACTION',
+    group: 'BODY_MAP',
+    label: 'When new pressure damage is recorded',
+    description:
+      'How the office is told is set under Alerts › "Body map: new pressure damage". High and urgent risk entries are also alerted as high-risk marks.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 'REVIEW_AND_NOTIFY',
+    decision: 'D39 (BM-R3)',
+    options: BODY_MAP_PRESSURE_DAMAGE_ACTION_OPTIONS,
+  },
+  'Choose what happens.',
+);
+
+/** BM-R1 (run 19): which body map records a carer can add an update (better / same / worse) to. */
+export const BODY_MAP_CARER_UPDATES_OPTIONS: CarePolicyOption[] = [
+  { value: 'ALL', label: 'All records' },
+  { value: 'ALL_EXCEPT_SAFEGUARDING', label: 'All except safeguarding records' },
+  { value: 'WOUND_AND_PRESSURE', label: 'Wounds and pressure areas only' },
+];
+
+const bodyMapCarerUpdates = choiceRule(
+  {
+    key: 'BODY_MAP_CARER_UPDATES',
+    group: 'BODY_MAP',
+    label: 'Carers can update',
+    description:
+      'A bruise or injury needs following up as much as a wound. Each update keeps the date, the carer and how it has changed.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 'ALL',
+    decision: 'D39 (BM-R1)',
+    options: BODY_MAP_CARER_UPDATES_OPTIONS,
+  },
+  'Choose which records carers can update.',
+);
+
 export const UNABLE_TO_START_FOLLOW_UP_REQUIRED_OPTIONS: CarePolicyOption[] = [
   { value: 'ALL', label: 'For every reason' },
   {
@@ -1196,6 +1266,9 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   unableToStartBeforeClockIn,
   unableToStartFollowUpActions,
   unableToStartFollowUpRequired,
+  bodyMapPressureDamageFrom,
+  bodyMapPressureDamageAction,
+  bodyMapCarerUpdates,
   handledAlertInBell,
   ...alertMinutesRules,
   urgentAlertEmail,

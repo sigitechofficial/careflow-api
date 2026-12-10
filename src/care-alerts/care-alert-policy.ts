@@ -13,6 +13,7 @@ export const CARE_ALERT_KINDS = [
   'NEWS2_EMERGENCY',
   'BODY_MAP_SAFEGUARDING',
   'BODY_MAP_HIGH_RISK',
+  'BODY_MAP_PRESSURE_DAMAGE',
   'HANDOVER_URGENT',
   'LEAVING_SAFETY_CONCERN',
   'LEAVING_CHECKS_MISSING',
@@ -55,6 +56,8 @@ export const DEFAULT_CARE_ALERT_ROUTES: Record<CareAlertKind, CareAlertRoute> =
       dialog: true,
     },
     BODY_MAP_HIGH_RISK: { tier: 'BELL', carerAction: 'NONE', dialog: false },
+    // BM-R3 / D39: new pressure damage is often reportable (Stop the Pressure; may need a referral).
+    BODY_MAP_PRESSURE_DAMAGE: { tier: 'URGENT', carerAction: 'NONE', dialog: false },
     HANDOVER_URGENT: { tier: 'URGENT', carerAction: 'NONE', dialog: false },
     // D13: a "No" on person safe / home secure is urgent.
     LEAVING_SAFETY_CONCERN: {

@@ -1,3 +1,5 @@
+import { cleanBodyMapLocationText } from './body-map-location-text.util';
+import { assessPressureDamage, isNewPressureDamage, PRESSURE_DAMAGE_LABEL, type PressureDamageLevel } from './body-map-pressure-damage.util';
 import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { existsSync, mkdirSync } from 'fs';
@@ -74,7 +76,11 @@ const PHOTO_SEGMENTS = ['body-map', 'photos'] as const;
 
 const recordInclude = {
   markers: { orderBy: { markerNumber: 'asc' as const } },
-  reviews: { orderBy: { reviewedAt: 'desc' as const }, take: 5 },
+  reviews: {
+    orderBy: { reviewedAt: 'desc' as const },
+    take: 5,
+    include: { reviewedBy: { select: { id: true, firstName: true, lastName: true, email: true } } },
+  },
   photos: { orderBy: { createdAt: 'desc' as const } },
   videos: { where: { deletedAt: null }, orderBy: { createdAt: 'desc' as const } },
   safeguardingCheck: true,
@@ -218,6 +224,9 @@ function mapRecord(row: RecordRow) {
       nextReviewAt: r.nextReviewAt?.toISOString() ?? null,
       reviewedAt: r.reviewedAt.toISOString(),
       reviewDetails: r.reviewDetails ?? null,
+      /** BM-R1 / BM-R5: who made the update (office user or carer login). */
+      reviewedByEmployeeId: r.reviewedByEmployeeId ?? null,
+      reviewedByName: userDisplayName(r.reviewedBy),
     })),
     photos: row.photos.map(p => ({
       id: p.id,
@@ -331,6 +340,105 @@ export class BodyMapService {
         extractStringField(record.observationDetails, 'recordedByEmployeeId'),
       context: { bodyMapRecordId: record.id, riskLevel: record.riskLevel },
     });
+  }
+
+  /**
+   * BM-R3 / D39: whether a pressure-area entry is new pressure damage (sub-type and answers, see
+   * assessPressureDamage), and what the office's settings say to do with it.
+   */
+  private async pressureDamageOutcome(input: {
+    serviceUserId: string;
+    subType?: string | null;
+    blanching?: string | null;
+    nonBlanching?: string | null;
+    skinIntact?: string | null;
+  }) {
+    const assessment = assessPressureDamage(input);
+    const scope = { serviceUserId: input.serviceUserId };
+    const from = this.carePolicies
+      ? await this.carePolicies.value<string>('BODY_MAP_PRESSURE_DAMAGE_FROM', scope)
+      : 'NON_BLANCHING';
+    const action = this.carePolicies
+      ? await this.carePolicies.value<string>('BODY_MAP_PRESSURE_DAMAGE_ACTION', scope)
+      : 'REVIEW_AND_NOTIFY';
+    const newDamage = isNewPressureDamage(assessment.level, from);
+    return {
+      ...assessment,
+      newDamage,
+      // A contradiction always goes to a manager: the record can't be trusted as it stands.
+      review: (newDamage && action !== 'NOTIFY_ONLY') || assessment.contradictions.length > 0,
+      notify: newDamage && action !== 'REVIEW_ONLY',
+    };
+  }
+
+  /** BM-R3: tell the office about new pressure damage (routing: ALERT_ROUTING_BODY_MAP_PRESSURE_DAMAGE). */
+  private async escalatePressureDamage(
+    record: {
+      id: string;
+      serviceUserId: string;
+      subType: string | null;
+      riskLevel: string;
+      observationDetails: unknown;
+      scheduledJobId?: string | null;
+      recordedByEmployeeId?: string | null;
+      markers?: Array<{ bodyPart: string; side: string | null; bodyView?: string | null }>;
+    },
+    outcome: { level: PressureDamageLevel; contradictions: string[] },
+  ): Promise<CareAlertResult | null> {
+    if (!this.careAlerts) return null;
+    const marker = record.markers?.[0];
+    const where = marker
+      ? bodyMapLocationLabel({
+          bodyPart: marker.bodyPart,
+          side: (marker.side as BodyMapSide | null) ?? null,
+          bodyView: (marker.bodyView as BodyMapBodyView | null | undefined) ?? null,
+        })
+      : null;
+    const what = record.subType?.trim() || PRESSURE_DAMAGE_LABEL[outcome.level];
+    return this.careAlerts.raise({
+      kind: 'BODY_MAP_PRESSURE_DAMAGE',
+      serviceUserId: record.serviceUserId,
+      scheduledJobId:
+        record.scheduledJobId ?? extractStringField(record.observationDetails, 'scheduledJobId'),
+      sourceType: 'BodyMapRecord',
+      sourceId: record.id,
+      title: where ? `New pressure damage: ${what}, ${where}` : `New pressure damage: ${what}`,
+      detail: [
+        `${what} recorded (risk ${record.riskLevel.toLowerCase()}). Check the area, the repositioning plan and whether it must be reported.`,
+        ...outcome.contradictions.map((c) => `Check the answers: ${c}.`),
+      ].join(' '),
+      employeeId:
+        record.recordedByEmployeeId ??
+        extractStringField(record.observationDetails, 'recordedByEmployeeId'),
+      context: { bodyMapRecordId: record.id, riskLevel: record.riskLevel, pressureLevel: outcome.level },
+    });
+  }
+
+  /**
+   * BM-R2: open records of the same type on the same part of the body, newest first: the likely
+   * concern an older app's "Review existing concern" meant. Shown to the office to link.
+   */
+  async likelySameConcern(
+    serviceUserId: string,
+    dto: { recordType: BodyMapRecordType; bodyPart: string; bodyView?: BodyMapBodyView | null; regionId?: string | null },
+  ): Promise<string[]> {
+    const rows = await this.prisma.bodyMapRecord.findMany({
+      where: {
+        serviceUserId,
+        recordType: dto.recordType,
+        isArchived: false,
+        status: { notIn: [BodyMapRecordStatus.CLOSED, BodyMapRecordStatus.RESOLVED] },
+        markers: {
+          some: dto.regionId
+            ? { OR: [{ regionId: dto.regionId }, { bodyPart: { equals: dto.bodyPart, mode: 'insensitive' } }] }
+            : { bodyPart: { equals: dto.bodyPart, mode: 'insensitive' } },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 5,
+      select: { id: true },
+    });
+    return rows.map((r) => r.id);
   }
 
   private photoUploadRoot(): string {
@@ -752,6 +860,19 @@ export class BodyMapService {
       });
     }
 
+    const pressure =
+      recordType === BodyMapRecordType.PRESSURE
+        ? await this.pressureDamageOutcome({
+            serviceUserId: dto.serviceUserId,
+            subType: dto.subType,
+            blanching: dto.pressureAssessment?.blanching,
+            nonBlanching: dto.pressureAssessment?.nonBlanching,
+            skinIntact:
+              dto.pressureAssessment?.skinIntact ??
+              extractStringField(dto.observationDetails, 'skinIntact'),
+          })
+        : null;
+
     // BM8: no date chosen → the office's review interval for this type (and risk).
     const reviewRequired = dto.reviewRequired ?? true;
     const nextReviewAt = dto.nextReviewAt
@@ -774,7 +895,8 @@ export class BodyMapService {
           title: dto.title ?? `${dto.recordType} — ${dto.bodyPart}`,
           description: dto.description,
           riskLevel,
-          status: safeguardingTriggered ? BodyMapRecordStatus.AWAITING_REVIEW : status,
+          status:
+            safeguardingTriggered || pressure?.review ? BodyMapRecordStatus.AWAITING_REVIEW : status,
           firstNoticedAt: dto.firstNoticedAt ? new Date(dto.firstNoticedAt) : new Date(),
           noticedByType: dto.noticedByType,
           noticedByName: dto.noticedByName,
@@ -785,11 +907,21 @@ export class BodyMapService {
             ...(dto.scheduledJobId ? { scheduledJobId: dto.scheduledJobId } : {}),
             ...(dto.scheduledVisitId ? { scheduledVisitId: dto.scheduledVisitId } : {}),
             ...(!extractStringField(dto.observationDetails, 'channel') ? { channel: 'admin' } : {}),
+            ...(pressure
+              ? {
+                  pressureDamage: {
+                    level: pressure.level,
+                    newDamage: pressure.newDamage,
+                    contradictions: pressure.contradictions,
+                  },
+                }
+              : {}),
           } as Prisma.InputJsonValue,
           reviewRequired: dto.reviewRequired ?? true,
           nextReviewAt,
           safeguardingTriggered,
-          managerReviewRequired,
+          // BM-R3: a carer's "review required: No" can't switch off a review the rules require.
+          managerReviewRequired: managerReviewRequired || Boolean(pressure?.review),
           createdById: actorUserId,
           updatedById: actorUserId,
           scheduledJobId: visitLinks.scheduledJobId,
@@ -805,9 +937,14 @@ export class BodyMapService {
           side: dto.side,
           bodyPart: dto.bodyPart.trim(),
           // BM2: a raw anatomy id is not location text; it is kept as the region id.
+          // BM-R6: only the carer's own words; generated summaries are stripped.
           specificLocation: isBodyMapRegionId(dto.specificLocation)
             ? null
-            : dto.specificLocation?.trim() || null,
+            : cleanBodyMapLocationText(dto.specificLocation, {
+                bodyPart: dto.bodyPart,
+                side: dto.side,
+                bodyView: dto.bodyView,
+              }),
           regionId:
             dto.regionId?.trim() ||
             extractStringField(dto.observationDetails, 'regionId') ||
@@ -898,18 +1035,6 @@ export class BodyMapService {
             createdById: actorUserId,
           },
         });
-        if (
-          dto.pressureAssessment.blanching?.toLowerCase().includes('non') ||
-          dto.pressureAssessment.nonBlanching?.toLowerCase() === 'yes'
-        ) {
-          await tx.bodyMapRecord.update({
-            where: { id: record.id },
-            data: {
-              managerReviewRequired: true,
-              status: BodyMapRecordStatus.AWAITING_REVIEW,
-            },
-          });
-        }
         await tx.bodyMapAuditLog.create({
           data: {
             bodyMapRecordId: record.id,
@@ -939,8 +1064,11 @@ export class BodyMapService {
 
     const mapped = mapRecord(created);
     await this.alertsService.syncForServiceUser(dto.serviceUserId);
-    const escalation = await this.escalateRecord(created);
-    const withEscalation = { ...mapped, escalation };
+    // BM-R3: new pressure damage has its own alert; the generic high-risk one would repeat it.
+    const escalation = pressure?.notify
+      ? await this.escalatePressureDamage(created, pressure)
+      : await this.escalateRecord(created);
+    const withEscalation = { ...mapped, escalation, ...(pressure ? { pressureDamage: pressure } : {}) };
     return patchWarnings.length > 0 ? { ...withEscalation, warnings: patchWarnings } : withEscalation;
   }
 
@@ -1045,6 +1173,7 @@ export class BodyMapService {
         data: {
           bodyMapRecordId: recordId,
           reviewedById: userId ?? undefined,
+          reviewedByEmployeeId: actorEmployeeId ?? undefined,
           conditionStatus,
           reviewNote: dto.reviewNote,
           actionTaken: dto.actionTaken,
@@ -1260,10 +1389,16 @@ export class BodyMapService {
       },
       update: { ...this.mapPressureInput(dto) },
     });
-    if (
-      dto.blanching?.toLowerCase().includes('non') ||
-      dto.nonBlanching?.toLowerCase() === 'yes'
-    ) {
+    // BM-R3: judged with the record's sub-type, the same as at creation.
+    const pressure = await this.pressureDamageOutcome({
+      serviceUserId: record.serviceUserId,
+      subType: record.subType,
+      blanching: dto.blanching,
+      nonBlanching: dto.nonBlanching,
+      skinIntact: dto.skinIntact,
+    });
+    const wasFlagged = record.managerReviewRequired;
+    if (pressure.review) {
       await this.prisma.bodyMapRecord.update({
         where: { id: recordId },
         data: {
@@ -1273,6 +1408,13 @@ export class BodyMapService {
       });
     }
     await this.writeAudit(recordId, BodyMapAuditAction.PRESSURE_ASSESSMENT, userId);
+    if (pressure.notify && !wasFlagged) {
+      const fresh = await this.prisma.bodyMapRecord.findUniqueOrThrow({
+        where: { id: recordId },
+        include: recordInclude,
+      });
+      await this.escalatePressureDamage(fresh, pressure);
+    }
     return this.getRecord(recordId);
   }
 

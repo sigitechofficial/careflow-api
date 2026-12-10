@@ -4147,18 +4147,20 @@ model BodyMapMarker {
 }
 
 model BodyMapReview {
-  id                 String                 @id @default(uuid()) @db.Uuid
-  bodyMapRecordId    String                 @db.Uuid
-  reviewedById       String?                @db.Uuid
-  reviewedAt         DateTime               @default(now())
-  conditionStatus    BodyMapConditionStatus
-  reviewNote         String?                @db.Text
-  actionTaken        String?                @db.Text
-  escalationRequired Boolean                @default(false)
-  nextReviewAt       DateTime?
-  signature          String?
-  reviewDetails      Json?
-  createdAt          DateTime               @default(now())
+  id                   String                 @id @default(uuid()) @db.Uuid
+  bodyMapRecordId      String                 @db.Uuid
+  reviewedById         String?                @db.Uuid
+  /// BM-R5: the carer, when the update came from the carer app.
+  reviewedByEmployeeId String?                @db.Uuid
+  reviewedAt           DateTime               @default(now())
+  conditionStatus      BodyMapConditionStatus
+  reviewNote           String?                @db.Text
+  actionTaken          String?                @db.Text
+  escalationRequired   Boolean                @default(false)
+  nextReviewAt         DateTime?
+  signature            String?
+  reviewDetails        Json?
+  createdAt            DateTime               @default(now())
 
   bodyMapRecord BodyMapRecord @relation(fields: [bodyMapRecordId], references: [id], onDelete: Cascade)
   reviewedBy    User?         @relation("BodyMapReviewedBy", fields: [reviewedById], references: [id])
@@ -7530,18 +7532,18 @@ model MedicationAdministrationEvent {
   updatedById             String?                        @db.Uuid
   deletedById             String?                        @db.Uuid
 
-  serviceUser            ServiceUser                    @relation(fields: [serviceUserId], references: [id])
-  medication             ServiceUserMedication          @relation(fields: [serviceUserMedicationId], references: [id])
-  schedule               MedicationSchedule?            @relation(fields: [medicationScheduleId], references: [id])
-  round                  MedicationAdministrationRound? @relation(fields: [roundId], references: [id])
-  administeredBy         Employee?                      @relation("MedAdministeredBy", fields: [administeredById], references: [id])
-  witnessEmployee        Employee?                      @relation("MedWitnessEmployee", fields: [witnessEmployeeId], references: [id], onDelete: SetNull)
-  enteredBy              User?                          @relation("MedEventEnteredBy", fields: [enteredById], references: [id])
-  createdBy              User?                          @relation("MedEventCreatedBy", fields: [createdById], references: [id])
-  managerReviewedBy      User?                          @relation("MedEventManagerReviewedBy", fields: [managerReviewedById], references: [id])
-  route                  MedicationRoute?               @relation(fields: [routeId], references: [id])
-  notGivenReason         MedicationNotGivenReason?      @relation(fields: [notGivenReasonId], references: [id])
-  statusCodeRef          MedicationStatusCode?          @relation(fields: [statusCodeId], references: [id])
+  serviceUser            ServiceUser                          @relation(fields: [serviceUserId], references: [id])
+  medication             ServiceUserMedication                @relation(fields: [serviceUserMedicationId], references: [id])
+  schedule               MedicationSchedule?                  @relation(fields: [medicationScheduleId], references: [id])
+  round                  MedicationAdministrationRound?       @relation(fields: [roundId], references: [id])
+  administeredBy         Employee?                            @relation("MedAdministeredBy", fields: [administeredById], references: [id])
+  witnessEmployee        Employee?                            @relation("MedWitnessEmployee", fields: [witnessEmployeeId], references: [id], onDelete: SetNull)
+  enteredBy              User?                                @relation("MedEventEnteredBy", fields: [enteredById], references: [id])
+  createdBy              User?                                @relation("MedEventCreatedBy", fields: [createdById], references: [id])
+  managerReviewedBy      User?                                @relation("MedEventManagerReviewedBy", fields: [managerReviewedById], references: [id])
+  route                  MedicationRoute?                     @relation(fields: [routeId], references: [id])
+  notGivenReason         MedicationNotGivenReason?            @relation(fields: [notGivenReasonId], references: [id])
+  statusCodeRef          MedicationStatusCode?                @relation(fields: [statusCodeId], references: [id])
   bodyMapMedicationSites BodyMapMedicationSite[]
   supersededBy           MedicationAdministrationEvent? @relation("MarEventCorrection", fields: [supersededByEventId], references: [id], onDelete: Restrict)
   supersedes             MedicationAdministrationEvent? @relation("MarEventCorrection")
