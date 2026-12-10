@@ -28,6 +28,7 @@ export const JOB_NAMES = [
   'office-reminders',
   'sos-escalation',
   'office-alert-digest',
+  'care-chart-checks',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -342,6 +343,17 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
       "Hourly check; in the ALERT_DIGEST_HOUR hour (organisation time) emails each branch office team yesterday's operational alerts and everything still open (D6, A6).",
     trigger: 'function',
     schedule: { cron: '50 * * * *', human: 'Hourly at :50 (sends in the digest hour, organisation time)' },
+    expectedIntervalMinutes: 60,
+    period: { kind: 'minutes', minutes: 60 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'care-chart-checks',
+    label: 'Fluid and bowel chart checks',
+    description:
+      'Hourly: clients below their daily fluid target after the check hour (FLUID_DAILY_TARGET_ML, FLUID_BELOW_TARGET_CHECK_HOUR), and bowels not opened for BOWEL_NOT_OPENED_DAYS. Each alert once per day / per run of days (D41).',
+    trigger: 'function',
+    schedule: { cron: '10 * * * *', human: 'Hourly at :10' },
     expectedIntervalMinutes: 60,
     period: { kind: 'minutes', minutes: 60 },
     retentionDays: MINUTE_JOB_RETENTION_DAYS,

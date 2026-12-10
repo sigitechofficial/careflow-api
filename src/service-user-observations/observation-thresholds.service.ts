@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { readingFields, type ThresholdRow } from './observation-classifier';
@@ -132,20 +132,35 @@ export class ObservationThresholdsService {
         name: true,
         unitLabel: true,
         valueKind: true,
+        allowsMultipleReadings: true,
       },
     });
     const rows = await this.prisma.observationThreshold.findMany({
       where: { serviceUserId: null, isActive: true },
     });
-    return types
-      .map((t) => ({
-        observationTypeId: t.id,
-        code: t.code,
-        name: t.name,
-        unit: t.unitLabel,
-        ranges: rows.filter((r) => r.observationTypeId === t.id).map(mapRow),
-      }))
-      .filter((t) => t.ranges.length > 0);
+    // Every active type is listed (FL2: "more than once per visit" is set per type, ranges or not).
+    return types.map((t) => ({
+      observationTypeId: t.id,
+      code: t.code,
+      name: t.name,
+      unit: t.unitLabel,
+      allowsMultipleReadings: t.allowsMultipleReadings,
+      ranges: rows.filter((r) => r.observationTypeId === t.id).map(mapRow),
+    }));
+  }
+
+  /** FL2 (D41): whether carers can record this reading more than once in a visit. */
+  async setMultipleReadings(observationTypeId: string, allowed: boolean) {
+    const type = await this.prisma.observationType.findFirst({
+      where: { id: observationTypeId },
+      select: { id: true, name: true, allowsMultipleReadings: true },
+    });
+    if (!type) throw new NotFoundException('Observation type not found');
+    await this.prisma.observationType.update({
+      where: { id: observationTypeId },
+      data: { allowsMultipleReadings: allowed },
+    });
+    return { ...type, previous: type.allowsMultipleReadings, allowsMultipleReadings: allowed };
   }
 
   /** A client's own ranges (over the organisation's). */

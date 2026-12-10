@@ -59,6 +59,8 @@ import { sanitizeComposeTextOrNull } from '../service-user-care-plans/compose/co
 import { mapPublishedCarePlanForCarer } from './employee-app-care-plan-detail.util';
 import { resolveCprStatus, loadCprIaReport } from './employee-app-cpr-status.util';
 import { CARER_VISIBLE_RISK_WHERE, withoutUnreviewedIaRows } from './employee-app-ia-source.util';
+import { CareChartSummaryService } from '../service-user-observations/care-chart-summary.service';
+import { fluidAmounts } from '../service-user-observations/observation-fluid.util';
 import {
   loadVisitTaskPlacement,
 } from '../visit-tasks/visit-task-window.util';
@@ -85,6 +87,7 @@ export class EmployeeAppClientDetailService {
     private readonly clientsService: EmployeeAppClientsService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
     @Optional() private readonly audit?: AuditLogsService,
+    @Optional() private readonly charts?: CareChartSummaryService,
   ) {}
 
   async getProfile(employeeId: string, clientId: string, dateParam?: string) {
@@ -860,10 +863,12 @@ export class EmployeeAppClientDetailService {
     });
 
     const bpPoints = [];
-    const fluidPoints = [];
+    // FL1 / FL3: each day's intake is the sum of its drinks (organisation calendar); the target is
+    // the client's FLUID_DAILY_TARGET_ML (none set: no target line).
+    const fluidByDay = new Map<string, { value: number; recordedAt: string }>();
     const weightPoints = [];
     const moodPoints = [];
-    const fluidTargetMl = 1500;
+    const fluidTargetMl = this.charts ? await this.charts.fluidTargetMl(clientId) : null;
 
     for (const obs of observations) {
       const code = obs.observationType.code.toUpperCase();
@@ -887,17 +892,11 @@ export class EmployeeAppClientDetailService {
           });
         }
       } else if (code === 'FLUID_MONITOR' || code === 'FLUID' || code === 'FLUID_INTAKE') {
-        const ml =
-          numberOrNull(payload.intakeMl) ??
-          numberOrNull(payload.totalMl) ??
-          numberOrNull(obs.numericValue);
-        if (ml != null) {
-          const met = ml >= fluidTargetMl;
-          fluidPoints.push({
-            label: day,
-            value: ml,
-            metTarget: met,
-            tone: met ? ('primary' as Tone) : ('warning' as Tone),
+        const { inMl } = fluidAmounts(payload, numberOrNull(obs.numericValue));
+        if (inMl != null && payload.outcome !== 'unable') {
+          const prev = fluidByDay.get(day);
+          fluidByDay.set(day, {
+            value: (prev?.value ?? 0) + inMl,
             recordedAt: obs.recordedAt.toISOString(),
           });
         }
@@ -949,8 +948,20 @@ export class EmployeeAppClientDetailService {
             label: 'Fluid intake (ml)',
             unit: 'ml',
             target: fluidTargetMl,
-            footer: `Target ${fluidTargetMl}ml · amber = below`,
-            points: collapseByLabel(fluidPoints),
+            footer:
+              fluidTargetMl != null
+                ? `Target ${fluidTargetMl}ml a day · amber = below`
+                : 'Total per day · no daily target set',
+            points: [...fluidByDay.entries()].map(([label, d]) => {
+              const met = fluidTargetMl == null || d.value >= fluidTargetMl;
+              return {
+                label,
+                value: d.value,
+                metTarget: met,
+                tone: met ? 'primary' : 'warning',
+                recordedAt: d.recordedAt,
+              };
+            }),
             summaryText: null,
           },
           {

@@ -7733,16 +7733,18 @@ enum ObservationValueKind {
 }
 
 model ObservationType {
-  id        String               @id @default(uuid()) @db.Uuid
-  code      String               @unique
-  name      String
-  sortOrder Int                  @default(0)
-  valueKind ObservationValueKind
-  usesNews2 Boolean              @default(false)
-  unitLabel String?
-  isActive  Boolean              @default(true)
-  createdAt DateTime             @default(now())
-  updatedAt DateTime             @updatedAt
+  id                     String               @id @default(uuid()) @db.Uuid
+  code                   String               @unique
+  name                   String
+  sortOrder              Int                  @default(0)
+  valueKind              ObservationValueKind
+  usesNews2              Boolean              @default(false)
+  /// FL2 (D41): the carer can record this more than once in a visit (each drink, each turn).
+  allowsMultipleReadings Boolean              @default(false)
+  unitLabel              String?
+  isActive               Boolean              @default(true)
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
 
   observations      ServiceUserObservation[]
   monitoringConfigs ServiceUserMonitoringConfig[]
@@ -7868,18 +7870,37 @@ model ServiceUserObservation {
   updatedById String?   @db.Uuid
   deletedById String?   @db.Uuid
 
-  serviceUser        ServiceUser                   @relation(fields: [serviceUserId], references: [id])
-  observationType    ObservationType               @relation(fields: [observationTypeId], references: [id])
-  recordedByUser     User?                         @relation("ObservationRecordedByUser", fields: [recordedByUserId], references: [id])
-  recordedByEmployee Employee?                     @relation("ObservationRecordedByEmployee", fields: [recordedByEmployeeId], references: [id])
+  serviceUser        ServiceUser                        @relation(fields: [serviceUserId], references: [id])
+  observationType    ObservationType                    @relation(fields: [observationTypeId], references: [id])
+  recordedByUser     User?                              @relation("ObservationRecordedByUser", fields: [recordedByUserId], references: [id])
+  recordedByEmployee Employee?                          @relation("ObservationRecordedByEmployee", fields: [recordedByEmployeeId], references: [id])
   shares             ObservationRecordShare[]
   wellbeingScores    WellbeingObservationScore[]
   photos             ServiceUserObservationPhoto[]
+  corrections        ServiceUserObservationCorrection[]
 
   @@index([serviceUserId])
   @@index([observationTypeId])
   @@index([recordedAt])
   @@index([deletedAt])
+  @@schema("service_users")
+}
+
+/// FL4 (D41): every change to a reading, with what it was before. The reading keeps the time it
+/// was taken; the change time and who made it are here.
+model ServiceUserObservationCorrection {
+  id                    String   @id @default(uuid()) @db.Uuid
+  observationId         String   @db.Uuid
+  correctedAt           DateTime @default(now())
+  correctedByEmployeeId String?  @db.Uuid
+  correctedByUserId     String?  @db.Uuid
+  reason                String?  @db.Text
+  before                Json
+  after                 Json
+
+  observation ServiceUserObservation @relation(fields: [observationId], references: [id], onDelete: Cascade)
+
+  @@index([observationId, correctedAt])
   @@schema("service_users")
 }
 

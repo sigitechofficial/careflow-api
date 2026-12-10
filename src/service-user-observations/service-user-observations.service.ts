@@ -12,6 +12,7 @@ import { AuditEventType } from '@prisma/client';
 import { CreateServiceUserObservationDto } from './dto/create-service-user-observation.dto';
 import type { ObservationQueryDto } from './dto/observation-query.dto';
 import { validateObservationCreate } from './observation-payload.validation';
+import { isFluidType, normaliseFluidRecord } from './observation-fluid.util';
 
 type ObservationRow = Prisma.ServiceUserObservationGetPayload<{
   include: {
@@ -217,14 +218,22 @@ export class ServiceUserObservationsService {
     const dimensionByCode = new Map(dimensions.map((d) => [d.code, d]));
 
     // OB-V1: a reading that isn't possible is refused, not stored (same rule as the carer app).
-    const adminPayload = dto.payload ?? {};
+    let adminPayload: Record<string, unknown> = dto.payload ?? {};
+    let adminNumeric = dto.numericValue ?? null;
+    if (isFluidType(type.code)) {
+      // FL1: one fluid contract (fluidInMl / fluidOutMl), the number mirrored for lists and charts.
+      ({ payload: adminPayload, numericValue: adminNumeric } = normaliseFluidRecord(
+        adminPayload,
+        adminNumeric,
+      ));
+    }
     if (this.escalation && adminPayload.outcome !== 'unable') {
       await this.escalation.assertReadingPossible({
         observationTypeId: type.id,
         typeCode: type.code,
         serviceUserId,
         unit: dto.unit ?? type.unitLabel,
-        numericValue: dto.numericValue ?? null,
+        numericValue: adminNumeric,
         payload: adminPayload,
       });
     }
@@ -236,9 +245,12 @@ export class ServiceUserObservationsService {
           observationTypeId: type.id,
           recordedAt,
           notes: dto.notes?.trim() || null,
-          numericValue: dto.numericValue != null ? dto.numericValue : null,
+          numericValue: adminNumeric,
           unit: dto.unit?.trim() || type.unitLabel,
-          payload: dto.payload != null ? (dto.payload as Prisma.InputJsonValue) : undefined,
+          payload:
+            dto.payload != null || isFluidType(type.code)
+              ? (adminPayload as Prisma.InputJsonValue)
+              : undefined,
           recordedByUserId: userId,
           createdById: userId,
           shares:
@@ -315,9 +327,9 @@ export class ServiceUserObservationsService {
           typeCode: type.code,
           typeName: type.name,
           serviceUserId,
-          numericValue: dto.numericValue ?? null,
+          numericValue: adminNumeric,
           unit: dto.unit?.trim() || type.unitLabel,
-          payload: (dto.payload ?? {}) as Record<string, unknown>,
+          payload: adminPayload,
           recorded: true,
           scheduledJobId: dto.scheduledJobId ?? null,
         })

@@ -20,7 +20,7 @@ import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { ObservationThresholdsService } from './observation-thresholds.service';
-import { SaveObservationRangeDto } from './dto/observation-range.dto';
+import { SaveObservationRangeDto, SetMultipleReadingsDto } from './dto/observation-range.dto';
 
 /** OB-V1 / OB-V2 (D40): Settings › Observation ranges (normal, critical, accepted) for the organisation. */
 @ApiTags('Observation ranges')
@@ -64,6 +64,28 @@ export class ObservationRangesController {
       newValues: { ...dto },
     });
     return saved;
+  }
+
+  @Put(':observationTypeId/multiple-readings')
+  @AnyPermission('settings.general.update', 'lookups.manage')
+  @ApiOperation({ summary: 'Allow or stop more than one reading of this type per visit (FL2)' })
+  async setMultipleReadings(
+    @CurrentUser() user: RequestUser,
+    @Param('observationTypeId', ParseUUIDPipe) observationTypeId: string,
+    @Body() dto: SetMultipleReadingsDto,
+  ) {
+    const r = await this.thresholds.setMultipleReadings(observationTypeId, dto.allowsMultipleReadings);
+    await this.audit.logAudit({
+      userId: user.id,
+      module: AuditModule.SETTINGS,
+      action: AuditAction.OBSERVATION_RANGE_UPDATED,
+      recordType: 'ObservationType',
+      recordId: observationTypeId,
+      description: `${r.name}: ${dto.allowsMultipleReadings ? 'can' : 'cannot'} be recorded more than once per visit`,
+      oldValues: { allowsMultipleReadings: r.previous },
+      newValues: { allowsMultipleReadings: dto.allowsMultipleReadings },
+    });
+    return { observationTypeId, allowsMultipleReadings: r.allowsMultipleReadings };
   }
 }
 

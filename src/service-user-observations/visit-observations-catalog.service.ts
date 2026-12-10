@@ -21,6 +21,7 @@ import {
 import { formatSleepObservationValue } from './observation-sleep.catalog';
 import { formatAlignedCareValue } from './observation-align.catalog';
 import { formatClinicalObservationValue } from './observation-clinical.catalog';
+import { CareChartSummaryService } from './care-chart-summary.service';
 
 export type VisitObservationPhoto = {
   id: string;
@@ -461,6 +462,7 @@ export class VisitObservationsCatalogService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly thresholds?: ObservationThresholdsService,
+    @Optional() private readonly charts?: CareChartSummaryService,
   ) {}
 
   async buildCatalogPayload(serviceUserId: string) {
@@ -530,6 +532,14 @@ export class VisitObservationsCatalogService {
           )
         : [],
     );
+
+    // FL3 / BW2: the day's fluid total and target, and days since the bowels were opened.
+    const [dailyFluid, bowelSummary] = this.charts
+      ? await Promise.all([
+          this.charts.dailyFluid(serviceUserId),
+          this.charts.bowel(serviceUserId),
+        ])
+      : [null, null];
 
     for (const type of types) {
       const code = type.code.toUpperCase();
@@ -612,7 +622,10 @@ export class VisitObservationsCatalogService {
         previousRecordedAt: previous?.recordedAt ?? null,
         previousNotes: previous?.notes ?? null,
         allowsUnableToRecord: true,
-        allowsMultipleReadings: Boolean(type.usesNews2),
+        // FL2: per type (each drink, each turn); office-editable in Settings › Observation ranges.
+        allowsMultipleReadings: type.allowsMultipleReadings,
+        dailySummary:
+          code === 'FLUID_MONITOR' ? dailyFluid : code === 'BOWEL_MOVEMENT' ? bowelSummary : null,
         requiresNotesWhenAbnormal: form.requiresNotesWhenAbnormal,
         requiresNotesWhenCritical: form.requiresNotesWhenCritical,
         isOutstanding: false,
@@ -655,7 +668,7 @@ export class VisitObservationsCatalogService {
         criticalMin: bounds.criticalMin,
         criticalMax: bounds.criticalMax,
         allowsUnableToRecord: true,
-        allowsMultipleReadings: Boolean(type.usesNews2),
+        allowsMultipleReadings: type.allowsMultipleReadings,
         done: false,
         outcomeCode: null,
         currentValue: null,

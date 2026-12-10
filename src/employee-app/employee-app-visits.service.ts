@@ -372,6 +372,8 @@ import type { EmployeeAppCoCarerPresenceDto } from './dto/employee-app-co-carer-
 import { CARER_VISIBLE_RISK_WHERE, findCarerVisibleIa } from './employee-app-ia-source.util';
 
 import { visitPurposeForJob } from './visit-purpose.util';
+import { isFluidType, normaliseFluidRecord } from '../service-user-observations/observation-fluid.util';
+import { observationSnapshot } from '../service-user-observations/observation-correction.util';
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
   AllocationStatus.ALLOCATED,
@@ -2132,15 +2134,23 @@ export class EmployeeAppVisitsService {
     });
     if (!type) throw new BadRequestException('Invalid observation type');
     validateObservationCreate(type.code, type.valueKind, dto);
-    const legacyPayload =
+    let legacyPayload: Record<string, unknown> =
       dto.payload && typeof dto.payload === 'object' && !Array.isArray(dto.payload)
         ? dto.payload
         : {};
+    let legacyNumeric = dto.numericValue ?? null;
+    if (isFluidType(type.code)) {
+      // FL1: one fluid contract whatever shape the caller sent.
+      ({ payload: legacyPayload, numericValue: legacyNumeric } = normaliseFluidRecord(
+        legacyPayload,
+        legacyNumeric,
+      ));
+    }
     const legacyEntryMark = await this.checkObservationEntryMax({
       serviceUserId: ctx.job.serviceUserId,
       observationTypeCode: type.code,
       payload: legacyPayload,
-      numericValue: dto.numericValue ?? null,
+      numericValue: legacyNumeric,
       confirmed: legacyPayload.confirmedOutOfRange === true,
     });
     const wellbeingScores =
@@ -2171,7 +2181,7 @@ export class EmployeeAppVisitsService {
         typeCode: type.code,
         serviceUserId: ctx.job.serviceUserId,
         unit: dto.unit ?? type.unitLabel,
-        numericValue: dto.numericValue ?? null,
+        numericValue: legacyNumeric,
         payload: legacyPayload,
       });
     }
@@ -2182,10 +2192,10 @@ export class EmployeeAppVisitsService {
         observationTypeId: type.id,
         recordedAt,
         notes: dto.notes?.trim() ?? null,
-        numericValue: dto.numericValue ?? null,
+        numericValue: legacyNumeric,
         unit: dto.unit?.trim() ?? type.unitLabel ?? null,
         payload: {
-          ...(dto.payload ?? {}),
+          ...legacyPayload,
           ...(legacyEntryMark ?? {}),
           scheduledJobId: jobId,
           scheduledVisitId: ctx.primaryVisit.id,
@@ -2208,9 +2218,9 @@ export class EmployeeAppVisitsService {
       typeCode: type.code,
       typeName: type.name,
       serviceUserId: ctx.job.serviceUserId,
-      numericValue: dto.numericValue ?? null,
+      numericValue: legacyNumeric,
       unit: row.unit,
-      payload: (dto.payload ?? {}) as Record<string, unknown>,
+      payload: legacyPayload,
       recorded: true,
       scheduledJobId: jobId,
       employeeId,
@@ -5044,7 +5054,7 @@ export class EmployeeAppVisitsService {
     if (Number.isNaN(recordedAt.getTime())) {
       validationError('deviceRecordedAt must be a valid ISO date-time');
     }
-    const payloadRecord =
+    let payloadRecord =
       dto.payload && typeof dto.payload === 'object' && !Array.isArray(dto.payload)
         ? (dto.payload as Record<string, unknown>)
         : {};
@@ -5055,6 +5065,10 @@ export class EmployeeAppVisitsService {
       parseObservationNumeric(dto.notes);
     if (type.code === 'NEWS2' && numericValue == null) {
       numericValue = calculateNews2Score(payloadRecord);
+    }
+    if (isFluidType(type.code) && dto.outcome === 'recorded') {
+      // FL1: the app's single amount becomes fluidInMl (the contract the office chart reads).
+      ({ payload: payloadRecord, numericValue } = normaliseFluidRecord(payloadRecord, numericValue));
     }
     if (dto.outcome === 'recorded' && shouldValidateEmployeeObservationPayload(type.code)) {
       validateObservationCreate(type.code, type.valueKind, {
@@ -5104,7 +5118,7 @@ export class EmployeeAppVisitsService {
         numericValue,
         unit: dto.unit?.trim() ?? type.unitLabel ?? null,
         payload: {
-          ...(dto.payload ?? {}),
+          ...payloadRecord,
           definitionId: dto.definitionId ?? mobileTypeCode(type.code),
           outcome: dto.outcome,
           value: dto.value ?? numericValue ?? null,
@@ -5268,22 +5282,40 @@ export class EmployeeAppVisitsService {
       ...prevPayload,
       ...incomingPayload,
     });
-    let numericValue =
-      dto.numericValue ??
-      (typeof dto.value === 'number'
-        ? dto.value
-        : typeof dto.value === 'string' && !Number.isNaN(Number(dto.value))
-          ? Number(dto.value)
-          : undefined);
+    // FL4: "20099999 ml" is a number too; before, only a bare number updated numericValue, so the
+    // stored number stayed at the first reading while the text changed.
+    let numericValue: number | undefined =
+      dto.numericValue ?? parseObservationNumeric(dto.value) ?? undefined;
+    const merged: Record<string, unknown> = { ...prevPayload, ...incomingPayload };
+    if (
+      isFluidType(existing.observationType.code) &&
+      (dto.outcome ?? prevPayload.outcome) === 'recorded'
+    ) {
+      // FL1: a new single amount replaces the old in/out unless the caller sent in/out itself.
+      if (
+        numericValue !== undefined &&
+        !('fluidInMl' in incomingPayload) &&
+        !('fluidOutMl' in incomingPayload)
+      ) {
+        delete merged.fluidInMl;
+        delete merged.fluidOutMl;
+      }
+      const fluid = normaliseFluidRecord(
+        merged,
+        numericValue ?? (existing.numericValue != null ? Number(existing.numericValue) : null),
+      );
+      Object.assign(merged, fluid.payload);
+      if (fluid.numericValue != null) numericValue = fluid.numericValue;
+    }
     if (existing.observationType.code === 'NEWS2' && numericValue == null) {
-      numericValue = calculateNews2Score({ ...prevPayload, ...incomingPayload }) ?? undefined;
+      numericValue = calculateNews2Score(merged) ?? undefined;
     }
     if (
       (dto.outcome ?? prevPayload.outcome) === 'recorded' &&
       shouldValidateEmployeeObservationPayload(existing.observationType.code)
     ) {
       validateObservationCreate(existing.observationType.code, existing.observationType.valueKind, {
-        payload: { ...prevPayload, ...incomingPayload },
+        payload: merged,
         wellbeingScores,
         numericValue: numericValue ?? (existing.numericValue != null ? Number(existing.numericValue) : undefined),
         notes: dto.notes ?? existing.notes ?? undefined,
@@ -5301,7 +5333,7 @@ export class EmployeeAppVisitsService {
           numericValue ?? (existing.numericValue != null ? Number(existing.numericValue) : null),
         value: dto.value ?? prevPayload.value,
         secondaryValue: dto.secondaryValue ?? prevPayload.secondaryValue,
-        payload: { ...prevPayload, ...incomingPayload },
+        payload: merged,
       });
       await this.assertGlucoseTiming(ctx.job.serviceUserId, existing.observationType.code, {
         ...prevPayload,
@@ -5315,7 +5347,7 @@ export class EmployeeAppVisitsService {
         ? await this.checkObservationEntryMax({
             serviceUserId: ctx.job.serviceUserId,
             observationTypeCode: existing.observationType.code,
-            payload: { ...prevPayload, ...incomingPayload },
+            payload: merged,
             numericValue:
               numericValue ?? (existing.numericValue != null ? Number(existing.numericValue) : null),
             confirmed: dto.confirmedOutOfRange === true,
@@ -5328,12 +5360,10 @@ export class EmployeeAppVisitsService {
         notes: dto.notes !== undefined ? dto.notes?.trim() || null : existing.notes,
         numericValue: numericValue !== undefined ? numericValue : existing.numericValue,
         unit: dto.unit !== undefined ? dto.unit : existing.unit,
-        recordedAt: dto.deviceRecordedAt
-          ? new Date(dto.deviceRecordedAt)
-          : existing.recordedAt,
+        // FL4: a correction never moves the time the reading was taken (it is in the history).
+        recordedAt: existing.recordedAt,
         payload: {
-          ...prevPayload,
-          ...(dto.payload ?? {}),
+          ...merged,
           ...(updateEntryMark ?? {}),
           definitionId: dto.definitionId ?? prevPayload.definitionId ?? null,
           outcome: dto.outcome ?? prevPayload.outcome ?? null,
@@ -5349,7 +5379,7 @@ export class EmployeeAppVisitsService {
             dto.escalationAction !== undefined
               ? dto.escalationAction
               : prevPayload.escalationAction ?? null,
-          deviceRecordedAt: dto.deviceRecordedAt ?? prevPayload.deviceRecordedAt ?? null,
+          deviceRecordedAt: prevPayload.deviceRecordedAt ?? dto.deviceRecordedAt ?? null,
           correctionReason: dto.correctionReason ?? null,
           correctedByEmployeeId: employeeId,
           correctedAt: new Date().toISOString(),
@@ -5357,6 +5387,16 @@ export class EmployeeAppVisitsService {
       },
     });
     await this.persistWellbeingScores(updated.id, wellbeingScores);
+    // FL4: what the reading was before, who changed it and when.
+    await this.prisma.serviceUserObservationCorrection.create({
+      data: {
+        observationId: updated.id,
+        correctedByEmployeeId: employeeId,
+        reason: dto.correctionReason?.trim() || null,
+        before: observationSnapshot(existing),
+        after: observationSnapshot(updated),
+      },
+    });
 
     // A corrected reading is graded again; a new or worse alert is raised if needed (RC15).
     const escalation = await this.obsEscalation.gradeAndEscalate({
@@ -5369,7 +5409,7 @@ export class EmployeeAppVisitsService {
       value: dto.value ?? prevPayload.value,
       secondaryValue: dto.secondaryValue ?? prevPayload.secondaryValue,
       unit: updated.unit,
-      payload: { ...prevPayload, ...incomingPayload },
+      payload: merged,
       recorded: (dto.outcome ?? prevPayload.outcome) === 'recorded',
       scheduledJobId: jobId,
       employeeId,
@@ -5398,10 +5438,7 @@ export class EmployeeAppVisitsService {
       }));
     }
 
-    const mergedPayload = {
-      ...prevPayload,
-      ...(dto.payload ?? {}),
-    };
+    const mergedPayload = merged;
     const updateValueSummary = observationTimelineDetail({
       typeCode: existing.observationType.code,
       numericValue:

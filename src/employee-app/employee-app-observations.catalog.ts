@@ -1,3 +1,10 @@
+import { FLUID_DRINK_TYPES } from '../service-user-observations/observation-fluid.util';
+import {
+  BOWEL_AMOUNT,
+  BOWEL_BLOOD,
+  BOWEL_COLOUR,
+} from '../service-user-observations/observation-bowel.util';
+
 /**
  * Enterprise carer-app Obs catalog: picker sections, form schemas, units, ranges.
  * Clinical content lives here (and DB observation types / vital ranges) — not on mobile.
@@ -570,6 +577,15 @@ export function buildObsFormForType(input: {
           required: false,
           payloadPath: 'fluidOutMl',
         }),
+        // FL1 (D41): what was drunk (optional).
+        {
+          key: 'drinkType',
+          label: 'Drink',
+          inputType: 'select',
+          required: false,
+          payloadPath: 'drinkType',
+          options: FLUID_DRINK_TYPES.map((o) => ({ value: o.value, label: o.label })),
+        },
         notesField(),
       ],
     };
@@ -804,11 +820,24 @@ export function buildObsFormForType(input: {
       ...base,
       subtitle: 'Select the Bristol stool type that best matches',
       fields: [
+        // BW2 (D41): "no bowel movement" is a record too (constipation is tracked from it).
+        {
+          key: 'opened',
+          label: 'Bowels opened?',
+          inputType: 'select',
+          required: false,
+          payloadPath: 'opened',
+          options: [
+            { value: 'YES', label: 'Yes' },
+            { value: 'NO', label: 'No bowel movement' },
+          ],
+        },
         {
           key: 'bristol',
           label: 'Bristol type',
           inputType: 'select',
-          required: true,
+          // Required unless "No bowel movement" is chosen (checked on save).
+          required: false,
           payloadPath: 'bristol',
           options: [
             { value: 'TYPE_1', label: 'Type 1 · hard lumps' },
@@ -832,6 +861,30 @@ export function buildObsFormForType(input: {
             { value: 'CATHETER', label: 'Catheter' },
             { value: 'INCONTINENT', label: 'Incontinent' },
           ],
+        },
+        {
+          key: 'amount',
+          label: 'Amount',
+          inputType: 'select',
+          required: false,
+          payloadPath: 'amount',
+          options: BOWEL_AMOUNT.map((o) => ({ value: o.value, label: o.label })),
+        },
+        {
+          key: 'blood',
+          label: 'Blood',
+          inputType: 'select',
+          required: false,
+          payloadPath: 'blood',
+          options: BOWEL_BLOOD.map((o) => ({ value: o.value, label: o.label })),
+        },
+        {
+          key: 'colour',
+          label: 'Colour',
+          inputType: 'select',
+          required: false,
+          payloadPath: 'colour',
+          options: BOWEL_COLOUR.map((o) => ({ value: o.value, label: o.label })),
         },
         notesField(),
       ],

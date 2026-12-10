@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsIn, IsNumber, IsOptional } from 'class-validator';
+import { IsBoolean, IsIn, IsNumber, IsOptional } from 'class-validator';
 
 /** OB-V1 / OB-V2 (D40): one observation range row as the office edits it. Null clears a limit. */
 export class SaveObservationRangeDto {
@@ -31,4 +31,11 @@ export class SaveObservationRangeDto {
   @IsOptional()
   @IsNumber()
   acceptedHigh?: number | null;
+}
+
+/** FL2 (D41): whether carers can record this reading more than once in a visit. */
+export class SetMultipleReadingsDto {
+  @ApiProperty()
+  @IsBoolean()
+  allowsMultipleReadings!: boolean;
 }

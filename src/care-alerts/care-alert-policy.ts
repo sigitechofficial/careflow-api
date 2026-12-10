@@ -14,6 +14,10 @@ export const CARE_ALERT_KINDS = [
   'BODY_MAP_SAFEGUARDING',
   'BODY_MAP_HIGH_RISK',
   'BODY_MAP_PRESSURE_DAMAGE',
+  'BOWEL_LOOSE_STOOLS',
+  'BOWEL_BLOOD',
+  'BOWEL_NOT_OPENED',
+  'FLUID_BELOW_TARGET',
   'HANDOVER_URGENT',
   'LEAVING_SAFETY_CONCERN',
   'LEAVING_CHECKS_MISSING',
@@ -58,6 +62,11 @@ export const DEFAULT_CARE_ALERT_ROUTES: Record<CareAlertKind, CareAlertRoute> =
     BODY_MAP_HIGH_RISK: { tier: 'BELL', carerAction: 'NONE', dialog: false },
     // BM-R3 / D39: new pressure damage is often reportable (Stop the Pressure; may need a referral).
     BODY_MAP_PRESSURE_DAMAGE: { tier: 'URGENT', carerAction: 'NONE', dialog: false },
+    // BW1 / FL3 (D41): loose stools, constipation and low intake reach the office's bell; blood is urgent.
+    BOWEL_LOOSE_STOOLS: { tier: 'BELL', carerAction: 'NONE', dialog: false },
+    BOWEL_BLOOD: { tier: 'URGENT', carerAction: 'CALL_OFFICE', dialog: false },
+    BOWEL_NOT_OPENED: { tier: 'BELL', carerAction: 'NONE', dialog: false },
+    FLUID_BELOW_TARGET: { tier: 'BELL', carerAction: 'NONE', dialog: false },
     HANDOVER_URGENT: { tier: 'URGENT', carerAction: 'NONE', dialog: false },
     // D13: a "No" on person safe / home secure is urgent.
     LEAVING_SAFETY_CONCERN: {

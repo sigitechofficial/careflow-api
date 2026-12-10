@@ -192,6 +192,23 @@ const ALERT_LABELS: Record<
     description:
       'A pressure area at or above the level set in "New pressure damage starts at" (Body map).',
   },
+  BOWEL_LOOSE_STOOLS: {
+    label: 'Bowels: loose stools',
+    description:
+      'Loose stools (Bristol type 6–7) reached the number set in "Loose stools before the office is alerted" within 24 hours.',
+  },
+  BOWEL_BLOOD: {
+    label: 'Bowels: blood or black stool',
+    description: 'A bowel record with fresh or dark blood, or a black or red stool.',
+  },
+  BOWEL_NOT_OPENED: {
+    label: 'Bowels: not opened',
+    description: 'No bowel movement recorded for the number of days set in "Bowels not opened for".',
+  },
+  FLUID_BELOW_TARGET: {
+    label: 'Fluids: below the daily target',
+    description: "By the check time, the day's recorded intake is below the client's daily fluid target.",
+  },
   HANDOVER_URGENT: {
     label: 'Urgent handover',
     description: 'A handover the carer marked Urgent or High.',
@@ -865,6 +882,103 @@ const obsGlucoseTiming = choiceRule(
   'Choose whether timing is required.',
 );
 
+// ---------------------------------------------------------------------------
+// FL3 / BW1 (D41): fluid target and bowel alerts
+// ---------------------------------------------------------------------------
+
+function wholeNumberRule(
+  base: Omit<NumberRule, 'kind' | 'parse'>,
+  what: string,
+): NumberRule {
+  return {
+    ...base,
+    kind: 'number',
+    parse(raw) {
+      if (raw === null && base.allowOff) return null;
+      if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+        throw new CarePolicyValueError(`Enter ${what}${base.allowOff ? ', or switch it off' : ''}.`);
+      }
+      const v = Math.floor(raw);
+      if (v < base.min || v > base.max) {
+        throw new CarePolicyValueError(`Must be between ${base.min} and ${base.max} ${base.unit}.`);
+      }
+      return v;
+    },
+  };
+}
+
+const fluidDailyTargetMl = wholeNumberRule(
+  {
+    key: 'FLUID_DAILY_TARGET_ML',
+    group: 'CARE_RECORDS',
+    label: 'Daily fluid target',
+    description:
+      'Shown to carers with the running total for the day, and used for the "below target" check. Usually set per client from their care plan.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: null,
+    decision: 'D41 (FL3)',
+    unit: 'ml',
+    min: 100,
+    max: 5000,
+    allowOff: true,
+  },
+  'a number of ml',
+);
+
+const fluidBelowTargetCheckHour = wholeNumberRule(
+  {
+    key: 'FLUID_BELOW_TARGET_CHECK_HOUR',
+    group: 'CARE_RECORDS',
+    label: 'Check the fluid target at (hour of the day)',
+    description:
+      'At this hour (organisation time), clients with a daily target whose recorded intake is below it raise "Fluids: below the daily target". Off: no check.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 18,
+    decision: 'D41 (FL3)',
+    unit: "o'clock (24-hour)",
+    min: 6,
+    max: 23,
+    allowOff: true,
+  },
+  'an hour from 6 to 23',
+);
+
+const bowelLooseStoolAlertCount = wholeNumberRule(
+  {
+    key: 'BOWEL_LOOSE_STOOL_ALERT_COUNT',
+    group: 'CARE_RECORDS',
+    label: 'Loose stools before the office is alerted',
+    description:
+      'Loose stools (Bristol type 6–7) within 24 hours that raise "Bowels: loose stools". 1 alerts on every loose stool. Each one is marked abnormal on the record either way.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 2,
+    decision: 'D41 (BW1)',
+    unit: 'in 24 hours',
+    min: 1,
+    max: 10,
+    allowOff: true,
+  },
+  'a number from 1 to 10',
+);
+
+const bowelNotOpenedDays = wholeNumberRule(
+  {
+    key: 'BOWEL_NOT_OPENED_DAYS',
+    group: 'CARE_RECORDS',
+    label: 'Bowels not opened for',
+    description:
+      'Raises "Bowels: not opened" once when no bowel movement has been recorded for this many days (checked daily, for clients with bowel records in the last 14 days). Off: no check.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: null,
+    decision: 'D41 (BW1)',
+    unit: 'days',
+    min: 1,
+    max: 14,
+    allowOff: true,
+  },
+  'a number of days',
+);
+
 export const UNABLE_TO_START_FOLLOW_UP_REQUIRED_OPTIONS: CarePolicyOption[] = [
   { value: 'ALL', label: 'For every reason' },
   {
@@ -1291,6 +1405,10 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   bodyMapPressureDamageAction,
   bodyMapCarerUpdates,
   obsGlucoseTiming,
+  fluidDailyTargetMl,
+  fluidBelowTargetCheckHour,
+  bowelLooseStoolAlertCount,
+  bowelNotOpenedDays,
   handledAlertInBell,
   ...alertMinutesRules,
   urgentAlertEmail,

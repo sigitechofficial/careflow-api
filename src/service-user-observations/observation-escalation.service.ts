@@ -1,5 +1,7 @@
 import { ObservationThresholdsService } from './observation-thresholds.service';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { type BowelGrade, gradeBowel, isLooseStool } from './observation-bowel.util';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CareAlertService,
@@ -61,6 +63,7 @@ export class ObservationEscalationService {
     private readonly prisma: PrismaService,
     private readonly careAlerts: CareAlertService,
     private readonly thresholds: ObservationThresholdsService,
+    @Optional() private readonly policies?: CarePolicyService,
   ) {}
 
   /** Organisation thresholds, the client's own overrides, then their usual-parameter bands. */
@@ -111,8 +114,13 @@ export class ObservationEscalationService {
     let severity: ObservationSeverity = 'NORMAL';
     let grades: FieldGrade[] = [];
     let news2: News2Score | null = null;
+    let bowel: BowelGrade | null = null;
 
-    if (typeCode === 'NEWS2') {
+    if (typeCode === 'BOWEL_MOVEMENT') {
+      // BW1: loose stools (Type 6–7) and blood are abnormal; the office alert follows "Bowel alerts".
+      bowel = gradeBowel(input.payload ?? {});
+      severity = bowel.severity;
+    } else if (typeCode === 'NEWS2') {
       const params = parseNews2Payload(input.payload ?? {});
       if (params) {
         const su = await this.prisma.serviceUser.findFirst({
@@ -139,17 +147,15 @@ export class ObservationEscalationService {
       }
     }
 
-    const kind = this.alertKind(severity, news2);
+    const bowelAlert = bowel ? await this.bowelAlert(input, bowel) : null;
+    const kind = bowel ? (bowelAlert?.kind ?? null) : this.alertKind(severity, news2);
     let alert: CareAlertResult | null = null;
     if (kind) {
       const employeeName = await this.employeeName(input.employeeId);
-      const { title, detail } = this.alertText(
-        input,
-        severity,
-        grades,
-        news2,
-        employeeName,
-      );
+      const by = employeeName ? ` Recorded by ${employeeName}.` : '';
+      const { title, detail } = bowelAlert
+        ? { title: bowelAlert.title, detail: `${bowelAlert.detail}${by}` }
+        : this.alertText(input, severity, grades, news2, employeeName);
       alert = await this.careAlerts.raise({
         kind,
         serviceUserId: input.serviceUserId,
@@ -199,7 +205,7 @@ export class ObservationEscalationService {
           serverSeverity: severity,
           // OB1: kept with the reading so every later read tells the carer the truth.
           officeAlerted: alert?.officeAlerted ?? false,
-          escalationMessage: this.carerMessage(severity, news2, alert),
+          escalationMessage: this.carerMessage(severity, news2, alert, bowel),
         },
         severity,
         news2Band: news2?.band ?? null,
@@ -221,7 +227,58 @@ export class ObservationEscalationService {
       officeAlerted: alert?.officeAlerted ?? false,
       alertId: alert?.alertId ?? null,
       carerAction,
-      message: this.carerMessage(severity, news2, alert),
+      message: this.carerMessage(severity, news2, alert, bowel),
+    };
+  }
+
+  /**
+   * BW1: blood always goes to the office (route BOWEL_BLOOD); loose stools once the count in 24
+   * hours reaches BOWEL_LOOSE_STOOL_ALERT_COUNT (once per 24-hour run, not on every stool after).
+   */
+  private async bowelAlert(
+    input: { observationId: string; observationTypeId: string; serviceUserId: string },
+    bowel: BowelGrade,
+  ): Promise<{ kind: CareAlertKind; title: string; detail: string } | null> {
+    if (bowel.blood) {
+      return {
+        kind: 'BOWEL_BLOOD',
+        title: 'Bowels: blood or black stool',
+        detail: `${bowel.reasons.join('. ')}.`,
+      };
+    }
+    if (!bowel.loose) return null;
+    const threshold = this.policies
+      ? await this.policies.value<number | null>('BOWEL_LOOSE_STOOL_ALERT_COUNT', {
+          serviceUserId: input.serviceUserId,
+        })
+      : 2;
+    if (threshold == null) return null;
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const recent = await this.prisma.serviceUserObservation.findMany({
+      where: {
+        serviceUserId: input.serviceUserId,
+        observationTypeId: input.observationTypeId,
+        deletedAt: null,
+        recordedAt: { gte: since },
+      },
+      select: { id: true, payload: true, escalationAlertId: true },
+    });
+    const loose = recent.filter(
+      (r) =>
+        r.id === input.observationId ||
+        isLooseStool(
+          r.payload && typeof r.payload === 'object' && !Array.isArray(r.payload)
+            ? (r.payload as Record<string, unknown>)
+            : null,
+        ),
+    );
+    const count = loose.some((r) => r.id === input.observationId) ? loose.length : loose.length + 1;
+    const alreadyAlerted = loose.some((r) => Boolean(r.escalationAlertId));
+    if (count < threshold || alreadyAlerted) return null;
+    return {
+      kind: 'BOWEL_LOOSE_STOOLS',
+      title: `Bowels: ${count} loose stool${count === 1 ? '' : 's'} in 24 hours`,
+      detail: `${bowel.reasons.join('. ')}. ${count} loose stool${count === 1 ? '' : 's'} (type 6–7) in the last 24 hours: check for infection and dehydration.`,
     };
   }
 
@@ -276,9 +333,12 @@ export class ObservationEscalationService {
     severity: ObservationSeverity,
     news2: News2Score | null,
     alert: CareAlertResult | null,
+    bowel?: BowelGrade | null,
   ): string | null {
     if (severity === 'NORMAL' && !news2?.total) return null;
-    const what = news2
+    const what = bowel
+      ? `${bowel.reasons.join('. ')} recorded.`
+      : news2
       ? `NEWS2 ${news2.total} (${news2.band === 'LOW' ? 'low' : news2.band.toLowerCase()}).`
       : severity === 'CRITICAL'
         ? 'Critical reading.'

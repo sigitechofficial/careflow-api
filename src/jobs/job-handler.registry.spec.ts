@@ -31,6 +31,7 @@ import { InvoiceRunCalculationRecoveryJob } from '../billing/invoice-run-calcula
 import { ConversionSideEffectsService } from '../crm/conversion-side-effects.service';
 import { SosEscalationJob } from '../ecm/sos-escalation.job';
 import { OfficeAlertDigestJob } from '../ecm/office-alert-digest.job';
+import { CareChartChecksJob } from '../service-user-observations/care-chart-checks.job';
 import { jobSuccess } from './job-run.types';
 
 @Injectable()
@@ -66,7 +67,7 @@ describe('JobHandlerRegistry', () => {
 });
 
 describe('job classes', () => {
-  it('each of the 22 jobs has exactly one @JobHandler method', () => {
+  it('each of the 23 jobs has exactly one @JobHandler method', () => {
     const classes = [
       SurveyDistributionJob,
       VisitStartReminderJob,
@@ -92,6 +93,7 @@ describe('job classes', () => {
       OfficeRemindersJob,
       SosEscalationJob,
       OfficeAlertDigestJob,
+      CareChartChecksJob,
     ];
     const found: string[] = [];
     for (const cls of classes) {
