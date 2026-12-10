@@ -1,3 +1,4 @@
+import { medicineIsTimeSensitive } from '../scheduling/time-sensitive-visit.util';
 import { carerMayUpdateBodyMapRecord } from '../body-map/body-map-carer-updates.util';
 import { VISIT_CARE_NOT_DELIVERED_REASON_CODES } from '../scheduling/visit-care-not-delivered-reason.util';
 import { consentTimelineEvent } from './visit-timeline-events.util';
@@ -4591,9 +4592,15 @@ export class EmployeeAppVisitsService {
           select: { id: true, dueTime: true },
           take: 5,
         },
+        // The pack's admin rules can make a medicine time-critical (same rule as the MAR row).
+        medicationPack: { select: { adminRules: true } },
       },
     });
     if (!med) throw new NotFoundException('Medication not found for this visit');
+    const medTimeCritical = medicineIsTimeSensitive({
+      timeCritical: med.timeCritical,
+      adminRules: med.medicationPack?.adminRules,
+    });
 
     const allergies = await this.loadAllergies(ctx.job.serviceUserId);
     // JRY-134: by drug class, not by text (a penicillin allergy flags Amoxicillin).
@@ -4721,6 +4728,7 @@ export class EmployeeAppVisitsService {
         minutesFromDue,
         timeCritical: Boolean(med.timeCritical),
         medicineToleranceMinutes: med.timeToleranceMinutes,
+        adminRules: med.medicationPack?.adminRules,
         settings: marSettings,
       });
       if (window.outside && marSettings.windowMode !== 'OFF') {
@@ -4939,7 +4947,7 @@ export class EmployeeAppVisitsService {
         occurredAt: recordedAt,
         actorEmployeeId: employeeId,
         isPrn,
-        timeCritical: Boolean(med.timeCritical),
+        timeCritical: medTimeCritical,
         outsideWindowMinutes,
         timingExceptionReason,
         metadata: { medicationId: med.id, scheduledJobId: jobId },
@@ -8513,15 +8521,15 @@ export class EmployeeAppVisitsService {
         'schedules' in m && m.schedules[0]?.dueTime ? String(m.schedules[0].dueTime) : null;
       const scheduledDoseId = isPrn ? `${m.id}:prn` : `${m.id}:${dueTime ?? 'dose'}`;
       // MD6 / JRY-79: the dose's due instant and its window (same rule as the write).
-      const rowTimeCritical = Boolean(m.timeCritical) || Boolean(adminRules.timeCritical);
       const rowDueAt =
         !isPrn && dueTime ? doseDueAt(ctx.primaryVisit.scheduledStartDateTime, formatHm(dueTime), ctx.timeZone) : null;
       const rowTolerance = isPrn
         ? null
         : marDoseOutsideWindow({
             minutesFromDue: 0,
-            timeCritical: rowTimeCritical,
+            timeCritical: Boolean(m.timeCritical),
             medicineToleranceMinutes: (m as { timeToleranceMinutes?: number | null }).timeToleranceMinutes,
+            adminRules,
             settings: marWindowSettings,
           }).toleranceMinutes;
       const prnInfo = isPrn && 'prnMinGapHours' in m ? prnInfoFor(m) : null;

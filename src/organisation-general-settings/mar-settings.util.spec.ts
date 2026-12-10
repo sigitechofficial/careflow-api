@@ -38,3 +38,29 @@ describe('marDoseOutsideWindow', () => {
     expect(marDoseOutsideWindow({ minutesFromDue: 20, timeCritical: true, medicineToleranceMinutes: null, settings }).outside).toBe(false);
   });
 });
+
+describe('marDoseOutsideWindow: pack admin rules (time-critical follow-up)', () => {
+  const settings = parseMarSettings({ marDoseWindowMode: 'REASON', marDoseWindowMinutes: 60, marRequireCheckIn: false });
+  it('a medicine made time-critical by its pack uses the pack tolerance, as the MAR row does', () => {
+    expect(
+      marDoseOutsideWindow({
+        minutesFromDue: 20,
+        timeCritical: false,
+        medicineToleranceMinutes: null,
+        adminRules: { timeCritical: true, timeToleranceMinutes: 15 },
+        settings,
+      }),
+    ).toEqual({ outside: true, toleranceMinutes: 15 });
+  });
+  it('a pack marked time-critical with no tolerance uses 30 minutes, not the organisation window', () => {
+    expect(
+      marDoseOutsideWindow({
+        minutesFromDue: 40,
+        timeCritical: false,
+        medicineToleranceMinutes: null,
+        adminRules: { timeCritical: true },
+        settings,
+      }),
+    ).toEqual({ outside: true, toleranceMinutes: 30 });
+  });
+});

@@ -1,3 +1,4 @@
+import { medicineIsTimeSensitive } from '../scheduling/time-sensitive-visit.util';
 import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import {
   MedicationAdministrationStatus,
@@ -235,7 +236,7 @@ export class MedicationAdministrationService {
     await assertServiceUserExists(this.prisma, serviceUserId);
     const med = await this.prisma.serviceUserMedication.findFirst({
       where: { id: dto.serviceUserMedicationId, serviceUserId, deletedAt: null },
-      include: { route: true },
+      include: { route: true, medicationPack: { select: { adminRules: true } } },
     });
     if (!med) throw new BadRequestException('Medication does not belong to this service user');
 
@@ -350,7 +351,7 @@ export class MedicationAdministrationService {
       occurredAt: created.actualDateTime ?? created.scheduledDateTime ?? created.createdAt,
       actorUserId: userId,
       isPrn: created.isPrn,
-      timeCritical: Boolean(med.timeCritical),
+      timeCritical: medicineIsTimeSensitive({ timeCritical: med.timeCritical, adminRules: med.medicationPack?.adminRules }),
       metadata: { medicationId: med.id },
     });
 
