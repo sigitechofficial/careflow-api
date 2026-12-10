@@ -548,3 +548,28 @@ export function timingReasonSide(a: Pick<VisitDeliveryAssessment, 'durationExcep
   }
   return null;
 }
+
+/** RT9: the refusal wording when a timing reason is missing, readable for carers and the office. */
+export function timingReasonMessage(
+  a: Pick<
+    VisitDeliveryAssessment,
+    'durationExceptions' | 'timingStatus' | 'plannedDurationMinutes' | 'actualDurationMinutes' | 'startVarianceMinutes'
+  >,
+): string {
+  const side = timingReasonSide(a);
+  const planned = a.plannedDurationMinutes;
+  const actual = a.actualDurationMinutes;
+  const mins = (n: number) => `${n} minute${n === 1 ? '' : 's'}`;
+  if (side?.part === 'END' && planned != null && actual != null) {
+    return side.side === 'late'
+      ? `This visit ran ${mins(actual - planned)} over the planned ${planned}. Choose a reason for the late clock-out.`
+      : `This visit lasted ${mins(actual)} of the planned ${planned}. Choose a reason for the early clock-out.`;
+  }
+  if (side?.part === 'START' && a.startVarianceMinutes != null) {
+    const v = Math.abs(a.startVarianceMinutes);
+    return side.side === 'late'
+      ? `The visit started ${mins(v)} late. Choose a reason for the late arrival.`
+      : `The visit started ${mins(v)} early. Choose a reason for the early arrival.`;
+  }
+  return 'Choose a reason for the visit timing.';
+}

@@ -60,6 +60,7 @@ import { VisitTimelineService } from '../employee-app/visit-timeline.service';
 import {
   assessVisitDeliveryFromJobLike,
   resolveVisitDeliveryToleranceMinutes,
+  timingReasonMessage,
   timingReasonSide,
 } from '../scheduling/visit-delivery-assessment.util';
 import {
@@ -1331,11 +1332,7 @@ export class ScheduledJobsHousekeepingService {
           // RT8: a code and the side, so the app can reopen the right reason section.
           throw new BadRequestException({
             code: 'TIMING_REASON_REQUIRED',
-            message: `A structured timing exception reason is required for ${deliveryAssessment.timingLabel}${
-              deliveryAssessment.durationExceptions.length
-                ? ` / ${deliveryAssessment.durationExceptions.join(', ')}`
-                : ''
-            }.`,
+            message: timingReasonMessage(deliveryAssessment),
             ...timingReasonSide(deliveryAssessment),
             timingStatus: deliveryAssessment.timingStatus,
             durationExceptions: deliveryAssessment.durationExceptions,
@@ -1359,21 +1356,29 @@ export class ScheduledJobsHousekeepingService {
           Math.round((actualEnd.getTime() - actualStart.getTime()) / 60_000),
         );
         if (actualMinutes > plannedMinutes && !careNotDelivered) {
-          // Prefer explicit overrunReason; otherwise accept structured timing exception
-          // (mobile apps should not need two near-duplicate reason fields).
+          // RT9 (run 29): whether an overrun needs a reason is the RT8 rule (deliveryAssessment, the
+          // ECM long-visit tolerance), not "any minute over". A reason the carer gave is kept as the
+          // overrun reason even within tolerance. Prefer explicit overrunReason, then the structured
+          // reason (stored above, or sent when no reason was required), then its notes.
+          const sentCode = (timingExceptionReasonCode ?? dto.timingExceptionReasonCode)?.trim() ?? '';
           const fromDto = dto.overrunReason?.trim() ?? '';
-          const fromTimingNotes = timingExceptionNotes?.trim() ?? '';
-          const fromTimingCode = timingExceptionReasonCode
-            ? VISIT_TIMING_EXCEPTION_REASONS.find((r) => r.code === timingExceptionReasonCode)
-                ?.label ?? timingExceptionReasonCode
+          const fromTimingNotes = (timingExceptionNotes ?? dto.timingExceptionNotes)?.trim() ?? '';
+          const fromTimingCode = sentCode
+            ? (VISIT_TIMING_EXCEPTION_REASONS.find((r) => r.code === sentCode)?.label ?? sentCode)
             : '';
-          const resolved = fromDto || fromTimingNotes || fromTimingCode;
-          if (!resolved) {
-            throw new BadRequestException(
-              `Actual time (${actualMinutes} min) exceeds planned (${plannedMinutes} min). Provide overrunReason or timingExceptionReasonCode for the ${actualMinutes - plannedMinutes} min overrun.`,
-            );
+          const resolved = fromDto || fromTimingCode || fromTimingNotes;
+          if (!resolved && deliveryAssessment.durationExceptions.includes('OVERRUN')) {
+            // Normally refused by the timing gate above; kept so an overrun can never close unexplained.
+            throw new BadRequestException({
+              code: 'TIMING_REASON_REQUIRED',
+              message: timingReasonMessage(deliveryAssessment),
+              part: 'END',
+              side: 'late',
+              timingStatus: deliveryAssessment.timingStatus,
+              durationExceptions: deliveryAssessment.durationExceptions,
+            });
           }
-          overrunReason = resolved;
+          overrunReason = resolved || null;
         }
       }
     }

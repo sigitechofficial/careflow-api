@@ -96,7 +96,8 @@ export class CompleteJobDto {
   carerActuals?: CompleteJobCarerActualDto[];
 
   @ApiPropertyOptional({
-    description: 'Required when actual duration exceeds planned duration — why the visit ran longer',
+    description:
+      'Why the visit ran longer. Required only when the overrun is past the ECM long-visit tolerance (RT8/RT9); a structured timingExceptionReasonCode also satisfies it.',
   })
   @IsOptional()
   @IsString()
