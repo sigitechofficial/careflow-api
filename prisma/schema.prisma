@@ -9022,6 +9022,8 @@ enum VisitAttendanceEventType {
   CHECK_IN
   CHECK_OUT
   EN_ROUTE
+  /// RC1 / D2: the carer reached the visit but could not start it, without clocking in.
+  ARRIVAL_ATTEMPT
 
   @@schema("scheduling")
 }
@@ -9655,6 +9657,25 @@ enum EcmExceptionLifecycle {
 /**
  * Operational ECM exception with accountable follow-up lifecycle (BE1.11 / GAP2 foundation).
  */
+/// RC1 / D2 (X14, A9): a step the office took after an alert, e.g. phoned the next of kin after
+/// "Unable to start: no answer". The step comes from the UNABLE_TO_START_FOLLOW_UP_ACTIONS policy; its
+/// label is kept so an old log reads the same after the list changes.
+model EcmExceptionFollowUp {
+  id              String   @id @default(uuid()) @db.Uuid
+  ecmExceptionId  String   @db.Uuid
+  actionCode      String   @db.VarChar(64)
+  actionLabel     String   @db.VarChar(120)
+  note            String?
+  occurredAt      DateTime
+  createdByUserId String   @db.Uuid
+  createdAt       DateTime @default(now())
+
+  ecmException EcmException @relation(fields: [ecmExceptionId], references: [id], onDelete: Cascade)
+
+  @@index([ecmExceptionId, occurredAt])
+  @@schema("scheduling")
+}
+
 model EcmException {
   id                    String                @id @default(uuid()) @db.Uuid
   scheduledJobId        String                @db.Uuid
@@ -9685,6 +9706,7 @@ model EcmException {
   notificationEvidence EcmNotificationEvidence[]
   visitAreaLock        VisitAreaLock?
   checkInMethodGrant   VisitCheckInMethodGrant?
+  followUps            EcmExceptionFollowUp[]
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
   supersededByResetId String?             @db.Uuid
@@ -9778,9 +9800,9 @@ model VisitCheckInMethodGrant {
   createdAt           DateTime                      @default(now())
   updatedAt           DateTime                      @updatedAt
 
-  scheduledJob ScheduledJob                           @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
-  ecmException EcmException?                          @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
-  officeReason VisitManualAuthorisationReasonCatalog? @relation(fields: [officeReasonId], references: [id], onDelete: SetNull)
+  scheduledJob     ScheduledJob                           @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
+  ecmException     EcmException?                          @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
+  officeReason     VisitManualAuthorisationReasonCatalog? @relation(fields: [officeReasonId], references: [id], onDelete: SetNull)
   attendanceEvents VisitAttendanceEvent[]
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).

@@ -637,46 +637,165 @@ const taskOutcomeReasons: ReasonListRule = {
   appliesWhen:
     'The carer app offers the list once its update (TK7 proposal) is released.',
   maxItems: TASK_OUTCOME_REASONS_MAX,
-  parse(raw) {
-    if (!Array.isArray(raw))
-      throw new CarePolicyValueError('The reasons must be a list.');
-    if (raw.length === 0 || raw.length > TASK_OUTCOME_REASONS_MAX) {
+  parse: (raw) => parseReasonList(raw, TASK_OUTCOME_REASONS_MAX),
+};
+
+/** An office-managed list: 1..max items, unique codes, at least one in use. */
+function parseReasonList(raw: unknown, max: number): TaskOutcomeReason[] {
+  if (!Array.isArray(raw))
+    throw new CarePolicyValueError('The reasons must be a list.');
+  if (raw.length === 0 || raw.length > max) {
+    throw new CarePolicyValueError(`Keep between 1 and ${max} reasons.`);
+  }
+  const seen = new Set<string>();
+  const out = raw.map((item: unknown) => {
+    const r = asRecord(item);
+    const label = typeof r.label === 'string' ? r.label.trim() : '';
+    if (!label || label.length > 80) {
       throw new CarePolicyValueError(
-        `Keep between 1 and ${TASK_OUTCOME_REASONS_MAX} reasons.`,
+        'Each reason needs a name of up to 80 characters.',
       );
     }
-    const seen = new Set<string>();
-    const out = raw.map((item: unknown) => {
-      const r = asRecord(item);
-      const label = typeof r.label === 'string' ? r.label.trim() : '';
-      if (!label || label.length > 80) {
-        throw new CarePolicyValueError(
-          'Each reason needs a name of up to 80 characters.',
-        );
-      }
-      const given =
-        typeof r.code === 'string' ? r.code.trim().toUpperCase() : '';
-      const code = /^[A-Z0-9_]{1,64}$/.test(given)
-        ? given
-        : reasonCodeFromLabel(label);
-      if (seen.has(code))
-        throw new CarePolicyValueError(
-          `Two reasons have the same code (${code}).`,
-        );
-      seen.add(code);
-      return {
-        code,
-        label,
-        needsNote: r.needsNote === true,
-        active: r.active !== false,
-      };
-    });
-    if (!out.some((r) => r.active)) {
-      throw new CarePolicyValueError('Keep at least one reason in use.');
-    }
-    return out;
+    const given = typeof r.code === 'string' ? r.code.trim().toUpperCase() : '';
+    const code = /^[A-Z0-9_]{1,64}$/.test(given)
+      ? given
+      : reasonCodeFromLabel(label);
+    if (seen.has(code))
+      throw new CarePolicyValueError(
+        `Two reasons have the same code (${code}).`,
+      );
+    seen.add(code);
+    return {
+      code,
+      label,
+      needsNote: r.needsNote === true,
+      active: r.active !== false,
+    };
+  });
+  if (!out.some((r) => r.active)) {
+    throw new CarePolicyValueError('Keep at least one reason in use.');
+  }
+  return out;
+}
+
+/**
+ * RC1 / D2: "Unable to start" before clock-in. Allowed by default, so a carer is never made to clock
+ * in at an empty house (X11). "At the address" needs the phone's location inside the visit area.
+ */
+export const UNABLE_TO_START_BEFORE_CLOCK_IN_OPTIONS: CarePolicyOption[] = [
+  { value: 'ALLOW', label: 'Allow' },
+  {
+    value: 'AT_ADDRESS',
+    label: 'Allow only at the address (location in the visit area)',
   },
+  { value: 'CLOCK_IN_FIRST', label: 'Carer must clock in first' },
+];
+
+const unableToStartBeforeClockIn = choiceRule(
+  {
+    key: 'UNABLE_TO_START_BEFORE_CLOCK_IN',
+    group: 'CARER_APP',
+    label: 'Report "Unable to start" before clocking in',
+    description:
+      'Without clocking in, the report is saved as an arrival attempt (with location if the phone has it), never as a clock-in. "Carer must clock in first" makes a carer at an empty house record that care started.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'ALLOW',
+    decision: 'D2 (X11)',
+    appliesWhen:
+      'The carer app offers it next to Clock in once its update (RC1 proposal) is released; until then carers report after clocking in.',
+    options: UNABLE_TO_START_BEFORE_CLOCK_IN_OPTIONS,
+  },
+  'Choose when "Unable to start" can be reported.',
+);
+
+/** D2: the standard no-reply steps, in order. */
+export const DEFAULT_UNABLE_TO_START_FOLLOW_UP_ACTIONS: TaskOutcomeReason[] = [
+  {
+    code: 'ON_SITE_CHECKS',
+    label: 'On-site checks (knock, windows, letterbox, key safe)',
+    needsNote: false,
+    active: true,
+  },
+  {
+    code: 'PHONED_PERSON',
+    label: 'Phoned the person',
+    needsNote: false,
+    active: true,
+  },
+  {
+    code: 'NEIGHBOURS_WARDEN',
+    label: 'Neighbours or warden',
+    needsNote: false,
+    active: true,
+  },
+  {
+    code: 'NEXT_OF_KIN',
+    label: 'Next of kin or emergency contact',
+    needsNote: false,
+    active: true,
+  },
+  {
+    code: 'OTHER_AGENCIES',
+    label: 'Other agencies (GP, district nurse, day centre)',
+    needsNote: false,
+    active: true,
+  },
+  { code: 'HOSPITALS', label: 'Hospitals', needsNote: false, active: true },
+  {
+    code: 'POLICE_WELFARE_CHECK',
+    label: 'Police welfare check',
+    needsNote: false,
+    active: true,
+  },
+  {
+    code: 'PERSON_FOUND_SAFE',
+    label: 'Person found / safe',
+    needsNote: false,
+    active: true,
+  },
+  { code: 'OTHER', label: 'Other', needsNote: true, active: true },
+];
+
+export const UNABLE_TO_START_FOLLOW_UP_ACTIONS_MAX = 30;
+
+const unableToStartFollowUpActions: ReasonListRule = {
+  kind: 'reasonList',
+  key: 'UNABLE_TO_START_FOLLOW_UP_ACTIONS',
+  group: 'ALERTS',
+  label: '"Unable to start" follow-up steps',
+  description:
+    'The office logs each step it takes after a carer could not start a visit (who was called, what was checked). Retire a step instead of deleting it: old logs keep its name.',
+  levels: ['ORGANISATION'],
+  default: DEFAULT_UNABLE_TO_START_FOLLOW_UP_ACTIONS,
+  decision: 'D2 (X14, A9)',
+  maxItems: UNABLE_TO_START_FOLLOW_UP_ACTIONS_MAX,
+  parse: (raw) => parseReasonList(raw, UNABLE_TO_START_FOLLOW_UP_ACTIONS_MAX),
 };
+
+export const UNABLE_TO_START_FOLLOW_UP_REQUIRED_OPTIONS: CarePolicyOption[] = [
+  { value: 'ALL', label: 'For every reason' },
+  {
+    value: 'URGENT_REASONS',
+    label: 'Only for urgent reasons (no answer, unsafe, deceased)',
+  },
+  { value: 'NEVER', label: 'Never' },
+];
+
+const unableToStartFollowUpRequired = choiceRule(
+  {
+    key: 'UNABLE_TO_START_FOLLOW_UP_REQUIRED',
+    group: 'ALERTS',
+    label:
+      'A follow-up step is logged before "Unable to start" can be resolved',
+    description:
+      'The office must log at least one follow-up step (and a resolution reason) before resolving the alert, so a person nobody has seen is never closed off without a check.',
+    levels: ['ORGANISATION'],
+    default: 'ALL',
+    decision: 'D2 (X14, A9)',
+    options: UNABLE_TO_START_FOLLOW_UP_REQUIRED_OPTIONS,
+  },
+  'Choose when a follow-up step is needed.',
+);
 
 export const TASK_PARTIAL_DECLINED_REQUIRES_OPTIONS: CarePolicyOption[] = [
   { value: 'REASON_AND_NOTE', label: 'A reason and a note' },
@@ -963,6 +1082,9 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   taskOutcomeReasons,
   taskPartialDeclinedRequires,
   taskConsentMode,
+  unableToStartBeforeClockIn,
+  unableToStartFollowUpActions,
+  unableToStartFollowUpRequired,
   handledAlertInBell,
   ...alertMinutesRules,
   urgentAlertEmail,

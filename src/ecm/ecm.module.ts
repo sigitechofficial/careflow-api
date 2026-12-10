@@ -1,3 +1,4 @@
+import { EcmFollowUpService } from './ecm-follow-up.service';
 import { SosEscalationJob } from './sos-escalation.job';
 import { OfficeAlertDigestJob } from './office-alert-digest.job';
 import { OfficeAlertDeliveryService } from './office-alert-delivery.service';
@@ -53,6 +54,7 @@ import { VisitCheckInMethodGrantService } from './visit-check-in-method-grant.se
     EcmScheduleVersionService,
     EcmAlertService,
     EcmExceptionLifecycleService,
+    EcmFollowUpService,
     OfficeAlertDeliveryService,
     SosEscalationJob,
     OfficeAlertDigestJob,

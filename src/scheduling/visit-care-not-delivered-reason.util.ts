@@ -4,6 +4,7 @@
  */
 
 export const VISIT_CARE_NOT_DELIVERED_REASON_CODES = [
+  'NO_ANSWER',
   'CLIENT_NOT_HOME',
   'CLIENT_IN_HOSPITAL',
   'CLIENT_DECEASED',
@@ -24,9 +25,17 @@ export type VisitCareNotDeliveredReasonMeta = {
 
 export const VISIT_CARE_NOT_DELIVERED_REASONS: VisitCareNotDeliveredReasonMeta[] = [
   {
+    // RC1 / D2: urgent. Nobody answered and the person was not seen, so they may need help.
+    code: 'NO_ANSWER',
+    label: 'No answer, person not seen',
+    description: 'Nobody answered and the person was not seen. The office treats this as urgent.',
+    requiresNotes: true,
+  },
+  {
     code: 'CLIENT_NOT_HOME',
     label: 'Client not at home',
-    description: 'Carer arrived but the client was not at the address.',
+    description:
+      'The person is known to be out and safe (for example, family say they are away). If you do not know they are safe, choose "No answer, person not seen".',
     requiresNotes: true,
   },
   {

@@ -1,3 +1,4 @@
+import { EcmFollowUpService } from './ecm-follow-up.service';
 import {
   Body,
   Controller,
@@ -34,6 +35,7 @@ import {
   CloseSosEcmExceptionDto,
   DecideCheckInMethodGrantDto,
   ResolveEcmExceptionDto,
+  AddEcmFollowUpDto,
 } from './dto/ecm-exception.dto';
 import { VisitAreaLockService } from './visit-area-lock.service';
 import { VisitCheckInMethodGrantService } from './visit-check-in-method-grant.service';
@@ -77,6 +79,7 @@ export class EcmVisitsController {
     private readonly thresholdLookups: EcmThresholdLookupsService,
     private readonly areaLocks: VisitAreaLockService,
     private readonly checkInMethodGrants: VisitCheckInMethodGrantService,
+    private readonly followUps: EcmFollowUpService,
   ) {}
 
   @Get('health')
@@ -522,6 +525,24 @@ export class EcmVisitsController {
     @Body() dto: ResolveEcmExceptionDto,
   ) {
     return this.exceptions.resolve(id, user.id, dto.reasonCode, dto.note);
+  }
+
+  @Get('exceptions/:id/follow-ups')
+  @AnyPermission('ecm.read', 'ecm.monitor', 'ecm.exceptions.manage')
+  @ApiOperation({ summary: 'Follow-up steps logged on an alert, and the steps that can be logged (RC1)' })
+  listFollowUps(@Param('id') id: string) {
+    return this.followUps.list(id);
+  }
+
+  @Post('exceptions/:id/follow-ups')
+  @Permissions('ecm.exceptions.manage')
+  @ApiOperation({ summary: 'Log a follow-up step on an "Unable to start" alert (RC1)' })
+  addFollowUp(
+    @Param('id') id: string,
+    @CurrentUser() user: RequestUser,
+    @Body() dto: AddEcmFollowUpDto,
+  ) {
+    return this.followUps.add(id, user.id, dto);
   }
 
   @Patch('exceptions/:id/close')

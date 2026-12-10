@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import {
   EcmExceptionKind,
   EcmExceptionLifecycle,
@@ -7,6 +7,11 @@ import {
 } from '@prisma/client';
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
 import { sosOfficeTimelineEvent } from '../employee-app/visit-timeline-events.util';
+import {
+  FOLLOW_UP_REQUIRED_MESSAGE,
+  followUpRequiredBeforeResolve,
+  takesFollowUps,
+} from './ecm-follow-up.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CarePolicyService } from '../care-policies/care-policy.service';
@@ -103,6 +108,7 @@ export class EcmExceptionLifecycleService {
       select: STAMP_FIELDS,
     });
     if (!current) throw new NotFoundException('Exception not found');
+    await this.assertFollowUpBeforeResolve(db, id, to, actor);
     const step =
       to === EcmExceptionLifecycle.ACKNOWLEDGED
         ? ('acknowledged' as const)
@@ -190,6 +196,46 @@ export class EcmExceptionLifecycleService {
     } catch {
       // The alert's own state is already saved; a bell refresh failure must not undo it.
     }
+  }
+
+  /**
+   * RC1 / D2 (X14, A9): an office user can't resolve or close "Unable to start" until a follow-up step
+   * is logged, when UNABLE_TO_START_FOLLOW_UP_REQUIRED asks for one. System transitions (a visit reset,
+   * a re-evaluation) are not office decisions and pass.
+   */
+  private async assertFollowUpBeforeResolve(
+    db: Db,
+    id: string,
+    to: EcmExceptionLifecycle,
+    actor: EcmLifecycleActor,
+  ): Promise<void> {
+    if (!actor.userId) return;
+    if (
+      to !== EcmExceptionLifecycle.RESOLVED &&
+      to !== EcmExceptionLifecycle.CLOSED &&
+      to !== EcmExceptionLifecycle.MANAGER_REVIEWED
+    ) {
+      return;
+    }
+    const row = await db.ecmException.findUnique({
+      where: { id },
+      select: { kind: true, lifecycle: true, context: true, scheduledJob: { select: { serviceUserId: true } } },
+    });
+    if (!row || !takesFollowUps(row.kind)) return;
+    // Closing an alert already resolved was checked when it was resolved.
+    if (row.lifecycle === EcmExceptionLifecycle.RESOLVED || row.lifecycle === EcmExceptionLifecycle.MANAGER_REVIEWED) {
+      return;
+    }
+    const policy = this.carePolicy
+      ? await this.carePolicy.value<string>('UNABLE_TO_START_FOLLOW_UP_REQUIRED', {
+          serviceUserId: row.scheduledJob?.serviceUserId ?? null,
+        })
+      : 'ALL';
+    const ctx = row.context && typeof row.context === 'object' ? (row.context as Record<string, unknown>) : {};
+    const reasonCode = typeof ctx.reasonCode === 'string' ? ctx.reasonCode : null;
+    if (!followUpRequiredBeforeResolve(policy, reasonCode)) return;
+    const steps = await db.ecmExceptionFollowUp.count({ where: { ecmExceptionId: id } });
+    if (steps === 0) throw new BadRequestException(FOLLOW_UP_REQUIRED_MESSAGE);
   }
 
   private async isSos(db: Db, id: string): Promise<boolean> {

@@ -1,3 +1,4 @@
+import { VISIT_CARE_NOT_DELIVERED_REASON_CODES } from '../scheduling/visit-care-not-delivered-reason.util';
 import { consentTimelineEvent } from './visit-timeline-events.util';
 import {
   resolveManualCheckInReason,
@@ -489,6 +490,12 @@ type VisitJobRow = Prisma.ScheduledJobGetPayload<{
   };
 }>;
 
+/** The clock-in time kept in the visit metadata, when it is a time. */
+function checkedInAtOf(checkIn: Record<string, unknown> | null | undefined): string | Date | null {
+  const at = checkIn?.checkedInAt;
+  return typeof at === 'string' || at instanceof Date ? at : null;
+}
+
 @Injectable()
 export class EmployeeAppVisitsService {
   private readonly logger = new Logger(EmployeeAppVisitsService.name);
@@ -975,7 +982,11 @@ export class EmployeeAppVisitsService {
         officeContact: workspace.data.officeContact,
         emergencyProtocols: workspace.data.emergencyProtocols,
         incidentCatalog: workspace.data.incidentCatalog,
-        unableToStart: this.buildUnableToStartPayload(ctx, employeeId),
+        unableToStart: this.buildUnableToStartPayload(
+          ctx,
+          employeeId,
+          await this.unableToStartBeforeClockIn(ctx),
+        ),
         welfareOutcomes,
         careConsent,
       },
@@ -3761,10 +3772,24 @@ export class EmployeeAppVisitsService {
       : Boolean(visit.actualStartDateTime) ||
         visit.status === ScheduledVisitStatus.STARTED ||
         Boolean(ctx.checkIn);
-    if (!isCheckedIn) {
+    // RC1 / D2: before clock-in it is an arrival attempt, as the office allows (never a fake clock-in).
+    const beforeClockIn = isCheckedIn ? null : await this.unableToStartBeforeClockIn(ctx);
+    if (beforeClockIn === 'CLOCK_IN_FIRST') {
       contractError(
         'NOT_CHECKED_IN',
-        'Clock in before reporting unable to start visit',
+        'Your office asks you to clock in before reporting unable to start visit',
+      );
+    }
+    let arrivalGeofence: { withinArea: boolean; distanceMeters: number | null } | null = null;
+    if (!isCheckedIn && dto.latitude != null && dto.longitude != null) {
+      arrivalGeofence = await this.evaluateGeofence(ctx, dto.latitude, dto.longitude);
+    }
+    if (beforeClockIn === 'AT_ADDRESS' && !arrivalGeofence?.withinArea) {
+      contractError(
+        'NOT_AT_ADDRESS',
+        arrivalGeofence
+          ? 'You are not at the address. Your office asks you to report unable to start from the address, or to clock in first.'
+          : 'Turn on location so the app can show you are at the address, or clock in first.',
       );
     }
 
@@ -3786,7 +3811,7 @@ export class EmployeeAppVisitsService {
 
     if (!isEmployeeAppUnableToStartReasonCode(dto.reasonCode)) {
       validationError(
-        'reasonCode must be one of: CLIENT_NOT_HOME, CLIENT_IN_HOSPITAL, CLIENT_DECEASED, CLIENT_REFUSED, UNSAFE_SITUATION, OTHER',
+        `reasonCode must be one of: ${VISIT_CARE_NOT_DELIVERED_REASON_CODES.join(', ')}`,
       );
     }
     if (!dto.notes?.trim()) {
@@ -3798,12 +3823,18 @@ export class EmployeeAppVisitsService {
 
     const now = new Date();
     const attemptedAt = parseOccurredAt(dto.attemptedAt, now);
-    const actualStart =
-      myAllocation?.actualStartDateTime ??
-      visit.actualStartDateTime ??
-      (ctx.checkIn?.checkedInAt ? new Date(String(ctx.checkIn.checkedInAt)) : attemptedAt);
-    const actualEnd =
-      attemptedAt.getTime() > actualStart.getTime() ? attemptedAt : now;
+    // Before clock-in the carer was there only at the attempt: start and end are that moment, so no
+    // care time is recorded (pay and billing rules are unchanged, D1).
+    const actualStart = isCheckedIn
+      ? (myAllocation?.actualStartDateTime ??
+        visit.actualStartDateTime ??
+        parseOccurredAt(checkedInAtOf(ctx.checkIn), attemptedAt))
+      : attemptedAt;
+    const actualEnd = !isCheckedIn
+      ? attemptedAt
+      : attemptedAt.getTime() > actualStart.getTime()
+        ? attemptedAt
+        : now;
     const notes = dto.notes.trim();
     const reasonLabel =
       employeeAppUnableToStartReasonLabel(dto.reasonCode) ?? dto.reasonCode;
@@ -3820,6 +3851,45 @@ export class EmployeeAppVisitsService {
       careNotDeliveredNotes: notes,
     });
 
+    if (!isCheckedIn) {
+      await this.attendance.recordEvent({
+        scheduledJobId: jobId,
+        scheduledVisitId: visit.id,
+        jobAllocationId: myAllocation?.id ?? null,
+        employeeId,
+        eventType: VisitAttendanceEventType.ARRIVAL_ATTEMPT,
+        verificationMethod:
+          dto.latitude != null && dto.longitude != null
+            ? VisitAttendanceVerificationMethod.MOBILE_GPS
+            : VisitAttendanceVerificationMethod.MOBILE_MANUAL,
+        occurredAt: attemptedAt,
+        deviceCapturedAt: attemptedAt,
+        clientEventId: dto.idempotencyKey,
+        latitude: dto.latitude ?? null,
+        longitude: dto.longitude ?? null,
+        accuracyMeters: dto.accuracyMeters ?? null,
+        outsideGeofence: arrivalGeofence ? !arrivalGeofence.withinArea : false,
+        distanceMeters: arrivalGeofence?.distanceMeters ?? null,
+        notes: `UNABLE_TO_START:${dto.reasonCode}`,
+      });
+    }
+
+    // OB2's rule: the carer is told the office knows only when the alert was raised.
+    let officeNotified = false;
+    try {
+      const alert = await this.ecmExceptions.raiseUnableToStart({
+        scheduledJobId: jobId,
+        employeeId,
+        reasonCode: dto.reasonCode,
+        reasonLabel,
+        notes,
+        beforeClockIn: !isCheckedIn,
+      });
+      officeNotified = Boolean(alert?.id);
+    } catch (err) {
+      this.logger.error(`Unable-to-start alert for visit ${jobId} failed: ${String(err)}`);
+    }
+
     const auditRecordId = newAuditRecordId();
     const refreshed = await this.loadJobForEmployee(employeeId, jobId).catch(() => ctx);
     const response = {
@@ -3830,7 +3900,8 @@ export class EmployeeAppVisitsService {
       reasonCode: dto.reasonCode,
       notes,
       visitStatus: refreshed.primaryVisit.status,
-      officeNotified: true,
+      checkedIn: isCheckedIn,
+      officeNotified,
     };
 
     await this.mergeEmployeeAppMeta(jobId, (ea) => ({
@@ -3843,9 +3914,9 @@ export class EmployeeAppVisitsService {
         employeeId,
         recordedAt: now.toISOString(),
         auditRecordId,
-        officeNotified: true,
-        // Checked in earlier; report closes the visit as attended / care not delivered.
-        isCheckedIn: true,
+        officeNotified,
+        // RC1: false when reported before clock-in (an arrival attempt).
+        isCheckedIn,
       },
       checkOut: {
         ...(typeof ea.checkOut === 'object' && ea.checkOut
@@ -3881,20 +3952,18 @@ export class EmployeeAppVisitsService {
       writeIdempotencyKey: dto.idempotencyKey,
     });
 
-    try {
-      await this.ecmExceptions.raiseUnableToStart({
-        scheduledJobId: jobId,
-        employeeId,
-        reasonCode: dto.reasonCode,
-        reasonLabel,
-        notes,
-      });
-    } catch {
-      // Visit is already closed; office alert is best-effort.
-    }
-
-    await this.ecmEvaluation.evaluateJobSafe(jobId);
+    // completeJob already evaluated the visit once (RC1: no second evaluation).
     return { data: response };
+  }
+
+  /** RC1 / D2: ALLOW, AT_ADDRESS or CLOCK_IN_FIRST for this visit's client and branch. */
+  private async unableToStartBeforeClockIn(ctx: {
+    job: { serviceUserId: string };
+  }): Promise<string> {
+    if (!this.carePolicies) return 'ALLOW';
+    return this.carePolicies.value<string>('UNABLE_TO_START_BEFORE_CLOCK_IN', {
+      serviceUserId: ctx.job.serviceUserId,
+    });
   }
 
   /**
@@ -4027,7 +4096,8 @@ export class EmployeeAppVisitsService {
 
   private buildUnableToStartPayload(
     ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
-    employeeId?: string,
+    employeeId: string | undefined,
+    beforeClockIn: string,
   ) {
     const visit = ctx.primaryVisit;
     const myAllocation = employeeId
@@ -4052,6 +4122,7 @@ export class EmployeeAppVisitsService {
       isCheckedIn,
       visitClosed,
       existing: this.resolveUnableToStartSummary(ctx),
+      beforeClockIn,
     });
     // Support carers never report unable-to-start on double-up.
     if (

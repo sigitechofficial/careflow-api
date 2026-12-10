@@ -601,6 +601,8 @@ export class EcmExceptionsService {
     reasonCode: string;
     reasonLabel: string;
     notes: string;
+    /** RC1 / D2: reported without clocking in (an arrival attempt). */
+    beforeClockIn?: boolean;
   }) {
     const existing = await this.prisma.ecmException.findFirst({
       where: {
@@ -636,6 +638,7 @@ export class EcmExceptionsService {
           reasonCode: params.reasonCode,
           reasonLabel: params.reasonLabel,
           notes: params.notes,
+          beforeClockIn: params.beforeClockIn ?? false,
         } as Prisma.InputJsonValue,
         responseTargetMinutes: sla.responseTargetMinutes,
         escalationDeadlineAt:
