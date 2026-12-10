@@ -529,3 +529,22 @@ export function assessVisitDeliveryFromJobLike(job: {
     now: job.now,
   });
 }
+
+/**
+ * RT8: which reason a timing exception asks for. The end (early end or short visit: early; overrun:
+ * late) comes first, since that is what the clock-out reason answers; otherwise the start.
+ */
+export function timingReasonSide(a: Pick<VisitDeliveryAssessment, 'durationExceptions' | 'timingStatus'>): {
+  part: 'END' | 'START';
+  side: 'early' | 'late';
+} | null {
+  if (a.durationExceptions.some((c) => c === 'EARLY_END' || c === 'ACTUAL_SHORT_VISIT')) {
+    return { part: 'END', side: 'early' };
+  }
+  if (a.durationExceptions.includes('OVERRUN')) return { part: 'END', side: 'late' };
+  if (a.timingStatus === 'EARLY_ARRIVAL') return { part: 'START', side: 'early' };
+  if (a.timingStatus === 'LATE_START' || a.timingStatus === 'CRITICALLY_LATE') {
+    return { part: 'START', side: 'late' };
+  }
+  return null;
+}

@@ -57,7 +57,11 @@ import {
 } from './visit-cancellation-policy.util';
 import { mapTimelineJob, timelineJobInclude, timelineVisitSelect } from '../scheduling/schedule-timeline.mapper';
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
-import { assessVisitDeliveryFromJobLike } from '../scheduling/visit-delivery-assessment.util';
+import {
+  assessVisitDeliveryFromJobLike,
+  resolveVisitDeliveryToleranceMinutes,
+  timingReasonSide,
+} from '../scheduling/visit-delivery-assessment.util';
 import {
   isAcceptedVisitTimingExceptionReason,
   VISIT_TIMING_EXCEPTION_REASONS,
@@ -1082,6 +1086,19 @@ export class ScheduledJobsHousekeepingService {
     });
   }
 
+  /** RT8: minutes a start may be early or late before it needs a reason (the assessment's rule). */
+  async startToleranceMinutes(
+    slot?: { timeCritical?: boolean | null; timeToleranceMinutes?: number | null } | null,
+  ): Promise<number> {
+    const t = await this.ecmEvaluation.clockOutThresholds(slot);
+    return resolveVisitDeliveryToleranceMinutes({
+      timeCritical: slot?.timeCritical,
+      timeToleranceMinutes: slot?.timeToleranceMinutes,
+      orgLateAlertMinutes: t.orgLateAlertMinutes,
+      orgGlobalToleranceMinutes: t.orgGlobalToleranceMinutes,
+    });
+  }
+
   /** RT8: the carer app's check before clock-out: does this end time need a timing reason? */
   async previewClockOutTiming(jobId: string, actualStart: Date, actualEnd: Date, partial = false) {
     const existing = await this.prisma.scheduledJob.findFirst({
@@ -1311,13 +1328,18 @@ export class ScheduledJobsHousekeepingService {
       if (deliveryAssessment.requiresExceptionReason && !careNotDelivered) {
         const code = dto.timingExceptionReasonCode?.trim() ?? '';
         if (!isAcceptedVisitTimingExceptionReason(code)) {
-          throw new BadRequestException(
-            `A structured timing exception reason is required for ${deliveryAssessment.timingLabel}${
+          // RT8: a code and the side, so the app can reopen the right reason section.
+          throw new BadRequestException({
+            code: 'TIMING_REASON_REQUIRED',
+            message: `A structured timing exception reason is required for ${deliveryAssessment.timingLabel}${
               deliveryAssessment.durationExceptions.length
                 ? ` / ${deliveryAssessment.durationExceptions.join(', ')}`
                 : ''
             }.`,
-          );
+            ...timingReasonSide(deliveryAssessment),
+            timingStatus: deliveryAssessment.timingStatus,
+            durationExceptions: deliveryAssessment.durationExceptions,
+          });
         }
         timingExceptionReasonCode = code;
         timingExceptionNotes = dto.timingExceptionNotes?.trim() || null;

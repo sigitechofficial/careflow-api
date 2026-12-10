@@ -63,25 +63,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
           success: false,
           message,
           errors,
-          // Contract error code (e.g. employee-app SUPPORT_READ_ONLY, OTHER_VISIT_ACTIVE).
-          ...(typeof res?.code === 'string' ? { code: res.code } : {}),
-          // Carer weekly hours: the carer the error is about (admin links to their working hours).
-          ...(typeof res?.employeeId === 'string' ? { employeeId: res.employeeId } : {}),
-          // Allocation checks: the admin "Allocate anyway" flow reads these.
-          ...(Array.isArray(res?.warnings) ? { warnings: res.warnings } : {}),
-          ...(typeof res?.requiresConfirmation === 'boolean'
-            ? { requiresConfirmation: res.requiresConfirmation }
-            : {}),
-          ...(Array.isArray(res?.carers) ? { carers: res.carers } : {}),
-          // RP-12: the care-start gates behind a refusal, and whether the user may override them.
-          ...(res?.readiness && typeof res.readiness === 'object' ? { readiness: res.readiness } : {}),
-          ...(typeof res?.canOverride === 'boolean' ? { canOverride: res.canOverride } : {}),
-          ...(Array.isArray(res?.reasons) ? { reasons: res.reasons } : {}),
-          // RP-12: likely duplicates found when creating a person (in-scope matches; others counted only).
-          ...(Array.isArray(res?.matches) ? { matches: res.matches } : {}),
-          ...(typeof res?.otherBranchMatches === 'number' ? { otherBranchMatches: res.otherBranchMatches } : {}),
-          // RP-19: what stops a quote becoming the person's billing.
-          ...(Array.isArray(res?.blockers) ? { blockers: res.blockers } : {}),
+          // Structured detail the service put on the exception (contract code, the carer or visit it
+          // is about, allocation warnings, care-start readiness, PRN next dose, outstanding medicines,
+          // rota conflict, timing reason side...). Every field except Nest's own statusCode / error /
+          // message is passed through, so a new contract field cannot be dropped here by omission.
+          ...exceptionDetail(res),
         },
       };
     }
@@ -219,4 +205,15 @@ export class HttpExceptionFilter implements ExceptionFilter {
     if (/^[A-Z][A-Za-z]+$/.test(value) && !value.endsWith('Id')) return null;
     return value;
   }
+}
+
+/** Fields of an HttpException body other than Nest's envelope ones (statusCode, error, message). */
+export function exceptionDetail(res: unknown): Record<string, unknown> {
+  if (!res || typeof res !== 'object' || Array.isArray(res)) return {};
+  const detail: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(res as Record<string, unknown>)) {
+    if (key === 'statusCode' || key === 'error' || key === 'message' || key === 'success' || key === 'errors') continue;
+    if (value !== undefined) detail[key] = value;
+  }
+  return detail;
 }

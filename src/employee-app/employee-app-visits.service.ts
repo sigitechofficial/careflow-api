@@ -72,6 +72,7 @@ import {
   syncMedicationVisitOutcomesFromStatusCodes,
 } from '../lookups/visit-outcome-medication.util';
 import { ScheduledJobsHousekeepingService } from '../scheduled-jobs-housekeeping/scheduled-jobs-housekeeping.service';
+import { timingReasonSide } from '../scheduling/visit-delivery-assessment.util';
 import { SaveVisitJobTasksDto } from '../scheduled-jobs-housekeeping/dto/save-visit-job-tasks.dto';
 import { BodyMapService } from '../body-map/body-map.service';
 import { bodyMapDiagramCatalogForMobile } from '../body-map/body-map-diagram-catalog.util';
@@ -477,7 +478,15 @@ type VisitJobRow = Prisma.ScheduledJobGetPayload<{
         deliveryOutcome: true;
         notDeliveredReasonCode: true;
         notDeliveredNotes: true;
-        visitPlanSlot: { select: { slotCode: true; medicationRoundCode: true; nightDuty: true } };
+        visitPlanSlot: {
+          select: {
+            slotCode: true;
+            medicationRoundCode: true;
+            nightDuty: true;
+            timeCritical: true;
+            timeToleranceMinutes: true;
+          };
+        };
       };
     };
     allocations: {
@@ -841,7 +850,11 @@ export class EmployeeAppVisitsService {
         clockInSettings: {
           enabledMethods,
           maxLocationAccuracyMeters: 50,
-          timingGraceMinutes: 15,
+          // RT8: the visit's real start tolerance (time-critical slot, organisation late alert, global),
+          // the same value clock-out and the office judge a late or early start by.
+          timingGraceMinutes: await this.housekeeping.startToleranceMinutes(
+            ctx.primaryVisit.visitPlanSlot,
+          ),
           allowManualOverride:
             Boolean(checkInFlags.domCheckInManualEnabled) || manualFromGrant,
           allowedRadiusMeters: geofenceSettings.allowedRadiusMeters,
@@ -4144,6 +4157,20 @@ export class EmployeeAppVisitsService {
     };
   }
 
+  /** RT8: the arrival reason this carer gave at check-in, if any. */
+  private checkInReasonOnFile(metadata: Prisma.JsonValue | undefined, employeeId: string): string | null {
+    const meta = this.parseMetadata(metadata);
+    const ea = typeof meta.employeeApp === 'object' && meta.employeeApp ? (meta.employeeApp as Record<string, unknown>) : {};
+    const checkIns = typeof ea.checkIns === 'object' && ea.checkIns ? (ea.checkIns as Record<string, unknown>) : {};
+    const mine =
+      (typeof checkIns[employeeId] === 'object' && checkIns[employeeId]
+        ? (checkIns[employeeId] as Record<string, unknown>)
+        : null) ??
+      (typeof ea.checkIn === 'object' && ea.checkIn ? (ea.checkIn as Record<string, unknown>) : null);
+    const code = typeof mine?.timingExceptionReasonCode === 'string' ? mine.timingExceptionReasonCode.trim() : '';
+    return code || null;
+  }
+
   /**
    * RT8 (run 28): the app's check before clock-out. Same rule as the clock-out itself: whether this end
    * time needs a reason, why, and the reasons to offer (the office's catalogue for that direction).
@@ -4156,6 +4183,7 @@ export class EmployeeAppVisitsService {
     const end = actualEndDateTime ? new Date(actualEndDateTime) : new Date();
     if (Number.isNaN(end.getTime())) validationError('actualEndDateTime must be an ISO date-time');
     const timing = await this.housekeeping.previewClockOutTiming(jobId, start, end, partial);
+    const startReason = this.checkInReasonOnFile(ctx.job.metadata, employeeId);
     const kind = timing.durationExceptions.some((c) => c === 'EARLY_END' || c === 'ACTUAL_SHORT_VISIT')
       ? VisitClockInArrivalKind.EARLY
       : timing.durationExceptions.includes('OVERRUN')
@@ -4176,6 +4204,10 @@ export class EmployeeAppVisitsService {
         endReasonKind: kind,
         endReasons: catalogue,
         notesRequiredWithoutCatalogue: Boolean(kind) && catalogue.length === 0,
+        // RT8: the side and part the reason is for, and whether the check-in reason already covers a
+        // start-only exception (if not, the carer is asked for one at clock-out).
+        reasonFor: timingReasonSide(timing),
+        checkInReasonOnFile: startReason,
       },
     };
   }
@@ -7047,7 +7079,15 @@ export class EmployeeAppVisitsService {
             deliveryOutcome: true,
             notDeliveredReasonCode: true,
             notDeliveredNotes: true,
-            visitPlanSlot: { select: { slotCode: true, medicationRoundCode: true, nightDuty: true } },
+            visitPlanSlot: {
+              select: {
+                slotCode: true,
+                medicationRoundCode: true,
+                nightDuty: true,
+                timeCritical: true,
+                timeToleranceMinutes: true,
+              },
+            },
           },
         },
         allocations: {
