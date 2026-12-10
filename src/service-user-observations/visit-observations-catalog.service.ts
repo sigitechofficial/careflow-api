@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { ObservationThresholdsService } from './observation-thresholds.service';
+import type { ThresholdRow } from './observation-classifier';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { formatHmUtc } from '../common/utils/operational-day.util';
@@ -8,6 +10,7 @@ import {
   VITAL_RANGE_TO_OBS_CODE,
   buildCatalogSections,
   buildObsBounds,
+  buildObsBoundsFromThresholds,
   buildObsFormForType,
   mobileTypeCode,
 } from '../employee-app/employee-app-observations.catalog';
@@ -455,7 +458,10 @@ function mergeRecordingIntoDefinition(
  */
 @Injectable()
 export class VisitObservationsCatalogService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly thresholds?: ObservationThresholdsService,
+  ) {}
 
   async buildCatalogPayload(serviceUserId: string) {
     const [types, vitalRanges, wellbeingDimensions, previousByType] = await Promise.all([
@@ -513,12 +519,36 @@ export class VisitObservationsCatalogService {
     const definitionsByTypeCode: Record<string, Record<string, unknown>> = {};
     const optional: Array<Record<string, unknown>> = [];
 
+    // OB-V2: the same ranges that grade the reading on the server (client over organisation).
+    const thresholdsByType = new Map<string, ThresholdRow[]>(
+      this.thresholds
+        ? await Promise.all(
+            types.map(
+              async (t) =>
+                [t.code.toUpperCase(), await this.thresholds!.thresholdsFor(t.id, serviceUserId)] as const,
+            ),
+          )
+        : [],
+    );
+
     for (const type of types) {
       const code = type.code.toUpperCase();
       const typeCode = mobileTypeCode(code);
       const range = rangeByObsCode.get(code);
       const unit = range?.unit ?? type.unitLabel ?? null;
-      const bounds = buildObsBounds({
+      const ranges = thresholdsByType.get(code) ?? [];
+      const primaryRow = ranges.find((r) => r.field === (code === 'BLOOD_PRESSURE' ? 'systolic' : 'value'));
+      const diastolicRow = ranges.find((r) => r.field === 'diastolic');
+      const bounds = primaryRow
+        ? buildObsBoundsFromThresholds({
+            unit,
+            primary: primaryRow,
+            secondary:
+              code === 'BLOOD_PRESSURE' && diastolicRow
+                ? { key: 'diastolic', label: 'Diastolic', unit: range?.diastolic?.unit ?? unit, row: diastolicRow }
+                : null,
+          })
+        : buildObsBounds({
         unit,
         minAccepted: range?.min ?? null,
         maxAccepted: range?.max ?? null,

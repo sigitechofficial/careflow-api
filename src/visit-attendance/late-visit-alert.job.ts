@@ -21,7 +21,7 @@ import {
   getOperationalTimeZone,
 } from '../common/utils/operational-day.util';
 import { VisitAlertsService, VISIT_SUBJECT } from '../notifications/visit-alerts.service';
-import { lateStartBody, visitAlertHref, visitAlertTitle, visitWhen } from '../notifications/visit-alert-text.util';
+import { lateStartBody, noCarerBody, visitAlertHref, visitAlertTitle, visitWhen } from '../notifications/visit-alert-text.util';
 import { VISIT_LATE_START_KIND } from '../notifications/notification-kinds';
 import { JobHandler } from '../jobs/job-handler.registry';
 import { JobRunner, runCronTick } from '../jobs/job-runner.service';
@@ -184,11 +184,18 @@ export class LateVisitAlertJob {
 
       const visit = this.visitAlerts ? await this.visitAlerts.loadVisit(job.id) : null;
       const alertAt = new Date(effectiveStart.getTime() + thresholdMinutes * 60_000);
-      const title = visit ? visitAlertTitle('Late visit not started', visit) : 'Late visit not started';
+      // OB-V5 (run 20): with nobody on the visit it isn't a carer running late; say so.
+      const noCarer = job.allocations.length === 0;
+      const headline = noCarer ? 'Visit has no carer' : 'Late visit not started';
+      const title = visit ? visitAlertTitle(headline, visit) : headline;
       const message =
         visit && display
-          ? lateStartBody({ ...visit, plannedStart: effectiveStart }, display, alertAt)
-          : `No check-in by ${formatHmInTimeZone(alertAt, timeZone)}.`;
+          ? noCarer
+            ? noCarerBody({ ...visit, plannedStart: effectiveStart }, display)
+            : lateStartBody({ ...visit, plannedStart: effectiveStart }, display, alertAt)
+          : noCarer
+            ? `No carer is allocated. It was due to start at ${formatHmInTimeZone(effectiveStart, timeZone)}. Allocate a carer or cancel the visit.`
+            : `No check-in by ${formatHmInTimeZone(alertAt, timeZone)}.`;
 
       let recipientCount = 0;
       if (settings.domLateVisitAlertNotification && this.notifications && this.visitAlerts && visit && display) {
@@ -214,6 +221,7 @@ export class LateVisitAlertJob {
               kind: 'LATE_START',
               scheduledJobId: job.id,
               href: visitAlertHref(visit, display),
+              noCarer,
               thresholdMinutes,
               scheduledStart: effectiveStart.toISOString(),
             },

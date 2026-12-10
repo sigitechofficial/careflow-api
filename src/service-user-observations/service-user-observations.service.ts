@@ -216,6 +216,19 @@ export class ServiceUserObservationsService {
     }
     const dimensionByCode = new Map(dimensions.map((d) => [d.code, d]));
 
+    // OB-V1: a reading that isn't possible is refused, not stored (same rule as the carer app).
+    const adminPayload = dto.payload ?? {};
+    if (this.escalation && adminPayload.outcome !== 'unable') {
+      await this.escalation.assertReadingPossible({
+        observationTypeId: type.id,
+        typeCode: type.code,
+        serviceUserId,
+        unit: dto.unit ?? type.unitLabel,
+        numericValue: dto.numericValue ?? null,
+        payload: adminPayload,
+      });
+    }
+
     const result = await this.prisma.$transaction(async (tx) => {
       const created = await tx.serviceUserObservation.create({
         data: {

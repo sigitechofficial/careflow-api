@@ -1,5 +1,5 @@
+import { ObservationThresholdsService } from './observation-thresholds.service';
 import { Injectable, Logger } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CareAlertService,
@@ -48,10 +48,6 @@ const CARER_ACTION_TEXT: Record<CarerAction, string | null> = {
   CALL_999: 'Call 999 now, then the office.',
 };
 
-function dec(v: Prisma.Decimal | null): number | null {
-  return v == null ? null : Number(v);
-}
-
 /**
  * Grades a saved observation and escalates it (RC15). Used by every path that records a
  * reading (carer app create and update, admin), so the grading is the same everywhere
@@ -64,52 +60,18 @@ export class ObservationEscalationService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly careAlerts: CareAlertService,
+    private readonly thresholds: ObservationThresholdsService,
   ) {}
 
   /** Organisation thresholds, the client's own overrides, then their usual-parameter bands. */
-  async thresholdsFor(
-    observationTypeId: string,
-    serviceUserId: string,
-  ): Promise<ThresholdRow[]> {
-    const [rows, usual] = await Promise.all([
-      this.prisma.observationThreshold.findMany({
-        where: {
-          observationTypeId,
-          isActive: true,
-          OR: [{ serviceUserId: null }, { serviceUserId }],
-        },
-      }),
-      this.prisma.serviceUserUsualParameter.findFirst({
-        where: { serviceUserId, observationTypeId, enabled: true },
-        select: { lowerBand: true, upperBand: true },
-      }),
-    ]);
-    const byField = new Map<string, ThresholdRow>();
-    // Organisation defaults first, the client's rows replace them.
-    for (const row of [...rows].sort(
-      (a, b) =>
-        Number(Boolean(a.serviceUserId)) - Number(Boolean(b.serviceUserId)),
-    )) {
-      byField.set(row.field, {
-        field: row.field,
-        normalLow: dec(row.normalLow),
-        normalHigh: dec(row.normalHigh),
-        criticalLow: dec(row.criticalLow),
-        criticalHigh: dec(row.criticalHigh),
-      });
-    }
-    // The client's usual range (set by the office on the client's record) is their normal range.
-    const single = byField.get('value');
-    if (usual && (usual.lowerBand != null || usual.upperBand != null)) {
-      byField.set('value', {
-        field: 'value',
-        normalLow: dec(usual.lowerBand) ?? single?.normalLow ?? null,
-        normalHigh: dec(usual.upperBand) ?? single?.normalHigh ?? null,
-        criticalLow: single?.criticalLow ?? null,
-        criticalHigh: single?.criticalHigh ?? null,
-      });
-    }
-    return [...byField.values()];
+  /** Kept for callers; the ranges now live in ObservationThresholdsService (D40). */
+  thresholdsFor(observationTypeId: string, serviceUserId: string): Promise<ThresholdRow[]> {
+    return this.thresholds.thresholdsFor(observationTypeId, serviceUserId);
+  }
+
+  /** OB-V1: refuses a reading outside the accepted range (every write path calls this first). */
+  assertReadingPossible(input: Parameters<ObservationThresholdsService['assertReadingPossible']>[0]) {
+    return this.thresholds.assertReadingPossible(input);
   }
 
   async gradeAndEscalate(input: {

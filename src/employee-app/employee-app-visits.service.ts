@@ -2164,6 +2164,17 @@ export class EmployeeAppVisitsService {
     if (shareCodes.length > 0 && shareTargets.length !== shareCodes.length) {
       throw new BadRequestException('One or more share targets are invalid');
     }
+    // OB-V1: a reading that isn't possible is refused, not stored.
+    if (legacyPayload.outcome !== 'unable') {
+      await this.obsEscalation.assertReadingPossible({
+        observationTypeId: type.id,
+        typeCode: type.code,
+        serviceUserId: ctx.job.serviceUserId,
+        unit: dto.unit ?? type.unitLabel,
+        numericValue: dto.numericValue ?? null,
+        payload: legacyPayload,
+      });
+    }
 
     const row = await this.prisma.serviceUserObservation.create({
       data: {
@@ -4056,6 +4067,23 @@ export class EmployeeAppVisitsService {
     return { data: response };
   }
 
+  /** OB-V4: OBS_GLUCOSE_TIMING (default required): before food, after food, fasting or random. */
+  private async assertGlucoseTiming(
+    serviceUserId: string,
+    typeCode: string,
+    payload: Record<string, unknown>,
+  ) {
+    if (typeCode.toUpperCase() !== 'BLOOD_SUGAR') return;
+    const rule = this.carePolicies
+      ? await this.carePolicies.value<string>('OBS_GLUCOSE_TIMING', { serviceUserId })
+      : 'REQUIRED';
+    if (rule !== 'REQUIRED') return;
+    const timing = typeof payload.timing === 'string' ? payload.timing.trim() : '';
+    if (!timing) {
+      validationError('Choose the timing: before food, after food, fasting or random.');
+    }
+  }
+
   /** MD8: the carer's login (portal account user), so their writes are not shown as "System". */
   private async carerUserId(employeeId: string): Promise<string | null> {
     const account = await this.prisma.employeePortalAccount
@@ -5037,6 +5065,22 @@ export class EmployeeAppVisitsService {
       } as CreateServiceUserObservationDto);
     }
 
+    if (dto.outcome === 'recorded') {
+      // OB-V1: a reading that isn't possible is refused, not stored.
+      await this.obsEscalation.assertReadingPossible({
+        observationTypeId: type.id,
+        typeCode: type.code,
+        serviceUserId: ctx.job.serviceUserId,
+        unit: dto.unit?.trim() || type.unitLabel,
+        numericValue: numericValue ?? null,
+        value: dto.value,
+        secondaryValue: dto.secondaryValue,
+        payload: payloadRecord,
+      });
+      // OB-V4: blood sugar timing, when the office requires it.
+      await this.assertGlucoseTiming(ctx.job.serviceUserId, type.code, payloadRecord);
+    }
+
     const unableReasonCode = dto.unableReasonCode?.trim() || null;
     const carerNotes = dto.notes?.trim() || null;
     // TK3: per-entry maximum ("are you sure?"), as the office set it.
@@ -5244,6 +5288,25 @@ export class EmployeeAppVisitsService {
         numericValue: numericValue ?? (existing.numericValue != null ? Number(existing.numericValue) : undefined),
         notes: dto.notes ?? existing.notes ?? undefined,
       } as CreateServiceUserObservationDto);
+    }
+
+    if ((dto.outcome ?? prevPayload.outcome) === 'recorded') {
+      // OB-V1 / OB-V4: the corrected reading is checked the same way as a new one.
+      await this.obsEscalation.assertReadingPossible({
+        observationTypeId: existing.observationTypeId,
+        typeCode: existing.observationType.code,
+        serviceUserId: ctx.job.serviceUserId,
+        unit: dto.unit ?? existing.unit,
+        numericValue:
+          numericValue ?? (existing.numericValue != null ? Number(existing.numericValue) : null),
+        value: dto.value ?? prevPayload.value,
+        secondaryValue: dto.secondaryValue ?? prevPayload.secondaryValue,
+        payload: { ...prevPayload, ...incomingPayload },
+      });
+      await this.assertGlucoseTiming(ctx.job.serviceUserId, existing.observationType.code, {
+        ...prevPayload,
+        ...incomingPayload,
+      });
     }
 
     // TK3: the corrected reading against the per-entry maximum (only when the reading changes).

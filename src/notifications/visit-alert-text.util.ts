@@ -81,6 +81,11 @@ export function lateStartBody(visit: VisitAlertVisit, display: NotificationDispl
   );
 }
 
+/** OB-V5 (run 20): the visit is due and nobody is allocated, so no carer is "late". */
+export function noCarerBody(visit: VisitAlertVisit, display: NotificationDisplay): string {
+  return withRef(`No carer is allocated. Planned ${visitWhen(visit, display)}. Allocate a carer or cancel the visit.`, visit);
+}
+
 /** Safeguarding: the visit is on the missed-visit review list and needs a decision. */
 export function safeguardingMissedBody(
   visit: VisitAlertVisit,

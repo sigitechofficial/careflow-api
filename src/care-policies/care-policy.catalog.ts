@@ -844,6 +844,27 @@ const bodyMapCarerUpdates = choiceRule(
   'Choose which records carers can update.',
 );
 
+/** OB-V4 (run 20): whether a blood sugar reading must say when it was taken. */
+export const OBS_GLUCOSE_TIMING_OPTIONS: CarePolicyOption[] = [
+  { value: 'REQUIRED', label: 'Required' },
+  { value: 'OPTIONAL', label: 'Optional' },
+];
+
+const obsGlucoseTiming = choiceRule(
+  {
+    key: 'OBS_GLUCOSE_TIMING',
+    group: 'CARE_RECORDS',
+    label: 'Blood sugar timing (before food, after food, fasting, random)',
+    description:
+      'A blood sugar reading means little without knowing when it was taken relative to food.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 'REQUIRED',
+    decision: 'D40 (OB-V4)',
+    options: OBS_GLUCOSE_TIMING_OPTIONS,
+  },
+  'Choose whether timing is required.',
+);
+
 export const UNABLE_TO_START_FOLLOW_UP_REQUIRED_OPTIONS: CarePolicyOption[] = [
   { value: 'ALL', label: 'For every reason' },
   {
@@ -1269,6 +1290,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   bodyMapPressureDamageFrom,
   bodyMapPressureDamageAction,
   bodyMapCarerUpdates,
+  obsGlucoseTiming,
   handledAlertInBell,
   ...alertMinutesRules,
   urgentAlertEmail,

@@ -12,6 +12,9 @@ export type ThresholdRow = {
   normalHigh: number | null;
   criticalLow: number | null;
   criticalHigh: number | null;
+  /** OB-V1: outside this the reading isn't possible (refused before saving). */
+  acceptedLow?: number | null;
+  acceptedHigh?: number | null;
 };
 
 export type FieldGrade = {

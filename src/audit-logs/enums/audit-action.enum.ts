@@ -812,4 +812,7 @@ export enum AuditAction {
   INVOICE_DISPUTED = 'invoice_disputed',
   INVOICE_DISPUTE_RESOLVED = 'invoice_dispute_resolved',
   QUOTE_STANDARD_RATE_VERSION = 'quote_standard_rate_version',
+  // OB-V1 / OB-V2 (D40): observation ranges set by the office.
+  OBSERVATION_RANGE_UPDATED = 'observation_range_updated',
+  OBSERVATION_RANGE_REMOVED = 'observation_range_removed',
 }

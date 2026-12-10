@@ -7779,6 +7779,9 @@ model ObservationThreshold {
   normalHigh        Decimal? @db.Decimal(12, 4)
   criticalLow       Decimal? @db.Decimal(12, 4)
   criticalHigh      Decimal? @db.Decimal(12, 4)
+  /// OB-V1: readings outside this range are not possible (device or typing error) and are refused.
+  acceptedLow       Decimal? @db.Decimal(12, 4)
+  acceptedHigh      Decimal? @db.Decimal(12, 4)
   /// Where the default came from, e.g. "NEWS2 single-parameter scoring (RCP 2017)".
   source            String?
   isActive          Boolean  @default(true)
