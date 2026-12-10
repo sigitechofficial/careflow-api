@@ -1139,6 +1139,11 @@ export class ScheduledJobsHousekeepingService {
     id: string,
     dto: CompleteJobDto,
     meta?: RequestAuditMeta,
+    /**
+     * LS1-D: the carer app has already checked the end reason against the office's end-reason
+     * catalogue. When that catalogue is empty the answer is notes only (no code).
+     */
+    options?: { timingReasonNotesOnly?: boolean },
   ) {
     const timing = await this.visitTimingThresholds.current();
     const userId = this.actorUserId(actor);
@@ -1334,7 +1339,8 @@ export class ScheduledJobsHousekeepingService {
 
       if (deliveryAssessment.requiresExceptionReason && !careNotDelivered) {
         const code = dto.timingExceptionReasonCode?.trim() ?? '';
-        if (!isAcceptedVisitTimingExceptionReason(code)) {
+        const notesOnly = Boolean(options?.timingReasonNotesOnly) && !code && Boolean(dto.timingExceptionNotes?.trim());
+        if (!notesOnly && !isAcceptedVisitTimingExceptionReason(code)) {
           // RT8: a code and the side, so the app can reopen the right reason section.
           throw new BadRequestException({
             code: 'TIMING_REASON_REQUIRED',
@@ -1344,7 +1350,7 @@ export class ScheduledJobsHousekeepingService {
             durationExceptions: deliveryAssessment.durationExceptions,
           });
         }
-        timingExceptionReasonCode = code;
+        timingExceptionReasonCode = code || null;
         timingExceptionNotes = dto.timingExceptionNotes?.trim() || null;
         const reasonMeta = VISIT_TIMING_EXCEPTION_REASONS.find((r) => r.code === code);
         if (reasonMeta?.requiresNotes && !timingExceptionNotes) {

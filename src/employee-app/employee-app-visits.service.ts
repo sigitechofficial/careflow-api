@@ -521,6 +521,14 @@ function checkedInAtOf(checkIn: Record<string, unknown> | null | undefined): str
   return typeof at === 'string' || at instanceof Date ? at : null;
 }
 
+/** LS1-D: the clock-out end reason after checking it against the office catalogue. */
+type ClockOutEndReasonChecked = {
+  endReasonNeeded: boolean;
+  code: string | null;
+  notes: string | null;
+  notesOnly: boolean;
+};
+
 @Injectable()
 export class EmployeeAppVisitsService {
   private readonly logger = new Logger(EmployeeAppVisitsService.name);
@@ -1185,8 +1193,11 @@ export class EmployeeAppVisitsService {
     };
   }
 
-  /** When a catalogue has rows, early/late check-in must pick one of those labels. */
-  private async assertCheckInArrivalReason(dto: EmployeeAppVisitCheckInDto) {
+  /**
+   * When a catalogue has rows, early/late check-in must pick one of those labels.
+   * LS1-D: returns the code to store: an office arrival reason, or null (notes only, or on time).
+   */
+  private async assertCheckInArrivalReason(dto: EmployeeAppVisitCheckInDto): Promise<string | null> {
     const status = dto.timingStatus?.trim().toLowerCase();
     const kind =
       status === 'early'
@@ -1194,8 +1205,8 @@ export class EmployeeAppVisitsService {
         : status === 'late'
           ? VisitClockInArrivalKind.LATE
           : null;
-    if (!kind) return;
-    await this.assertArrivalReasonForKind(kind, dto.timingExceptionReasonCode, dto.timingExceptionNotes);
+    if (!kind) return null;
+    return this.assertArrivalReasonForKind(kind, dto.timingExceptionReasonCode, dto.timingExceptionNotes);
   }
 
   /** The arrival-reason rule for one direction (clock-in, or clock-out when it was not given then: LS1). */
@@ -1203,7 +1214,7 @@ export class EmployeeAppVisitsService {
     kind: VisitClockInArrivalKind,
     reasonCode: string | null | undefined,
     reasonNotes: string | null | undefined,
-  ) {
+  ): Promise<string | null> {
     const dto = { timingExceptionReasonCode: reasonCode ?? undefined, timingExceptionNotes: reasonNotes ?? undefined };
     const rows = await this.prisma.visitClockInArrivalReasonCatalog.findMany({
       where: { isActive: true, kind },
@@ -1218,7 +1229,8 @@ export class EmployeeAppVisitsService {
             : 'Write why you arrived late',
         );
       }
-      return;
+      // LS1-D: no office list for this side, so the answer is notes only; a code sent is not stored.
+      return null;
     }
 
     const chosen = dto.timingExceptionReasonCode?.trim();
@@ -1237,6 +1249,7 @@ export class EmployeeAppVisitsService {
     if (match.requiresNotes && !dto.timingExceptionNotes?.trim()) {
       contractError('TIMING_NOTES_REQUIRED', `Add notes for “${match.label}”`);
     }
+    return match.label;
   }
 
   /** Clock-out picker is end-only. Arrival reasons were already captured at check-in. */
@@ -1244,25 +1257,39 @@ export class EmployeeAppVisitsService {
    * RT8: when the shared assessment says the end needs a reason (an early end or short visit, or an
    * overrun), the carer picks one from the office's clock-out catalogue for that direction. A reason
    * needed only for the start (late or early arrival) is the check-in reason, which completion uses.
+   * LS1-D: returns the end reason to store. A code is kept only when it is one of the office's end
+   * reasons; with no list for that side the answer is notes only and a code sent is dropped (an older
+   * app sent the note as the code).
    */
   private async assertClockOutEndReason(
     dto: EmployeeAppVisitCompleteDto,
     timing: { requiresReason: boolean; durationExceptions: string[] } | null,
-  ) {
-    if (!timing?.requiresReason) return;
-    const kind = timing.durationExceptions.some((c) => c === 'EARLY_END' || c === 'ACTUAL_SHORT_VISIT')
-      ? VisitClockInArrivalKind.EARLY
-      : timing.durationExceptions.includes('OVERRUN')
-        ? VisitClockInArrivalKind.LATE
-        : null;
-    if (!kind) return;
+  ): Promise<ClockOutEndReasonChecked> {
+    const sentCode = dto.timingExceptionReasonCode?.trim() || null;
+    const sentNotes = dto.timingExceptionNotes?.trim() || null;
+    const kind = !timing
+      ? null
+      : timing.durationExceptions.some((c) => c === 'EARLY_END' || c === 'ACTUAL_SHORT_VISIT')
+        ? VisitClockInArrivalKind.EARLY
+        : timing.durationExceptions.includes('OVERRUN')
+          ? VisitClockInArrivalKind.LATE
+          : null;
+    if (!timing?.requiresReason || !kind) {
+      // No end reason needed: a reason the carer gave anyway is kept only if it is an office end reason.
+      if (!sentCode) return { endReasonNeeded: false, code: null, notes: sentNotes, notesOnly: false };
+      const known = await this.prisma.visitClockOutEndReasonCatalog.findFirst({
+        where: { isActive: true, label: sentCode, ...(kind ? { kind } : {}) },
+        select: { label: true },
+      });
+      return { endReasonNeeded: false, code: known?.label ?? null, notes: sentNotes, notesOnly: false };
+    }
 
     const rows = await this.prisma.visitClockOutEndReasonCatalog.findMany({
       where: { isActive: true, kind },
       select: { label: true, requiresNotes: true },
     });
     if (rows.length === 0) {
-      if (!dto.timingExceptionNotes?.trim()) {
+      if (!sentNotes) {
         contractError(
           'TIMING_NOTES_REQUIRED',
           kind === VisitClockInArrivalKind.EARLY
@@ -1270,7 +1297,7 @@ export class EmployeeAppVisitsService {
             : 'Write why you clocked out late',
         );
       }
-      return;
+      return { endReasonNeeded: true, code: null, notes: sentNotes, notesOnly: true };
     }
 
     const chosen = dto.timingExceptionReasonCode?.trim();
@@ -1286,9 +1313,10 @@ export class EmployeeAppVisitsService {
     if (!match) {
       contractError('INVALID_TIMING_REASON', 'Clock-out reason is not in the office catalogue');
     }
-    if (match.requiresNotes && !dto.timingExceptionNotes?.trim()) {
+    if (match.requiresNotes && !sentNotes) {
       contractError('TIMING_NOTES_REQUIRED', `Add notes for “${match.label}”`);
     }
+    return { endReasonNeeded: true, code: match.label, notes: sentNotes, notesOnly: false };
   }
 
   private mapCareConsent(row: {
@@ -1501,7 +1529,7 @@ export class EmployeeAppVisitsService {
 
     // Single-carer: visit-level already-checked-in (unchanged).
     // Double-up: each carer clocks in independently via allocation actualStart.
-    await this.assertCheckInArrivalReason(dto);
+    const arrivalReasonCode = await this.assertCheckInArrivalReason(dto);
     await this.assertCheckInMethodEnabled(dto.method, jobId, employeeId);
     // RC2 / U10 / X1: one reason catalogue; with an office authorisation the reason is the office's.
     const manualReason = await this.resolveManualReasonForCheckIn(dto, jobId, employeeId);
@@ -1562,7 +1590,7 @@ export class EmployeeAppVisitsService {
       identityConfirmed: dto.identityConfirmed ?? false,
       method: checkInMethod,
       timingStatus: dto.timingStatus ?? null,
-      timingExceptionReasonCode: dto.timingExceptionReasonCode ?? null,
+      timingExceptionReasonCode: arrivalReasonCode,
       timingExceptionNotes: dto.timingExceptionNotes ?? null,
       manualOverrideReasonCode: manualReason?.code ?? dto.manualOverrideReasonCode ?? null,
       manualOverrideReasonLabel: manualReason?.label ?? null,
@@ -3258,7 +3286,7 @@ export class EmployeeAppVisitsService {
             status === LocalVisitStatus.PARTIALLY_COMPLETED,
           )
         : null;
-    await this.assertClockOutEndReason(dto, clockOutTiming);
+    const endReason = await this.assertClockOutEndReason(dto, clockOutTiming);
     const arrivalAtClockOut = await this.arrivalReasonAtClockOut(ctx.job.metadata, employeeId, dto, clockOutTiming);
 
     const previousMetaForTiming = this.parseMetadata(ctx.job.metadata);
@@ -3286,6 +3314,15 @@ export class EmployeeAppVisitsService {
         ? myCheckIn.timingExceptionNotes.trim()
         : '';
 
+    // LS1-D: an end reason (when the end needs one) is the checked one, never the arrival reason;
+    // otherwise the arrival reason explains a start-only exception. Every code here has been checked
+    // against the office's catalogues, so an answer with no code is a notes-only answer.
+    const timingReason = endReason.endReasonNeeded
+      ? { code: endReason.code, notes: endReason.notes }
+      : {
+          code: endReason.code || checkInReason || arrivalAtClockOut?.code || null,
+          notes: endReason.notes || checkInNotes || arrivalAtClockOut?.notes || null,
+        };
     const result = await this.housekeeping.completeJob('', jobId, {
       status,
       notes,
@@ -3310,11 +3347,9 @@ export class EmployeeAppVisitsService {
       actualStartDateTime: startIso,
       actualEndDateTime: endIso,
       overrunReason: dto.overrunReason,
-      timingExceptionReasonCode:
-        dto.timingExceptionReasonCode?.trim() || checkInReason || arrivalAtClockOut?.code || undefined,
-      timingExceptionNotes:
-        dto.timingExceptionNotes?.trim() || checkInNotes || arrivalAtClockOut?.notes || undefined,
-    });
+      timingExceptionReasonCode: timingReason.code ?? undefined,
+      timingExceptionNotes: timingReason.notes ?? undefined,
+    }, undefined, { timingReasonNotesOnly: !timingReason.code && Boolean(timingReason.notes) });
     if (arrivalAtClockOut) {
       await this.storeArrivalReasonGivenAtClockOut(jobId, employeeId, arrivalAtClockOut);
     }
@@ -4210,12 +4245,12 @@ export class EmployeeAppVisitsService {
         side: start.side,
       });
     }
-    await this.assertArrivalReasonForKind(
+    const accepted = await this.assertArrivalReasonForKind(
       start.side === 'late' ? VisitClockInArrivalKind.LATE : VisitClockInArrivalKind.EARLY,
       code,
       notes,
     );
-    return { code, notes, side: start.side };
+    return { code: accepted, notes, side: start.side };
   }
 
   /** LS1: the arrival reason given at clock-out is stored where clock-in keeps it (ECM reads it there). */
@@ -4277,7 +4312,9 @@ export class EmployeeAppVisitsService {
         : null) ??
       (typeof ea.checkIn === 'object' && ea.checkIn ? (ea.checkIn as Record<string, unknown>) : null);
     const code = typeof mine?.timingExceptionReasonCode === 'string' ? mine.timingExceptionReasonCode.trim() : '';
-    return code || null;
+    // LS1-D: with no office list the arrival reason is notes only (no code); that is still a reason.
+    const notes = typeof mine?.timingExceptionNotes === 'string' ? mine.timingExceptionNotes.trim() : '';
+    return code || notes || null;
   }
 
   /**
