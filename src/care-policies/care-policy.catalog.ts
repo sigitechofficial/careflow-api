@@ -1480,6 +1480,27 @@ const medTimingReview = choiceRule(
  * the same way their own clock-out does (times, visit status, pay, audit), so the carer is free
  * for their next visit. "Record only" keeps the earlier behaviour: the time waits for the carer.
  */
+/** RT6 (run 27): what "Fully met" needs from the doses due on the visit. */
+export const MED_FULLY_MET_DOSES_OPTIONS: CarePolicyOption[] = [
+  { value: 'GIVEN', label: 'Every dose due on the visit given' },
+  { value: 'RECORDED', label: 'Every dose due on the visit recorded (a recorded refusal counts)' },
+];
+
+const medFullyMetDoses = choiceRule(
+  {
+    key: 'MED_FULLY_MET_DOSES',
+    group: 'MEDICINES',
+    label: 'Doses needed to close a visit as Fully met',
+    description:
+      'A dose that is refused, held or not given is always recorded with its reason. This decides whether the carer can still close the visit as Fully met, or must choose Partially met.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 'GIVEN',
+    decision: 'D47 (RT6)',
+    options: MED_FULLY_MET_DOSES_OPTIONS,
+  },
+  'Choose what Fully met needs from the doses due on the visit.',
+);
+
 /** MD9 (run 24): a PRN dose inside its minimum gap or over its 24-hour maximum. */
 export const PRN_LIMIT_RULE_OPTIONS: CarePolicyOption[] = [
   { value: 'BLOCK', label: 'Block the dose' },
@@ -1565,6 +1586,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   prnReasonMinLength,
   officeCheckOutOpenVisit,
   prnLimitRule,
+  medFullyMetDoses,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

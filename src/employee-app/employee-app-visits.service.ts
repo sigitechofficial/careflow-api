@@ -1,3 +1,4 @@
+import { humaniseCode } from '../notifications/notification-kinds';
 import { medicineIsTimeSensitive } from '../scheduling/time-sensitive-visit.util';
 import { carerMayUpdateBodyMapRecord } from '../body-map/body-map-carer-updates.util';
 import { VISIT_CARE_NOT_DELIVERED_REASON_CODES } from '../scheduling/visit-care-not-delivered-reason.util';
@@ -232,6 +233,7 @@ import {
 } from './employee-app-geofence.util';
 import { resolveDeviceEventTime } from './employee-app-device-time.util';
 import {
+  VISIT_DOSE_HAS_OUTCOME,
   VISIT_DOSE_RECORD_SELECT,
   dueTimesInVisitWindow,
   pickVisitDoseRecords,
@@ -4134,6 +4136,12 @@ export class EmployeeAppVisitsService {
     };
   }
 
+  /** RT6: MED_FULLY_MET_DOSES for this client (default "every dose given"). */
+  private async medFullyMetDoses(serviceUserId: string): Promise<string> {
+    if (!this.carePolicies) return 'GIVEN';
+    return this.carePolicies.value<string>('MED_FULLY_MET_DOSES', { serviceUserId });
+  }
+
   /** MD9: PRN_LIMIT_RULE for this client (default "Block"). */
   private async prnLimitRule(serviceUserId: string): Promise<string> {
     if (!this.carePolicies) return 'BLOCK';
@@ -4156,6 +4164,8 @@ export class EmployeeAppVisitsService {
       // MD9: "BLOCK" or "ALLOW_WITH_REASON" for a PRN dose too soon or over the daily maximum.
       prnLimitRule: await this.prnLimitRule(serviceUserId),
       prnOverrideReasonMinLength: PRN_OVERRIDE_REASON_MIN_LENGTH,
+      // RT6: "GIVEN" or "RECORDED": what Fully met needs from the doses due on the visit.
+      fullyMetDoses: await this.medFullyMetDoses(serviceUserId),
     };
   }
 
@@ -7506,7 +7516,7 @@ export class EmployeeAppVisitsService {
 
   private buildProgress(
     progress: { tasksDone: number; tasksTotal: number; obsCount?: number },
-    medProgress?: { dueCount: number; givenCount: number },
+    medProgress?: { dueCount: number; givenCount: number; recordedCount?: number },
   ) {
     const tasksPercent =
       progress.tasksTotal === 0
@@ -7519,6 +7529,8 @@ export class EmployeeAppVisitsService {
       tasksPercent,
       medsDone: medProgress?.givenCount ?? 0,
       medsTotal: medProgress?.dueCount ?? 0,
+      // RT6: doses with any outcome (a refusal included), the clock-out rule's first check.
+      medsRecorded: medProgress?.recordedCount ?? medProgress?.givenCount ?? 0,
       medsLabel:
         medProgress != null
           ? `${medProgress.givenCount}/${medProgress.dueCount}`
@@ -7901,7 +7913,14 @@ export class EmployeeAppVisitsService {
     );
     const { start, end } = operationalDayBounds(visitDate, ctx.timeZone);
     const visitWindow = this.resolveVisitMedicationHmWindow(ctx);
-    if (!visitWindow) return { dueCount: 0, givenCount: 0 };
+    const none = { dueCount: 0, givenCount: 0, recordedCount: 0, notGiven: [], notRecorded: [] } as {
+      dueCount: number;
+      givenCount: number;
+      recordedCount: number;
+      notGiven: Array<{ name: string; status: MedicationAdministrationStatus }>;
+      notRecorded: string[];
+    };
+    if (!visitWindow) return none;
 
     const meds = await this.prisma.serviceUserMedication.findMany({
       where: {
@@ -7923,6 +7942,7 @@ export class EmployeeAppVisitsService {
       },
       select: {
         id: true,
+        medicationName: true,
         ...VISIT_DUE_MEDICATION_SELECT,
         schedules: {
           where: { deletedAt: null, isActive: true, dueTime: { not: null } },
@@ -7935,17 +7955,19 @@ export class EmployeeAppVisitsService {
       (m) => filterSchedulesDueOnVisit(m, visitDate, visitWindow).length > 0,
     );
     const dueCount = dueMeds.length;
-    if (dueCount === 0) return { dueCount: 0, givenCount: 0 };
+    if (dueCount === 0) return none;
 
-    // Count medicines whose dose on THIS visit is given: several records for one dose
-    // are one medicine, and another dose of the same medicine that day does not count.
-    const givenCount = pickVisitDoseRecords(
+    // RT6: the visit's dose per medicine, matched exactly as the MAR list matches it (pickVisitDoseRecords):
+    // the latest current record with an outcome. Several records for one dose are one medicine, and
+    // another dose of the same medicine that day does not count. "Recorded" is any outcome (given,
+    // refused, held, not given, missed); "given" is the subset the outcome GIVEN.
+    const picked = pickVisitDoseRecords(
       await this.prisma.medicationAdministrationEvent.findMany({
         where: {
           serviceUserId: ctx.job.serviceUserId,
           deletedAt: null,
           supersededAt: null,
-          status: MedicationAdministrationStatus.GIVEN,
+          ...VISIT_DOSE_HAS_OUTCOME,
           OR: [
             { scheduledDateTime: { gte: start, lte: end } },
             { actualDateTime: { gte: start, lte: end } },
@@ -7953,13 +7975,19 @@ export class EmployeeAppVisitsService {
           serviceUserMedicationId: { in: dueMeds.map((m) => m.id) },
         },
         orderBy: { createdAt: 'desc' },
-        select: VISIT_DOSE_RECORD_SELECT,
+        select: { ...VISIT_DOSE_RECORD_SELECT, status: true },
       }),
       new Map(dueMeds.map((m) => [m.id, dueTimesInVisitWindow(m.schedules, visitWindow)])),
       { visitId: ctx.primaryVisit.id, window: visitWindow, timeZone: ctx.timeZone },
-    ).size;
+    );
+    const nameById = new Map(dueMeds.map((m) => [m.id, m.medicationName]));
+    const givenCount = [...picked.values()].filter((r) => r.status === MedicationAdministrationStatus.GIVEN).length;
+    const notGiven = [...picked.values()]
+      .filter((r) => r.status !== MedicationAdministrationStatus.GIVEN)
+      .map((r) => ({ name: nameById.get(r.serviceUserMedicationId) ?? 'Medicine', status: r.status }));
+    const notRecorded = dueMeds.filter((m) => !picked.has(m.id)).map((m) => m.medicationName);
 
-    return { dueCount, givenCount };
+    return { dueCount, givenCount, recordedCount: picked.size, notGiven, notRecorded };
   }
 
   /** Visit planned clock window as HH:mm in org TZ — used to attach meds by dueTime. */
@@ -8357,6 +8385,7 @@ export class EmployeeAppVisitsService {
                 serviceUserId: ctx.job.serviceUserId,
                 deletedAt: null,
                 supersededAt: null,
+                ...VISIT_DOSE_HAS_OUTCOME,
                 serviceUserMedicationId: { in: medIds },
                 OR: [
                   { scheduledDateTime: { gte: start, lte: end } },
@@ -8796,11 +8825,28 @@ export class EmployeeAppVisitsService {
       );
     }
 
-    if (medProgress.dueCount > 0 && medProgress.givenCount < medProgress.dueCount) {
-      contractError(
-        'OUTSTANDING_MEDICATION',
-        `Outstanding medication (${medProgress.givenCount}/${medProgress.dueCount}). Record the remaining doses, or choose Partially met.`,
-      );
+    // RT6: one rule with the MAR list. A dose with no outcome is always outstanding; a dose refused,
+    // held or not given blocks "Fully met" only when MED_FULLY_MET_DOSES is "every dose given".
+    if (medProgress.dueCount > 0 && medProgress.recordedCount < medProgress.dueCount) {
+      throw new ConflictException({
+        code: 'OUTSTANDING_MEDICATION',
+        reason: 'NOT_RECORDED',
+        message: `Outstanding medication (${medProgress.recordedCount}/${medProgress.dueCount} recorded: ${medProgress.notRecorded.join(', ')} still to record). Record the remaining doses, or choose Partially met.`,
+        medicines: medProgress.notRecorded,
+      });
+    }
+    if (
+      medProgress.dueCount > 0 &&
+      medProgress.givenCount < medProgress.dueCount &&
+      (await this.medFullyMetDoses(ctx.job.serviceUserId)) === 'GIVEN'
+    ) {
+      const list = medProgress.notGiven.map((m) => `${m.name}: ${humaniseCode(m.status).toLowerCase()}`).join(', ');
+      throw new ConflictException({
+        code: 'OUTSTANDING_MEDICATION',
+        reason: 'NOT_GIVEN',
+        message: `Every dose is recorded, but not all were given (${list}). Choose Partially met.`,
+        medicines: medProgress.notGiven.map((m) => m.name),
+      });
     }
 
     void dto;
