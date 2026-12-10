@@ -6398,7 +6398,14 @@ export class EmployeeAppVisitsService {
     },
   ): CarerAppIncidentParams {
     const { employeeId, userId, now } = x;
-    const kinds = (dto.affectedPersonKinds ?? []) as IncidentPersonKind[];
+    // IN5 (run 25): a report on a client's visit that names nobody affected is about that client.
+    const kinds = (
+      dto.affectedPersonKinds?.length
+        ? dto.affectedPersonKinds
+        : x.scheduledJobId && x.serviceUserId
+          ? [IncidentPersonKind.SERVICE_USER]
+          : []
+    ) as IncidentPersonKind[];
     // Staff choices must be carers on this visit (allocations can change while offline,
     // so unknown ids are dropped rather than rejecting the report). Outside a visit
     // the only staff member is the reporter.

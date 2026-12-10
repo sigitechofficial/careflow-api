@@ -329,17 +329,21 @@ const HISTORY_KIND_BY_RECORD_TYPE: Record<string, string> = {
 };
 
 /**
- * Service users on a carer-app incident: the affected one, plus — outside a visit — the client the
- * carer chose under "Client involved" (a visit report is already linked to its client by the visit).
+ * Service users on a carer-app incident: the affected one, plus the visit's client (on a visit) or the
+ * client the carer chose under "Client involved" (outside a visit).
+ * IN5 (run 25): a visit report used to leave its client out, on the idea that the visit links it. But the
+ * client's incident list, analytics, candour and access checks all read involvedServiceUserIds, so the
+ * incident belonged to nobody.
  */
-function carerAppInvolvedServiceUserIds(params: {
+export function carerAppInvolvedServiceUserIds(params: {
   primaryServiceUserId?: string | null;
   scheduledJobId: string | null;
   visitServiceUserId?: string | null;
 }): string[] {
-  const chosenClient = params.scheduledJobId ? null : (params.visitServiceUserId ?? null);
   return [
-    ...new Set([params.primaryServiceUserId, chosenClient].filter((v): v is string => !!v)),
+    ...new Set(
+      [params.primaryServiceUserId, params.visitServiceUserId].filter((v): v is string => !!v),
+    ),
   ];
 }
 
