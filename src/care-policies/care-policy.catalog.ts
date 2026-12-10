@@ -1475,6 +1475,31 @@ const medTimingReview = choiceRule(
   'Choose whether these doses are reviewed.',
 );
 
+/**
+ * RT1 (run 23): an office check-out on a visit that is still open. "Finish" closes this carer's part
+ * the same way their own clock-out does (times, visit status, pay, audit), so the carer is free
+ * for their next visit. "Record only" keeps the earlier behaviour: the time waits for the carer.
+ */
+export const OFFICE_CHECK_OUT_OPEN_VISIT_OPTIONS: CarePolicyOption[] = [
+  { value: 'FINISH', label: 'Finish the carer’s visit, as their own clock-out would' },
+  { value: 'RECORD_ONLY', label: 'Record the time only; the carer finishes in the app' },
+];
+
+const officeCheckOutOpenVisit = choiceRule(
+  {
+    key: 'OFFICE_CHECK_OUT_OPEN_VISIT',
+    group: 'CARER_APP',
+    label: 'Office check-out on a visit that is still open',
+    description:
+      'With "Record the time only", a carer who forgot to clock out stays on the visit and shows as busy for every new visit until they clock out themselves.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'FINISH',
+    decision: 'D44 (RT1)',
+    options: OFFICE_CHECK_OUT_OPEN_VISIT_OPTIONS,
+  },
+  'Choose what an office check-out does.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
@@ -1516,6 +1541,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   medDoseMaxMinutesBeforeClockIn,
   medTimingReview,
   prnReasonMinLength,
+  officeCheckOutOpenVisit,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));
