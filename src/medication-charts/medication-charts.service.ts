@@ -99,6 +99,8 @@ type ChartEvent = {
   actualDateTime: Date | null;
   createdAt: Date;
   prnOverLimit: boolean;
+  prnOverLimitDetail: string | null;
+  prnOverrideReason: string | null;
   managerReviewedAt: Date | null;
   visitId: string | null;
 };
@@ -115,6 +117,9 @@ export type MarChartCell = {
   requiresReview: boolean;
   /** PRN dose given inside the minimum gap or over the 24-hour maximum. */
   prnOverLimit?: boolean;
+  /** MD9: what limit was passed, and the carer's reason (PRN_LIMIT_RULE "Allow with a reason"). */
+  prnOverLimitDetail?: string | null;
+  prnOverrideReason?: string | null;
 };
 
 export type RegularChartQuery = {
@@ -340,6 +345,8 @@ export class MedicationChartsService {
               managerReviewedAt: true,
               visitId: true,
               prnOverLimit: true,
+              prnOverLimitDetail: true,
+              prnOverrideReason: true,
             },
             orderBy: { createdAt: 'desc' },
           });
@@ -450,6 +457,8 @@ export class MedicationChartsService {
               textColor: display.textColor,
               requiresReview: eventPendingManagerReview(display, event),
               prnOverLimit: event.prnOverLimit,
+              prnOverLimitDetail: event.prnOverLimitDetail,
+              prnOverrideReason: event.prnOverrideReason,
             };
           } else {
             cell = {

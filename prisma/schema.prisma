@@ -7516,6 +7516,8 @@ model MedicationAdministrationEvent {
   /// PRN dose given inside the minimum gap or over the 24-hour maximum set on the medicine.
   prnOverLimit            Boolean                        @default(false)
   prnOverLimitDetail      String?                        @db.VarChar(300)
+  /// MD9: why a PRN dose over its limits was given (PRN_LIMIT_RULE "Allow with a reason").
+  prnOverrideReason       String?                        @db.VarChar(2000)
   /// Minutes between the dose's due time and when it was recorded given (negative = early).
   minutesFromDue          Int?
   /// Why a scheduled dose was given outside its window (JRY-79).

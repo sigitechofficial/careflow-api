@@ -1480,6 +1480,28 @@ const medTimingReview = choiceRule(
  * the same way their own clock-out does (times, visit status, pay, audit), so the carer is free
  * for their next visit. "Record only" keeps the earlier behaviour: the time waits for the carer.
  */
+/** MD9 (run 24): a PRN dose inside its minimum gap or over its 24-hour maximum. */
+export const PRN_LIMIT_RULE_OPTIONS: CarePolicyOption[] = [
+  { value: 'BLOCK', label: 'Block the dose' },
+  { value: 'ALLOW_WITH_REASON', label: 'Allow it with a reason; the office is alerted' },
+];
+export { PRN_OVERRIDE_REASON_MIN_LENGTH } from '../medications/medication-prn-limits.util';
+
+const prnLimitRule = choiceRule(
+  {
+    key: 'PRN_LIMIT_RULE',
+    group: 'MEDICINES',
+    label: 'PRN minimum gap and daily maximum',
+    description:
+      'Uses the minimum gap and the most doses in 24 hours set on each PRN medicine. With "Allow", the carer must give a reason, the dose is marked for review, the office is alerted and the MAR shows the reason.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 'BLOCK',
+    decision: 'D45 (MD9)',
+    options: PRN_LIMIT_RULE_OPTIONS,
+  },
+  'Choose what happens when a PRN dose is too soon or over the daily maximum.',
+);
+
 export const OFFICE_CHECK_OUT_OPEN_VISIT_OPTIONS: CarePolicyOption[] = [
   { value: 'FINISH', label: 'Finish the carer’s visit, as their own clock-out would' },
   { value: 'RECORD_ONLY', label: 'Record the time only; the carer finishes in the app' },
@@ -1542,6 +1564,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   medTimingReview,
   prnReasonMinLength,
   officeCheckOutOpenVisit,
+  prnLimitRule,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

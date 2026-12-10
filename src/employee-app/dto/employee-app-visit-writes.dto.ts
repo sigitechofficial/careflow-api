@@ -286,6 +286,15 @@ export class EmployeeAppMedicationAdminDto {
 
   @ApiPropertyOptional({
     description:
+      'MD9: why a PRN dose is given inside its minimum gap or over its 24-hour maximum (min 10 characters). Only accepted when PRN_LIMIT_RULE is "Allow with a reason"; otherwise the dose gets 409 PRN_TOO_SOON / PRN_MAX_REACHED.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  prnOverrideReason?: string;
+
+  @ApiPropertyOptional({
+    description:
       'Required when a scheduled dose is given outside its window and Settings › Medication recording asks for a reason (409 MAR_TIMING_REASON_REQUIRED). Min 10 characters; the office is told.',
   })
   @IsOptional()

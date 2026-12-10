@@ -98,6 +98,8 @@ import { isAuthorisedManualGrantActive } from '../ecm/visit-check-in-method-gran
 import { EmployeeAppSosService } from './employee-app-sos.service';
 import { MedicationNotificationHook } from '../medications/medication-notification.hook';
 import {
+  PRN_OVERRIDE_REASON_MIN_LENGTH,
+  assertPrnLimitAllowed,
   evaluatePrnLimits,
   prnLimitLabels,
   prnLimitsFromMedication,
@@ -4132,6 +4134,12 @@ export class EmployeeAppVisitsService {
     };
   }
 
+  /** MD9: PRN_LIMIT_RULE for this client (default "Block"). */
+  private async prnLimitRule(serviceUserId: string): Promise<string> {
+    if (!this.carePolicies) return 'BLOCK';
+    return this.carePolicies.value<string>('PRN_LIMIT_RULE', { serviceUserId });
+  }
+
   /** What the app needs to ask before saving a dose (MD4, JRY-79). */
   private async medicineSettingsForApp(serviceUserId: string) {
     const policy = await this.medicineTimingPolicy(serviceUserId);
@@ -4145,6 +4153,9 @@ export class EmployeeAppVisitsService {
       doseWindowMode: mar.windowMode,
       doseWindowMinutes: mar.windowMinutes,
       timingReasonMinLength: MAR_CORRECTION_REASON_MIN_LENGTH,
+      // MD9: "BLOCK" or "ALLOW_WITH_REASON" for a PRN dose too soon or over the daily maximum.
+      prnLimitRule: await this.prnLimitRule(serviceUserId),
+      prnOverrideReasonMinLength: PRN_OVERRIDE_REASON_MIN_LENGTH,
     };
   }
 
@@ -4695,6 +4706,7 @@ export class EmployeeAppVisitsService {
     // MD4: the time given (sent as deviceRecordedAt) must be real: never in the future, and not
     // before the carer clocked in unless MED_DOSE_TIME_RULE allows it (with a note).
     const medPolicy = await this.medicineTimingPolicy(ctx.job.serviceUserId);
+    const prnLimitRule = isPrn ? await this.prnLimitRule(ctx.job.serviceUserId) : 'BLOCK';
     const carerAllocation = ctx.job.allocations.find((a) => a.employeeId === employeeId);
     const checkedInAt = checkedInAtOf(ctx.checkIn);
     const clockInAt =
@@ -4829,6 +4841,7 @@ export class EmployeeAppVisitsService {
       // A PRN dose given inside the minimum gap or over the 24-hour maximum is still
       // saved; it is marked so the office is told and can review it.
       let prnOverLimit: string | null = null;
+      let prnOverrideReason: string | null = null;
       if (isPrn && mapped.status === MedicationAdministrationStatus.GIVEN) {
         const limits = prnLimitsFromMedication(med);
         // Every current PRN dose of this medicine in the 24 hours before this one, on any visit
@@ -4848,19 +4861,28 @@ export class EmployeeAppVisitsService {
           },
           select: { actualDateTime: true },
         });
-        prnOverLimit = prnOverLimitDetail({
+        const evaluation = evaluatePrnLimits({
           limits,
-          evaluation: evaluatePrnLimits({
-            limits,
-            givenAt: others.map((e) => e.actualDateTime as Date),
-            at: recordedAt,
-          }),
+          givenAt: others.map((e) => e.actualDateTime as Date),
           at: recordedAt,
         });
+        prnOverLimit = prnOverLimitDetail({ limits, evaluation, at: recordedAt });
+        // MD9: PRN_LIMIT_RULE decides whether a dose over the limits is refused or allowed with a reason.
+        if (prnOverLimit != null) {
+          prnOverrideReason = assertPrnLimitAllowed({
+            rule: prnLimitRule,
+            evaluation,
+            detail: prnOverLimit,
+            medicationName: med.medicationName,
+            overrideReason: dto.prnOverrideReason,
+            timeZone: ctx.timeZone,
+          });
+        }
       }
       const overLimitFields = {
         prnOverLimit: prnOverLimit != null,
         prnOverLimitDetail: prnOverLimit,
+        prnOverrideReason,
       };
 
       // MD4 / MD5: outside the window, before clock-in, or a carer's correction goes to the
@@ -4943,7 +4965,11 @@ export class EmployeeAppVisitsService {
         medicationName: med.medicationName,
         status: mapped.status,
         controlled: Boolean(med.isControlledMedication),
-        prnOverLimitDetail: created.prnOverLimitDetail,
+        // MD9: an allowed override carries the carer's reason to the office.
+        prnOverLimitDetail:
+          created.prnOverLimitDetail && created.prnOverrideReason
+            ? `${created.prnOverLimitDetail}. Reason given: ${created.prnOverrideReason}`
+            : created.prnOverLimitDetail,
         occurredAt: recordedAt,
         actorEmployeeId: employeeId,
         isPrn,

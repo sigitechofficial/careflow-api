@@ -1,4 +1,8 @@
+import { ConflictException } from '@nestjs/common';
 import { dayKeyInTimeZone, formatHmInTimeZone } from '../common/utils/operational-day.util';
+
+/** MD9: shortest reason for giving a PRN dose over its limits (PRN_LIMIT_RULE "Allow with a reason"). */
+export const PRN_OVERRIDE_REASON_MIN_LENGTH = 10;
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -170,4 +174,52 @@ export function prnOverLimitDetail(input: {
     );
   }
   return parts.length ? parts.join('; ') : null;
+}
+
+/**
+ * MD9 (run 24): a PRN dose inside its minimum gap or over its 24-hour maximum.
+ * - rule "BLOCK" (default): 409 PRN_MAX_REACHED (over the maximum) or PRN_TOO_SOON (inside the gap).
+ * - rule "ALLOW_WITH_REASON": 409 PRN_OVERRIDE_REASON_REQUIRED until a reason of at least 10 characters
+ *   is sent; returns the reason to store.
+ * Every 409 carries nextAllowedAt, lastGivenAt, countIn24h and the limit detail.
+ */
+export function assertPrnLimitAllowed(input: {
+  rule: string;
+  evaluation: PrnLimitEvaluation;
+  detail: string;
+  medicationName: string;
+  overrideReason?: string | null;
+  timeZone: string;
+}): string {
+  const { evaluation } = input;
+  const next = evaluation.nextAllowedAt;
+  const nextLabel = next
+    ? `${dayKeyInTimeZone(next, input.timeZone) === dayKeyInTimeZone(new Date(), input.timeZone) ? '' : `${dayKeyInTimeZone(next, input.timeZone)} `}${formatHmInTimeZone(next, input.timeZone)}`
+    : null;
+  const body = {
+    nextAllowedAt: next?.toISOString() ?? null,
+    lastGivenAt: evaluation.lastGivenAt?.toISOString() ?? null,
+    countIn24h: evaluation.countIn24h,
+    detail: input.detail,
+    rule: input.rule,
+  };
+  if (input.rule !== 'ALLOW_WITH_REASON') {
+    const code = evaluation.maxReached ? 'PRN_MAX_REACHED' : 'PRN_TOO_SOON';
+    const why = evaluation.maxReached ? 'has reached its most doses in 24 hours' : 'is too soon after the last dose';
+    throw new ConflictException({
+      code,
+      message: `${input.medicationName} ${why} (${input.detail}).${nextLabel ? ` The next dose can be given from ${nextLabel}.` : ''} Contact the office if it is needed now.`,
+      ...body,
+    });
+  }
+  const reason = input.overrideReason?.trim() ?? '';
+  if (reason.length < PRN_OVERRIDE_REASON_MIN_LENGTH) {
+    throw new ConflictException({
+      code: 'PRN_OVERRIDE_REASON_REQUIRED',
+      message: `${input.medicationName} is over its limits (${input.detail}). Say why this dose is needed now (at least ${PRN_OVERRIDE_REASON_MIN_LENGTH} characters); the office will be told.`,
+      minLength: PRN_OVERRIDE_REASON_MIN_LENGTH,
+      ...body,
+    });
+  }
+  return reason;
 }

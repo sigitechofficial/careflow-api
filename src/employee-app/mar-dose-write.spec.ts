@@ -24,14 +24,23 @@ function withDefaultModels(models: Row): Row {
 }
 
 function build(
-  opts: { previous?: Row | null; policy?: Row; windowMode?: string; kind?: MedicationKind } = {},
+  opts: {
+    previous?: Row | null;
+    policy?: Row;
+    windowMode?: string;
+    kind?: MedicationKind;
+    /** Extra fields on the medicine (PRN limits). */
+    med?: Row;
+    /** Earlier current PRN doses in the last 24 hours. */
+    others?: string[];
+  } = {},
 ) {
   const writes = { created: [] as Row[], audits: [] as Row[], notified: [] as Row[] };
   const tx = {
     $executeRaw: jest.fn().mockResolvedValue(0),
     medicationAdministrationEvent: {
       findFirst: jest.fn().mockResolvedValue(opts.previous ?? null),
-      findMany: jest.fn().mockResolvedValue([]),
+      findMany: jest.fn().mockResolvedValue((opts.others ?? []).map((at) => ({ actualDateTime: new Date(at) }))),
       create: jest.fn((a: { data: Row }) => {
         writes.created.push(a.data);
         return Promise.resolve({ id: `ev${writes.created.length + 1}`, ...a.data });
@@ -50,6 +59,7 @@ function build(
     MED_DOSE_MAX_MINUTES_BEFORE_CLOCK_IN: 120,
     MED_TIMING_REVIEW: 'REVIEW',
     PRN_REASON_MIN_LENGTH: 3,
+    PRN_LIMIT_RULE: 'BLOCK',
     ...opts.policy,
   };
   const ctx = {
@@ -90,6 +100,7 @@ function build(
           isControlledMedication: false,
           route: null,
           schedules: opts.kind === MedicationKind.PRN ? [] : [{ id: 's1', dueTime: '08:00' }],
+          ...opts.med,
         }),
       },
       organisationGeneralSettings: {
@@ -289,5 +300,44 @@ describe('PRN doses on the append-only MAR (run 18, MD3 / MD2)', () => {
       record(svc, prnDose('2026-12-10T08:10:00Z', { prnIndication: 'x' }), 'm1:prn:new'),
     ).rejects.toMatchObject({ response: { code: 'PRN_REASON_TOO_SHORT' } });
     expect(writes.created).toHaveLength(0);
+  });
+});
+
+describe('PRN minimum gap and daily maximum (run 24, MD9)', () => {
+  const PRN = { kind: MedicationKind.PRN, med: { prnMinGapHours: 4, prnMaxDosesIn24Hours: 2 } };
+  const prnDose = (at: string, extra: Row = {}) => dose(at, { prnIndication: 'Knee pain 6/10', ...extra });
+
+  it('a dose inside the minimum gap is refused by default with PRN_TOO_SOON and when it is allowed', async () => {
+    const { svc, writes } = build({ ...PRN, others: ['2026-12-10T08:00:00Z'] });
+    await expect(record(svc, prnDose('2026-12-10T08:10:00Z'), 'm1:prn:new')).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'PRN_TOO_SOON', nextAllowedAt: '2026-12-10T12:00:00.000Z', countIn24h: 1 },
+    });
+    expect(writes.created).toHaveLength(0);
+  });
+
+  it('a dose over the 24-hour maximum is refused with PRN_MAX_REACHED', async () => {
+    const { svc } = build({ ...PRN, others: ['2026-12-09T20:00:00Z', '2026-12-10T02:00:00Z'] });
+    await expect(record(svc, prnDose('2026-12-10T08:10:00Z'), 'm1:prn:new')).rejects.toMatchObject({
+      response: { code: 'PRN_MAX_REACHED', nextAllowedAt: '2026-12-10T20:00:00.000Z', countIn24h: 2 },
+    });
+  });
+
+  it('"Allow with a reason" asks for a reason, then saves it, flags the dose and alerts the office', async () => {
+    const { svc, writes } = build({ ...PRN, others: ['2026-12-10T08:00:00Z'], policy: { PRN_LIMIT_RULE: 'ALLOW_WITH_REASON' } });
+    await expect(record(svc, prnDose('2026-12-10T08:10:00Z'), 'm1:prn:new')).rejects.toMatchObject({
+      response: { code: 'PRN_OVERRIDE_REASON_REQUIRED', minLength: 10 },
+    });
+    await record(svc, prnDose('2026-12-10T08:11:00Z', { prnOverrideReason: 'GP advised a second dose by phone' }), 'm1:prn:new');
+    expect(writes.created[0]).toMatchObject({ prnOverLimit: true, prnOverrideReason: 'GP advised a second dose by phone' });
+    expect(writes.notified[0]).toMatchObject({
+      prnOverLimitDetail: expect.stringContaining('Reason given: GP advised a second dose by phone') as unknown,
+    });
+  });
+
+  it('a dose within the limits needs no reason', async () => {
+    const { svc, writes } = build({ ...PRN, others: ['2026-12-10T03:00:00Z'] });
+    await record(svc, prnDose('2026-12-10T08:10:00Z'), 'm1:prn:new');
+    expect(writes.created[0]).toMatchObject({ prnOverLimit: false, prnOverrideReason: null });
   });
 });
