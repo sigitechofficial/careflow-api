@@ -2653,18 +2653,30 @@ export class EmployeeAppVisitsService {
   ): Promise<void> {
     if (!isClosedAfterAttendanceStatus(status) || !this.carePolicies) return;
     if ((await this.carePolicies.bodyMapSafeguardingIncident()) !== 'REQUIRE_BEFORE_CLOCK_OUT') return;
-    const unreported = await this.prisma.bodyMapRecord.count({
+    const unreported = await this.prisma.bodyMapRecord.findMany({
       where: {
         scheduledJobId: ctx.job.id,
         safeguardingTriggered: true,
         links: { none: { linkedModule: 'INCIDENT' } },
       },
+      select: { id: true, title: true, recordType: true, createdAt: true },
+      orderBy: { createdAt: 'asc' },
     });
-    if (unreported > 0) {
+    if (unreported.length > 0) {
+      // Which entries still need an incident, so the app can open the report from the right one.
       throw new BadRequestException({
         code: 'BODY_MAP_INCIDENT_REQUIRED',
         message:
-          'A body-map entry on this visit may be a safeguarding concern. Report an incident from it before you clock out.',
+          unreported.length === 1
+            ? 'A body-map entry on this visit may be a safeguarding concern. Report an incident from it before you clock out.'
+            : `${unreported.length} body-map entries on this visit may be safeguarding concerns. Report an incident from each before you clock out.`,
+        bodyMapRecordId: unreported[0].id,
+        bodyMapRecords: unreported.map((r) => ({
+          id: r.id,
+          title: r.title,
+          recordType: r.recordType,
+          createdAt: r.createdAt.toISOString(),
+        })),
       });
     }
   }
@@ -8461,6 +8473,10 @@ export class EmployeeAppVisitsService {
       };
     };
 
+    // JRY-79 window on each row, so the app can ask for a reason before saving.
+    const marWindowSettings = parseMarSettings(
+      await this.prisma.organisationGeneralSettings.findFirst({ select: MAR_SETTINGS_SELECT }),
+    );
     const mapMed = (m: (typeof scheduledMeds)[number] | (typeof prnMeds)[number], isPrn: boolean) => {
       const dose = [m.dose, m.strength].filter(Boolean).join(' ') || null;
       const route = m.route?.name ?? null;
@@ -8496,12 +8512,30 @@ export class EmployeeAppVisitsService {
       const dueTime =
         'schedules' in m && m.schedules[0]?.dueTime ? String(m.schedules[0].dueTime) : null;
       const scheduledDoseId = isPrn ? `${m.id}:prn` : `${m.id}:${dueTime ?? 'dose'}`;
+      // MD6 / JRY-79: the dose's due instant and its window (same rule as the write).
+      const rowTimeCritical = Boolean(m.timeCritical) || Boolean(adminRules.timeCritical);
+      const rowDueAt =
+        !isPrn && dueTime ? doseDueAt(ctx.primaryVisit.scheduledStartDateTime, formatHm(dueTime), ctx.timeZone) : null;
+      const rowTolerance = isPrn
+        ? null
+        : marDoseOutsideWindow({
+            minutesFromDue: 0,
+            timeCritical: rowTimeCritical,
+            medicineToleranceMinutes: (m as { timeToleranceMinutes?: number | null }).timeToleranceMinutes,
+            settings: marWindowSettings,
+          }).toleranceMinutes;
       const prnInfo = isPrn && 'prnMinGapHours' in m ? prnInfoFor(m) : null;
       const relatedAllergy = allergyHit ? allergyMatches.map((x) => x.allergy).join(', ') : null;
 
       return {
         id: m.id,
         scheduledDoseId,
+        /** MD6 / JRY-79: when this dose is due and the window either side (minutes); null for PRN. */
+        dueAt: rowDueAt?.toISOString() ?? null,
+        toleranceMinutes: rowTolerance,
+        windowStart: rowDueAt && rowTolerance != null ? new Date(rowDueAt.getTime() - rowTolerance * 60_000).toISOString() : null,
+        windowEnd: rowDueAt && rowTolerance != null ? new Date(rowDueAt.getTime() + rowTolerance * 60_000).toISOString() : null,
+        doseWindowMode: isPrn ? null : marWindowSettings.windowMode,
         name: m.medicationName,
         strength: m.strength ?? null,
         dose: m.dose ?? null,

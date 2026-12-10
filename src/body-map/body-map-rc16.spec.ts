@@ -248,6 +248,14 @@ describe('incident report for a safeguarding body-map entry (BM5)', () => {
     svc.prisma = {
       bodyMapRecord: {
         count: jest.fn().mockResolvedValue(unreported),
+        findMany: jest.fn().mockResolvedValue(
+          Array.from({ length: unreported }, (_, i) => ({
+            id: `bm-${i + 1}`,
+            title: `Bruise ${i + 1}`,
+            recordType: 'INJURY',
+            createdAt: new Date('2026-12-10T08:00:00Z'),
+          })),
+        ),
         findFirst: jest.fn().mockResolvedValue({ id: 'bm-1', links: [] }),
       },
       bodyMapLink: { create: jest.fn() },
@@ -301,6 +309,9 @@ describe('incident report for a safeguarding body-map entry (BM5)', () => {
       .catch((e: unknown) => e);
     expect((err as BadRequestException).getResponse()).toMatchObject({
       code: 'BODY_MAP_INCIDENT_REQUIRED',
+      // The app opens the incident report from the right entry.
+      bodyMapRecordId: 'bm-1',
+      bodyMapRecords: [{ id: 'bm-1', title: 'Bruise 1', recordType: 'INJURY' }],
     });
     await expect(
       make('REQUIRE_BEFORE_CLOCK_OUT', 0).call(

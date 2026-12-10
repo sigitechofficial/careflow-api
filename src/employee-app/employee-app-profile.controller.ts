@@ -40,8 +40,13 @@ export class EmployeeAppProfileController {
     private readonly carePolicies: CarePolicyService,
   ) {}
 
+  /** ME-P2: CARER_EDITS_EMERGENCY_CONTACTS (default yes). */
+  private async canEditContacts(): Promise<boolean> {
+    return (await this.carePolicies.value<string>('CARER_EDITS_EMERGENCY_CONTACTS', {})) !== 'NO';
+  }
+
   private async assertCanEditContacts() {
-    if ((await this.carePolicies.value<string>('CARER_EDITS_EMERGENCY_CONTACTS', {})) === 'NO') {
+    if (!(await this.canEditContacts())) {
       throw new ForbiddenException('Ask the office to change your emergency contacts.');
     }
   }
@@ -82,8 +87,10 @@ export class EmployeeAppProfileController {
     description:
       'Personal details, employment, current-period earnings, leave this year, HR documents, compliance checklist, training, certifications, skills, reviews and working pattern.',
   })
-  myProfile(@CurrentUser() user: RequestUser) {
-    return this.profileService.getMyProfile(user.employeeId!);
+  async myProfile(@CurrentUser() user: RequestUser) {
+    const profile = await this.profileService.getMyProfile(user.employeeId!);
+    // ME-P2: the app shows or hides add / edit / remove from this, before the carer tries.
+    return { ...profile, data: { ...profile.data, canEditEmergencyContacts: await this.canEditContacts() } };
   }
 
   @Get('incidents')

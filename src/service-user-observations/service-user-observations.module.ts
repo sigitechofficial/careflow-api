@@ -10,9 +10,10 @@ import {
 import { ServiceUserObservationsService } from './service-user-observations.service';
 import { VisitObservationsCatalogService } from './visit-observations-catalog.service';
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
 
 @Module({
-  imports: [AuditLogsModule, OrganisationGeneralSettingsModule, ObservationEscalationModule],
+  imports: [AuditLogsModule, OrganisationGeneralSettingsModule, ObservationEscalationModule, CarePoliciesModule],
   controllers: [
     ServiceUserObservationsController,
     ObservationRangesController,

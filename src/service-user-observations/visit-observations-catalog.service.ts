@@ -22,6 +22,7 @@ import { formatSleepObservationValue } from './observation-sleep.catalog';
 import { formatAlignedCareValue } from './observation-align.catalog';
 import { formatClinicalObservationValue } from './observation-clinical.catalog';
 import { CareChartSummaryService } from './care-chart-summary.service';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 
 export type VisitObservationPhoto = {
   id: string;
@@ -457,15 +458,29 @@ function mergeRecordingIntoDefinition(
  * Shared Obs catalog + recorded-this-visit payload used by carer details API
  * and admin visit workspace Observations tab.
  */
+/** OB-V4: blood sugar timing choices (payload.timing). */
+export const GLUCOSE_TIMING_OPTIONS = [
+  { value: 'before_food', label: 'Before food' },
+  { value: 'after_food', label: 'After food' },
+  { value: 'fasting', label: 'Fasting' },
+  { value: 'random', label: 'Random' },
+];
+
 @Injectable()
 export class VisitObservationsCatalogService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly thresholds?: ObservationThresholdsService,
     @Optional() private readonly charts?: CareChartSummaryService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
 
   async buildCatalogPayload(serviceUserId: string) {
+    // OB-V4: whether blood sugar needs its timing (OBS_GLUCOSE_TIMING, per client), sent with the definition.
+    const glucoseTimingRequired =
+      (this.carePolicies
+        ? await this.carePolicies.value<string>('OBS_GLUCOSE_TIMING', { serviceUserId })
+        : 'REQUIRED') === 'REQUIRED';
     const [types, vitalRanges, wellbeingDimensions, previousByType] = await Promise.all([
       this.prisma.observationType.findMany({
         where: { isActive: true },
@@ -596,6 +611,17 @@ export class VisitObservationsCatalogService {
         bounds,
         wellbeingDimensions: code === 'WELLBEING' ? wellbeingForForm : undefined,
       });
+      const isGlucose = code === 'BLOOD_SUGAR' || code === 'BLOOD_GLUCOSE';
+      if (isGlucose && !form.fields.some((f) => f.key === 'timing')) {
+        form.fields.push({
+          key: 'timing',
+          label: 'Timing',
+          inputType: 'select',
+          required: glucoseTimingRequired,
+          options: GLUCOSE_TIMING_OPTIONS,
+          payloadPath: 'timing',
+        });
+      }
 
       const previous = previousByType.get(code);
       const definition = {
@@ -626,6 +652,8 @@ export class VisitObservationsCatalogService {
         allowsMultipleReadings: type.allowsMultipleReadings,
         dailySummary:
           code === 'FLUID_MONITOR' ? dailyFluid : code === 'BOWEL_MOVEMENT' ? bowelSummary : null,
+        /** OB-V4: blood sugar timing; required when OBS_GLUCOSE_TIMING says so (the server refuses a missing one). */
+        glucoseTiming: isGlucose ? { required: glucoseTimingRequired, options: GLUCOSE_TIMING_OPTIONS } : null,
         requiresNotesWhenAbnormal: form.requiresNotesWhenAbnormal,
         requiresNotesWhenCritical: form.requiresNotesWhenCritical,
         isOutstanding: false,
