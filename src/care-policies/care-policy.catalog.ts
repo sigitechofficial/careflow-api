@@ -1126,6 +1126,34 @@ const medDoseMaxMinutesBeforeClockIn: NumberRule = {
 
 /** MD5 / D15: a dose given outside due time ± the medicine's tolerance is always saved and flagged. */
 
+/** MD2 (run 18): a PRN dose given must say why it was needed. */
+export const DEFAULT_PRN_REASON_MIN_LENGTH = 3;
+
+const prnReasonMinLength: NumberRule = {
+  kind: 'number',
+  key: 'PRN_REASON_MIN_LENGTH',
+  group: 'MEDICINES',
+  label: 'Shortest PRN reason',
+  description:
+    'A PRN ("as needed") dose given must say why it was needed. A one-letter reason tells the office nothing.',
+  levels: ['ORGANISATION'],
+  default: DEFAULT_PRN_REASON_MIN_LENGTH,
+  decision: 'D38 (MD2)',
+  unit: 'characters',
+  min: 1,
+  max: 200,
+  allowOff: false,
+  parse(raw) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      throw new CarePolicyValueError('Enter a number of characters.');
+    }
+    const v = Math.floor(raw);
+    if (v < 1 || v > 200)
+      throw new CarePolicyValueError('Characters must be between 1 and 200.');
+    return v;
+  },
+};
+
 /**
  * MD5 (run 18), on JRY-79: the dose window itself (off / reason / refuse) and its width are
  * Settings › Dom Care › Medication recording (marDoseWindowMode, marDoseWindowMinutes). This only
@@ -1180,6 +1208,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   medDoseTimeRule,
   medDoseMaxMinutesBeforeClockIn,
   medTimingReview,
+  prnReasonMinLength,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

@@ -49,6 +49,7 @@ function build(
     MED_DOSE_TIME_RULE: 'WITHIN_VISIT',
     MED_DOSE_MAX_MINUTES_BEFORE_CLOCK_IN: 120,
     MED_TIMING_REVIEW: 'REVIEW',
+    PRN_REASON_MIN_LENGTH: 3,
     ...opts.policy,
   };
   const ctx = {
@@ -88,7 +89,7 @@ function build(
           timeToleranceMinutes: 15,
           isControlledMedication: false,
           route: null,
-          schedules: [{ id: 's1', dueTime: '08:00' }],
+          schedules: opts.kind === MedicationKind.PRN ? [] : [{ id: 's1', dueTime: '08:00' }],
         }),
       },
       organisationGeneralSettings: {
@@ -246,5 +247,47 @@ describe('recording a dose on the append-only MAR (run 18)', () => {
       userId: 'carer-user',
       metadata: { correction: true, supersedesEventId: 'old' },
     });
+  });
+});
+
+describe('PRN doses on the append-only MAR (run 18, MD3 / MD2)', () => {
+  const PRN = { kind: MedicationKind.PRN };
+  const prnDose = (at: string, extra: Row = {}) => dose(at, { prnIndication: 'Knee pain 6/10', ...extra });
+  const earlier = {
+    id: '6f0c5a43-3d0e-4a59-9a43-2b1f4c1e2d11',
+    status: MedicationAdministrationStatus.GIVEN,
+    isPrn: true,
+    actualDateTime: new Date('2026-12-10T07:30:00Z'),
+    timeGiven: '07:30',
+  };
+  const recordKey = `m1:prn:${earlier.id}`;
+
+  it('MD3: another PRN dose (prn:new, and plain prn) is always a new record, not a correction', async () => {
+    const { svc, writes } = build({ ...PRN, previous: earlier });
+    await record(svc, prnDose('2026-12-10T08:10:00Z'), 'm1:prn:new');
+    await record(svc, prnDose('2026-12-10T08:12:00Z'), 'm1:prn');
+    expect(writes.created).toHaveLength(2);
+    expect(writes.created[0]).toMatchObject({ isPrn: true, correctionReason: null });
+    expect(writes.audits[0]).toMatchObject({ metadata: { correction: false } });
+  });
+
+  it('MD3: prn:<recordId> corrects that dose with a reason (it is superseded, not overwritten)', async () => {
+    const { svc, writes } = build({ ...PRN, previous: earlier });
+    await record(svc, prnDose('2026-12-10T07:35:00Z', { correctionReason: 'Wrong time entered' }), recordKey);
+    expect(writes.created[0]).toMatchObject({ correctionReason: 'Wrong time entered', timingNeedsReview: true });
+    expect(writes.audits[0]).toMatchObject({ metadata: { supersedesEventId: earlier.id } });
+  });
+
+  it('MD3: prn:<recordId> that is not a current dose of this visit is refused', async () => {
+    const { svc } = build({ ...PRN, previous: null });
+    await expect(record(svc, prnDose('2026-12-10T07:35:00Z'), recordKey)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('MD2: a one-letter PRN reason is refused (PRN_REASON_MIN_LENGTH, default 3)', async () => {
+    const { svc, writes } = build(PRN);
+    await expect(
+      record(svc, prnDose('2026-12-10T08:10:00Z', { prnIndication: 'x' }), 'm1:prn:new'),
+    ).rejects.toMatchObject({ response: { code: 'PRN_REASON_TOO_SHORT' } });
+    expect(writes.created).toHaveLength(0);
   });
 });

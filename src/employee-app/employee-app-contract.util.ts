@@ -1,5 +1,8 @@
 import { ConflictException, BadRequestException } from '@nestjs/common';
-import { MedicationAdministrationStatus, VisitDeliveryOutcome } from '@prisma/client';
+import {
+  MedicationAdministrationStatus,
+  VisitDeliveryOutcome,
+} from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { ScheduledVisitStatus } from '../scheduled-visits/enums/scheduled-visit-status.enum';
 
@@ -88,15 +91,24 @@ export function mapMarOutcomeCode(outcomeCode: string): {
     return { status: MedicationAdministrationStatus.GIVEN, statusCode: upper };
   }
   if (upper === 'R') {
-    return { status: MedicationAdministrationStatus.REFUSED, statusCode: upper };
+    return {
+      status: MedicationAdministrationStatus.REFUSED,
+      statusCode: upper,
+    };
   }
   if (upper === 'C' || upper === 'H') {
-    return { status: MedicationAdministrationStatus.CANCELLED, statusCode: upper };
+    return {
+      status: MedicationAdministrationStatus.CANCELLED,
+      statusCode: upper,
+    };
   }
   if (upper === 'PCI') {
     return { status: MedicationAdministrationStatus.HELD, statusCode: upper };
   }
-  return { status: MedicationAdministrationStatus.NOT_GIVEN, statusCode: upper || code };
+  return {
+    status: MedicationAdministrationStatus.NOT_GIVEN,
+    statusCode: upper || code,
+  };
 }
 
 export function newAuditRecordId(): string {
@@ -114,6 +126,30 @@ export function parseMedicationAdministrationKey(medicationKey: string): {
   const medId = trimmed.slice(0, colon);
   const doseKey = trimmed.slice(colon + 1).trim() || null;
   return { medId, doseKey };
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * MD3: PRN dose keys. "prn" = the latest PRN dose of the visit (older apps), "prn:new" = record
+ * another dose, "prn:<recordId>" = change that dose. Null when the key is not a PRN key.
+ */
+export function parsePrnDoseKey(
+  doseKey: string | null,
+):
+  | { kind: 'latest' }
+  | { kind: 'new' }
+  | { kind: 'record'; recordId: string }
+  | null {
+  if (!doseKey) return null;
+  const k = doseKey.trim().toLowerCase();
+  if (k === 'prn') return { kind: 'latest' };
+  if (!k.startsWith('prn:')) return null;
+  const rest = k.slice(4);
+  if (rest === 'new') return { kind: 'new' };
+  if (UUID_RE.test(rest)) return { kind: 'record', recordId: rest };
+  return { kind: 'latest' };
 }
 
 const MAR_SUPPORT_REQUIRED_CODES = new Set(['G', 'PG', 'F', 'I', 'S', 'T']);
@@ -145,10 +181,16 @@ export function assertMarCarerAdministrationFields(params: {
   reasonCode?: string | null;
   catalogReasonRequiresNotes?: boolean | null;
 }): void {
-  if (marCarerSupportRequired(params.outcomeCode) && !params.supportLevel?.trim()) {
+  if (
+    marCarerSupportRequired(params.outcomeCode) &&
+    !params.supportLevel?.trim()
+  ) {
     validationError('supportLevel is required for this outcome');
   }
-  if (params.outcomeCode.trim().toUpperCase() === 'PG' && !params.reasonCode?.trim()) {
+  if (
+    params.outcomeCode.trim().toUpperCase() === 'PG' &&
+    !params.reasonCode?.trim()
+  ) {
     validationError('reason is required for this outcome');
   }
   if (

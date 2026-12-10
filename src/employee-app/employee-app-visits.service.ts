@@ -5,7 +5,11 @@ import {
   type ResolvedManualCheckInReason,
 } from './manual-check-in-reason.util';
 import { checkInLogDetail } from './check-in-display.util';
-import { DEFAULT_MED_MAX_MINUTES_BEFORE_CLOCK_IN, OBS_ENTRY_MAX_FIELDS } from '../care-policies/care-policy.catalog';
+import {
+  DEFAULT_MED_MAX_MINUTES_BEFORE_CLOCK_IN,
+  DEFAULT_PRN_REASON_MIN_LENGTH,
+  OBS_ENTRY_MAX_FIELDS,
+} from '../care-policies/care-policy.catalog';
 import { checkDoseGivenTime, doseDueAt } from '../medications/medication-dose-timing.util';
 import {
   evaluateObservationEntryMax,
@@ -290,6 +294,7 @@ import {
   mapVisitOutcomeToStatus,
   newAuditRecordId,
   parseMedicationAdministrationKey,
+  parsePrnDoseKey,
   statusToContractLabel,
   validationError,
   assertMarCarerAdministrationFields,
@@ -4500,8 +4505,22 @@ export class EmployeeAppVisitsService {
       reasonCode: dto.reasonCode,
       catalogReasonRequiresNotes,
     });
-    const isPrn = doseKey === 'prn' || med.medicationKind === MedicationKind.PRN;
-    const doseHm = doseKey && doseKey !== 'dose' ? formatHm(doseKey) : null;
+    const prnTarget = parsePrnDoseKey(doseKey);
+    const isPrn = prnTarget != null || med.medicationKind === MedicationKind.PRN;
+    const doseHm = doseKey && doseKey !== 'dose' && !prnTarget ? formatHm(doseKey) : null;
+    // MD2: a PRN dose given needs a real reason (office sets the minimum length).
+    if (isPrn && mapped.status === MedicationAdministrationStatus.GIVEN) {
+      const minLength = this.carePolicies
+        ? await this.carePolicies.value<number>('PRN_REASON_MIN_LENGTH')
+        : DEFAULT_PRN_REASON_MIN_LENGTH;
+      const prnReason = dto.prnIndication?.trim() ?? '';
+      if (prnReason.length < minLength) {
+        contractError(
+          'PRN_REASON_TOO_SHORT',
+          `Say why the PRN dose was needed (at least ${minLength} characters).`,
+        );
+      }
+    }
     const schedule =
       !isPrn && doseHm
         ? med.schedules.find((s) => formatHm(s.dueTime) === doseHm) ?? med.schedules[0]
@@ -4624,18 +4643,27 @@ export class EmployeeAppVisitsService {
     const carerUserId = await this.carerUserId(employeeId);
     const { saved: created, previous, unchanged } = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`mar-dose:${ctx.primaryVisit.id}:${med.id}`}))`;
-      const previous = isPrn
-        ? null
-        : await tx.medicationAdministrationEvent.findFirst({
-            where: visitDoseRecordWhere({
-              serviceUserId: ctx.job.serviceUserId,
-              visitId: ctx.primaryVisit.id,
-              medicationId: med.id,
-              isPrn,
-              schedule,
-            }),
-            orderBy: { createdAt: 'desc' },
-          });
+      // MD3 on JRY-78: every PRN dose given is its own record ("prn", "prn:new"); "prn:<recordId>"
+      // corrects that dose: a new record, with a reason, that supersedes it.
+      const previous =
+        isPrn && prnTarget?.kind !== 'record'
+          ? null
+          : await tx.medicationAdministrationEvent.findFirst({
+              where: {
+                ...visitDoseRecordWhere({
+                  serviceUserId: ctx.job.serviceUserId,
+                  visitId: ctx.primaryVisit.id,
+                  medicationId: med.id,
+                  isPrn,
+                  schedule,
+                }),
+                ...(prnTarget?.kind === 'record' ? { id: prnTarget.recordId } : {}),
+              },
+              orderBy: { createdAt: 'desc' },
+            });
+      if (prnTarget?.kind === 'record' && !previous) {
+        throw new NotFoundException('That PRN dose is not recorded on this visit');
+      }
       if (previous && sameRecordedDose(previous, doseFields)) {
         return { saved: previous, previous: null, unchanged: true };
       }
@@ -4653,10 +4681,12 @@ export class EmployeeAppVisitsService {
       let prnOverLimit: string | null = null;
       if (isPrn && mapped.status === MedicationAdministrationStatus.GIVEN) {
         const limits = prnLimitsFromMedication(med);
-        // Every current PRN dose of this medicine in the 24 hours before this one, on any visit.
+        // Every current PRN dose of this medicine in the 24 hours before this one, on any visit
+        // (not the dose this one corrects, MD3).
         const others = await tx.medicationAdministrationEvent.findMany({
           where: {
             ...CURRENT_MAR_EVENT,
+            ...(previous ? { id: { not: previous.id } } : {}),
             serviceUserId: ctx.job.serviceUserId,
             serviceUserMedicationId: med.id,
             isPrn: true,
@@ -8185,13 +8215,16 @@ export class EmployeeAppVisitsService {
     // "recorded" status must be scoped to THIS visit, otherwise a PRN given in
     // an earlier same-day visit would wrongly show as already given here.
     const prnEventThisVisit = new Map<string, (typeof events)[number]>();
+    // MD3: every PRN dose of this visit, so a second dose can be recorded and each one changed.
+    const prnEventsThisVisit = new Map<string, (typeof events)[number][]>();
     for (const e of events) {
-      if (
-        e.isPrn &&
-        e.visitId === ctx.primaryVisit.id &&
-        !prnEventThisVisit.has(e.serviceUserMedicationId)
-      ) {
-        prnEventThisVisit.set(e.serviceUserMedicationId, e);
+      if (e.isPrn && e.visitId === ctx.primaryVisit.id) {
+        if (!prnEventThisVisit.has(e.serviceUserMedicationId)) {
+          prnEventThisVisit.set(e.serviceUserMedicationId, e);
+        }
+        const list = prnEventsThisVisit.get(e.serviceUserMedicationId) ?? [];
+        list.push(e);
+        prnEventsThisVisit.set(e.serviceUserMedicationId, list);
       }
     }
 
@@ -8295,6 +8328,18 @@ export class EmployeeAppVisitsService {
         medicationStatus,
         countsTowardScheduledProgress: !isPrn,
         prnInfo,
+        /** MD3: PRN doses already recorded on this visit (newest first); each key changes that dose. */
+        prnDosesThisVisit: isPrn
+          ? (prnEventsThisVisit.get(m.id) ?? []).map((e) => ({
+              recordId: e.id,
+              scheduledDoseId: `${m.id}:prn:${e.id}`,
+              timeGiven: e.timeGiven ?? null,
+              statusCode: e.statusCode ?? null,
+              prnReason: e.prnReason ?? null,
+            }))
+          : [],
+        /** MD3: send this key to record another PRN dose (gap and 24-hour limits still checked). */
+        recordAnotherDoseId: isPrn ? `${m.id}:prn:new` : null,
         // Flat copies of the PRN lines the carer app shows on the row and the dose sheet.
         lastAdministrationLabel: prnInfo?.summary ?? null,
         minIntervalLabel: prnInfo?.minIntervalLabel ?? null,
