@@ -24,5 +24,15 @@ export function realOutboundMessagesAllowed(
   return flag === 'true';
 }
 
+/**
+ * A mail catcher on this machine (e.g. Mailpit on 127.0.0.1:1025) keeps every email locally, so SMTP
+ * to a loopback host is not "real" sending and is allowed anywhere. Only exact loopback names count:
+ * a LAN or tunnel address could relay onwards.
+ */
+export function isLocalMailSink(host: string | null | undefined): boolean {
+  const h = (host ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
 export const OUTBOUND_BLOCKED_REASON =
   'Real email and texts are blocked on this server (outside production, or ALLOW_REAL_OUTBOUND_MESSAGES=false).';

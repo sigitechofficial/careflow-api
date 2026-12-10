@@ -1,6 +1,9 @@
 import type { ConfigService } from '@nestjs/config';
-import { realOutboundMessagesAllowed } from './outbound-messages.util';
-import { resolveMailMode } from './mail.config';
+import {
+  isLocalMailSink,
+  realOutboundMessagesAllowed,
+} from './outbound-messages.util';
+import { mailConfig, resolveMailMode } from './mail.config';
 import { TextMessageService } from '../text-messages/text-message.service';
 
 describe('no real email or texts outside production (D33)', () => {
@@ -31,6 +34,48 @@ describe('no real email or texts outside production (D33)', () => {
     ).toBe(false);
     // The requested mode is still worked out as before (env validation uses it).
     expect(resolveMailMode({ MAIL_MODE: 'acs' })).toBe('acs');
+  });
+
+  it('SMTP to a mail catcher on this machine (Mailpit) is allowed; any other host is not', () => {
+    for (const h of ['127.0.0.1', 'localhost', '::1', '[::1]', '127.0.0.2']) {
+      expect(isLocalMailSink(h)).toBe(true);
+    }
+    for (const h of [
+      '',
+      'smtp.zeptomail.com',
+      '192.168.1.5',
+      '127.0.0.1.evil.com',
+      '10.0.0.1',
+    ]) {
+      expect(isLocalMailSink(h)).toBe(false);
+    }
+    const saved = { ...process.env };
+    try {
+      Object.assign(process.env, {
+        NODE_ENV: 'development',
+        MAIL_MODE: 'smtp',
+        SMTP_HOST: '127.0.0.1',
+        SMTP_PORT: '1025',
+      });
+      delete process.env.ALLOW_REAL_OUTBOUND_MESSAGES;
+      expect(mailConfig()).toMatchObject({
+        mode: 'smtp',
+        realSendingBlocked: false,
+        port: 1025,
+      });
+      process.env.SMTP_HOST = 'smtp.zeptomail.com';
+      expect(mailConfig()).toMatchObject({
+        mode: 'log',
+        realSendingBlocked: true,
+      });
+      Object.assign(process.env, { MAIL_MODE: 'acs', SMTP_HOST: '127.0.0.1' });
+      expect(mailConfig()).toMatchObject({
+        mode: 'log',
+        realSendingBlocked: true,
+      });
+    } finally {
+      process.env = saved;
+    }
   });
 
   it('a live text provider falls back to the log unless allowed', () => {
