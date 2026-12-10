@@ -1,4 +1,5 @@
 import { ECM_SLA_BY_CRITICALITY } from '../ecm/ecm-sla.util';
+import { DEFAULT_TIME_TRUST_TOLERANCE_MINUTES } from '../visit-attendance/visit-time-trust.util';
 import type { BodyMapRecordType } from '@prisma/client';
 import {
   CARE_ALERT_KINDS,
@@ -1034,6 +1035,30 @@ export const PAY_RATE_MIN_WAGE_CHECK_OPTIONS: CarePolicyOption[] = [
   { value: 'OFF', label: 'Off' },
 ];
 
+/**
+ * VW-02 / RT10: a clock-out whose finish the carer entered long before it reached the server (a visit
+ * left open and closed later, or an offline phone) keeps the carer's time but is held for office
+ * review before pay is approved.
+ */
+export const VISIT_FINISH_REVIEW_GAP_KEY = 'VISIT_FINISH_REVIEW_GAP_MINUTES';
+const visitFinishReviewGap = wholeNumberRule(
+  {
+    key: VISIT_FINISH_REVIEW_GAP_KEY,
+    group: 'PAY',
+    label: 'Hold a clock-out for review when its finish is older than (minutes)',
+    description:
+      "The carer's finish time is kept, but the visit waits in the review queue before pay is approved when the finish is more than this many minutes before the clock-out reached the server (a visit closed later with \"When did you leave?\", or a phone that was offline). Also used when the carer's finish differs from one the office entered. Off: never held for this.",
+    levels: ['ORGANISATION'],
+    default: DEFAULT_TIME_TRUST_TOLERANCE_MINUTES,
+    decision: 'D50 (RT10)',
+    unit: 'minutes',
+    min: 1,
+    max: 10080,
+    allowOff: true,
+  },
+  'a number of minutes',
+);
+
 const payRateMinWageCheck = choiceRule(
   {
     key: 'PAY_RATE_MIN_WAGE_CHECK',
@@ -1569,6 +1594,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   bowelLooseStoolAlertCount,
   bowelNotOpenedDays,
   ...shortVisitRules,
+  visitFinishReviewGap,
   payRateMinWageCheck,
   carerEditsEmergencyContacts,
   handledAlertInBell,

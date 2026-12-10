@@ -12,6 +12,7 @@ import {
   DEFAULT_MED_MAX_MINUTES_BEFORE_CLOCK_IN,
   DEFAULT_PRN_REASON_MIN_LENGTH,
   OBS_ENTRY_MAX_FIELDS,
+  VISIT_FINISH_REVIEW_GAP_KEY,
 } from '../care-policies/care-policy.catalog';
 import { checkDoseGivenTime, doseDueAt } from '../medications/medication-dose-timing.util';
 import {
@@ -164,6 +165,7 @@ import { resolveCareNotDelivered } from '../scheduling/visit-care-not-delivered-
 import { isClosedAfterAttendanceStatus } from '../scheduling/visit-status-groups.util';
 import { VisitReconciliationsService } from '../billing/visit-reconciliations.service';
 import {
+  DEFAULT_TIME_TRUST_TOLERANCE_MINUTES,
   FutureVisitTimeError,
   resolveTrustedCompletionTimes,
   type StoredAttendanceTimeTrust,
@@ -3102,9 +3104,18 @@ export class EmployeeAppVisitsService {
       jobAllocationId?: string | null;
       idempotencyKey?: string | null;
       kind?: 'COMPLETION' | 'LATE_CLOCK_OUT';
-      resolve: (office: StoredAttendanceTimeTrust['office']) => TrustedCompletionTimes;
+      resolve: (
+        office: StoredAttendanceTimeTrust['office'],
+        toleranceMinutes: number,
+      ) => TrustedCompletionTimes;
     },
   ): Promise<TrustedCompletionTimes> {
+    // VW-02 / RT10: Settings › Care policies › "Hold a clock-out for review when its finish is
+    // older than (minutes)". Off: never held for that.
+    const gap = this.carePolicies
+      ? await this.carePolicies.value<number | null>(VISIT_FINISH_REVIEW_GAP_KEY)
+      : DEFAULT_TIME_TRUST_TOLERANCE_MINUTES;
+    const toleranceMinutes = gap == null ? Number.POSITIVE_INFINITY : gap;
     try {
       const { times } = await recordAttendanceCompletion(this.prisma, {
         scheduledJobId: jobId,
@@ -3112,7 +3123,7 @@ export class EmployeeAppVisitsService {
         jobAllocationId: input.jobAllocationId,
         clientEventId: input.idempotencyKey?.trim() ? `complete:${input.idempotencyKey.trim()}` : null,
         kind: input.kind,
-        resolve: input.resolve,
+        resolve: (office) => input.resolve(office, toleranceMinutes),
       });
       return times;
     } catch (err) {
@@ -3210,8 +3221,9 @@ export class EmployeeAppVisitsService {
     const times = await this.resolveAndRecordCompletionTimes(jobId, employeeId, {
       jobAllocationId: myAllocation?.id,
       idempotencyKey: dto.idempotencyKey,
-      resolve: (office) =>
+      resolve: (office, toleranceMinutes) =>
         resolveTrustedCompletionTimes({
+          toleranceMinutes,
           serverNow,
           serverCheckInAt:
             myAllocation?.actualStartDateTime ?? ctx.primaryVisit.actualStartDateTime ?? null,
@@ -3592,8 +3604,9 @@ export class EmployeeAppVisitsService {
     const supportTimes = await this.resolveAndRecordCompletionTimes(jobId, employeeId, {
       jobAllocationId: myAllocation?.id,
       idempotencyKey: dto.idempotencyKey,
-      resolve: (office) =>
+      resolve: (office, toleranceMinutes) =>
         resolveTrustedCompletionTimes({
+          toleranceMinutes,
           serverNow: now,
           serverCheckInAt: myAllocation?.actualStartDateTime ?? visit.actualStartDateTime ?? null,
           reportedStart: dto.actualStartDateTime,
@@ -3717,8 +3730,9 @@ export class EmployeeAppVisitsService {
       jobAllocationId: allocation.allocationId,
       idempotencyKey: dto.idempotencyKey,
       kind: 'LATE_CLOCK_OUT',
-      resolve: (office) =>
+      resolve: (office, toleranceMinutes) =>
         resolveTrustedCompletionTimes({
+          toleranceMinutes,
           serverNow: now,
           serverCheckInAt: allocation.actualStartDateTime,
           reportedEnd: dto.actualEndDateTime,
