@@ -826,17 +826,14 @@ export class ScheduledJobsService {
         distanceMeters: e.distanceMeters,
         supersededByResetId: e.supersededByResetId,
       })),
-      timingException: timingExceptionReasonCode
-        ? {
-            reasonCode: timingExceptionReasonCode,
-            reasonLabel: visitTimingExceptionReasonLabel(timingExceptionReasonCode),
-            notes: timingExceptionNotes,
-            overrunReason,
-          }
-        : overrunReason
+      // LS1-N: a notes-only timing answer shows too (no office reason list for that side).
+      timingException:
+        timingExceptionReasonCode || timingExceptionNotes || overrunReason
           ? {
-              reasonCode: null,
-              reasonLabel: null,
+              reasonCode: timingExceptionReasonCode,
+              reasonLabel: timingExceptionReasonCode
+                ? visitTimingExceptionReasonLabel(timingExceptionReasonCode)
+                : null,
               notes: timingExceptionNotes,
               overrunReason,
             }

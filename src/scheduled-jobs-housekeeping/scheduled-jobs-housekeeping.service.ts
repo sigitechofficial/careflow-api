@@ -205,6 +205,33 @@ const housekeepingInclude = {
 
 type HousekeepingJobRow = Prisma.ScheduledJobGetPayload<{ include: typeof housekeepingInclude }>;
 
+/**
+ * LS1-N: write the timing reason to the job metadata. A notes-only answer (no office reason list
+ * for that side) is a real answer, so its notes are kept. Both fields are cleared only when neither
+ * was given (on completing or reopening). Returns whether the metadata changed.
+ */
+export function applyTimingReasonToMetadata(
+  patch: Record<string, unknown>,
+  input: { code: string | null; notes: string | null; clearWhenEmpty: boolean },
+): boolean {
+  if (input.code || input.notes) {
+    if (input.code) patch.timingExceptionReasonCode = input.code;
+    else delete patch.timingExceptionReasonCode;
+    if (input.notes) patch.timingExceptionNotes = input.notes;
+    else delete patch.timingExceptionNotes;
+    return true;
+  }
+  if (!input.clearWhenEmpty) return false;
+  let changed = false;
+  for (const key of ['timingExceptionReasonCode', 'timingExceptionNotes']) {
+    if (key in patch) {
+      delete patch[key];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 @Injectable()
 export class ScheduledJobsHousekeepingService {
   constructor(
@@ -1570,20 +1597,14 @@ export class ScheduledJobsHousekeepingService {
         metadataChanged = true;
       }
 
-      if (timingExceptionReasonCode) {
-        metadataPatch.timingExceptionReasonCode = timingExceptionReasonCode;
-        if (timingExceptionNotes) metadataPatch.timingExceptionNotes = timingExceptionNotes;
-        else delete metadataPatch.timingExceptionNotes;
+      if (
+        applyTimingReasonToMetadata(metadataPatch, {
+          code: timingExceptionReasonCode,
+          notes: timingExceptionNotes,
+          clearWhenEmpty: completing || reopeningFromCompleted,
+        })
+      ) {
         metadataChanged = true;
-      } else if (completing || reopeningFromCompleted) {
-        if ('timingExceptionReasonCode' in metadataPatch) {
-          delete metadataPatch.timingExceptionReasonCode;
-          metadataChanged = true;
-        }
-        if ('timingExceptionNotes' in metadataPatch) {
-          delete metadataPatch.timingExceptionNotes;
-          metadataChanged = true;
-        }
       }
 
       if (markingMissed && missedReasonCode) {
