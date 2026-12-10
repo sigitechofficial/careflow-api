@@ -465,11 +465,11 @@ export class RoleTasksService {
       // Exactly what that person's My tasks shows: their roles, within their branches.
       const person = await this.users.getAuthContext(filters.userId);
       if (!person) throw new NotFoundException('User not found');
-      const roleIds = await this.userRoleIds(person as RequestUser);
+      const roleIds = await this.userRoleIds(person);
       if (!roleIds.length) {
         return { message: 'Role tasks', data: { today, tasks: [] } };
       }
-      and.push({ roleId: { in: roleIds } }, this.branchWhere(person as RequestUser));
+      and.push({ roleId: { in: roleIds } }, this.branchWhere(person));
     }
     const rows = await this.prisma.roleTask.findMany({
       where: { AND: and },

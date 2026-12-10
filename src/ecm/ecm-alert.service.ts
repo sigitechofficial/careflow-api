@@ -300,7 +300,7 @@ export class EcmAlertService {
     const visit = this.visitAlerts ? await this.visitAlerts.loadVisit(row.scheduledJobId) : null;
     if (!visit || !this.visitAlerts) {
       this.logger.warn(`ECM alert skipped for ${exceptionId}: visit ${row.scheduledJobId} not found`);
-      return;
+      return 0;
     }
     const display = await this.visitAlerts.display();
     // An office user who recorded the attendance themselves is not alerted about it.

@@ -1,7 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { NotificationModule, NotificationSeverity, NotificationType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { VisitAlertsService, VISIT_SUBJECT } from '../notifications/visit-alerts.service';
 import { safeguardingMissedBody, safeguardingMissedTitle } from '../notifications/visit-alert-text.util';
@@ -36,8 +35,6 @@ export class SafeguardingMissedVisitAlertsService {
 
   async alertNewMissedVisits(now = new Date()): Promise<{ alerted: number; candidates: number }> {
     const where = missedVisitReviewWhere(now);
-    // Visit times in the organisation's zone (RC17).
-    const timeZone = await loadOperationalTimeZone(this.prisma);
     where.AND = [{ scheduledStartDateTime: { gte: new Date(now.getTime() - ALERT_LOOKBACK_MS) } }];
     const jobs = await this.prisma.scheduledJob.findMany({
       where,
