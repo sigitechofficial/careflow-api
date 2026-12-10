@@ -1,3 +1,4 @@
+import { movedVisitTimes } from './scheduled-job-visit-times.util';
 import { ConflictException, Inject, Injectable, NotFoundException, forwardRef } from '@nestjs/common';
 import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
 import {
@@ -375,6 +376,31 @@ export class ScheduledJobsService {
           userId,
           meta,
         });
+        // RT4: the visits carry the planned times too; move them with the job.
+        let visitsMoved = false;
+        for (const visit of existing.visits ?? []) {
+          const moved = movedVisitTimes({
+            previousJob: { start: existing.scheduledStartDateTime, end: existing.scheduledEndDateTime },
+            nextJob: { start: updated.scheduledStartDateTime, end: updated.scheduledEndDateTime },
+            visit: { start: visit.scheduledStartDateTime, end: visit.scheduledEndDateTime },
+          });
+          if (!moved) continue;
+          await tx.scheduledVisit.update({
+            where: { id: visit.id },
+            data: {
+              scheduledStartDateTime: moved.start,
+              scheduledEndDateTime: moved.end,
+              updatedById: userId,
+            },
+          });
+          visitsMoved = true;
+        }
+        if (visitsMoved) {
+          updated.visits = await tx.scheduledVisit.findMany({
+            where: { scheduledJobId: id, deletedAt: null },
+            orderBy: { scheduledStartDateTime: 'asc' },
+          });
+        }
       }
       await this.audit.logAudit({
         tx,
