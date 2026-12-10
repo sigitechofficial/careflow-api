@@ -4312,6 +4312,7 @@ export class EmployeeAppVisitsService {
           select: { label: true, requiresNotes: true },
         })
       : [];
+    const arrivalCatalogues = await this.getClockInArrivalReasons();
     return {
       data: {
         ...timing,
@@ -4329,7 +4330,31 @@ export class EmployeeAppVisitsService {
         reasonsFor: timing.requiresReason ? timingReasonSides(timing) : [],
         checkInReasonOnFile: startReason,
         arrivalReasonNeeded: timing.requiresReason && !startReason && timingReasonSides(timing).some((r) => r.part === 'START'),
-        ...(await this.getClockInArrivalReasons()),
+        ...arrivalCatalogues,
+        // LS1: one entry per section the carer must answer now, with its reasons and the field to
+        // send it in. A START already explained at clock-in is left out.
+        reasonsNeeded: (timing.requiresReason ? timingReasonSides(timing) : [])
+          .filter((r) => r.part === 'END' || !startReason)
+          .map((r) => {
+            const list =
+              r.part === 'END'
+                ? catalogue
+                : r.side === 'late'
+                  ? arrivalCatalogues.lateArrivalReasons
+                  : arrivalCatalogues.earlyArrivalReasons;
+            const reasons = list.map((x) => ({ code: x.label, label: x.label, requiresNotes: x.requiresNotes }));
+            return {
+              part: r.part,
+              side: r.side,
+              kind: r.side === 'late' ? VisitClockInArrivalKind.LATE : VisitClockInArrivalKind.EARLY,
+              sendAs:
+                r.part === 'END'
+                  ? { code: 'timingExceptionReasonCode', notes: 'timingExceptionNotes' }
+                  : { code: 'arrivalReasonCode', notes: 'arrivalReasonNotes' },
+              reasons,
+              notesRequiredWithoutCatalogue: reasons.length === 0,
+            };
+          }),
       },
     };
   }
