@@ -1,9 +1,12 @@
 import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import {
+  EcmExceptionKind,
   EcmExceptionLifecycle,
   Prisma,
   type EcmException,
 } from '@prisma/client';
+import { VisitTimelineService } from '../employee-app/visit-timeline.service';
+import { sosOfficeTimelineEvent } from '../employee-app/visit-timeline-events.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CarePolicyService } from '../care-policies/care-policy.service';
@@ -79,6 +82,8 @@ export class EcmExceptionLifecycleService {
     private readonly prisma: PrismaService,
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() private readonly carePolicy?: CarePolicyService,
+    /** RC12 (X20): SOS acknowledged / closed go into the visit log with the state change. */
+    @Optional() private readonly visitTimeline?: VisitTimelineService,
   ) {}
 
   async transition(
@@ -98,14 +103,44 @@ export class EcmExceptionLifecycleService {
       select: STAMP_FIELDS,
     });
     if (!current) throw new NotFoundException('Exception not found');
-    const updated = await db.ecmException.update({
-      where: { id },
-      data: {
-        ...lifecycleStamps(to, current, actor.userId ?? null, at),
-        ...(opts.data ?? {}),
-        lifecycle: to,
-      },
-    });
+    const step =
+      to === EcmExceptionLifecycle.ACKNOWLEDGED
+        ? ('acknowledged' as const)
+        : to === EcmExceptionLifecycle.CLOSED
+          ? ('closed' as const)
+          : null;
+    const write = async (client: Db) => {
+      const row = await client.ecmException.update({
+        where: { id },
+        data: {
+          ...lifecycleStamps(to, current, actor.userId ?? null, at),
+          ...(opts.data ?? {}),
+          lifecycle: to,
+        },
+      });
+      // RC12 (X20): the office's answer to an SOS is in the visit log, saved with the state change.
+      if (step && this.visitTimeline && row.kind === EcmExceptionKind.CARER_SOS && client !== this.prisma) {
+        await this.visitTimeline.record(
+          sosOfficeTimelineEvent({
+            scheduledJobId: row.scheduledJobId,
+            exceptionId: row.id,
+            step,
+            byName: await this.actorName(actor),
+            byUserId: actor.userId ?? null,
+            occurredAt: at,
+            note: step === 'closed' ? row.resolutionNote : null,
+          }),
+          client,
+        );
+      }
+      return row;
+    };
+    const sos = step && this.visitTimeline ? await this.isSos(db, id) : false;
+    const updated = opts.tx
+      ? await write(opts.tx)
+      : sos
+        ? await this.prisma.$transaction((tx) => write(tx))
+        : await write(this.prisma);
     // Inside a caller's transaction the bell is updated by publishHandled() after commit.
     if (!opts.tx && HANDLED_LIFECYCLES.includes(to)) {
       await this.publishHandled([id], to, actor, at);
@@ -155,6 +190,11 @@ export class EcmExceptionLifecycleService {
     } catch {
       // The alert's own state is already saved; a bell refresh failure must not undo it.
     }
+  }
+
+  private async isSos(db: Db, id: string): Promise<boolean> {
+    const row = await db.ecmException.findUnique({ where: { id }, select: { kind: true } });
+    return row?.kind === EcmExceptionKind.CARER_SOS;
   }
 
   private async actorName(actor: EcmLifecycleActor): Promise<string> {

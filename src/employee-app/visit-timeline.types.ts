@@ -11,7 +11,13 @@ export type VisitTimelineEventType =
   | 'concern'
   | 'incident'
   | 'presence'
-  | 'body_map';
+  | 'body_map'
+  /** RC12: carer SOS sent, acknowledged, closed. */
+  | 'sos'
+  /** RC12: consent to care given or declined. */
+  | 'consent'
+  /** RC12: the person's identity confirmed, or a mismatch reported. */
+  | 'identity';
 
 export type VisitTimelineSourceType =
   | 'check_in'
@@ -24,7 +30,10 @@ export type VisitTimelineSourceType =
   | 'incident'
   | 'complete'
   | 'presence'
-  | 'body_map';
+  | 'body_map'
+  | 'sos'
+  | 'consent'
+  | 'identity';
 
 export type VisitTimelineTone =
   | 'primary'

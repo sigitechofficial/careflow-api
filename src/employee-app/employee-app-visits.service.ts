@@ -1,3 +1,4 @@
+import { consentTimelineEvent } from './visit-timeline-events.util';
 import {
   resolveManualCheckInReason,
   type ResolvedManualCheckInReason,
@@ -1327,26 +1328,44 @@ export class EmployeeAppVisitsService {
     const reason = dto.status === 'DECLINED' ? dto.reason!.trim() : dto.reason?.trim() || null;
 
     // One consent per visit among the CURRENT delivery (partial unique index); a superseded one is kept.
-    const current = await this.prisma.visitCareConsent.findFirst({
-      where: { scheduledVisitId: visit.id, supersededByResetId: null, voidedAt: null },
-      select: { id: true },
+    const timeZone = await this.visitTimeline.timeZone();
+    // RC12 (X20): the consent and its visit-log entry are saved together.
+    const row = await this.prisma.$transaction(async (tx) => {
+      const current = await tx.visitCareConsent.findFirst({
+        where: { scheduledVisitId: visit.id, supersededByResetId: null, voidedAt: null },
+        select: { id: true },
+      });
+      const saved = current
+        ? await tx.visitCareConsent.update({
+            where: { id: current.id },
+            data: { capturedByEmployeeId: employeeId, status, reason, deviceRecordedAt },
+          })
+        : await tx.visitCareConsent.create({
+            data: {
+              scheduledVisitId: visit.id,
+              scheduledJobId: jobId,
+              serviceUserId: ctx.job.serviceUserId,
+              capturedByEmployeeId: employeeId,
+              status,
+              reason,
+              deviceRecordedAt,
+            },
+          });
+      await this.visitTimeline.record(
+        consentTimelineEvent({
+          scheduledJobId: jobId,
+          scheduledVisitId: visit.id,
+          consentId: saved.id,
+          employeeId,
+          granted: status === VisitCareConsentStatus.GRANTED,
+          reason,
+          occurredAt: deviceRecordedAt,
+        }),
+        tx,
+        timeZone,
+      );
+      return saved;
     });
-    const row = current
-      ? await this.prisma.visitCareConsent.update({
-          where: { id: current.id },
-          data: { capturedByEmployeeId: employeeId, status, reason, deviceRecordedAt },
-        })
-      : await this.prisma.visitCareConsent.create({
-          data: {
-            scheduledVisitId: visit.id,
-            scheduledJobId: jobId,
-            serviceUserId: ctx.job.serviceUserId,
-            capturedByEmployeeId: employeeId,
-            status,
-            reason,
-            deviceRecordedAt,
-          },
-        });
 
     const data = this.mapCareConsent(row);
     await this.mergeEmployeeAppMeta(jobId, (ea) => ({
@@ -1892,8 +1911,53 @@ export class EmployeeAppVisitsService {
       employeeId,
       (dto.tasks ?? []).filter((t) => t.isCompleted && !alreadyDone(t)),
     );
+    await this.logBulkTaskOutcomes(jobId, employeeId, dto, alreadyDone);
 
     return this.getTasks(employeeId, jobId);
+  }
+
+  /**
+   * RC12 (X20): the bulk task save wrote no visit-log entry. Each task this save completed, or gave a
+   * Partial / Declined outcome, gets the same entry as a single task save (keyed per task, so saving
+   * again updates it rather than adding another).
+   */
+  private async logBulkTaskOutcomes(
+    jobId: string,
+    employeeId: string,
+    dto: SaveVisitJobTasksDto,
+    alreadyDone: (t: { assignmentId?: string | null; taskCatalogueTaskId?: string | null }) => boolean,
+  ) {
+    const changed = (dto.tasks ?? [])
+      .map((t) => ({
+        task: t,
+        outcome: t.outcome?.trim() || (t.isCompleted && !alreadyDone(t) ? 'COMPLETED' : null),
+      }))
+      .filter((c): c is { task: (typeof dto.tasks)[number]; outcome: string } => Boolean(c.outcome));
+    if (!changed.length) return;
+    const raw = await this.housekeeping.getVisitJobTasks('', jobId);
+    const names = new Map<string, string>();
+    for (const t of (raw.data.tasks as Array<Record<string, unknown>>) ?? []) {
+      const id = t.assignmentId ?? t.taskCatalogueTaskId;
+      const key = typeof id === 'string' ? id : '';
+      const name = typeof t.name === 'string' && t.name.trim() ? t.name.trim() : 'Task';
+      if (key) names.set(key, name);
+    }
+    const at = new Date();
+    for (const { task, outcome } of changed) {
+      const sourceId = task.assignmentId ?? task.taskCatalogueTaskId;
+      if (!sourceId) continue;
+      await this.visitTimeline.upsertEvent({
+        scheduledJobId: jobId,
+        eventType: 'task',
+        sourceType: 'task',
+        sourceId,
+        title: names.get(sourceId) ?? 'Task',
+        detail: taskOutcomeTimelineDetail(outcome),
+        tone: taskOutcomeTimelineTone(outcome),
+        occurredAt: at,
+        createdByEmployeeId: employeeId,
+      });
+    }
   }
 
   async getMedication(employeeId: string, jobId: string) {
@@ -6150,6 +6214,21 @@ export class EmployeeAppVisitsService {
         [dto.idempotencyKey]: response,
       },
     }));
+    // RC12 (X20): who the carer found, in the visit log.
+    await this.visitTimeline.upsertEvent({
+      scheduledJobId: jobId,
+      eventType: 'identity',
+      sourceType: 'identity',
+      sourceId: `identity:${employeeId}`,
+      title: identityConfirmed ? 'Identity confirmed' : 'Identity mismatch reported',
+      detail:
+        [dto.method ? `Method: ${dto.method}` : null, dto.notes?.trim() || null]
+          .filter(Boolean)
+          .join('\n') || null,
+      tone: identityConfirmed ? 'success' : 'danger',
+      occurredAt: parseOccurredAt(dto.deviceRecordedAt, new Date(now)),
+      createdByEmployeeId: employeeId,
+    });
 
     return { data: response };
   }
@@ -6188,6 +6267,17 @@ export class EmployeeAppVisitsService {
         [dto.idempotencyKey]: response,
       },
     }));
+    // RC12 (X20): the carer read the last handover before starting care.
+    await this.visitTimeline.upsertEvent({
+      scheduledJobId: jobId,
+      eventType: 'handover',
+      sourceType: 'handover',
+      sourceId: `handover_ack:${employeeId}`,
+      title: 'Read the last handover',
+      tone: 'teal',
+      occurredAt: parseOccurredAt(dto.acknowledgedAt, new Date()),
+      createdByEmployeeId: employeeId,
+    });
 
     return { data: response };
   }

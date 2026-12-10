@@ -1,3 +1,5 @@
+import { VisitTimelineService } from './visit-timeline.service';
+import { sosSentTimelineEvent } from './visit-timeline-events.util';
 import { CarePolicyService } from '../care-policies/care-policy.service';
 import { Injectable, Optional } from '@nestjs/common';
 import {
@@ -21,6 +23,13 @@ import type { EmployeeAppSosDto } from './dto/employee-app-sos.dto';
 
 const IDEMPOTENCY_WINDOW_MS = 30_000;
 
+/** The phone time of the SOS when it is a valid time, else null (the server time is used). */
+function parseDeviceTime(raw: string | null): Date | null {
+  if (!raw) return null;
+  const at = new Date(raw);
+  return Number.isNaN(at.getTime()) ? null : at;
+}
+
 @Injectable()
 export class EmployeeAppSosService {
   constructor(
@@ -29,6 +38,8 @@ export class EmployeeAppSosService {
     private readonly alerts: EcmAlertService,
     /** A10 / D19: response targets from the organisation's alert settings. */
     @Optional() private readonly slaSource?: CarePolicyService,
+    /** RC12 (X20): the SOS is written to the visit log together with the alert. */
+    @Optional() private readonly visitTimeline?: VisitTimelineService,
   ) {}
 
   async listForJob(scheduledJobId: string): Promise<CarerSosAlertDto[]> {
@@ -128,21 +139,39 @@ export class EmployeeAppSosService {
     const title = `Carer SOS — ${employeeName}`;
     const detail = message ?? 'No message';
 
-    const exception = await this.prisma.ecmException.create({
-      data: {
-        scheduledJobId,
-        ecmVisitEvaluationId: job?.ecmEvaluation?.id ?? null,
-        kind: EcmExceptionKind.CARER_SOS,
-        lifecycle: EcmExceptionLifecycle.DETECTED,
-        title,
-        detail,
-        context: context as Prisma.InputJsonValue,
-        responseTargetMinutes: sla.responseTargetMinutes,
-        escalationDeadlineAt:
-          sla.escalationMinutes > 0
-            ? new Date(Date.now() + sla.escalationMinutes * 60_000)
-            : new Date(),
-      },
+    const timeZone = this.visitTimeline ? await this.visitTimeline.timeZone() : undefined;
+    const sentAt = parseDeviceTime(context.deviceRecordedAt) ?? new Date();
+    const exception = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.ecmException.create({
+        data: {
+          scheduledJobId,
+          ecmVisitEvaluationId: job?.ecmEvaluation?.id ?? null,
+          kind: EcmExceptionKind.CARER_SOS,
+          lifecycle: EcmExceptionLifecycle.DETECTED,
+          title,
+          detail,
+          context,
+          responseTargetMinutes: sla.responseTargetMinutes,
+          escalationDeadlineAt:
+            sla.escalationMinutes > 0
+              ? new Date(Date.now() + sla.escalationMinutes * 60_000)
+              : new Date(),
+        },
+      });
+      // RC12 (X20): the SOS is in the visit log, or not saved at all.
+      await this.visitTimeline?.record(
+        sosSentTimelineEvent({
+          scheduledJobId,
+          exceptionId: row.id,
+          employeeId,
+          occurredAt: sentAt,
+          message,
+          locationUnavailable,
+        }),
+        tx,
+        timeZone,
+      );
+      return row;
     });
 
     await this.audit.append({
