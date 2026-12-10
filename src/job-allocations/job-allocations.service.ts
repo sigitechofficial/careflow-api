@@ -93,7 +93,13 @@ const ACTIVE_STATUSES: PrismaAllocationStatus[] = [
 /** Lead-carer rules apply to visits that need 2+ carers (single-carer visits unchanged). */
 const MULTI_CARER_MIN = 2;
 
-type WarningView = { type: string; message: string; severity: string; hardBlock?: boolean };
+type WarningView = {
+  type: string;
+  message: string;
+  severity: string;
+  hardBlock?: boolean;
+  conflict?: AllocationWarning['conflict'];
+};
 
 export type TeamCarerCheck = {
   employeeId: string;
@@ -131,6 +137,7 @@ function warningViews(warnings: AllocationWarning[]): WarningView[] {
     message: w.message,
     severity: w.severity,
     ...(w.hardBlock ? { hardBlock: true } : {}),
+    ...(w.conflict ? { conflict: w.conflict } : {}),
   }));
 }
 
@@ -567,8 +574,11 @@ export class JobAllocationsService {
     );
 
     if (this.checks.hasNonOverridableBlockingWarnings(warnings)) {
+      const blocking = warnings.find((w) => w.severity === 'blocking');
       throw new BadRequestException({
-        message: warnings.find((w) => w.severity === 'blocking')?.message ?? CARER_ROTA_CONFLICT_MESSAGE,
+        message: blocking?.message ?? CARER_ROTA_CONFLICT_MESSAGE,
+        // RT3: the visit in the way (job id for a link, still clocked in or booked).
+        ...(blocking?.conflict ? { conflict: blocking.conflict } : {}),
         warnings: warningViews(warnings),
         requiresConfirmation: false,
       });

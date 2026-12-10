@@ -73,6 +73,11 @@ describe('evaluateAllocationRuleHits', () => {
       rules: rulesWith({ allow_overlap: { behavior: 'REQUEST_CONFIRMATION', minutes: 0 } }),
     });
     expect(hits.get('e1')).toEqual([expect.objectContaining({ key: 'allow_overlap', block: true })]);
+    // RT3: the refusal names the visit in the way and carries its job id.
+    expect(hits.get('e1')?.[0]).toMatchObject({
+      message: expect.stringContaining('Visit 09:30') as unknown,
+      conflict: { scheduledJobId: 'job-09:30', jobName: 'Visit 09:30', stillClockedIn: false },
+    });
   });
 
   it('applies the overlap rule behaviour within the allowed minutes', async () => {

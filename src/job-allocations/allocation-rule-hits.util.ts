@@ -8,7 +8,11 @@ import {
   type DomCareAllocationRule,
 } from '../organisation-general-settings/dom-care-allocation-rules.util';
 import { matchEmployeeSkills, requiredSkillKeywords } from '../service-user-visit-plans/visit-plan-carer-suggest.util';
-import { CARER_ROTA_CONFLICT_MESSAGE } from '../service-user-visit-plans/visit-carer-rota-conflict.util';
+import {
+  carerRotaConflictMessage,
+  carerRotaConflictOf,
+  type CarerRotaConflict,
+} from '../service-user-visit-plans/visit-carer-rota-conflict.util';
 import { loadCarerOccupiedWindows, type CarerOccupancyPolicy } from './carer-occupied-windows.util';
 import { dayKeyInTimeZone } from '../common/utils/operational-day.util';
 
@@ -29,7 +33,13 @@ export type AllocationRuleKey =
   /** Evaluated by callers from their own working-pattern logic. */
   | 'job_outside_working_pattern';
 
-export type AllocationRuleHit = { key: AllocationRuleKey; message: string; block: boolean };
+export type AllocationRuleHit = {
+  key: AllocationRuleKey;
+  message: string;
+  block: boolean;
+  /** RT3: the clashing visit, for overlap hits. */
+  conflict?: CarerRotaConflict;
+};
 
 const MEDICATION_SKILL_KEYWORDS = ['medication', 'medicine'];
 
@@ -69,9 +79,15 @@ export async function evaluateAllocationRuleHits(
   const { rules, jobStart, jobEnd } = params;
   const active = (key: AllocationRuleKey) => allocationRuleBehavior(rules, key) !== 'ALWAYS_ALLOW';
   const blocks = (key: AllocationRuleKey) => allocationRuleBehavior(rules, key) === 'DONT_ALLOW';
-  const add = (employeeId: string, key: AllocationRuleKey, message: string, block = blocks(key)) => {
+  const add = (
+    employeeId: string,
+    key: AllocationRuleKey,
+    message: string,
+    block = blocks(key),
+    conflict?: CarerRotaConflict,
+  ) => {
     const list = hits.get(employeeId) ?? [];
-    if (!list.some((h) => h.key === key)) list.push({ key, message, block });
+    if (!list.some((h) => h.key === key)) list.push({ key, message, block, ...(conflict ? { conflict } : {}) });
     hits.set(employeeId, list);
   };
 
@@ -156,9 +172,21 @@ export async function evaluateAllocationRuleHits(
       Math.min(jobEnd.getTime(), other.end.getTime()) - Math.max(jobStart.getTime(), other.start.getTime());
     if (overlapMs > 0) {
       if (overlapMs > overlapToleranceMs) {
-        add(other.employeeId, 'allow_overlap', CARER_ROTA_CONFLICT_MESSAGE, true);
+        add(
+          other.employeeId,
+          'allow_overlap',
+          carerRotaConflictMessage(other, params.timeZone),
+          true,
+          carerRotaConflictOf(other),
+        );
       } else if (active('allow_overlap')) {
-        add(other.employeeId, 'allow_overlap', `Overlaps another visit by ${Math.round(overlapMs / 60_000)} min`);
+        add(
+          other.employeeId,
+          'allow_overlap',
+          `Overlaps ${other.jobName} by ${Math.round(overlapMs / 60_000)} min`,
+          undefined,
+          carerRotaConflictOf(other),
+        );
       }
       continue;
     }

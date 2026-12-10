@@ -5,7 +5,54 @@ import {
 } from '../job-allocations/carer-occupied-windows.util';
 
 export const CARER_ROTA_CONFLICT_MESSAGE =
-  'Carer has already a visit, please use another slot';
+  'This carer already has a visit at that time. Choose another time or carer.';
+
+/** RT3 (run 23): the visit that is in the way, so the office can open it. */
+export type CarerRotaConflict = {
+  scheduledJobId: string;
+  jobName: string;
+  start: string;
+  end: string;
+  /** IN_PROGRESS: the carer is still clocked in to it (no clock-out yet). */
+  basis: 'PLANNED' | 'ACTUAL' | 'IN_PROGRESS';
+  stillClockedIn: boolean;
+};
+
+function dayAndTime(at: Date, timeZone: string | undefined): string {
+  const tz = timeZone || 'Europe/London';
+  const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: tz }).format(at);
+  const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: tz }).format(at);
+  return `${day}, ${time}`;
+}
+
+/** RT3: names the visit in the way and why (still clocked in, or booked at that time). */
+export function carerRotaConflictMessage(
+  window: { jobName: string; start: Date; end: Date; basis: 'PLANNED' | 'ACTUAL' | 'IN_PROGRESS' },
+  timeZone?: string,
+): string {
+  if (window.basis === 'IN_PROGRESS') {
+    return `This carer is still clocked in to ${window.jobName} (since ${dayAndTime(window.start, timeZone)}). Clock them out of that visit first, or choose another carer.`;
+  }
+  const endTime = dayAndTime(window.end, timeZone).split(', ')[1];
+  return `This carer already has ${window.jobName} at ${dayAndTime(window.start, timeZone)}–${endTime}. Choose another time or carer.`;
+}
+
+export function carerRotaConflictOf(window: {
+  scheduledJobId: string;
+  jobName: string;
+  start: Date;
+  end: Date;
+  basis: 'PLANNED' | 'ACTUAL' | 'IN_PROGRESS';
+}): CarerRotaConflict {
+  return {
+    scheduledJobId: window.scheduledJobId,
+    jobName: window.jobName,
+    start: window.start.toISOString(),
+    end: window.end.toISOString(),
+    basis: window.basis,
+    stillClockedIn: window.basis === 'IN_PROGRESS',
+  };
+}
 
 type RotaConflictDb = Pick<Prisma.TransactionClient, 'jobAllocation'>;
 
