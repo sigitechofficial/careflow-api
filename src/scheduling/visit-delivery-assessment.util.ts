@@ -1,3 +1,4 @@
+import { ECM_PLATFORM_DEFAULTS, classifyDuration } from '../ecm/ecm-timing.util';
 /**
  * Per-visit delivery classification for CQC / ECM evidence.
  * Derived on read from planned/actual times, job/visit status, and optional attendance.
@@ -64,6 +65,8 @@ export type VisitDeliveryAssessment = {
   flags: VisitDeliveryExceptionFlag[];
   /** True when a structured timing/duration reason should be captured. */
   requiresExceptionReason: boolean;
+  /** RT8: the duration thresholds used (ECM). */
+  durationTolerances: VisitDurationTolerances;
 };
 
 export type VisitDeliveryAssessmentInput = {
@@ -84,6 +87,25 @@ export type VisitDeliveryAssessmentInput = {
   latestAttendanceEventType?: string | null;
   /** Wall-clock "now" for open-visit detection (tests inject). */
   now?: Date;
+  /**
+   * RT8 (run 28): the ECM duration thresholds (resolved for the visit). Short and long visits use
+   * the same rule as the ECM verdict (classifyDuration). Omitted: the ECM platform defaults.
+   */
+  durationTolerances?: VisitDurationTolerances;
+};
+
+export type VisitDurationTolerances = {
+  shortVisitToleranceMinutes: number;
+  shortVisitTolerancePercent: number;
+  longVisitToleranceMinutes: number;
+  excessiveOverrunMinutes: number;
+};
+
+const DEFAULT_DURATION_TOLERANCES: VisitDurationTolerances = {
+  shortVisitToleranceMinutes: ECM_PLATFORM_DEFAULTS.shortVisitToleranceMinutes,
+  shortVisitTolerancePercent: ECM_PLATFORM_DEFAULTS.shortVisitTolerancePercent,
+  longVisitToleranceMinutes: ECM_PLATFORM_DEFAULTS.longVisitToleranceMinutes,
+  excessiveOverrunMinutes: ECM_PLATFORM_DEFAULTS.excessiveOverrunMinutes,
 };
 
 const LIFECYCLE_LABELS: Record<VisitLifecycleStatusCode, string> = {
@@ -284,7 +306,16 @@ export function assessVisitDelivery(input: VisitDeliveryAssessmentInput): VisitD
     actualDurationMinutes != null &&
     actualDurationMinutes > 0
   ) {
-    if (actualDurationMinutes > plannedDurationMinutes) {
+    // RT8: one rule with the ECM verdict. Over the planned length by more than the long-visit
+    // tolerance is an overrun; under it by more than the short-visit tolerance is a short visit.
+    const tolerances = input.durationTolerances ?? DEFAULT_DURATION_TOLERANCES;
+    const verdict = classifyDuration({
+      plannedDurationMinutes,
+      actualDurationMinutes,
+      durationVarianceMinutes: actualDurationMinutes - plannedDurationMinutes,
+      ...tolerances,
+    });
+    if (verdict === 'LONG_VISIT' || verdict === 'EXCESSIVE_OVERRUN') {
       durationExceptions.push('OVERRUN');
       flags.push({
         code: 'OVERRUN',
@@ -292,9 +323,7 @@ export function assessVisitDelivery(input: VisitDeliveryAssessmentInput): VisitD
         severity: 'warning',
         detail: `${actualDurationMinutes - plannedDurationMinutes} min over planned`,
       });
-    } else if (
-      actualDurationMinutes < plannedDurationMinutes - VISIT_ACTUAL_SHORT_THRESHOLD_MINUTES
-    ) {
+    } else if (verdict === 'SHORT_VISIT') {
       durationExceptions.push('ACTUAL_SHORT_VISIT');
       flags.push({
         code: 'ACTUAL_SHORT_VISIT',
@@ -437,6 +466,7 @@ export function assessVisitDelivery(input: VisitDeliveryAssessmentInput): VisitD
     actualDurationMinutes,
     toleranceMinutes,
     criticallyLateThresholdMinutes,
+    durationTolerances: input.durationTolerances ?? DEFAULT_DURATION_TOLERANCES,
     durationExceptions,
     flags,
     requiresExceptionReason,
@@ -468,6 +498,7 @@ export function assessVisitDeliveryFromJobLike(job: {
   latestAttendanceEventType?: string | null;
   orgLateAlertMinutes?: number | null;
   orgGlobalToleranceMinutes?: number | null;
+  durationTolerances?: VisitDurationTolerances;
   now?: Date;
 }): VisitDeliveryAssessment {
   const visit = job.visits?.[0];
@@ -494,6 +525,7 @@ export function assessVisitDeliveryFromJobLike(job: {
     orgLateAlertMinutes: job.orgLateAlertMinutes,
     orgGlobalToleranceMinutes: job.orgGlobalToleranceMinutes,
     latestAttendanceEventType: job.latestAttendanceEventType,
+    durationTolerances: job.durationTolerances,
     now: job.now,
   });
 }

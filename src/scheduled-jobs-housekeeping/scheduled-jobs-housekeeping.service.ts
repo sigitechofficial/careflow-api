@@ -1036,6 +1036,81 @@ export class ScheduledJobsHousekeepingService {
     return map;
   }
 
+  /**
+   * RT8 (run 28): how a clock-out at these times is judged: timing and duration against the ECM
+   * thresholds. Completion refuses without a reason when requiresExceptionReason is true, and the
+   * carer app asks the same question first (previewClockOutTiming), so both use one rule.
+   */
+  private async completionTimingAssessment(
+    existing: HousekeepingJobRow,
+    storedVisitStatus: PrismaVisitStatus,
+    actualStart: Date,
+    actualEnd: Date,
+  ) {
+    const slot = existing.visits?.[0]?.visitPlanSlot;
+    // RT8: judged by the ECM thresholds (organisation late tolerance, short and long visit).
+    const thresholds = await this.ecmEvaluation.clockOutThresholds(slot);
+    return assessVisitDeliveryFromJobLike({
+      ...thresholds,
+      status: storedVisitStatus,
+      requiredCarers: existing.requiredCarers,
+      allocatedCarers: existing.allocations?.filter((a) =>
+        ACTIVE_ALLOCATION.includes(a.status),
+      ).length,
+      scheduledStartDateTime: existing.scheduledStartDateTime.toISOString(),
+      scheduledEndDateTime:
+        existing.scheduledEndDateTime?.toISOString() ??
+        existing.visits?.[0]?.scheduledEndDateTime?.toISOString() ??
+        null,
+      actualStartDateTime: actualStart.toISOString(),
+      actualEndDateTime: actualEnd.toISOString(),
+      visitPlan: slot
+        ? {
+            slotId: slot.id,
+            timeCritical: slot.timeCritical,
+            timeToleranceMinutes: slot.timeToleranceMinutes,
+          }
+        : null,
+      visits: existing.visits?.map((v) => ({
+        status: storedVisitStatus,
+        visitPlanSlotId: v.visitPlanSlotId,
+        scheduledStartDateTime: v.scheduledStartDateTime.toISOString(),
+        scheduledEndDateTime: v.scheduledEndDateTime?.toISOString() ?? null,
+        actualStartDateTime: actualStart.toISOString(),
+        actualEndDateTime: actualEnd.toISOString(),
+      })),
+    });
+  }
+
+  /** RT8: the carer app's check before clock-out: does this end time need a timing reason? */
+  async previewClockOutTiming(jobId: string, actualStart: Date, actualEnd: Date, partial = false) {
+    const existing = await this.prisma.scheduledJob.findFirst({
+      where: { id: jobId, deletedAt: null, isActive: true },
+      include: housekeepingInclude,
+    });
+    if (!existing) throw new NotFoundException('Scheduled job not found');
+    const assessment = await this.completionTimingAssessment(
+      existing,
+      partial ? PrismaVisitStatus.PARTIALLY_COMPLETED : PrismaVisitStatus.COMPLETED,
+      actualStart,
+      actualEnd,
+    );
+    return {
+      requiresReason: assessment.requiresExceptionReason,
+      timingStatus: assessment.timingStatus,
+      timingLabel: assessment.timingLabel,
+      durationExceptions: assessment.durationExceptions,
+      flags: assessment.flags,
+      plannedDurationMinutes: assessment.plannedDurationMinutes,
+      actualDurationMinutes: assessment.actualDurationMinutes,
+      startVarianceMinutes: assessment.startVarianceMinutes,
+      endVarianceMinutes: assessment.endVarianceMinutes,
+      lateStartToleranceMinutes: assessment.toleranceMinutes,
+      durationTolerances: assessment.durationTolerances,
+      reasons: VISIT_TIMING_EXCEPTION_REASONS,
+    };
+  }
+
   async completeJob(
     actor: RequestUser | string,
     id: string,
@@ -1226,36 +1301,12 @@ export class ScheduledJobsHousekeepingService {
           ? new Date(plannedStart.getTime() + existing.estimatedDurationMinutes * 60_000)
           : null);
 
-      const slot = existing.visits?.[0]?.visitPlanSlot;
-      const deliveryAssessment = assessVisitDeliveryFromJobLike({
-        status: storedVisitStatus,
-        requiredCarers: existing.requiredCarers,
-        allocatedCarers: existing.allocations?.filter((a) =>
-          ACTIVE_ALLOCATION.includes(a.status),
-        ).length,
-        scheduledStartDateTime: existing.scheduledStartDateTime.toISOString(),
-        scheduledEndDateTime:
-          existing.scheduledEndDateTime?.toISOString() ??
-          existing.visits?.[0]?.scheduledEndDateTime?.toISOString() ??
-          null,
-        actualStartDateTime: actualStart.toISOString(),
-        actualEndDateTime: actualEnd.toISOString(),
-        visitPlan: slot
-          ? {
-              slotId: slot.id,
-              timeCritical: slot.timeCritical,
-              timeToleranceMinutes: slot.timeToleranceMinutes,
-            }
-          : null,
-        visits: existing.visits?.map((v) => ({
-          status: storedVisitStatus,
-          visitPlanSlotId: v.visitPlanSlotId,
-          scheduledStartDateTime: v.scheduledStartDateTime.toISOString(),
-          scheduledEndDateTime: v.scheduledEndDateTime?.toISOString() ?? null,
-          actualStartDateTime: actualStart.toISOString(),
-          actualEndDateTime: actualEnd.toISOString(),
-        })),
-      });
+      const deliveryAssessment = await this.completionTimingAssessment(
+        existing,
+        storedVisitStatus,
+        actualStart,
+        actualEnd,
+      );
 
       if (deliveryAssessment.requiresExceptionReason && !careNotDelivered) {
         const code = dto.timingExceptionReasonCode?.trim() ?? '';

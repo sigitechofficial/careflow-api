@@ -1216,22 +1216,21 @@ export class EmployeeAppVisitsService {
   }
 
   /** Clock-out picker is end-only. Arrival reasons were already captured at check-in. */
+  /**
+   * RT8: when the shared assessment says the end needs a reason (an early end or short visit, or an
+   * overrun), the carer picks one from the office's clock-out catalogue for that direction. A reason
+   * needed only for the start (late or early arrival) is the check-in reason, which completion uses.
+   */
   private async assertClockOutEndReason(
     dto: EmployeeAppVisitCompleteDto,
-    plannedEnd: Date | null | undefined,
-    actualEnd: Date,
-    graceMinutes: number,
+    timing: { requiresReason: boolean; durationExceptions: string[] } | null,
   ) {
-    if (!plannedEnd) return;
-    const graceMs = Math.max(0, graceMinutes) * 60_000;
-    const planned = plannedEnd.getTime();
-    const actual = actualEnd.getTime();
-    const kind =
-      actual < planned - graceMs
-        ? VisitClockInArrivalKind.EARLY
-        : actual > planned + graceMs
-          ? VisitClockInArrivalKind.LATE
-          : null;
+    if (!timing?.requiresReason) return;
+    const kind = timing.durationExceptions.some((c) => c === 'EARLY_END' || c === 'ACTUAL_SHORT_VISIT')
+      ? VisitClockInArrivalKind.EARLY
+      : timing.durationExceptions.includes('OVERRUN')
+        ? VisitClockInArrivalKind.LATE
+        : null;
     if (!kind) return;
 
     const rows = await this.prisma.visitClockOutEndReasonCatalog.findMany({
@@ -3217,9 +3216,18 @@ export class EmployeeAppVisitsService {
     const startIso = times.start?.toISOString();
 
     const endDate = new Date(endIso);
-    const plannedEnd =
-      ctx.job.scheduledEndDateTime ?? ctx.primaryVisit.scheduledEndDateTime ?? null;
-    await this.assertClockOutEndReason(dto, plannedEnd, endDate, 15);
+    // RT8 (run 28): one rule with completion and the office. Whether this clock-out needs a reason
+    // comes from the shared assessment (ECM thresholds), not a fixed 15 minutes here.
+    const clockOutTiming =
+      times.start && status !== LocalVisitStatus.NOT_DELIVERED
+        ? await this.housekeeping.previewClockOutTiming(
+            jobId,
+            times.start,
+            endDate,
+            status === LocalVisitStatus.PARTIALLY_COMPLETED,
+          )
+        : null;
+    await this.assertClockOutEndReason(dto, clockOutTiming);
 
     const previousMetaForTiming = this.parseMetadata(ctx.job.metadata);
     const eaMeta =
@@ -4133,6 +4141,42 @@ export class EmployeeAppVisitsService {
       timeRule: await this.carePolicies.value<string>('MED_DOSE_TIME_RULE', scope),
       maxMinutesBeforeClockIn: await this.carePolicies.value<number>('MED_DOSE_MAX_MINUTES_BEFORE_CLOCK_IN'),
       review: await this.carePolicies.value<string>('MED_TIMING_REVIEW', scope),
+    };
+  }
+
+  /**
+   * RT8 (run 28): the app's check before clock-out. Same rule as the clock-out itself: whether this end
+   * time needs a reason, why, and the reasons to offer (the office's catalogue for that direction).
+   */
+  async clockOutTimingCheck(employeeId: string, jobId: string, actualEndDateTime?: string, partial = false) {
+    const ctx = await this.loadJobForEmployee(employeeId, jobId);
+    const mine = ctx.job.allocations.find((a) => a.employeeId === employeeId);
+    const start = mine?.actualStartDateTime ?? ctx.primaryVisit.actualStartDateTime ?? null;
+    if (!start) contractError('NOT_CLOCKED_IN', 'Clock in to this visit first.');
+    const end = actualEndDateTime ? new Date(actualEndDateTime) : new Date();
+    if (Number.isNaN(end.getTime())) validationError('actualEndDateTime must be an ISO date-time');
+    const timing = await this.housekeeping.previewClockOutTiming(jobId, start, end, partial);
+    const kind = timing.durationExceptions.some((c) => c === 'EARLY_END' || c === 'ACTUAL_SHORT_VISIT')
+      ? VisitClockInArrivalKind.EARLY
+      : timing.durationExceptions.includes('OVERRUN')
+        ? VisitClockInArrivalKind.LATE
+        : null;
+    const catalogue = kind
+      ? await this.prisma.visitClockOutEndReasonCatalog.findMany({
+          where: { isActive: true, kind },
+          select: { label: true, requiresNotes: true },
+        })
+      : [];
+    return {
+      data: {
+        ...timing,
+        actualStartDateTime: start.toISOString(),
+        actualEndDateTime: end.toISOString(),
+        // EARLY / LATE: the reason is for the end; null with requiresReason: the check-in reason covers it.
+        endReasonKind: kind,
+        endReasons: catalogue,
+        notesRequiredWithoutCatalogue: Boolean(kind) && catalogue.length === 0,
+      },
     };
   }
 
