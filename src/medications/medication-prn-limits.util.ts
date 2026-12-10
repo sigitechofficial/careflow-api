@@ -177,6 +177,21 @@ export function prnOverLimitDetail(input: {
 }
 
 /**
+ * When the next PRN dose may be given, as the carer app words it: "12:35" today, "tomorrow, 12:35",
+ * or "13 Dec, 12:35".
+ */
+export function prnNextDoseLabel(next: Date, now: Date, timeZone: string): string {
+  const time = formatHmInTimeZone(next, timeZone);
+  const day = dayKeyInTimeZone(next, timeZone);
+  const today = dayKeyInTimeZone(now, timeZone);
+  if (day === today) return time;
+  const tomorrow = dayKeyInTimeZone(new Date(now.getTime() + DAY_MS), timeZone);
+  if (day === tomorrow) return `tomorrow, ${time}`;
+  const dayMonth = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone }).format(next);
+  return `${dayMonth}, ${time}`;
+}
+
+/**
  * MD9 (run 24): a PRN dose inside its minimum gap or over its 24-hour maximum.
  * - rule "BLOCK" (default): 409 PRN_MAX_REACHED (over the maximum) or PRN_TOO_SOON (inside the gap).
  * - rule "ALLOW_WITH_REASON": 409 PRN_OVERRIDE_REASON_REQUIRED until a reason of at least 10 characters
@@ -193,9 +208,7 @@ export function assertPrnLimitAllowed(input: {
 }): string {
   const { evaluation } = input;
   const next = evaluation.nextAllowedAt;
-  const nextLabel = next
-    ? `${dayKeyInTimeZone(next, input.timeZone) === dayKeyInTimeZone(new Date(), input.timeZone) ? '' : `${dayKeyInTimeZone(next, input.timeZone)} `}${formatHmInTimeZone(next, input.timeZone)}`
-    : null;
+  const nextLabel = next ? prnNextDoseLabel(next, new Date(), input.timeZone) : null;
   const body = {
     nextAllowedAt: next?.toISOString() ?? null,
     lastGivenAt: evaluation.lastGivenAt?.toISOString() ?? null,
