@@ -104,7 +104,7 @@ function setup() {
   };
 }
 
-const ADMIN = { id: 'u1', roles: ['Super Admin'], permissions: [] } as any;
+const ADMIN = { id: 'u1', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [] } as any;
 const ALL_BRANCHES = { locationIds: null } as any;
 
 describe('CqcEvidencePackContextService', () => {
@@ -180,7 +180,7 @@ describe('CqcEvidencePackContextService', () => {
     const { service, prisma } = setup();
     const user = {
       id: 'u2',
-      roles: ['Care Coordinator'],
+      roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'],
       permissions: ['complaints.read', 'cqc_notifications.read'],
     } as any;
     const out = await service.keyData(user, ALL_BRANCHES, undefined, NOW);

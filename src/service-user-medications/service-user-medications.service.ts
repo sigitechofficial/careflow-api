@@ -1,4 +1,24 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { describeAllergyMatches, matchMedicationAllergies } from '../medications/medication-allergy-match.util';
+import {
+  dayKeyInTimeZone,
+  formatHmInTimeZone,
+  getOperationalTimeZone,
+  operationalDayBounds,
+} from '../common/utils/operational-day.util';
+import { CURRENT_MAR_EVENT } from '../medications/mar-record.util';
+import {
+  assertDosesCovered,
+  doseOnAVisit,
+  loadVisitWindowsByDay,
+} from '../medication-schedules/medication-visit-coverage.util';
+import {
+  MEDICATION_CHANGE_AUTHORISERS,
+  MEDICATION_STATUS_CHANGE_REASON_LABELS,
+  MEDICATION_STATUS_CHANGE_REASONS,
+  type MedicationStatusChangeReason,
+  validateStatusChange,
+} from './medication-status-change.util';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   MedicationKind,
   MedicationRecordStatus,
@@ -70,13 +90,10 @@ function buildAllergyWarnings(
   medicationName: string,
   allergies: { allergyName: string }[],
 ): string[] | undefined {
-  const n = medicationName.toLowerCase();
-  const hits = allergies.filter((a) => {
-    const an = a.allergyName.toLowerCase();
-    return n.includes(an) || an.includes(n);
-  });
+  // JRY-134: by drug class, not by text.
+  const hits = matchMedicationAllergies(medicationName, allergies.map((a) => a.allergyName));
   if (!hits.length) return undefined;
-  return hits.map((h) => `Possible interaction with recorded allergy: "${h.allergyName}"`);
+  return hits.map((h) => `Conflicts with the ${describeAllergyMatches([h])}`);
 }
 
 /**
@@ -100,6 +117,8 @@ function prnLimitColumns(
       dto.prnMaxDosePerTime === undefined ? undefined : dto.prnMaxDosePerTime?.trim() || null,
   };
 }
+
+const ALLERGY_OVERRIDE_PERMISSION = 'service_users.medications.allergy_override';
 
 @Injectable()
 export class ServiceUserMedicationsService {
@@ -316,11 +335,114 @@ export class ServiceUserMedicationsService {
     if (!pack) throw new BadRequestException('Medication pack does not belong to this service user');
   }
 
+  /**
+   * A PRN medicine needs its indication, minimum gap, maximum per dose and maximum per 24 hours
+   * (from the prescription) so the carer app can stop an overdose (JRY-81). Settings › Dom Care ›
+   * Medication recording › "PRN limits required" (default on).
+   */
+  private async assertPrnLimitsComplete(
+    kind: MedicationKind,
+    v: {
+      minGapHours: number | null | undefined;
+      maxDosesIn24Hours: number | null | undefined;
+      maxDosePerTime: string | null | undefined;
+      indication: string | null | undefined;
+    },
+  ) {
+    if (kind !== MedicationKind.PRN) return;
+    const settings = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { marPrnLimitsRequired: true },
+    });
+    if (settings && settings.marPrnLimitsRequired === false) return;
+    const missing: string[] = [];
+    if (!v.indication?.trim()) missing.push('reason for medication (when to give it)');
+    if (v.minGapHours == null || v.minGapHours <= 0) missing.push('minimum gap between doses');
+    if (v.maxDosesIn24Hours == null || v.maxDosesIn24Hours <= 0) missing.push('maximum doses in 24 hours');
+    if (!v.maxDosePerTime?.trim()) missing.push('maximum dose at one time');
+    if (missing.length) {
+      throw new BadRequestException(
+        `A PRN medicine needs its limits from the prescription: ${missing.join(', ')}.`,
+      );
+    }
+  }
+
+  /**
+   * JRY-134: a medicine in the class of a recorded allergy. Settings › Dom Care › Medication
+   * recording › "Medicine conflicts with a recorded allergy": BLOCK (default) refuses unless a user
+   * with service_users.medications.allergy_override gives a reason; WARN saves and returns the warning.
+   */
+  /**
+   * JRY-145: a new medicine starts today when no start date is given, and on its start date the
+   * doses before the time it was prescribed are not due (unless a first-dose time is given).
+   */
+  private async resolveFirstDose(dto: { startDate?: string; firstDoseTime?: string; medicationKind?: string }) {
+    const tz = getOperationalTimeZone(
+      (await this.prisma.organisationGeneralSettings.findFirst({ select: { timezone: true } }))?.timezone,
+    );
+    const now = new Date();
+    const today = dayKeyInTimeZone(now, tz);
+    const startKey = dto.startDate ? dto.startDate.slice(0, 10) : today;
+    const firstDoseTime =
+      dto.medicationKind === MedicationKind.PRN
+        ? null
+        : (dto.firstDoseTime ?? (startKey === today ? formatHmInTimeZone(now, tz) : null));
+    return { startDate: new Date(`${startKey}T00:00:00.000Z`), firstDoseTime };
+  }
+
+  /** The edit form sends times only; weekly medicines keep the weekdays already saved. */
+  private async dosesForCoverage(
+    medicationId: string,
+    schedules: Array<{ dueTime: string; daysOfWeek?: string[] }>,
+  ): Promise<Array<{ dueTime: string; daysOfWeek: string[] }>> {
+    const saved = await this.prisma.medicationSchedule.findMany({
+      where: { serviceUserMedicationId: medicationId, deletedAt: null },
+      select: { daysOfWeek: true },
+    });
+    const savedDays = [...new Set(saved.flatMap((s) => s.daysOfWeek))];
+    return schedules.map((s) => ({ dueTime: s.dueTime, daysOfWeek: s.daysOfWeek?.length ? s.daysOfWeek : savedDays }));
+  }
+
+  private async checkAllergyConflict(
+    serviceUserId: string,
+    medicationName: string,
+    overrideReason: string | undefined,
+    permissions: string[] | undefined,
+  ): Promise<{ warning: string | null; overrideReason: string | null }> {
+    const [general, medicationAllergies, settings] = await Promise.all([
+      this.prisma.serviceUserAllergy.findMany({
+        where: { serviceUserId, deletedAt: null, isActive: true },
+        select: { allergyName: true },
+      }),
+      this.prisma.medicationAllergy.findMany({
+        where: { serviceUserId, deletedAt: null, isActive: true },
+        select: { allergyName: true },
+      }),
+      this.prisma.organisationGeneralSettings.findFirst({ select: { marAllergyConflictMode: true } }),
+    ]);
+    const names = [...general, ...medicationAllergies].map((a) => a.allergyName);
+    const matches = matchMedicationAllergies(medicationName, names);
+    if (!matches.length) return { warning: null, overrideReason: null };
+    const warning = `${medicationName} conflicts with the ${describeAllergyMatches(matches)}.`;
+    if ((settings?.marAllergyConflictMode ?? 'BLOCK') !== 'BLOCK') return { warning, overrideReason: null };
+    const reason = overrideReason?.trim() ?? '';
+    const canOverride = (permissions ?? []).includes(ALLERGY_OVERRIDE_PERMISSION);
+    if (reason.length >= 10 && canOverride) return { warning, overrideReason: reason };
+    throw new ConflictException({
+      code: 'MEDICATION_ALLERGY_CONFLICT',
+      message: canOverride
+        ? `${warning} To prescribe it anyway, give an override reason of at least 10 characters.`
+        : `${warning} A manager can prescribe it with an override reason.`,
+      matches,
+      canOverride,
+    });
+  }
+
   async create(
     userId: string,
     serviceUserId: string,
     dto: CreateServiceUserMedicationDto,
     meta: RequestAuditMeta,
+    permissions?: string[],
   ) {
     await assertServiceUserExists(this.prisma, serviceUserId);
     this.validateDates(dto.startDate, dto.endDate);
@@ -330,6 +452,26 @@ export class ServiceUserMedicationsService {
     await this.ensurePackForUser(serviceUserId, dto.medicationPackId);
     this.validateSchedules(dto.medicationKind, dto.schedules);
     this.validateSchedulePattern(dto);
+    const allergy = await this.checkAllergyConflict(
+      serviceUserId,
+      dto.medicationName,
+      dto.allergyOverrideReason,
+      permissions,
+    );
+    await this.assertPrnLimitsComplete(dto.medicationKind, {
+      minGapHours: dto.prnMinGapHours,
+      maxDosesIn24Hours: dto.prnMaxDosesIn24Hours,
+      maxDosePerTime: dto.prnMaxDosePerTime,
+      indication: dto.reasonForMedication,
+    });
+    // JRY-144: every dose time must fall in a visit, or the user says how it will be given.
+    const coverage = await assertDosesCovered(this.prisma, {
+      serviceUserId,
+      medicationKind: dto.medicationKind,
+      doses: (dto.schedules ?? []).map((s) => ({ dueTime: s.dueTime, daysOfWeek: s.daysOfWeek })),
+      resolution: dto.doseCoverageResolution,
+      note: dto.doseCoverageNote,
+    });
 
     const allergies = await this.prisma.serviceUserAllergy.findMany({
       where: { serviceUserId, deletedAt: null, isActive: true },
@@ -344,6 +486,7 @@ export class ServiceUserMedicationsService {
         ? null
         : (dto.schedulePattern ?? MedicationSchedulePattern.DAILY);
 
+    const firstDose = await this.resolveFirstDose(dto);
     const created = await this.prisma.$transaction(async (tx) => {
       const med = await tx.serviceUserMedication.create({
         data: {
@@ -352,7 +495,8 @@ export class ServiceUserMedicationsService {
           medicationName: dto.medicationName,
           dose: dto.dose,
           strength: dto.strength,
-          startDate: dto.startDate ? new Date(dto.startDate) : undefined,
+          startDate: firstDose.startDate,
+          firstDoseTime: firstDose.firstDoseTime,
           endDate: dto.endDate ? new Date(dto.endDate) : undefined,
           expiryDate: dto.expiryDate ? new Date(dto.expiryDate) : undefined,
           howAssisted: dto.howAssisted,
@@ -377,6 +521,8 @@ export class ServiceUserMedicationsService {
           ...prnLimitColumns(dto.medicationKind, dto),
           timeCritical: dto.timeCritical ?? false,
           timeToleranceMinutes: dto.timeToleranceMinutes ?? 30,
+          doseCoverageResolution: coverage.resolution,
+          doseCoverageNote: coverage.note,
           medicationKind: dto.medicationKind,
           status: dto.status ?? MedicationRecordStatus.ACTIVE,
           createdById: userId,
@@ -453,14 +599,18 @@ export class ServiceUserMedicationsService {
         serviceUserId,
         controlledMedication: created.isControlledMedication,
         allergyWarnings: warnings,
+        allergyOverrideReason: allergy.overrideReason,
         scheduleCount: dto.schedules?.length ?? 0,
+        doseCoverage: coverage.uncoveredCount
+          ? { notOnAVisit: coverage.uncoveredSummary, resolution: coverage.resolution, note: coverage.note }
+          : undefined,
       },
       ...meta,
     });
 
     return {
       data: created,
-      meta: { allergyWarnings: warnings, scheduleCount: dto.schedules?.length ?? 0 },
+      meta: { allergyWarnings: warnings, scheduleCount: dto.schedules?.length ?? 0, visitCoverage: coverage },
     };
   }
 
@@ -470,6 +620,7 @@ export class ServiceUserMedicationsService {
     medicationId: string,
     dto: UpdateServiceUserMedicationDto,
     meta: RequestAuditMeta,
+    permissions?: string[],
   ) {
     const existing = await this.prisma.serviceUserMedication.findFirst({
       where: { id: medicationId, serviceUserId, deletedAt: null },
@@ -478,12 +629,41 @@ export class ServiceUserMedicationsService {
     this.validateDates(dto.startDate ?? existing.startDate, dto.endDate ?? existing.endDate);
     if (dto.medicationPackId) await this.ensurePackForUser(serviceUserId, dto.medicationPackId);
     const nextKind = dto.medicationKind ?? existing.medicationKind;
+    const allergy =
+      dto.medicationName !== undefined && dto.medicationName.trim() !== existing.medicationName.trim()
+        ? await this.checkAllergyConflict(serviceUserId, dto.medicationName, dto.allergyOverrideReason, permissions)
+        : { warning: null, overrideReason: null };
+    const touchesPrn =
+      dto.medicationKind !== undefined ||
+      dto.prnMinGapHours !== undefined ||
+      dto.prnMaxDosesIn24Hours !== undefined ||
+      dto.prnMaxDosePerTime !== undefined;
+    if (touchesPrn) {
+      await this.assertPrnLimitsComplete(nextKind, {
+        minGapHours: dto.prnMinGapHours !== undefined ? dto.prnMinGapHours : existing.prnMinGapHours,
+        maxDosesIn24Hours:
+          dto.prnMaxDosesIn24Hours !== undefined ? dto.prnMaxDosesIn24Hours : existing.prnMaxDosesIn24Hours,
+        maxDosePerTime: dto.prnMaxDosePerTime !== undefined ? dto.prnMaxDosePerTime : existing.prnMaxDosePerTime,
+        indication: dto.reasonForMedication !== undefined ? dto.reasonForMedication : existing.reasonForMedication,
+      });
+    }
     if (nextKind === MedicationKind.PRN && (dto.medicationPackId ?? existing.medicationPackId)) {
       throw new BadRequestException('PRN medications cannot be in a blister pack');
     }
     if (dto.schedules !== undefined) {
       this.validateSchedules(nextKind, dto.schedules);
     }
+    // JRY-144: new dose times must fall in a visit, or the user says how they will be given.
+    const coverage =
+      dto.schedules !== undefined && nextKind !== MedicationKind.PRN
+        ? await assertDosesCovered(this.prisma, {
+            serviceUserId,
+            medicationKind: nextKind,
+            doses: await this.dosesForCoverage(medicationId, dto.schedules),
+            resolution: dto.doseCoverageResolution,
+            note: dto.doseCoverageNote,
+          })
+        : null;
     const convertingToPrn =
       existing.medicationKind !== MedicationKind.PRN && nextKind === MedicationKind.PRN;
 
@@ -586,6 +766,8 @@ export class ServiceUserMedicationsService {
       ...prnLimitColumns(nextKind, dto),
       timeCritical: dto.timeCritical,
       timeToleranceMinutes: dto.timeToleranceMinutes,
+      ...(dto.firstDoseTime !== undefined ? { firstDoseTime: dto.firstDoseTime || null } : {}),
+      ...(coverage ? { doseCoverageResolution: coverage.resolution, doseCoverageNote: coverage.note } : {}),
       medicationKind: dto.medicationKind,
       ...(convertingToPrn
         ? {
@@ -682,6 +864,10 @@ export class ServiceUserMedicationsService {
         changedFields: this.audit.getChangedFields(oldS, newS),
         controlledMedication: updated.isControlledMedication,
         serviceUserId,
+        allergyOverrideReason: allergy.overrideReason,
+        doseCoverage: coverage?.uncoveredCount
+          ? { notOnAVisit: coverage.uncoveredSummary, resolution: coverage.resolution, note: coverage.note }
+          : undefined,
       },
       ...meta,
     });
@@ -692,7 +878,7 @@ export class ServiceUserMedicationsService {
     });
     const warnings = buildAllergyWarnings(nameForWarn, allergies);
 
-    return { data: updated, meta: { allergyWarnings: warnings } };
+    return { data: updated, meta: { allergyWarnings: warnings, ...(coverage ? { visitCoverage: coverage } : {}) } };
   }
 
   async remove(userId: string, serviceUserId: string, medicationId: string, meta: RequestAuditMeta) {
@@ -770,9 +956,17 @@ export class ServiceUserMedicationsService {
       where: { id: medicationId, serviceUserId, deletedAt: null },
     });
     if (!existing) throw new NotFoundException('Medication not found');
-    const now = new Date();
+    if (existing.status === dto.status) {
+      throw new BadRequestException(`This medicine is already ${dto.status.toLowerCase()}`);
+    }
+    // JRY-145: a clinical action with a reason, who authorised it and when it took effect.
+    const settings = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { marStatusChangeDetailsRequired: true },
+    });
+    const change = validateStatusChange(dto.status, dto, settings?.marStatusChangeDetailsRequired ?? true);
+    const now = change.effectiveAt;
     const endDatePatch =
-      dto.status === MedicationRecordStatus.ENDED && !existing.endDate
+      dto.status === MedicationRecordStatus.ENDED && (!existing.endDate || existing.endDate > now)
         ? { endDate: now }
         : {};
     const terminal =
@@ -786,15 +980,28 @@ export class ServiceUserMedicationsService {
       : reactivated
         ? clearStatusEndTracking()
         : {};
-    const updated = await this.prisma.serviceUserMedication.update({
-      where: { id: medicationId },
-      data: {
-        status: dto.status,
-        updatedById: userId,
-        ...endDatePatch,
-        ...endTrackingPatch,
-      },
-      include: medInclude,
+    const { updated, statusChange } = await this.prisma.$transaction(async (tx) => {
+      const med = await tx.serviceUserMedication.update({
+        where: { id: medicationId },
+        data: {
+          status: dto.status,
+          updatedById: userId,
+          ...endDatePatch,
+          ...endTrackingPatch,
+        },
+        include: medInclude,
+      });
+      const row = await tx.medicationStatusChange.create({
+        data: {
+          serviceUserMedicationId: medicationId,
+          serviceUserId,
+          fromStatus: existing.status,
+          toStatus: dto.status,
+          ...change,
+          recordedByUserId: userId,
+        },
+      });
+      return { updated: med, statusChange: row };
     });
     await this.audit.logAudit({
       userId,
@@ -809,11 +1016,82 @@ export class ServiceUserMedicationsService {
       newValues: {
         status: dto.status,
         statusEndReason: updated.statusEndReason,
+        reasonCode: change.reasonCode,
+        reasonNotes: change.reasonNotes,
+        authorisedByRole: change.authorisedByRole,
+        authorisedByName: change.authorisedByName,
+        sourceReference: change.sourceReference,
+        effectiveAt: change.effectiveAt.toISOString(),
       },
-      metadata: { serviceUserId },
+      metadata: { serviceUserId, statusChangeId: statusChange.id },
       ...meta,
     });
     return updated;
+  }
+
+  /** JRY-145: every pause, stop, cancel and restart of a medicine, newest first. */
+  async listStatusChanges(serviceUserId: string, medicationId: string) {
+    const med = await this.prisma.serviceUserMedication.findFirst({
+      where: { id: medicationId, serviceUserId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!med) throw new NotFoundException('Medication not found');
+    const rows = await this.prisma.medicationStatusChange.findMany({
+      where: { serviceUserMedicationId: medicationId },
+      orderBy: { createdAt: 'desc' },
+    });
+    return rows.map((r) => ({
+      ...r,
+      reasonLabel: r.reasonCode ? MEDICATION_STATUS_CHANGE_REASON_LABELS[r.reasonCode as MedicationStatusChangeReason] ?? r.reasonCode : null,
+    }));
+  }
+
+  /**
+   * JRY-145: what stopping or pausing a medicine now affects, shown before the user confirms:
+   * doses on the next 7 days' visits, the blister pack it is in, and doses already recorded today.
+   */
+  async statusChangeImpact(serviceUserId: string, medicationId: string) {
+    const med = await this.prisma.serviceUserMedication.findFirst({
+      where: { id: medicationId, serviceUserId, deletedAt: null },
+      select: {
+        id: true,
+        medicationName: true,
+        medicationKind: true,
+        status: true,
+        medicationPack: { select: { id: true, name: true } },
+        schedules: { where: { deletedAt: null, isActive: true }, select: { dueTime: true } },
+      },
+    });
+    if (!med) throw new NotFoundException('Medication not found');
+    const tz = getOperationalTimeZone(
+      (await this.prisma.organisationGeneralSettings.findFirst({ select: { timezone: true } }))?.timezone,
+    );
+    const today = dayKeyInTimeZone(new Date(), tz);
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(`${today}T12:00:00.000Z`);
+      d.setUTCDate(d.getUTCDate() + i);
+      return d.toISOString().slice(0, 10);
+    });
+    const windows = await loadVisitWindowsByDay(this.prisma, serviceUserId, days[0], days[days.length - 1]);
+    const dueTimes = med.schedules.map((s) => (s.dueTime ? String(s.dueTime).slice(0, 5) : null)).filter((t): t is string => !!t);
+    const upcomingVisitDoses = days.flatMap((day) =>
+      dueTimes.filter((t) => doseOnAVisit(t, windows.byDay.get(day) ?? [])).map((dueTime) => ({ date: day, dueTime })),
+    );
+    const { start } = operationalDayBounds(today, tz);
+    const recordedToday = await this.prisma.medicationAdministrationEvent.count({
+      where: { ...CURRENT_MAR_EVENT, serviceUserMedicationId: med.id, actualDateTime: { gte: start } },
+    });
+    return {
+      medicationId: med.id,
+      medicationName: med.medicationName,
+      status: med.status,
+      upcomingVisitDoses,
+      upcomingVisitDoseCount: upcomingVisitDoses.length,
+      pack: med.medicationPack ? { id: med.medicationPack.id, name: med.medicationPack.name } : null,
+      recordedToday,
+      reasons: MEDICATION_STATUS_CHANGE_REASONS.map((code) => ({ code, label: MEDICATION_STATUS_CHANGE_REASON_LABELS[code] })),
+      authorisers: MEDICATION_CHANGE_AUTHORISERS,
+    };
   }
 
   async medicationActivityLog(

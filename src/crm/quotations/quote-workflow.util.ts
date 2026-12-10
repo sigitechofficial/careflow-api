@@ -5,7 +5,8 @@ export const QUOTE_TRANSITIONS: Record<
   EnquiryQuoteStatus,
   EnquiryQuoteStatus[]
 > = {
-  DRAFT: ['PENDING_APPROVAL', 'APPROVED', 'CANCELLED'],
+  // RP-07: a draft is never approved directly; it is submitted, and approved by someone else (RP-37).
+  DRAFT: ['PENDING_APPROVAL', 'CANCELLED'],
   PENDING_APPROVAL: ['APPROVED', 'DRAFT', 'CANCELLED'],
   APPROVED: ['SENT', 'SUPERSEDED', 'CANCELLED'],
   SENT: [

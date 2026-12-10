@@ -187,7 +187,9 @@ export class QuotationsController {
   }
 
   @Post('quotations/:quotationId/versions/:versionId/approve')
-  @Permissions('crm.manage')
+  // RP-07 / RP-37: crm.manage sends a quote for approval; crm.quotes.approve approves one someone else
+  // drafted or submitted (the maker / checker rule is enforced in ApprovalsService).
+  @AnyPermission('crm.manage', 'crm.quotes.approve')
   @ApiOperation({
     summary: 'Approve a version (a draft is priced and frozen first)',
   })
@@ -210,7 +212,8 @@ export class QuotationsController {
   }
 
   @Post('quotations/:quotationId/versions/:versionId/reject-approval')
-  @Permissions('crm.manage')
+  // RP-37: an approver rejects (crm.quotes.approve, checked in ApprovalsService); the person who asked withdraws.
+  @AnyPermission('crm.manage', 'crm.quotes.approve')
   @ApiOperation({
     summary: 'Send a version waiting for approval back to draft',
   })

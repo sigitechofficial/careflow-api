@@ -1,3 +1,4 @@
+import { matchMedicationAllergies } from '../medications/medication-allergy-match.util';
 import { dayKeyInTimeZone } from '../common/utils/operational-day.util';
 import { carerPhotoConsent, carerSharingNotes, communicationNeedsWords } from '../service-user-privacy/service-user-privacy.util';
 import {
@@ -598,6 +599,7 @@ export class EmployeeAppClientDetailService {
         where: {
           serviceUserId: clientId,
           deletedAt: null,
+          supersededAt: null,
           OR: [
             { scheduledDateTime: { gte: since } },
             { actualDateTime: { gte: since } },
@@ -617,7 +619,6 @@ export class EmployeeAppClientDetailService {
     ]);
 
     const allergyNames = allergies.map((a) => a.allergyName.trim()).filter(Boolean);
-    const allergyLower = allergyNames.map((a) => a.toLowerCase());
 
     const list = medications.map((m) => {
       const isPrn = m.medicationKind === MedicationKind.PRN;
@@ -634,7 +635,8 @@ export class EmployeeAppClientDetailService {
         Boolean(m.timeCritical) ||
         Boolean(adminRules.timeCritical) ||
         /insulin|lantus/i.test(m.medicationName);
-      const allergyHit = allergyLower.some((a) => m.medicationName.toLowerCase().includes(a));
+      // JRY-134: by drug class, the same check as the visit MAR and the office.
+      const allergyHit = matchMedicationAllergies(m.medicationName, allergyNames).length > 0;
       const tags: Array<{ id: string; label: string; tone: Tone }> = [];
       if (timeCritical) tags.push({ id: 'time_critical', label: 'Time-critical', tone: 'warning' });
       if (isCovert) tags.push({ id: 'covert', label: 'Covert', tone: 'neutral' });
@@ -1364,7 +1366,7 @@ export class EmployeeAppClientDetailService {
         },
       }),
       this.prisma.scheduledVisitTaskCompletion.findMany({
-        where: { scheduledJobId: { in: jobs.map((j) => j.id) } },
+        where: { supersededByResetId: null, scheduledJobId: { in: jobs.map((j) => j.id) } },
         select: {
           scheduledJobId: true,
           assignmentId: true,

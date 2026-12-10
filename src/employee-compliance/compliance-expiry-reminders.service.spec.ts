@@ -47,13 +47,15 @@ function setup(opts: { records: ReturnType<typeof record>[]; settings?: Partial<
     userRole: { findMany: jest.fn().mockResolvedValue([]) },
     notificationPreference: { findMany: jest.fn().mockResolvedValue([]) },
     user: { findMany: jest.fn().mockResolvedValue([]) },
+    organisationGeneralSettings: { findFirst: jest.fn().mockResolvedValue({ timezone: 'Europe/London', dateDisplayFormat: null }) },
+    notification: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const orgSettings = {
     getReviewSettings: jest.fn().mockResolvedValue({ ...DEFAULT_REVIEW_SETTINGS, ...opts.settings }),
     getOperationalTimezone: jest.fn().mockResolvedValue('Europe/London'),
   };
   const compliance = { runDailyComplianceCheck: jest.fn().mockResolvedValue({ updated: 2 }) };
-  const notifications = { notifyUsers: jest.fn().mockResolvedValue(undefined) };
+  const notifications = { notifyUsers: jest.fn().mockResolvedValue(undefined), resolve: jest.fn().mockResolvedValue(0) };
   const push = { sendToEmployees: jest.fn().mockResolvedValue({ sent: 1 }) };
   const config = { get: jest.fn().mockReturnValue('') };
   const service = new ComplianceExpiryRemindersService(

@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { formatNotificationCalendarDay, loadNotificationDisplay } from '../common/utils/notification-display.util';
 import { communicationNeedsWords } from '../service-user-privacy/service-user-privacy.util';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -978,7 +979,7 @@ export class SurveyRemindersService {
           module: NotificationModule.SYSTEM,
           severity: NotificationSeverity.INFO,
           title: 'Survey calls to make',
-          message: `${people.length} ${people.length === 1 ? 'person has' : 'people have'} not answered ${generic ? 'a survey' : `"${survey.title}"`}. Please phone them by ${due}.`,
+          message: `${people.length} ${people.length === 1 ? 'person has' : 'people have'} not answered ${generic ? 'a survey' : `"${survey.title}"`}. Please phone them by ${formatNotificationCalendarDay(new Date(`${due}T00:00:00.000Z`), await loadNotificationDisplay(this.prisma))}.`,
           recordType: 'Survey',
           recordId: survey.id,
           metadata: { href: `/surveys/${survey.id}/calls`, surveyId: survey.id, eventType: 'SURVEY_CALL_LIST' },

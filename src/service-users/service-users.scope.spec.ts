@@ -10,9 +10,9 @@ import { ServiceUsersService } from './service-users.service';
 import { ServiceUserFundingService } from '../service-user-funding/service-user-funding.service';
 import { ServiceUserPortalAccountsService } from '../service-user-portal/service-user-portal-accounts.service';
 
-const branchA: any = { id: 'u-a', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
+const branchA: any = { id: 'u-a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
 const branchAC: any = { ...branchA, id: 'u-ac', assignedLocationIds: ['loc-a', 'loc-c'] };
-const admin: any = { id: 'admin', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+const admin: any = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
 
 function prismaMock() {
   return {
@@ -119,7 +119,7 @@ describe('Service user funding branch scope (RP-39)', () => {
 
   beforeEach(() => {
     prisma = prismaMock();
-    funding = new ServiceUserFundingService(prisma, {} as never, {} as never, new OrgScopeService(prisma));
+    funding = new ServiceUserFundingService(prisma, {} as never, {} as never, new OrgScopeService(prisma), {} as never);
   });
 
   it.each([
@@ -128,7 +128,9 @@ describe('Service user funding branch scope (RP-39)', () => {
     ['create', () => funding.createForServiceUser(branchA, 'su-b', {} as never)],
     ['update', () => funding.updateForServiceUser(branchA, 'su-b', 'f-1', {} as never)],
     ['delete', () => funding.softDeleteForServiceUser(branchA, 'su-b', 'f-1')],
-    ['status', () => funding.updateStatus(branchA, 'su-b', 'f-1', {} as never)],
+    ['reject', () => funding.rejectFunding(branchA, 'su-b', 'f-1', { reason: 'Funder declined' })],
+    ['suspend', () => funding.suspendFunding(branchA, 'su-b', 'f-1', { reason: 'Hospital stay' })],
+    ['resume', () => funding.resumeFunding(branchA, 'su-b', 'f-1', {})],
     ['set primary', () => funding.setPrimary(branchA, 'su-b', 'f-1')],
     ['approve', () => funding.approveFunding(branchA, 'su-b', 'f-1', {} as never)],
     ['end', () => funding.endFunding(branchA, 'su-b', 'f-1', {} as never)],

@@ -1,10 +1,16 @@
-import { Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { AnyPermission } from '../common/decorators/permissions.decorator';
 import { ServiceUserVisitPlansService } from './service-user-visit-plans.service';
 
+/**
+ * Organisation-wide visit plan governance (read-only). RP-90: there is deliberately no organisation-wide
+ * rota delete here — the developer wipe that lived on this controller is gone; one person's rota is reset
+ * through POST /service-users/:id/visit-plans/rota-reset, and dev/test databases are cleared with
+ * prisma/scripts/clear-visit-plans-and-rota.ts.
+ */
 @ApiTags('Visit Plans Governance')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -17,15 +23,5 @@ export class VisitPlanGovernanceController {
   @ApiOperation({ summary: 'List suspended visit plans with overdue suspension review dates' })
   listSuspensionReviewsOverdue() {
     return this.service.listSuspensionReviewsOverdue();
-  }
-
-  @Post('dev/clear-visit-plans-and-rota')
-  @AnyPermission('service_users.visit_plan.write', 'service_users.update', 'scheduling.write')
-  @ApiOperation({
-    summary: 'Delete all visit plans and rota (same as prisma/scripts/clear-visit-plans-and-rota.ts)',
-  })
-  clearVisitPlansAndRota(@Query('dryRun') dryRun?: string) {
-    const isDryRun = dryRun === 'true' || dryRun === '1';
-    return this.service.clearAllVisitPlansAndRota(isDryRun);
   }
 }

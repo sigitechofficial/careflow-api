@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ECM_KIND_LABEL } from '../notifications/notification-kinds';
 import {
   EcmArrivalClassification,
   EcmAttendanceConfidence,
@@ -84,27 +85,15 @@ const REASON_LABEL_BY_CODE = new Map(
   ECM_REASON_CODES.map((r) => [r.code.toUpperCase(), r.label]),
 );
 
-/** Operational / exception-kind codes that appear beside structured reason codes. */
+/**
+ * Operational / exception-kind codes that appear beside structured reason codes. Exception kinds use
+ * the same words as the bell and the ECM audit trail (ECM_KIND_LABEL), so a graph never names an
+ * event differently from the alert about it.
+ */
 const OPS_REASON_LABELS: Record<string, string> = {
-  MANUAL_ATTENDANCE: 'Admin completed visit',
-  OUTSIDE_GEOFENCE: 'Outside geofence',
-  LEFT_VISIT_AREA: 'Left visit area',
-  CARER_SOS: 'Carer SOS',
-  OUTSIDE_AREA_CHECK_IN_REQUEST: 'Outside area check-in request',
-  UNABLE_TO_START: 'Unable to start',
-  WELFARE_ON_ARRIVAL: 'Welfare concern on arrival',
-  NFC_TAG_MISMATCH: 'Wrong NFC tag',
-  MOCK_LOCATION: 'Mock location',
+  ...ECM_KIND_LABEL,
   LOW_GPS_ACCURACY: 'Low GPS accuracy',
   NO_ACCESS: 'No access',
-  LATE_ARRIVAL: 'Late arrival',
-  VERY_LATE_ARRIVAL: 'Very late arrival',
-  SHORT_VISIT: 'Short visit',
-  LONG_VISIT: 'Long visit',
-  EXCESSIVE_OVERRUN: 'Excessive overrun',
-  POTENTIAL_MISSED: 'Potentially missed',
-  CONFIRMED_MISSED: 'Confirmed missed',
-  MISSING_CHECKOUT: 'Missing checkout',
   UNSPECIFIED: 'Unspecified',
 };
 
@@ -361,6 +350,8 @@ export class EcmGraphAnalyticsService {
         },
         // Analytics path: do not truncate exception rows (reason ranking).
         exceptions: {
+          // An exception of a delivery that "Reset to planned" superseded is not counted again (JRY-183).
+          where: { supersededByResetId: null },
           select: { reasonCode: true, kind: true },
         },
       },

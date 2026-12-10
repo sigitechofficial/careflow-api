@@ -1,5 +1,5 @@
 /**
- * Scheduled jobs catalogue — the single list of the 20 background jobs.
+ * Scheduled jobs catalogue — the single list of the background jobs.
  * Names are the canonical IDs used everywhere (JobRun.jobName, POST /internal/jobs/:name,
  * the CLI, the Azure Functions and Container Apps Jobs, the admin System jobs screen).
  */
@@ -18,12 +18,14 @@ export const JOB_NAMES = [
   'supervision-reminders',
   'compliance-expiry-reminders',
   'assessment-review-reminders',
+  'medication-review-reminders',
   'policy-acknowledgement-reminders',
   'referral-mailbox-check',
   'over-care-review',
   'recruitment-application-summary',
   'invoice-run-calculation-recovery',
   'conversion-side-effects',
+  'office-reminders',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -227,6 +229,20 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     retentionDays: MINUTE_JOB_RETENTION_DAYS,
   },
   {
+    name: 'medication-review-reminders',
+    label: 'Medication review reminders',
+    description:
+      'Hourly check; from the reminder time in Settings → Reviews & reminders (organisation time) tells key workers, named nurses and branch managers about medication reviews due soon or overdue (JRY-146). Each reminder is sent once.',
+    trigger: 'function',
+    schedule: {
+      cron: '30 * * * *',
+      human: 'Hourly at :30 (sends from the reminder time, organisation time)',
+    },
+    expectedIntervalMinutes: 60,
+    period: { kind: 'minutes', minutes: 60 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
     name: 'policy-acknowledgement-reminders',
     label: 'Policy acknowledgement reminders',
     description:
@@ -293,6 +309,17 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     schedule: { cron: '*/2 * * * *', human: 'Every 2 minutes' },
     expectedIntervalMinutes: 2,
     period: { kind: 'minutes', minutes: 2 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'office-reminders',
+    label: 'Office reminders',
+    description:
+      'Client calendar reminders at their reminder time; "visit has no carer" before unallocated visits; CQC notifications coming due or overdue. Each once, and resolved when no longer true.',
+    trigger: 'function',
+    schedule: { cron: '*/5 * * * *', human: 'Every 5 minutes' },
+    expectedIntervalMinutes: 5,
+    period: { kind: 'minutes', minutes: 5 },
     retentionDays: MINUTE_JOB_RETENTION_DAYS,
   },
 ];

@@ -1,4 +1,20 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AuditModule } from '../audit-logs/enums/audit-module.enum';
+import { AuditAction } from '../audit-logs/enums/audit-action.enum';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
+import {
+  clampRotaResetNoticeHours,
+  ROTA_RESET_SETTINGS_PERMISSION,
+  rotaResetPolicyFromRow,
+  type RotaResetPolicy,
+} from './rota-reset-settings.util';
+import {
+  VISIT_RESET_SETTINGS_PERMISSION,
+  clampVisitResetWindowHours,
+  visitResetPolicyFromRow,
+  type VisitResetPolicy,
+} from './visit-reset-settings.util';
 import { hasAnyCheckInMethodEnabled } from '../employee-app/employee-app-check-in-methods.util';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -71,6 +87,8 @@ import {
   type DateDisplayFormat,
   type TimeDisplayFormat,
 } from '../common/utils/organisation-display-format.util';
+import { isSuperAdmin } from '../common/auth/system-roles';
+import { parseMarSettings, type MarDoseWindowMode } from './mar-settings.util';
 
 const DEFAULT_SETTINGS_ID = '00000000-0000-4000-8000-000000000002';
 
@@ -147,6 +165,17 @@ type SettingsRow = {
   domRotaHorizonMode: string;
   domAutoExtendRotaRunHour: number;
   domMaxBackfillDays: number;
+  domRotaResetEnabled: boolean;
+  domRotaResetNoticeHours: number;
+  domVisitResetEnabled: boolean;
+  domVisitResetWindowHours: number;
+  marRequireCheckIn: boolean;
+  marDoseWindowMode: MarDoseWindowMode;
+  marDoseWindowMinutes: number;
+  marPrnLimitsRequired: boolean;
+  marAllergyConflictMode: 'BLOCK' | 'WARN';
+  marUncoveredDoseMode: 'BLOCK' | 'WARN';
+  marStatusChangeDetailsRequired: boolean;
   domShowWeeklyHours: boolean;
   domShowServiceUserName: boolean;
   domShowBlockedCarersInSchedule: boolean;
@@ -297,6 +326,17 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     domRotaHorizonMode: parseRotaHorizonMode(row.domRotaHorizonMode),
     domAutoExtendRotaRunHour: row.domAutoExtendRotaRunHour,
     domMaxBackfillDays: row.domMaxBackfillDays,
+    domRotaResetEnabled: row.domRotaResetEnabled,
+    domRotaResetNoticeHours: clampRotaResetNoticeHours(row.domRotaResetNoticeHours),
+    domVisitResetEnabled: row.domVisitResetEnabled,
+    domVisitResetWindowHours: clampVisitResetWindowHours(row.domVisitResetWindowHours),
+    marRequireCheckIn: parseMarSettings(row).requireCheckIn,
+    marDoseWindowMode: parseMarSettings(row).windowMode,
+    marDoseWindowMinutes: parseMarSettings(row).windowMinutes,
+    marPrnLimitsRequired: row.marPrnLimitsRequired ?? true,
+    marAllergyConflictMode: row.marAllergyConflictMode === 'WARN' ? 'WARN' : 'BLOCK',
+    marUncoveredDoseMode: row.marUncoveredDoseMode === 'WARN' ? 'WARN' : 'BLOCK',
+    marStatusChangeDetailsRequired: row.marStatusChangeDetailsRequired ?? true,
     domShowWeeklyHours: row.domShowWeeklyHours,
     domShowServiceUserName: row.domShowServiceUserName,
     domShowBlockedCarersInSchedule: row.domShowBlockedCarersInSchedule,
@@ -437,6 +477,17 @@ function buildUpdateData(
   set('domRotaHorizonMode', dto.domRotaHorizonMode);
   set('domAutoExtendRotaRunHour', dto.domAutoExtendRotaRunHour);
   set('domMaxBackfillDays', dto.domMaxBackfillDays);
+  set('domRotaResetEnabled', dto.domRotaResetEnabled);
+  set('domRotaResetNoticeHours', dto.domRotaResetNoticeHours);
+  set('domVisitResetEnabled', dto.domVisitResetEnabled);
+  set('domVisitResetWindowHours', dto.domVisitResetWindowHours);
+  set('marRequireCheckIn', dto.marRequireCheckIn);
+  set('marDoseWindowMode', dto.marDoseWindowMode);
+  set('marDoseWindowMinutes', dto.marDoseWindowMinutes);
+  set('marPrnLimitsRequired', dto.marPrnLimitsRequired);
+  set('marAllergyConflictMode', dto.marAllergyConflictMode);
+  set('marUncoveredDoseMode', dto.marUncoveredDoseMode);
+  set('marStatusChangeDetailsRequired', dto.marStatusChangeDetailsRequired);
   set('domShowWeeklyHours', dto.domShowWeeklyHours);
   set('domShowServiceUserName', dto.domShowServiceUserName);
   set('domShowBlockedCarersInSchedule', dto.domShowBlockedCarersInSchedule);
@@ -567,7 +618,10 @@ function buildUpdateData(
 export class OrganisationGeneralSettingsService {
   private readonly logger = new Logger(OrganisationGeneralSettingsService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditLogsService,
+  ) {}
 
   private async getOrCreate() {
     let row = await this.prisma.organisationGeneralSettings.findUnique({
@@ -653,6 +707,24 @@ export class OrganisationGeneralSettingsService {
     return clampOrgMaxBackfillDays(row?.domMaxBackfillDays);
   }
 
+  /** RP-90: Settings > Dom Care rota reset (read fresh: it can change at runtime). Off when never saved. */
+  async getRotaResetPolicy(): Promise<RotaResetPolicy> {
+    const row = await this.prisma.organisationGeneralSettings.findUnique({
+      where: { id: DEFAULT_SETTINGS_ID },
+      select: { domRotaResetEnabled: true, domRotaResetNoticeHours: true },
+    });
+    return rotaResetPolicyFromRow(row);
+  }
+
+  /** JRY-183: Settings > Dom Care visit reset (read fresh: it can change at runtime). On, 72 hours, when never saved. */
+  async getVisitResetPolicy(): Promise<VisitResetPolicy> {
+    const row = await this.prisma.organisationGeneralSettings.findUnique({
+      where: { id: DEFAULT_SETTINGS_ID },
+      select: { domVisitResetEnabled: true, domVisitResetWindowHours: true },
+    });
+    return visitResetPolicyFromRow(row);
+  }
+
   /** Over care: records the first day it is taken back when nothing saved one yet. */
   async setAdjustOverCareFrom(dayIso: string): Promise<void> {
     const existing = await this.getOrCreate();
@@ -726,8 +798,52 @@ export class OrganisationGeneralSettingsService {
     };
   }
 
-  async update(userId: string, dto: UpdateOrganisationGeneralSettingsDto) {
+  async update(user: Pick<RequestUser, 'id' | 'roles' | 'roleKeys' | 'permissions'>, dto: UpdateOrganisationGeneralSettingsDto) {
+    const userId = user.id;
     const existing = await this.getOrCreate();
+    const rotaResetBefore = rotaResetPolicyFromRow(existing);
+    const rotaResetAfter: RotaResetPolicy = {
+      enabled: dto.domRotaResetEnabled ?? rotaResetBefore.enabled,
+      noticeHours:
+        dto.domRotaResetNoticeHours !== undefined
+          ? clampRotaResetNoticeHours(dto.domRotaResetNoticeHours)
+          : rotaResetBefore.noticeHours,
+    };
+    const rotaResetChanged =
+      rotaResetAfter.enabled !== rotaResetBefore.enabled ||
+      rotaResetAfter.noticeHours !== rotaResetBefore.noticeHours;
+    // RP-90: the rota reset gate is a safety control. This route also accepts lookups.manage, so the
+    // rota reset fields need the General settings permission itself.
+    if (
+      rotaResetChanged &&
+      !isSuperAdmin(user) &&
+      !user.permissions?.includes(ROTA_RESET_SETTINGS_PERMISSION)
+    ) {
+      throw new ForbiddenException(
+        'Only people who can edit General settings can change the rota reset settings',
+      );
+    }
+    // JRY-183: the visit reset gate is a safety control too (same rule as rota reset).
+    const visitResetBefore = visitResetPolicyFromRow(existing);
+    const visitResetAfter: VisitResetPolicy = {
+      enabled: dto.domVisitResetEnabled ?? visitResetBefore.enabled,
+      windowHours:
+        dto.domVisitResetWindowHours !== undefined
+          ? clampVisitResetWindowHours(dto.domVisitResetWindowHours)
+          : visitResetBefore.windowHours,
+    };
+    const visitResetChanged =
+      visitResetAfter.enabled !== visitResetBefore.enabled ||
+      visitResetAfter.windowHours !== visitResetBefore.windowHours;
+    if (
+      visitResetChanged &&
+      !isSuperAdmin(user) &&
+      !user.permissions?.includes(VISIT_RESET_SETTINGS_PERMISSION)
+    ) {
+      throw new ForbiddenException(
+        'Only people who can edit General settings can change the visit reset settings',
+      );
+    }
     const mergedCheckIn = {
       domCheckInGpsEnabled:
         dto.domCheckInGpsEnabled ?? existing.domCheckInGpsEnabled,
@@ -751,9 +867,38 @@ export class OrganisationGeneralSettingsService {
       next.chargeTimebankFrom = nextChargeTimebankFrom(previous, next, todayIso);
     }
     try {
-      const row = await this.prisma.organisationGeneralSettings.update({
-        where: { id: existing.id },
-        data,
+      const row = await this.prisma.$transaction(async (tx) => {
+        const updated = await tx.organisationGeneralSettings.update({
+          where: { id: existing.id },
+          data,
+        });
+        if (rotaResetChanged) {
+          await this.audit.logAudit({
+            tx,
+            userId,
+            module: AuditModule.SETTINGS,
+            action: AuditAction.ROTA_RESET_SETTINGS_CHANGED,
+            recordType: 'OrganisationGeneralSettings',
+            recordId: existing.id,
+            description: `Rota reset ${rotaResetAfter.enabled ? 'allowed' : 'turned off'}; visits within ${rotaResetAfter.noticeHours}h are always kept`,
+            oldValues: { domRotaResetEnabled: rotaResetBefore.enabled, domRotaResetNoticeHours: rotaResetBefore.noticeHours },
+            newValues: { domRotaResetEnabled: rotaResetAfter.enabled, domRotaResetNoticeHours: rotaResetAfter.noticeHours },
+          });
+        }
+        if (visitResetChanged) {
+          await this.audit.logAudit({
+            tx,
+            userId,
+            module: AuditModule.SETTINGS,
+            action: AuditAction.VISIT_RESET_SETTINGS_CHANGED,
+            recordType: 'OrganisationGeneralSettings',
+            recordId: existing.id,
+            description: `Visit reset ${visitResetAfter.enabled ? 'allowed' : 'turned off'}; visits that started more than ${visitResetAfter.windowHours}h ago need the manager override`,
+            oldValues: { domVisitResetEnabled: visitResetBefore.enabled, domVisitResetWindowHours: visitResetBefore.windowHours },
+            newValues: { domVisitResetEnabled: visitResetAfter.enabled, domVisitResetWindowHours: visitResetAfter.windowHours },
+          });
+        }
+        return updated;
       });
       return {
         message: 'General settings updated',

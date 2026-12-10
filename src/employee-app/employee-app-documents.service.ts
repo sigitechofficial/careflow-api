@@ -4,6 +4,7 @@ import { EmployeeDocumentsService } from '../employee-documents/employee-documen
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationModule, NotificationType } from '@prisma/client';
 import { resolveManagerUserIds } from '../notifications/resolve-manager-recipients';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 /** Tag on documents a carer uploaded from the app; the office list and app use it to show the source. */
 export const CARER_APP_DOCUMENT_TAG = 'carer-app';
@@ -99,7 +100,7 @@ export class EmployeeAppDocumentsService {
     if (employee?.employment?.supervisorUserId) recipients.add(employee.employment.supervisorUserId);
     // Super Admins too (user decision 1 Dec 2026); the shared manager helper leaves them out.
     const superAdmins = await this.prisma.userRole.findMany({
-      where: { role: { name: 'Super Admin', deletedAt: null, isActive: true } },
+      where: { role: { systemKey: SYSTEM_ROLE.SUPER_ADMIN, deletedAt: null, isActive: true } },
       select: { userId: true },
     });
     for (const s of superAdmins) recipients.add(s.userId);

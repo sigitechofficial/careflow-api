@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import {
   MedicationAdministrationStatus,
   MedicationKind,
@@ -14,6 +14,8 @@ import { USER_DISPLAY_SELECT } from '../common/security/secret-fields';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { assertActiveEmployee, assertServiceUserExists } from '../medications/medication.asserts';
+import { supersedeMarEvent } from '../medications/mar-record.util';
+import { recordDoseUsed, reverseDoseUsed } from '../medications/medication-stock-ledger.util';
 import { validateMedicationAdministrationPayload } from '../medications/medication-administration.validation';
 import { MedicationNotificationHook } from '../medications/medication-notification.hook';
 import { MedicationAdministrationQueryDto, MedicationEventReportTypeFilter } from './dto/medication-administration-query.dto';
@@ -149,6 +151,8 @@ export class MedicationAdministrationService {
       serviceUserId,
       deletedAt: null,
       isActive: true,
+      // The MAR shows the current record for each dose; corrections replace, never erase.
+      ...(query.includeSuperseded ? {} : { supersededAt: null }),
     };
 
     if (query.medicationIds) {
@@ -256,6 +260,7 @@ export class MedicationAdministrationService {
           medicationScheduleId: dto.medicationScheduleId,
           scheduledDateTime: new Date(dto.scheduledDateTime),
           deletedAt: null,
+          supersededAt: null,
         },
       });
       if (dup) {
@@ -307,6 +312,18 @@ export class MedicationAdministrationService {
       },
       include: eventInclude,
     });
+    // Stock ledger (JRY-81): a dose the office records as given uses stock.
+    if (created.status === MedicationAdministrationStatus.GIVEN) {
+      await this.prisma.$transaction((tx) =>
+        recordDoseUsed(tx, {
+          eventId: created.id,
+          medicationId: med.id,
+          dose: created.doseGiven ?? scheduleDose ?? med.dose,
+          at: created.actualDateTime ?? created.createdAt,
+          userId,
+        }),
+      );
+    }
 
     const action = auditActionForStatus(resolved.status);
     await this.audit.logAudit({
@@ -331,6 +348,8 @@ export class MedicationAdministrationService {
       controlled: Boolean(med.isControlledMedication),
       occurredAt: created.actualDateTime ?? created.scheduledDateTime ?? created.createdAt,
       actorUserId: userId,
+      isPrn: created.isPrn,
+      timeCritical: Boolean(med.timeCritical),
       metadata: { medicationId: med.id },
     });
 
@@ -361,6 +380,13 @@ export class MedicationAdministrationService {
       include: { medication: true },
     });
     if (!existing) throw new NotFoundException('Medication administration event not found');
+    if (existing.supersededAt) {
+      throw new ConflictException({
+        code: 'MAR_RECORD_SUPERSEDED',
+        message: 'This MAR record was already corrected. Correct the current record instead.',
+        currentEventId: existing.supersededByEventId,
+      });
+    }
 
     if (!dto.correctionNotes?.trim()) {
       throw new BadRequestException('correctionNotes is required when correcting a record');
@@ -390,32 +416,69 @@ export class MedicationAdministrationService {
     };
     validateMedicationAdministrationPayload(payload, existing.medication.medicationKind);
 
-    const updated = await this.prisma.medicationAdministrationEvent.update({
-      where: { id: eventId },
-      data: {
-        status: resolved.status,
-        statusCode: resolved.statusCode,
-        statusCodeId: resolved.statusCodeId ?? undefined,
-        reason: dto.reason ?? existing.reason,
-        notes: dto.notes ?? existing.notes,
-        doseGiven: dto.doseGiven ?? existing.doseGiven,
-        correctionReason: dto.correctionReason ?? 'Correction',
-        correctionNotes: dto.correctionNotes,
-        updatedById: userId,
-      },
-      include: eventInclude,
-    });
-
-    await this.audit.logAudit({
-      userId,
-      module: AuditModule.MEDICATION,
-      action: AuditAction.MEDICATION_ADMINISTERED,
-      recordType: 'MedicationAdministrationEvent',
-      recordId: eventId,
-      oldValues: auditSnapshot(existing),
-      newValues: auditSnapshot(updated),
-      metadata: { serviceUserId, correction: true },
-      ...meta,
+    // The MAR is append-only (JRY-78): the correction is a new record that supersedes this one;
+    // the original stays on file, read-only (enforced by a DB trigger), for the legal history.
+    const {
+      id: _id,
+      createdAt: _createdAt,
+      updatedAt: _updatedAt,
+      supersededAt: _supersededAt,
+      supersededByEventId: _supersededBy,
+      managerReviewedAt: _reviewedAt,
+      managerReviewedById: _reviewedBy,
+      managerReviewNotes: _reviewNotes,
+      medication: _medication,
+      ...carried
+    } = existing;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const replacement = await tx.medicationAdministrationEvent.create({
+        data: {
+          ...carried,
+          status: resolved.status,
+          statusCode: resolved.statusCode,
+          statusCodeId: resolved.statusCodeId ?? existing.statusCodeId,
+          reason: dto.reason ?? existing.reason,
+          notes: dto.notes ?? existing.notes,
+          doseGiven: dto.doseGiven ?? existing.doseGiven,
+          correctionReason: dto.correctionReason?.trim() || 'Correction',
+          correctionNotes: dto.correctionNotes,
+          createdById: userId,
+          updatedById: userId,
+        },
+        include: eventInclude,
+      });
+      await supersedeMarEvent(tx, existing.id, replacement.id, new Date(), userId);
+      // Stock ledger (JRY-81): put back what the corrected dose used, then count the new one.
+      if (existing.status === MedicationAdministrationStatus.GIVEN) {
+        await reverseDoseUsed(tx, {
+          supersededEventId: existing.id,
+          at: new Date(),
+          reason: dto.correctionNotes?.trim() || dto.correctionReason?.trim() || 'corrected',
+          userId,
+        });
+      }
+      if (replacement.status === MedicationAdministrationStatus.GIVEN) {
+        await recordDoseUsed(tx, {
+          eventId: replacement.id,
+          medicationId: replacement.serviceUserMedicationId,
+          dose: replacement.doseGiven ?? replacement.doseSnapshot,
+          at: replacement.actualDateTime ?? new Date(),
+          userId,
+        });
+      }
+      await this.audit.logAudit({
+        tx,
+        userId,
+        module: AuditModule.MEDICATION,
+        action: AuditAction.MEDICATION_ADMINISTERED,
+        recordType: 'MedicationAdministrationEvent',
+        recordId: replacement.id,
+        oldValues: auditSnapshot(existing),
+        newValues: auditSnapshot(replacement),
+        metadata: { serviceUserId, correction: true, supersedesEventId: existing.id },
+        ...meta,
+      });
+      return replacement;
     });
 
     // New Log row (the original record's row stays as history).

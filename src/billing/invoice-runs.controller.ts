@@ -6,6 +6,7 @@ import {
   Param,
   Post,
   Query,
+  Req,
   Res,
   UseGuards,
   BadRequestException,
@@ -16,7 +17,8 @@ import {
   ApiProduces,
   ApiTags,
 } from '@nestjs/swagger';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
+import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
@@ -177,7 +179,9 @@ export class InvoiceRunsController {
   }
 
   @Post(':id/approve')
-  @Permissions('billing.invoice_runs.manage')
+  // RP-37: preparers (manage) send the run for approval; approvers (approve) approve it. The
+  // maker / checker rule is enforced in ApprovalsService.
+  @AnyPermission('billing.invoice_runs.manage', 'billing.invoice_runs.approve')
   @ApiOperation({
     summary:
       'Approve invoice run for locking. Exception lines are taken off the run (their visits go to the next run); a reason is required when there are any.',
@@ -186,8 +190,19 @@ export class InvoiceRunsController {
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
     @Body() dto: ApproveInvoiceRunDto,
+    @Req() req: Request,
   ) {
-    return this.service.approve(user.id, id, dto);
+    return this.service.approve(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Get(':id/approval')
+  @Permissions('billing.invoice_runs.read')
+  @ApiOperation({
+    summary:
+      'RP-37: approval requests for the run (pending first), whether you prepared it, and whether you may approve it',
+  })
+  approvalState(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.service.approvalState(user, id);
   }
 
   @Post(':id/lock')

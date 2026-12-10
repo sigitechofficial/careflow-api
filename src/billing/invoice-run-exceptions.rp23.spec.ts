@@ -62,7 +62,16 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
     } as Record<string, any>,
     lines: [...lines],
     claims: [] as Array<{ claimKey: string; invoiceRunId: string; visitReconciliationId: string | null }>,
-    documents: [...new Set(lines.map((l) => l.serviceUserId))].map((su) => ({ serviceUserId: su })),
+    // RP-34: one invoice per person and payer.
+    documents: [...new Set(lines.map((l) => `${l.serviceUserId}|${(l as any).funderId ?? 'direct'}`))].map((k, i) => ({
+      id: `doc-${i}`,
+      serviceUserId: k.split('|')[0],
+      payerKey: k.split('|')[1],
+      total: new Prisma.Decimal(0),
+      dueDate: new Date('2026-01-31'),
+      paymentTerms: 'Net 30',
+      _count: { allocations: 0 },
+    })) as Array<Record<string, any>>,
     audits: [] as Array<Record<string, any>>,
     recons: new Map<string, { id: string; includedInInvoiceRunId: string | null; chargeLockedByInvoiceRunId: string | null }>(
       lines
@@ -113,12 +122,21 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
       }),
     },
     invoiceDocument: {
-      deleteMany: jest.fn(async ({ where }: any) => {
-        state.documents = state.documents.filter((d) => where.serviceUserId.notIn.includes(d.serviceUserId));
-        return { count: 0 };
+      findMany: jest.fn(async () => state.documents),
+      delete: jest.fn(async ({ where }: any) => {
+        state.documents = state.documents.filter((d) => d.id !== where.id);
+        return {};
       }),
+      update: jest.fn(async ({ where, data }: any) => Object.assign(state.documents.find((d) => d.id === where.id)!, data)),
+      create: jest.fn(async ({ data }: any) => state.documents.push({ id: `doc-new-${state.documents.length}`, ...data })),
     },
     serviceUserTimebankCharge: { groupBy: jest.fn(async () => []) },
+    // L4-M6-011: the payer shares the lines were priced from (unchanged since calculation).
+    visitChargeShare: {
+      findMany: jest.fn(async () =>
+        state.lines.map((l: any) => ({ visitReconciliationId: l.visitReconciliationId, serviceUserFundingId: l.serviceUserFundingId, amount: l.amount })),
+      ),
+    },
     visitReconciliation: {
       updateMany: jest.fn(async ({ where, data }: any) => {
         let count = 0;
@@ -187,6 +205,11 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
   return { db, state };
 }
 
+/** RP-37: the approval itself runs inside the decision's transaction (ApprovalsService decides). */
+function approveRun(db: any, s: InvoiceRunsService, reason: string | null = null) {
+  return db.$transaction((tx: any) => s.approveRun(tx, 'run-1', 'u1', reason, new Date()));
+}
+
 function service(db: any) {
   const s = Object.create(InvoiceRunsService.prototype) as InvoiceRunsService;
   Object.assign(s as any, {
@@ -195,6 +218,7 @@ function service(db: any) {
     invoiceTimebank: { recordOnLock: jest.fn(async () => undefined) },
   });
   jest.spyOn(s as any, 'getById').mockResolvedValue({ data: {} });
+  jest.spyOn(s as any, 'resolvePaymentTermsByServiceUser').mockResolvedValue(new Map());
   return s;
 }
 
@@ -218,7 +242,7 @@ describe('RP-23 approving a run with exceptions', () => {
 
   it('is refused without a reason, and nothing changes', async () => {
     const { db, state } = makeDb(InvoiceRunStatus.EXCEPTION_FOUND, lines());
-    const err = await service(db).approve('u1', 'run-1', {}).catch((e) => e);
+    const err = await approveRun(db, service(db)).catch((e: unknown) => e as Error);
     expect(err).toBeInstanceOf(BadRequestException);
     expect(err.message).toContain('1 exception line');
     expect(state.run.status).toBe(InvoiceRunStatus.EXCEPTION_FOUND);
@@ -227,14 +251,14 @@ describe('RP-23 approving a run with exceptions', () => {
 
   it('with a reason: takes the exception lines off, recomputes totals exactly, and audits it', async () => {
     const { db, state } = makeDb(InvoiceRunStatus.EXCEPTION_FOUND, lines());
-    await service(db).approve('u1', 'run-1', { exceptionsReason: 'Funding for su-2 is being set up' });
+    await approveRun(db, service(db), 'Funding for su-2 is being set up');
     expect(state.run.status).toBe(InvoiceRunStatus.APPROVED);
     expect(state.lines.map((l) => l.id)).toEqual(['l1', 'l2']);
     expect((state.run.netTotal as Prisma.Decimal).toFixed(2)).toBe('70.30');
     expect(state.run).toMatchObject({ exceptionCount: 0, serviceUserCount: 1, funderCount: 1 });
     expect(state.run.exportStatus).toBe(BillingRunExportStatus.READY_TO_RENDER);
     // su-2 only had the exception: no invoice for them on this run.
-    expect(state.documents).toEqual([{ serviceUserId: 'su-1' }]);
+    expect(state.documents.map((d) => d.serviceUserId)).toEqual(['su-1']);
     const excluded = state.audits.find((a) => a.action === InvoiceRunAuditAction.EXCEPTIONS_EXCLUDED);
     expect(excluded).toMatchObject({
       actorUserId: 'u1',
@@ -256,7 +280,7 @@ describe('RP-23 approving a run with exceptions', () => {
 
   it('a run with no exceptions approves without a reason and keeps every line', async () => {
     const { db, state } = makeDb(InvoiceRunStatus.READY_FOR_REVIEW, lines().slice(0, 2));
-    await service(db).approve('u1', 'run-1');
+    await approveRun(db, service(db));
     expect(state.run.status).toBe(InvoiceRunStatus.APPROVED);
     expect(state.lines).toHaveLength(2);
     expect(state.audits.map((a) => a.action)).toEqual([InvoiceRunAuditAction.APPROVED]);
@@ -265,7 +289,7 @@ describe('RP-23 approving a run with exceptions', () => {
   it('after approve and lock, the exception visit is not invoiced and is free for the next run', async () => {
     const { db, state } = makeDb(InvoiceRunStatus.EXCEPTION_FOUND, lines());
     const s = service(db);
-    await s.approve('u1', 'run-1', { exceptionsReason: 'Funding to follow' });
+    await approveRun(db, s, 'Funding to follow');
     await s.lock('u1', 'run-1');
     expect(state.run.status).toBe(InvoiceRunStatus.LOCKED);
     expect(state.recons.get('r1')!.includedInInvoiceRunId).toBe('run-1');
@@ -292,5 +316,15 @@ describe('RP-23 approving a run with exceptions', () => {
     const configCalls = db.$executeRaw.mock.calls.filter((c: any[]) => String(c[0].join('?')).includes('careflow.charge_lock_release'));
     expect(configCalls).toHaveLength(2);
     expect(configCalls[0][1]).toBe('run-1');
+  });
+});
+
+describe('L4-M6-011 a charge changed after calculation is never frozen at a different amount', () => {
+  it('approval is refused and nothing changes when a visit share no longer matches its line', async () => {
+    const { db, state } = makeDb(InvoiceRunStatus.READY_FOR_REVIEW, [line('l1', 'su-1', 'r1', '50.10')]);
+    db.visitChargeShare.findMany.mockResolvedValue([{ visitReconciliationId: 'r1', serviceUserFundingId: (state.lines[0] as any).serviceUserFundingId, amount: new Prisma.Decimal('55.00') }]);
+    const err = await approveRun(db, service(db)).catch((e: unknown) => e);
+    expect(String(err)).toContain('changed after this run was calculated');
+    expect(state.run.status).toBe(InvoiceRunStatus.READY_FOR_REVIEW);
   });
 });

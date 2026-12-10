@@ -47,6 +47,8 @@ const survey = (over: Record<string, unknown> = {}) => ({
 function makePrisma(opts: { rules?: unknown[]; survey?: Record<string, unknown> } = {}) {
   const created: { alerts: any[]; tasks: any[] } = { alerts: [], tasks: [] };
   const prisma: any = {
+    organisationGeneralSettings: { findFirst: jest.fn().mockResolvedValue({ timezone: 'Europe/London', dateDisplayFormat: null }) },
+    notification: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
     survey: {
       findUnique: jest.fn().mockResolvedValue(survey(opts.survey)),
       findFirst: jest.fn().mockResolvedValue(null),
@@ -372,7 +374,8 @@ describe('SurveyAlertsService', () => {
       await service.updateFollowUp(actor, 'al-1', { roleId: 'role-cc' });
       const notice = notifications.notifyUsers.mock.calls[0][0];
       expect(notice.recipientUserIds).toEqual(['cc-user']);
-      expect(notice.message).toBe('Given to your role: Feels unsafe. Due 2026-11-06.');
+      // The organisation's date format, not an ISO date (NTF-026).
+      expect(notice.message).toBe('Given to your role: Feels unsafe. Due 06/11/2026.');
       expect(`${notice.title} ${notice.message}`).not.toMatch(/Mary/);
     });
 
@@ -380,7 +383,7 @@ describe('SurveyAlertsService', () => {
       const { prisma } = makePrisma();
       const rated = survey({ accessPolicy: { excludeUserIds: ['cc-user'] } });
       const base = { id: 'al-1', surveyId: 's1', roleId: 'role-rm', roleTaskId: 'task-1', ruleId: 'rule-1', contactRequest: false, unlinked: true, matchCount: 2, outcomeKind: null, outcome: null, ownerUserId: null, locationId: null, linkedRecordId: null, title: 'x', details: 'x', dueDate: new Date('2026-11-06'), urgent: false };
-      const actor: any = { id: 'admin-1', permissions: ['surveys.manage'], roles: ['Admin'], accountKind: 'user' };
+      const actor: any = { id: 'admin-1', permissions: ['surveys.manage'], roles: ['Admin'], roleKeys: ['ADMIN'], accountKind: 'user' };
       prisma.surveyAlert.findUnique.mockResolvedValue({ ...base, survey: rated });
       prisma.survey.findUnique.mockResolvedValue(rated);
       prisma.role.findFirst.mockResolvedValue({ id: 'role-cc', name: 'Care Coordinator' });
@@ -446,7 +449,7 @@ describe('SurveyAlertsService', () => {
       prisma.surveyAlert.findUnique.mockResolvedValue(alertRow());
       prisma.role.findMany.mockResolvedValue([{ id: 'role-other' }]);
       const { service } = makeService(prisma);
-      const actor: any = { id: 'u2', permissions: ['surveys.read'], roles: ['Accountant'], accountKind: 'user' };
+      const actor: any = { id: 'u2', permissions: ['surveys.read'], roles: ['Accountant'], roleKeys: ['ACCOUNTANT'], accountKind: 'user' };
       await expect(service.updateFollowUp(actor, 'al-1', { outcome: 'x' })).rejects.toBeInstanceOf(ForbiddenException);
     });
 

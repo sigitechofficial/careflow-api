@@ -15,9 +15,9 @@ import {
 import { normaliseRules } from './referral-rules.util';
 import { normaliseScreening } from './referral-screening.util';
 
-const branchA: any = { id: 'u-a', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
+const branchA: any = { id: 'u-a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
 const noBranches: any = { ...branchA, id: 'u-0', assignedLocationIds: [] };
-const admin: any = { id: 'admin', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+const admin: any = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
 const SCOPE_A = {
   OR: [{ locationId: { in: ['loc-a'] } }, { locationId: null, mailbox: { defaultLocationId: { in: ['loc-a'] } } }],
 };
@@ -46,6 +46,7 @@ describe('Referral inbox branch scope (RP-02)', () => {
       {} as never,
       {} as never,
       new OrgScopeService(prisma),
+      { inForce: jest.fn(async () => null), overview: jest.fn(async () => ({ inForce: [], scheduled: [], pending: [], history: [] })), propose: jest.fn(async () => []) } as never,
     );
   });
 
@@ -91,6 +92,7 @@ describe('Referral inbox branch scope (RP-02)', () => {
       {} as never,
       {} as never,
       new OrgScopeService(prisma),
+      {} as never,
     );
     const send = jest.spyOn(automation, 'sendReply');
     const process = jest.spyOn(automation, 'process');
@@ -200,6 +202,7 @@ describe('Referral settings branch scope (RP-02)', () => {
         {} as never,
         {} as never,
         new OrgScopeService(prisma),
+        {} as never,
       );
       jest.spyOn(automation, 'settings').mockResolvedValue({ data: { id: 's1', ...settings } } as never);
       return { automation, prisma };

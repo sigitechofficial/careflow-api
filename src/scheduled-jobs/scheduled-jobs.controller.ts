@@ -34,13 +34,6 @@ export class ScheduledJobsController {
     return this.service.listCareConsents(id, user);
   }
 
-  @Delete(':id/care-consents')
-  @Permissions('scheduled_jobs.update')
-  @ApiOperation({ summary: 'Clear consent to care for this visit (testing / office override)' })
-  clearCareConsents(@Param('id') id: string) {
-    return this.service.clearCareConsents(id);
-  }
-
   @Get(':id')
   @Permissions('scheduled_jobs.read')
   @ApiOperation({ summary: 'Get scheduled job by id' })

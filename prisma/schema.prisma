@@ -626,6 +626,7 @@ model User {
   uploadedServiceUserDocumentRecords   ServiceUserDocumentRecord[]           @relation("ServiceUserDocumentRecordUploadedBy")
   notificationRecipients               NotificationRecipient[]
   notificationPreferences              NotificationPreference[]
+  notificationKindPreferences          NotificationKindPreference[]
   notificationsCreated                 Notification[]                        @relation("NotificationCreatedBy")
   initialAssessmentsSubmitted          InitialAssessmentSubmission[]         @relation("InitialAssessmentSubmittedBy")
   initialAssessmentsReviewed           InitialAssessmentSubmission[]         @relation("InitialAssessmentReviewedBy")
@@ -744,8 +745,12 @@ model PasswordResetToken {
 
 model Role {
   id          String  @id @default(uuid()) @db.Uuid
+  /// Display name. Unique, also case-insensitively (index Role_name_ci_key); a built-in role's name is fixed.
   name        String  @unique
   description String?
+  /// QA-V4-001: immutable key of a built-in role (SUPER_ADMIN, ADMIN, ...; null for roles the organisation made).
+  /// Every privilege decision uses this key, never the name. Guarded by trigger identity.role_system_guard.
+  systemKey   String? @unique @db.VarChar(64)
 
   isActive    Boolean   @default(true)
   createdAt   DateTime  @default(now())
@@ -1167,6 +1172,15 @@ model OrganisationGeneralSettings {
   domAutoExtendRotaRunHour             Int                        @default(12)
   /// Most days back a manager may create visits for (Backfill past visits). 0 = backfill off.
   domMaxBackfillDays                   Int                        @default(14)
+  /// RP-90: allow "Reset this person's rota" (scheduling.rota.reset). Off by default; while off a manager
+  /// with scheduling.rota.reset.override can still reset by giving an override reason.
+  domRotaResetEnabled                  Boolean                    @default(false)
+  /// RP-90: a rota reset always keeps visits starting within this many hours from now (0–168).
+  domRotaResetNoticeHours              Int                        @default(24)
+  /// JRY-183: allow "Reset to planned" on one visit (default on; while off only the manager override resets).
+  domVisitResetEnabled     Boolean @default(true)
+  /// JRY-183: a visit whose planned start is more than this many hours ago needs the manager override (default 72).
+  domVisitResetWindowHours Int     @default(72)
   domShowWeeklyHours                   Boolean                    @default(true)
   domShowServiceUserName               Boolean                    @default(true)
   /// When true, carers blocked by a service user still appear in schedule pickers (marked, not assignable).
@@ -1186,6 +1200,9 @@ model OrganisationGeneralSettings {
   /// RP-12: care-start readiness policy ({ gates: { ASSESSMENT|FUNDING|CHARGE_CARD|CARE_PLAN|AGREEMENT: BLOCK|WARN|OFF },
   /// overrideReasonMinLength, overrideValidDays }). Empty = the defaults in care-start-readiness.policy.ts.
   careStartReadinessPolicy             Json                       @default("{}")
+  /// RP-37: financial approval policy (maker / checker). Per approval kind: { requireSecondPerson, threshold }.
+  /// Empty = the defaults in src/approvals/approval-policy.ts (every kind needs a second person, no threshold).
+  financialApprovalPolicy              Json                       @default("{}")
   /// Settings → Supervision (see supervision-settings.util.ts for keys and defaults).
   supervisionSettings                  Json                       @default("{}")
   /// Settings → Reviews & reminders: review/expiry windows, assessment intervals and the
@@ -1224,6 +1241,24 @@ model OrganisationGeneralSettings {
   alertActionsOverdueMinutes           Int                        @default(30)
   alertRequiredCheckNotTicked          Boolean                    @default(true)
   alertRequiredMedicationNotGiven      Boolean                    @default(true)
+  /// eMAR: a carer must be clocked in to the visit before recording a dose (JRY-79). Office staff
+  /// can still record on a carer's behalf from the MAR with a reason (the manager route).
+  marRequireCheckIn                    Boolean                    @default(true)
+  /// eMAR: what happens when a scheduled dose is given outside its window. OFF: nothing;
+  /// REASON (default): the carer gives a reason and the office is alerted; BLOCK: refused.
+  marDoseWindowMode                    String                     @default("REASON") @db.VarChar(16)
+  /// eMAR: minutes either side of the due time for a dose that is not time-critical
+  /// (a time-critical medicine uses its own tolerance).
+  marDoseWindowMinutes                 Int                        @default(60)
+  /// eMAR: a PRN medicine needs its indication, minimum gap and maximums before it can be saved (JRY-81).
+  marPrnLimitsRequired                 Boolean                    @default(true)
+  /// A medicine in the class of a recorded allergy (JRY-134). BLOCK (default): refused unless a
+  /// user with service_users.medications.allergy_override gives a reason; WARN: saved with a warning.
+  marAllergyConflictMode               String                     @default("BLOCK") @db.VarChar(16)
+  /// JRY-144: a regular medicine whose dose times no visit covers. BLOCK (needs a resolution) or WARN.
+  marUncoveredDoseMode                 String                     @default("BLOCK") @db.VarChar(16)
+  /// JRY-145: pausing, stopping, cancelling or restarting a medicine needs a reason and who authorised it.
+  marStatusChangeDetailsRequired       Boolean                    @default(true)
   alertScheduleJobsBeforeHours         Int                        @default(24)
   alertBeepOnNewAlert                  Boolean                    @default(true)
   alertFluidAlertsEnabled              Boolean                    @default(false)
@@ -2585,6 +2620,7 @@ model ComplianceReminder {
 enum ReviewReminderSubject {
   CARE_PLAN
   ASSESSMENT
+  MEDICATION_REVIEW
 
   @@schema("service_users")
 }
@@ -7186,6 +7222,33 @@ model MedicationPackItem {
   @@schema("service_users")
 }
 
+/// Every pause, stop, cancel or restart of a medicine, with the clinical reason and who authorised it (JRY-145).
+/// Append-only: corrections are a new change.
+model MedicationStatusChange {
+  id                      String                 @id @default(uuid()) @db.Uuid
+  serviceUserMedicationId String                 @db.Uuid
+  serviceUserId           String                 @db.Uuid
+  fromStatus              MedicationRecordStatus
+  toStatus                MedicationRecordStatus
+  /// COURSE_COMPLETED, PRESCRIBER_STOPPED, ADVERSE_REACTION, HOSPITAL_CHANGE, MEDICATION_REVIEW, REPLACED, PERSON_DECLINED, ENTERED_IN_ERROR, OTHER
+  reasonCode              String?                @db.VarChar(32)
+  reasonNotes             String?                @db.VarChar(1000)
+  /// GP, PHARMACIST, HOSPITAL, NURSE_PRESCRIBER, OTHER_PRESCRIBER
+  authorisedByRole        String?                @db.VarChar(32)
+  authorisedByName        String?                @db.VarChar(200)
+  /// Where the instruction came from, e.g. "GP letter 3 Dec", "discharge summary".
+  sourceReference         String?                @db.VarChar(300)
+  effectiveAt             DateTime
+  recordedByUserId        String?                @db.Uuid
+  createdAt               DateTime               @default(now())
+
+  medication ServiceUserMedication @relation(fields: [serviceUserMedicationId], references: [id])
+
+  @@index([serviceUserMedicationId, createdAt])
+  @@index([serviceUserId])
+  @@schema("service_users")
+}
+
 model ServiceUserMedication {
   id                       String                     @id @default(uuid()) @db.Uuid
   serviceUserId            String                     @db.Uuid
@@ -7228,6 +7291,12 @@ model ServiceUserMedication {
   prnMaxDosesIn24Hours     Int?
   /// PRN only, optional: most to give at one time (free text, e.g. "2 tablets").
   prnMaxDosePerTime        String?                    @db.VarChar(100)
+  /// JRY-144: how dose times that no visit covers are given (FAMILY_OR_SELF, VISIT_TO_BE_ADDED) and why.
+  doseCoverageResolution   String?                    @db.VarChar(24)
+  doseCoverageNote         String?                    @db.VarChar(500)
+  /// JRY-145: on the start date, doses due before this time (HH:mm, organisation time) are not due.
+  /// Set to the prescribing time when a medicine starts the day it is added.
+  firstDoseTime            String?                    @db.VarChar(5)
   isActive                 Boolean                    @default(true)
   createdAt                DateTime                   @default(now())
   updatedAt                DateTime                   @updatedAt
@@ -7245,6 +7314,7 @@ model ServiceUserMedication {
   frequency              MedicationFrequency?            @relation(fields: [frequencyId], references: [id])
   schedules              MedicationSchedule[]
   events                 MedicationAdministrationEvent[]
+  statusChanges          MedicationStatusChange[]
   stockRecords           MedicationStockRecord[]
   supplyProfile          MedicationSupplyProfile?
   supplyDeliveries       MedicationSupplyDelivery[]
@@ -7374,6 +7444,11 @@ model MedicationAdministrationEvent {
   witnessAbsentReasonCode String?                        @db.VarChar(32)
   correctionReason        String?
   correctionNotes         String?
+  /// MAR records are append-only. A correction creates a new event and stamps the one it
+  /// replaces with supersededAt / supersededByEventId; the replaced record stays on file.
+  /// Current-state reads (carer MAR, charts, dashboards, reports, PRN limits) ignore superseded rows.
+  supersededAt            DateTime?
+  supersededByEventId     String?                        @unique @db.Uuid
   medicationNameSnapshot  String?
   doseSnapshot            String?
   strengthSnapshot        String?
@@ -7390,6 +7465,10 @@ model MedicationAdministrationEvent {
   /// PRN dose given inside the minimum gap or over the 24-hour maximum set on the medicine.
   prnOverLimit            Boolean                        @default(false)
   prnOverLimitDetail      String?                        @db.VarChar(300)
+  /// Minutes between the dose's due time and when it was recorded given (negative = early).
+  minutesFromDue          Int?
+  /// Why a scheduled dose was given outside its window (JRY-79).
+  timingExceptionReason   String?                        @db.VarChar(500)
   isActive                Boolean                        @default(true)
   createdAt               DateTime                       @default(now())
   updatedAt               DateTime                       @updatedAt
@@ -7411,8 +7490,11 @@ model MedicationAdministrationEvent {
   notGivenReason         MedicationNotGivenReason?      @relation(fields: [notGivenReasonId], references: [id])
   statusCodeRef          MedicationStatusCode?          @relation(fields: [statusCodeId], references: [id])
   bodyMapMedicationSites BodyMapMedicationSite[]
+  supersededBy           MedicationAdministrationEvent? @relation("MarEventCorrection", fields: [supersededByEventId], references: [id], onDelete: Restrict)
+  supersedes             MedicationAdministrationEvent? @relation("MarEventCorrection")
 
   @@index([serviceUserId])
+  @@index([supersededAt])
   @@index([managerReviewedAt])
   @@index([serviceUserMedicationId])
   @@index([scheduledDateTime])
@@ -7529,6 +7611,12 @@ model MedicationReview {
   outcome        String?
   notes          String?
   nextReviewDate DateTime?
+  /// JRY-146: the clinician who carried out the review (GP, PHARMACIST, NURSE_PRESCRIBER, OTHER_PRESCRIBER) and their name.
+  reviewerRole   String?   @db.VarChar(32)
+  reviewerName   String?   @db.VarChar(200)
+  /// JRY-146: what changed as a result, and the medicines it concerned.
+  changesMade    String?
+  medicationIds  String[]  @default([]) @db.Uuid
   isActive       Boolean   @default(true)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -7555,6 +7643,15 @@ model MedicationStockRecord {
   movementDate            DateTime                    @default(now())
   notes                   String?
   recordedById            String?                     @db.Uuid
+  /// Stock ledger (JRY-81): the delivery this receipt came from (ADDED).
+  deliveryId              String?                     @unique @db.Uuid
+  /// Stock ledger (JRY-81): the MAR event this dose came from (USED), or that a correction reversed (ADJUSTED).
+  administrationEventId   String?                     @db.Uuid
+  /// Why stock was adjusted, returned or destroyed; required for manual movements.
+  reason                  String?                     @db.VarChar(500)
+  /// Second person for a controlled-drug manual movement (return, destruction, count correction).
+  witnessName             String?                     @db.VarChar(200)
+  recordedByUserId        String?                     @db.Uuid
   isActive                Boolean                     @default(true)
   createdAt               DateTime                    @default(now())
   updatedAt               DateTime                    @updatedAt
@@ -7563,6 +7660,7 @@ model MedicationStockRecord {
   medication ServiceUserMedication @relation(fields: [serviceUserMedicationId], references: [id])
   recordedBy Employee?             @relation("MedStockRecordedBy", fields: [recordedById], references: [id])
 
+  @@unique([administrationEventId, movementType])
   @@index([serviceUserMedicationId])
   @@index([movementDate])
   @@index([deletedAt])
@@ -7795,6 +7893,17 @@ model Notification {
   metadata    Json?
   createdById String?              @db.Uuid
   expiresAt   DateTime?
+  /// Stable event kind from the notification kind catalogue (e.g. visit.late_start, ecm.potential_missed).
+  kind        String?
+  /// The thing staff act on, shared by every alert about it (e.g. ScheduledJob + id), so the bell can group them.
+  subjectType String?
+  subjectId   String?              @db.Uuid
+  /// At most one unresolved notification per key (partial unique index in SQL): a re-run never repeats an open alert.
+  dedupeKey   String?
+  /// Set when the condition behind the alert no longer holds (visit checked in, request decided, superseded).
+  resolvedAt     DateTime?
+  resolvedReason String?
+  resolvedById   String?           @db.Uuid
   createdAt   DateTime             @default(now())
   updatedAt   DateTime             @updatedAt
 
@@ -7806,6 +7915,45 @@ model Notification {
   @@index([severity])
   @@index([createdAt])
   @@index([recordType, recordId])
+  @@index([subjectType, subjectId])
+  @@index([kind])
+  @@index([resolvedAt])
+  @@schema("notifications")
+}
+
+/// One user's choice for one notification kind (bell, sound, email, text). No row = the kind's defaults.
+/// Safety-critical kinds always reach the bell: a user can only turn their sound, email or text off.
+model NotificationKindPreference {
+  userId       String   @db.Uuid
+  kind         String
+  inAppEnabled Boolean  @default(true)
+  soundEnabled Boolean  @default(true)
+  /// null = follow the organisation (email goes out when the organisation sends this alert by email).
+  emailEnabled Boolean?
+  /// Texts are opt-in: null/false = none.
+  smsEnabled   Boolean?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, kind])
+  @@index([kind])
+  @@schema("notifications")
+}
+
+/// Organisation-wide switch for one notification kind (Settings › Notifications). No row = the kind's default.
+/// Turning off a safety-critical kind needs a Manager+ user and a reason; every change is audited.
+model NotificationKindSetting {
+  kind        String   @id
+  enabled     Boolean  @default(true)
+  /// Numbers for the kind (its params), e.g. { "hoursBefore": 24 }.
+  config      Json?
+  reason      String?
+  updatedById String?  @db.Uuid
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
   @@schema("notifications")
 }
 
@@ -8285,6 +8433,7 @@ model ScheduledJob {
   careConsents             VisitCareConsent[]
   timebankEntries          ServiceUserTimebankEntry[]
 
+  deliveryResets          VisitDeliveryReset[]
   @@index([scheduleBatchId])
   @@index([scheduleAreaId])
   @@index([scheduleRunId])
@@ -8296,6 +8445,57 @@ model ScheduledJob {
   @@index([postcode])
   @@index([deletedAt])
   @@index([isActive])
+  @@schema("scheduling")
+}
+
+/// JRY-183: one "Reset to planned" of a visit. The earlier delivery's rows are kept and point here
+/// (supersededByResetId); this row records who reset it, why, any manager override, a snapshot of the
+/// state that was reset and the ids of every row superseded. Never changed after it is written (trigger).
+model VisitDeliveryReset {
+  id               String   @id @db.Uuid
+  scheduledJobId   String   @db.Uuid
+  serviceUserId    String?  @db.Uuid
+  /// 1 for the first reset of this visit, then 2, 3...
+  attemptNumber    Int
+  reason           String
+  overrideUsed     Boolean  @default(false)
+  overrideReason   String?
+  /// Blocks the manager override went past: SETTING_OFF | OUTSIDE_WINDOW | OPEN_SAFEGUARDING_ALERT
+  overriddenBlocks String[] @default([])
+  priorJobStatus   String   @db.VarChar(32)
+  priorSnapshot    Json     @default("{}")
+  /// { table: { count, ids } } of every row superseded
+  superseded       Json     @default("{}")
+  /// What a reset never changes (SOS / welfare alerts, MAR, observations, body maps), by id
+  kept             Json     @default("{}")
+  resetById        String   @db.Uuid
+  resetAt          DateTime @default(now())
+  createdAt        DateTime @default(now())
+  /// RP-93: VISIT (the whole delivery) or TASK (one task of the visit, taskKey set). Attempts are numbered
+  /// per visit for VISIT and per task for TASK (partial unique indexes VisitDeliveryReset_visit_attempt_key /
+  /// VisitDeliveryReset_task_attempt_key).
+  scope            String   @default("VISIT") @db.VarChar(16)
+  /// TASK scope: the visit task's key (planned assignment id, or extra:<catalogue task id>)
+  taskKey          String?
+  taskName         String?
+
+  scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
+
+  supersededConsents             VisitCareConsent[]             @relation("supersededConsents")
+  supersededTaskCompletions      ScheduledVisitTaskCompletion[] @relation("supersededTaskCompletions")
+  supersededTimelineEvents       VisitTimelineEvent[]           @relation("supersededTimelineEvents")
+  supersededAreaLocks            VisitAreaLock[]                @relation("supersededAreaLocks")
+  supersededCheckInGrants        VisitCheckInMethodGrant[]      @relation("supersededCheckInGrants")
+  supersededNotificationEvidence EcmNotificationEvidence[]      @relation("supersededNotificationEvidence")
+  supersededLateAlerts           LateVisitAlertLog[]            @relation("supersededLateAlerts")
+  supersededPushReceipts         CarerVisitPushReceipt[]        @relation("supersededPushReceipts")
+  supersededEcmExceptions        EcmException[]                 @relation("supersededEcmExceptions")
+  supersededAttendanceEvents     VisitAttendanceEvent[]         @relation("supersededAttendanceEvents")
+  supersededReconciliations      VisitReconciliation[]          @relation("supersededReconciliations")
+  supersededVerifications        VisitAttendanceVerification[]  @relation("supersededVerifications")
+
+  @@index([scheduledJobId])
+  @@index([resetAt])
   @@schema("scheduling")
 }
 
@@ -8326,9 +8526,16 @@ model CarerVisitPushReceipt {
   employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
 
-  @@unique([employeeId, scheduledJobId, kind])
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededPushReceipts", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index CarerVisitPushReceipt_employeeId_scheduledJobId_kind_key).
+  @@index([employeeId, scheduledJobId, kind])
   @@index([scheduledJobId])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 /// Durable carer-app visit activity timeline (GET details → data.log.timeline).
@@ -8360,10 +8567,17 @@ model VisitTimelineEvent {
 
   scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
 
-  @@unique([scheduledJobId, sourceType, sourceId, eventType])
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededTimelineEvents", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index VisitTimelineEvent_current_source_key).
+  @@index([scheduledJobId, sourceType, sourceId, eventType])
   @@index([scheduledJobId, occurredAt])
   @@index([scheduledJobId, isDraft])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 /// Carer voice note (audio) attached to a visit log entry (visit note / handover / concern).
@@ -8722,6 +8936,11 @@ model VisitAttendanceEvent {
   jobAllocation  JobAllocation?  @relation(fields: [jobAllocationId], references: [id], onDelete: SetNull)
   employee       Employee        @relation(fields: [employeeId], references: [id], onDelete: Restrict)
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededAttendanceEvents", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
   @@index([scheduledJobId, employeeId, eventType])
   @@index([clientEventId])
   @@index([scheduledJobId])
@@ -8732,6 +8951,7 @@ model VisitAttendanceEvent {
   @@index([outsideGeofence])
   @@index([isMockLocation])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 /// One carer's attendance verification on one visit job (R-16): which times are the record, where
@@ -8771,7 +8991,13 @@ model VisitAttendanceVerification {
 
   entries VisitAttendanceVerificationEntry[]
 
-  @@unique([scheduledJobId, employeeId])
+  /// RP-95: set when "Reset to planned" superseded this verification (kept; the next delivery gets a new row).
+  supersededByResetId String?             @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededVerifications", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index VisitAttendanceVerification_scheduledJobId_employeeId_key).
+  @@index([supersededByResetId])
   @@index([scheduledJobId])
   @@index([employeeId])
   @@index([needsReview])
@@ -8995,7 +9221,7 @@ enum VisitCareConsentStatus {
 /// One consent-to-care row per visit (lead records; support does not).
 model VisitCareConsent {
   id                   String                 @id @default(uuid()) @db.Uuid
-  scheduledVisitId     String                 @unique @db.Uuid
+  scheduledVisitId     String                 @db.Uuid
   scheduledJobId       String                 @db.Uuid
   serviceUserId        String                 @db.Uuid
   capturedByEmployeeId String                 @db.Uuid
@@ -9010,10 +9236,26 @@ model VisitCareConsent {
   serviceUser    ServiceUser    @relation(fields: [serviceUserId], references: [id], onDelete: Restrict)
   capturedBy     Employee       @relation(fields: [capturedByEmployeeId], references: [id], onDelete: Restrict)
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededConsents", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// RP-94: set when the office voided this record so consent is recorded again (kept, never deleted;
+  /// a voided record never changes again: trigger visit_care_consent_void_guard).
+  voidedAt           DateTime?
+  voidedById         String?   @db.Uuid
+  voidReason         String?
+  voidOverrideReason String?
+
   @@index([scheduledJobId])
   @@index([serviceUserId])
   @@index([capturedByEmployeeId])
+  @@index([voidedAt])
   @@schema("scheduling")
+  /// Unique among current, not voided rows only (partial index VisitCareConsent_scheduledVisitId_key).
+  @@index([scheduledVisitId])
+  @@index([supersededByResetId])
 }
 
 /**
@@ -9032,9 +9274,16 @@ model LateVisitAlertLog {
 
   scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
 
-  @@unique([scheduledJobId, alertKind])
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededLateAlerts", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index LateVisitAlertLog_scheduledJobId_alertKind_key).
+  @@index([scheduledJobId, alertKind])
   @@index([alertedAt])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 /**
@@ -9281,12 +9530,18 @@ model EcmException {
   visitAreaLock        VisitAreaLock?
   checkInMethodGrant   VisitCheckInMethodGrant?
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededEcmExceptions", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
   @@index([scheduledJobId])
   @@index([lifecycle])
   @@index([kind])
   @@index([overdue])
   @@index([createdAt])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 enum VisitAreaLockStatus {
@@ -9319,9 +9574,15 @@ model VisitAreaLock {
   ecmException EcmException?                    @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
   allowReason  VisitLeftAreaAllowReasonCatalog? @relation(fields: [allowReasonId], references: [id], onDelete: SetNull)
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededAreaLocks", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
   @@index([scheduledJobId, status])
   @@index([scheduledJobId, lockedAt])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 enum VisitCheckInMethodGrantStatus {
@@ -9365,10 +9626,16 @@ model VisitCheckInMethodGrant {
   ecmException EcmException?                          @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
   officeReason VisitManualAuthorisationReasonCatalog? @relation(fields: [officeReasonId], references: [id], onDelete: SetNull)
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededCheckInGrants", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
   @@index([scheduledJobId, employeeId, operationalDay])
   @@index([scheduledJobId, status])
   @@index([employeeId, status])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 /**
@@ -9516,10 +9783,16 @@ model EcmNotificationEvidence {
   scheduledJob ScheduledJob  @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
   ecmException EcmException? @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
 
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededNotificationEvidence", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
   @@index([scheduledJobId, attemptedAt])
   @@index([ecmExceptionId])
   @@index([outcome])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 model ScheduledVisitTaskCompletion {
@@ -9541,10 +9814,17 @@ model ScheduledVisitTaskCompletion {
   assignment   ServiceUserVisitTaskAssignment? @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
   completedBy  Employee?                       @relation("VisitTaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
 
-  @@unique([scheduledJobId, assignmentId])
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededTaskCompletions", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index ScheduledVisitTaskCompletion_scheduledJobId_assignmentId_key).
+  @@index([scheduledJobId, assignmentId])
   @@index([scheduledJobId])
   @@index([assignmentId])
   @@schema("scheduling")
+  @@index([supersededByResetId])
 }
 
 // Append to schema.prisma — Care Pathway module
@@ -10447,6 +10727,7 @@ model ChargeCard {
 
   sourceQuotationVersion EnquiryQuotationVersion? @relation("QuoteChargeCard", fields: [sourceQuotationVersionId], references: [id], onDelete: SetNull)
   rules               ChargeCardRule[]
+  versions            ChargeCardVersion[]
   defaultFunders      Funder[]             @relation("FunderDefaultChargeCard")
   defaultServiceUsers ServiceUser[]        @relation("ServiceUserDefaultChargeCard")
   defaultFundings     ServiceUserFunding[] @relation("FundingDefaultChargeCard")
@@ -10476,10 +10757,36 @@ model ChargeCardRule {
   chargeableFlag Boolean             @default(true)
   priority       Int                 @default(0)
   sortOrder      Int                 @default(0)
+  /// RP-07: the charge card version these rates belong to; earlier versions keep pricing visits dated before
+  /// the next version's effectiveFrom.
+  version        Int                 @default(1)
+  /// Set when a later version replaced these rates (then they are history: never changed, database trigger).
+  supersededAt   DateTime?
 
   chargeCard ChargeCard @relation(fields: [chargeCardId], references: [id], onDelete: Cascade)
 
   @@index([chargeCardId])
+  @@index([chargeCardId, version])
+  @@schema("billing")
+}
+
+/// RP-07: rate history of a charge card (like PayCardVersion). A rate change to a card that has priced
+/// anything is a new version with an effective date, approved through the RP-37 mechanism.
+model ChargeCardVersion {
+  id                String    @id @default(uuid()) @db.Uuid
+  chargeCardId      String    @db.Uuid
+  version           Int
+  effectiveFrom     DateTime  @db.Date
+  changeNote        String?
+  createdAt         DateTime  @default(now())
+  createdById       String?   @db.Uuid
+  approvedById      String?   @db.Uuid
+  approvedAt        DateTime?
+  approvalRequestId String?   @db.Uuid
+
+  chargeCard ChargeCard @relation(fields: [chargeCardId], references: [id], onDelete: Cascade)
+
+  @@unique([chargeCardId, version])
   @@schema("billing")
 }
 
@@ -10539,6 +10846,8 @@ model ServiceUserAgreedCharge {
   invoiceRunId             String?               @db.Uuid
   sourceQuotationVersionId String?               @db.Uuid
   sourceQuotationExtraId   String?               @unique @db.Uuid
+  /// RP-27: a supplementary charge correcting this invoice (billed on the next run).
+  adjustmentOfInvoiceDocumentId String?          @db.Uuid
   notes                    String?
   createdById              String?               @db.Uuid
   createdAt                DateTime              @default(now())
@@ -10643,6 +10952,8 @@ enum VisitReconciliationStatus {
   REJECTED_FOR_INVOICE
   REQUIRES_MANAGER_APPROVAL
   LOCKED
+  /// JRY-183: the visit was reset to planned; this pay/charge record belongs to the earlier delivery and is never paid or invoiced.
+  SUPERSEDED
 
   @@schema("billing")
 }
@@ -10798,7 +11109,13 @@ model VisitReconciliation {
   chargeLockedByInvoiceRun InvoiceRun?    @relation("ReconciliationChargeLockRun", fields: [chargeLockedByInvoiceRunId], references: [id], onDelete: SetNull)
   serviceUserFunding   ServiceUserFunding? @relation("ReconciliationPricedFunding", fields: [serviceUserFundingId], references: [id], onDelete: SetNull)
 
-  @@unique([scheduledVisitId, jobAllocationId])
+  /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
+  supersededByResetId String?   @db.Uuid
+  supersededAt        DateTime?
+  supersededByReset   VisitDeliveryReset? @relation("supersededReconciliations", fields: [supersededByResetId], references: [id], onDelete: NoAction)
+
+  /// Unique among current rows only (partial index VisitReconciliation_scheduledVisitId_jobAllocationId_key).
+  @@index([scheduledVisitId, jobAllocationId])
   @@index([scheduledVisitId])
   @@index([scheduledJobId])
   @@index([serviceUserId])
@@ -10812,6 +11129,7 @@ model VisitReconciliation {
   @@index([chargeLockedByInvoiceRunId])
   @@index([serviceUserFundingId])
   @@schema("billing")
+  @@index([supersededByResetId])
 }
 
 enum VisitOverrunDecision {
@@ -10956,6 +11274,13 @@ enum InvoiceRunAuditAction {
   /// RP-23: approved with its exception lines taken off the run (reason and lines in metadata); the
   /// visits behind them are left for the next run.
   EXCEPTIONS_EXCLUDED
+  /// RP-35: a payment allocation was reversed (who, when, why in metadata); never deleted.
+  PAYMENT_ALLOCATION_REVERSED
+  /// RP-27: invoice corrections (details in metadata).
+  INVOICE_VOIDED
+  CREDIT_NOTE_ISSUED
+  INVOICE_ADJUSTED
+  INVOICE_DISPUTE
 
   @@schema("billing")
 }
@@ -11543,10 +11868,39 @@ model InvoiceDocument {
   lastSentAt    DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
+  /// RP-34: one invoice per (run, service user, payer). The payer's funder (null for direct lines).
+  funderId       String?               @db.Uuid
+  /// funderId, or 'direct' for lines with no funder.
+  payerKey       String
+  /// The sum of this payer's billable lines for the person on the run (to the penny).
+  total          Decimal               @default(0) @db.Decimal(12, 2)
+  /// Derived by trigger from live payment allocations.
+  paidAmount     Decimal               @default(0) @db.Decimal(12, 2)
+  /// RP-27: credit notes against this invoice.
+  creditedAmount Decimal               @default(0) @db.Decimal(12, 2)
+  /// Derived: OPEN, PART_PAID, PAID (outstanding = total - credited - paid), or VOID.
+  status         InvoiceDocumentStatus @default(OPEN)
+  /// RP-34 migration: the number this payer actually received when one number covered several payers.
+  issuedAsNumber String?
+  /// RP-27: void (only before it was sent or paid), with who, when and why.
+  voidedAt            DateTime?
+  voidedById          String?   @db.Uuid
+  voidReason          String?
+  /// RP-27: dispute with the payer: reason, owner, and how it was resolved (credit or confirmation).
+  disputedAt          DateTime?
+  disputedById        String?   @db.Uuid
+  disputeReason       String?
+  disputeOwnerId      String?   @db.Uuid
+  disputeResolvedAt   DateTime?
+  disputeResolvedById String?   @db.Uuid
+  disputeResolution   String?
 
-  invoiceRun InvoiceRun @relation(fields: [invoiceRunId], references: [id], onDelete: Cascade)
+  invoiceRun  InvoiceRun          @relation(fields: [invoiceRunId], references: [id], onDelete: Cascade)
+  allocations PaymentAllocation[]
+  creditNotes CreditNote[]
 
-  @@unique([invoiceRunId, serviceUserId])
+  @@unique([invoiceRunId, serviceUserId, payerKey])
+  @@index([funderId])
   @@index([invoiceRunId])
   @@index([serviceUserId])
   @@index([dueDate])
@@ -11679,6 +12033,56 @@ model InvoiceRunClaim {
   @@schema("billing")
 }
 
+/// RP-27: a credit note against one payer's invoice, in its own number sequence (CN-1001, …), approved
+/// through RP-37 (CREDIT_NOTE). Issued credits reduce the invoice balance (creditedAmount). Never deleted.
+model CreditNote {
+  id                String    @id @default(uuid()) @db.Uuid
+  invoiceDocumentId String    @db.Uuid
+  invoiceRunId      String    @db.Uuid
+  serviceUserId     String    @db.Uuid
+  creditNumber      String?   @unique
+  sequenceValue     Int?
+  /// FULL or PARTIAL
+  kind              String    @db.VarChar(10)
+  amount            Decimal   @db.Decimal(12, 2)
+  reason            String
+  /// A full credit that sends the visits to the next run (credit + re-bill).
+  rebillVisits      Boolean   @default(false)
+  /// PENDING_APPROVAL, ISSUED, REJECTED, WITHDRAWN
+  status            String    @default("PENDING_APPROVAL") @db.VarChar(20)
+  approvalRequestId String?   @db.Uuid
+  createdById       String    @db.Uuid
+  createdAt         DateTime  @default(now())
+  issuedAt          DateTime?
+  approvedById      String?   @db.Uuid
+  updatedAt         DateTime  @updatedAt
+
+  invoiceDocument InvoiceDocument @relation(fields: [invoiceDocumentId], references: [id], onDelete: Restrict)
+
+  @@index([invoiceDocumentId])
+  @@index([serviceUserId])
+  @@schema("billing")
+}
+
+/// RP-27: single-row counter for credit note numbers (starts at 1000 → CN-1001).
+model CreditNoteNumberSequence {
+  id        Int      @id @default(1)
+  lastValue Int      @default(1000)
+  updatedAt DateTime @default(now())
+
+  @@schema("billing")
+}
+
+/// RP-34: an invoice's balance state, derived from allocations and credits (VOID set by RP-27).
+enum InvoiceDocumentStatus {
+  OPEN
+  PART_PAID
+  PAID
+  VOID
+
+  @@schema("billing")
+}
+
 enum PaymentType {
   COUNCIL_REMITTANCE
   BANK_TRANSFER
@@ -11742,13 +12146,114 @@ model PaymentAllocation {
   notes        String?
   createdAt    DateTime @default(now())
   createdById  String?  @db.Uuid
+  /// RP-35: an allocation is never deleted; removing it is a reversal (who, when, why), audited. One live
+  /// allocation per payment and invoice (partial unique index); a trigger refuses over-allocation.
+  reversedAt     DateTime?
+  reversedById   String?   @db.Uuid
+  reversalReason String?
 
-  payment    Payment    @relation(fields: [paymentId], references: [id], onDelete: Cascade)
-  invoiceRun InvoiceRun @relation(fields: [invoiceRunId], references: [id], onDelete: Restrict)
+  /// RP-34: the one payer's invoice this money pays (required for a live allocation).
+  invoiceDocumentId String?  @db.Uuid
 
-  @@unique([paymentId, invoiceRunId])
+  payment         Payment          @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  invoiceRun      InvoiceRun       @relation(fields: [invoiceRunId], references: [id], onDelete: Restrict)
+  invoiceDocument InvoiceDocument? @relation(fields: [invoiceDocumentId], references: [id], onDelete: Restrict)
+
+  @@index([invoiceDocumentId])
+
   @@index([paymentId])
   @@index([invoiceRunId])
+  @@schema("billing")
+}
+
+/// RP-37: what a financial approval request is for. Each kind has its own approve permission
+/// (src/approvals/approval-kinds.ts) and its own line in the organisation's approval policy.
+enum ApprovalKind {
+  /// Approving a calculated invoice run (it can then be locked and sent).
+  INVOICE_RUN
+  /// Approving a funding line (it becomes Approved / Active and billable).
+  FUNDING
+  /// A manual change to a visit's client charge (billable amount).
+  BILLABLE_OVERRIDE
+  /// Approving a quotation version before it is sent to the client.
+  QUOTE
+  /// A new version of a rate (standard quote rates, charge card rates).
+  RATE_CHANGE
+  /// A credit note against an issued invoice.
+  CREDIT_NOTE
+
+  @@schema("billing")
+}
+
+enum ApprovalRequestStatus {
+  /// Waiting for someone other than the maker to decide.
+  PENDING
+  APPROVED
+  REJECTED
+  /// Withdrawn by the maker (or a manager) before a decision.
+  CANCELLED
+  /// The record changed after the request was made (recalculated, edited); decide again on a new request.
+  SUPERSEDED
+
+  @@schema("billing")
+}
+
+/// How an APPROVED request was authorised.
+enum ApprovalDecisionMode {
+  /// A second person (not the maker, not anyone who prepared the record) approved it.
+  SECOND_PERSON
+  /// The organisation's policy did not require a second person for this kind or amount; the maker's
+  /// own action was enough (recorded so the history is complete).
+  POLICY_SINGLE_PERSON
+  /// An automatic approval by the system, only within the policy's limits (e.g. an automatic quote at
+  /// standard rates).
+  SYSTEM
+
+  @@schema("billing")
+}
+
+/// RP-37: one maker / checker request. The snapshot is exactly what was asked for; the checker approves
+/// that and nothing else (a record that changed since is refused and the request superseded). Never
+/// deleted: decided, cancelled and superseded requests stay as the approval history.
+model ApprovalRequest {
+  id                String                @id @default(uuid()) @db.Uuid
+  kind              ApprovalKind
+  status            ApprovalRequestStatus @default(PENDING)
+  /// The record the request is about, e.g. InvoiceRun, ServiceUserFunding, VisitReconciliation.
+  subjectType       String
+  subjectId         String                @db.Uuid
+  /// One line for the queue, e.g. "Invoice run INV-0042 · 1–30 Nov 2026".
+  title             String
+  /// Money at stake (net total, new charge, credit), to the penny; null when the kind has no amount.
+  amount            Decimal?              @db.Decimal(12, 2)
+  /// What the policy threshold is compared with (£ for most kinds, % for quotes and rate changes).
+  measure           Decimal?              @db.Decimal(14, 4)
+  /// What was asked for (the values the checker approves).
+  snapshot          Json
+  /// SHA-256 of the canonical snapshot; the subject's current state must still hash to it at decision.
+  snapshotHash      String
+  /// The policy line in force when the request was made ({ requireSecondPerson, threshold }).
+  policy            Json
+  /// Branch of the record (null = organisation-wide, e.g. an invoice run). Drives who sees it in the queue.
+  locationId        String?               @db.Uuid
+  serviceUserId     String?               @db.Uuid
+  requestedById     String                @db.Uuid
+  requestedAt       DateTime              @default(now())
+  requestReason     String?
+  /// Everyone who prepared the record (the maker, the drafter, the last editor, who calculated it):
+  /// none of them may approve it.
+  preparedByIds     String[]              @db.Uuid
+  decidedById       String?               @db.Uuid
+  decidedAt         DateTime?
+  decisionMode      ApprovalDecisionMode?
+  decisionReason    String?
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  @@index([status, kind])
+  @@index([subjectType, subjectId])
+  @@index([locationId, status])
+  @@index([requestedById])
   @@schema("billing")
 }
 
@@ -13774,6 +14279,8 @@ model LearningSettings {
   id                                        String   @id @default(uuid()) @db.Uuid
   defaultExpiryWarningDays                  Int      @default(30)
   defaultAssignmentDueDays                  Int      @default(14)
+  /// Days before a course's due date that the carer is told it is due soon (once per course).
+  assignmentDueSoonDays                     Int      @default(7)
   allowEmployeeExternalTrainingSubmission   Boolean  @default(true)
   requireManagerApprovalForExternalTraining Boolean  @default(false)
   automaticRefresherAssignment              Boolean  @default(true)
@@ -17481,8 +17988,8 @@ model Enquiry {
   nextAction             String?
   /// Branch the enquiry belongs to (scalar link to Location; drives branch scoping).
   locationId             String?             @db.Uuid
-  quoteWeeklyAmount      Float?
-  quoteHourlyRate        Float?
+  quoteWeeklyAmount      Decimal?  @db.Decimal(12, 2)
+  quoteHourlyRate        Decimal?  @db.Decimal(10, 2)
   quoteSentAt            DateTime?
   quoteNotes             String?
   assessmentAt           DateTime?
@@ -19123,12 +19630,25 @@ model QuoteStandardRate {
   /// Other rates in the quotation format (QuoteRates: short visits, weekend, bank holiday, nights).
   rates       Json?
   notes       String?
+  /// True while the version is in force or scheduled (status ACTIVE); readers pick the version in force by effectiveFrom.
   isActive    Boolean  @default(true)
   updatedById String?  @db.Uuid
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  /// RP-07: rates are versions, never edited in place (database trigger). Version per branch (or all branches).
+  version           Int       @default(1)
+  /// The day this version takes effect (organisation calendar).
+  effectiveFrom     DateTime  @db.Date
+  /// ACTIVE (approved; in force from effectiveFrom), PENDING_APPROVAL, REJECTED, WITHDRAWN (rate removed), SUPERSEDED.
+  status            String    @default("ACTIVE") @db.VarChar(20)
+  createdById       String?   @db.Uuid
+  approvedById      String?   @db.Uuid
+  approvedAt        DateTime?
+  approvalRequestId String?   @db.Uuid
+  supersededAt      DateTime?
 
   @@index([locationId])
+  @@index([locationId, status, effectiveFrom])
   @@schema("service_users")
 }
 

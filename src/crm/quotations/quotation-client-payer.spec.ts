@@ -34,7 +34,7 @@ describe('QuotationsService — client payer and client-pays reason', () => {
   const prisma: any = { $transaction: jest.fn((cb: any) => cb(tx)) };
   const audit = { logAudit: jest.fn() };
   const crm = { getInScope: jest.fn() };
-  const service = new QuotationsService(prisma, audit as never, { assertLocationAccess: jest.fn(), fromRequestUser: jest.fn() } as never, crm as never, {} as never, {} as never, {} as never, {} as never);
+  const service = new QuotationsService(prisma, audit as never, { assertLocationAccess: jest.fn(), fromRequestUser: jest.fn() } as never, crm as never, {} as never, {} as never, {} as never, {} as never, {} as never);
   const actor: any = { id: 'u1' };
   const dto = { name: ' David Hughes ', relationship: 'Son', email: 'd@example.test', addressLine1: '5 Oak Road', postcode: 'tn23 1ab' };
 

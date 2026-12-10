@@ -21,20 +21,33 @@ describe('SafeguardingMissedVisitAlertsService', () => {
     scheduledJob: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
     user: { findMany: jest.fn() },
   };
-  const notifications = { notifyUsers: jest.fn() };
+  const notifications = { notifyUsers: jest.fn(), resolve: jest.fn() };
   const users = { getAuthContext: jest.fn() };
+  const visitAlerts = {
+    display: jest.fn().mockResolvedValue({ timeZone: 'Europe/London', dateFormat: 'DD_MM_YYYY' }),
+    loadVisit: jest.fn().mockResolvedValue({
+      scheduledJobId: 'job-1',
+      clientName: 'Ann Lee',
+      plannedStart: new Date('2026-12-01T08:00:00Z'),
+      plannedEnd: new Date('2026-12-01T09:00:00Z'),
+      carerNames: ['Amina Yusuf'],
+      visitRef: 'VIS-L01-20261201-0001',
+      locationId: 'loc-a',
+    }),
+  };
   let service: SafeguardingMissedVisitAlertsService;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    service = new SafeguardingMissedVisitAlertsService(prisma, notifications as any, users as any);
+    service = new SafeguardingMissedVisitAlertsService(prisma, notifications as any, users as any, visitAlerts as any);
+    notifications.notifyUsers.mockResolvedValue({ id: 'n-1', recipientCount: 2 });
     prisma.scheduledJob.findUnique.mockResolvedValue({ metadata: { missedReasonLabel: 'Carer did not attend' } });
     prisma.user.findMany.mockResolvedValue([{ id: 'mgr-all' }, { id: 'mgr-a' }, { id: 'mgr-b' }, { id: 'no-perm' }]);
     users.getAuthContext.mockImplementation(async (id: string) => {
       const ctx: Record<string, any> = {
-        'mgr-all': { id: 'mgr-all', roles: ['Super Admin'], permissions: [], assignedLocationIds: null },
-        'mgr-a': { id: 'mgr-a', roles: ['Manager'], permissions: ['safeguarding.manage'], assignedLocationIds: ['loc-a'] },
-        'mgr-b': { id: 'mgr-b', roles: ['Manager'], permissions: ['safeguarding.manage'], assignedLocationIds: ['loc-b'] },
+        'mgr-all': { id: 'mgr-all', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null },
+        'mgr-a': { id: 'mgr-a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['safeguarding.manage'], assignedLocationIds: ['loc-a'] },
+        'mgr-b': { id: 'mgr-b', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['safeguarding.manage'], assignedLocationIds: ['loc-b'] },
         'no-perm': { id: 'no-perm', roles: ['Carer'], permissions: [], assignedLocationIds: null },
       };
       return ctx[id];
@@ -54,13 +67,22 @@ describe('SafeguardingMissedVisitAlertsService', () => {
         severity: 'CRITICAL',
         recordType: 'ScheduledJob',
         recordId: 'job-1',
+        kind: 'safeguarding.missed_visit',
+        subject: { type: 'ScheduledJob', id: 'job-1' },
+        dedupeKey: 'safeguarding-missed:job-1:MARKED_MISSED',
         metadata: expect.objectContaining({ kind: 'SAFEGUARDING_MISSED_VISIT', href: '/safeguarding' }),
       }),
     );
-    expect(call.message).toContain("Ann Lee's visit (Morning call)");
+    // Client once (title), no internal slot name, the planned window and the carer in the body.
+    expect(call.title).toBe('Missed visit: safeguarding decision needed — Ann Lee');
+    expect(call.message).toBe(
+      'The visit was marked missed. Planned 01/12/2026, 08:00–09:00. Carer: Amina Yusuf. Decide whether to raise a safeguarding concern. Visit VIS-L01-20261201-0001.',
+    );
+    expect(call.message).not.toContain('Morning call');
     expect(prisma.scheduledJob.update.mock.calls[0][0].data.metadata).toEqual({
       missedReasonLabel: 'Carer did not attend',
       safeguardingAlertedAt: NOW.toISOString(),
+      safeguardingAlertedSource: 'MARKED_MISSED',
     });
   });
 
@@ -86,7 +108,28 @@ describe('SafeguardingMissedVisitAlertsService', () => {
     await service.alertNewMissedVisits(NOW);
     const call = notifications.notifyUsers.mock.calls[0][0];
     expect(call.severity).toBe('WARNING');
-    expect(call.message).toContain('has passed with no check-in');
+    expect(call.title).toBe('Visit not checked in: safeguarding decision needed — Ann Lee');
+    expect(call.message).toContain('The planned time has passed with no check-in.');
+  });
+
+  it('replaces a "no check-in" alert when the visit is later confirmed missed', async () => {
+    prisma.scheduledJob.findMany.mockResolvedValue([
+      job({
+        status: 'ALLOCATED',
+        ecmEvaluation: { missedClassification: 'CONFIRMED_MISSED' },
+        metadata: { safeguardingAlertedAt: '2026-12-01T09:00:00Z', safeguardingAlertedSource: 'NOT_CHECKED_IN' },
+      }),
+    ]);
+    await expect(service.alertNewMissedVisits(NOW)).resolves.toEqual({ alerted: 1, candidates: 1 });
+    expect(notifications.notifyUsers.mock.calls[0][0].severity).toBe('CRITICAL');
+    expect(notifications.resolve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        subjectType: 'ScheduledJob',
+        subjectId: 'job-1',
+        kinds: ['safeguarding.missed_visit'],
+        reason: 'Updated: the visit was confirmed missed',
+      }),
+    );
   });
 
   it('still marks the visit when the notification cannot be sent, so it is not retried every run', async () => {

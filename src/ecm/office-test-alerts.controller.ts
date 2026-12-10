@@ -5,6 +5,7 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { OfficeTestAlertsService } from './office-test-alerts.service';
+import { isSuperAdmin } from '../common/auth/system-roles';
 
 export class TriggerTestAlertsDto {
   @IsArray()
@@ -20,7 +21,7 @@ export class TriggerTestAlertsDto {
 }
 
 const superAdminOnly = (user: RequestUser) => {
-  if (!user.roles?.includes('Super Admin')) throw new ForbiddenException('Only a Super Admin can raise test alerts.');
+  if (!isSuperAdmin(user)) throw new ForbiddenException('Only a Super Admin can raise test alerts.');
 };
 
 /** Test office alerts: try SOS, visit and medication alerts on a real recent visit, sent only to yourself. */

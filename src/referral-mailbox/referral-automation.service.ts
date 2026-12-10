@@ -12,6 +12,7 @@ import { mayGetCopy, referralTestCopyAddresses } from './referral-test-copies.ut
 import { normaliseQuoteRates } from '../crm/quotations/quote-pricing.util';
 import { exampleVisitPrices, formatGbp, isCommissioned, standardRatesInWords, standardRatesList } from './referral-pricing.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { QuoteStandardRatesService } from '../crm/quotations/quote-standard-rates.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import {
@@ -65,18 +66,15 @@ export class ReferralAutomationService {
     private readonly quotations: QuotationsService,
     private readonly connectors: ReferralConnectorsService,
     private readonly orgScope: OrgScopeService,
+    private readonly standardRates: QuoteStandardRatesService,
     @Optional() private readonly delivery?: MessageDeliveryService,
   ) {}
 
   /* ─── rates and quotations ───────────────────────────────────── */
 
-  /** The branch's standard private rates, else the all-branches row; null when none are set. */
+  /** The branch's standard private rates in force today, else the all-branches ones (RP-07 versions); null when none. */
   private async standardRateFor(locationId: string | null) {
-    const rows = await this.prisma.quoteStandardRate.findMany({
-      where: { isActive: true, OR: [{ locationId: null }, ...(locationId ? [{ locationId }] : [])] },
-      orderBy: { updatedAt: 'desc' },
-    });
-    const row = rows.find((r) => r.locationId && r.locationId === locationId) ?? rows.find((r) => !r.locationId);
+    const row = await this.standardRates.inForce(locationId);
     if (!row) return null;
     const branch = row.locationId
       ? await this.prisma.location.findUnique({ where: { id: row.locationId }, select: { name: true } })
@@ -167,7 +165,9 @@ export class ReferralAutomationService {
       select: { id: true, name: true },
     });
     const nameOf = new Map(locations.map((l) => [l.id, l.name]));
-    const rates = await this.prisma.quoteStandardRate.findMany({ where: { isActive: true }, orderBy: { createdAt: 'asc' } });
+    // RP-07: the versions in force today; changes waiting for approval and scheduled versions are shown too.
+    const overview = await this.standardRates.overview();
+    const rates = overview.inForce;
     return {
       data: {
         ...s,
@@ -183,6 +183,18 @@ export class ReferralAutomationService {
           hourlyRate: Number(r.hourlyRate),
           rates: r.rates,
           notes: r.notes,
+          version: r.version,
+          effectiveFrom: r.effectiveFrom.toISOString().slice(0, 10),
+        })),
+        standardRateChanges: [...overview.pending, ...overview.scheduled].map((r) => ({
+          id: r.id,
+          locationId: r.locationId,
+          branchName: r.locationId ? (nameOf.get(r.locationId) ?? 'Branch') : 'All branches',
+          hourlyRate: Number(r.hourlyRate),
+          rates: r.rates,
+          version: r.version,
+          effectiveFrom: r.effectiveFrom.toISOString().slice(0, 10),
+          status: r.status === 'PENDING_APPROVAL' ? 'WAITING_FOR_APPROVAL' : 'SCHEDULED',
         })),
       },
     };
@@ -251,22 +263,9 @@ export class ReferralAutomationService {
           updatedById: userId,
         },
       });
-      // Standard private rates: one row per branch (or all branches); an empty rate removes the row.
-      for (const r of dto.standardRates ?? []) {
-        const existing = await tx.quoteStandardRate.findFirst({ where: { locationId: r.locationId ?? null, isActive: true } });
-        if (r.hourlyRate == null || !(r.hourlyRate > 0)) {
-          if (existing) await tx.quoteStandardRate.update({ where: { id: existing.id }, data: { isActive: false, updatedById: userId } });
-          continue;
-        }
-        const data = {
-          hourlyRate: new Prisma.Decimal(Math.round(r.hourlyRate * 100) / 100),
-          rates: (normaliseQuoteRates(r.rates) ?? Prisma.DbNull) as Prisma.InputJsonValue,
-          notes: r.notes?.trim() || null,
-          updatedById: userId,
-        };
-        if (existing) await tx.quoteStandardRate.update({ where: { id: existing.id }, data });
-        else await tx.quoteStandardRate.create({ data: { ...data, locationId: r.locationId ?? null } });
-      }
+      // RP-07: standard private rates are versions; a change is a new version that takes effect after
+      // approval (RP-37 RATE_CHANGE), an empty rate asks for the current version to be removed.
+      await this.standardRates.propose(tx, actor, dto.standardRates ?? []);
       for (const c of dto.coverage ?? []) {
         const data = {
           localAuthorities: [...new Set(c.localAuthorities.map((x) => x.trim()).filter(Boolean))],
@@ -613,8 +612,20 @@ export class ReferralAutomationService {
       quotable.length === (e.visits ?? []).length
     ) {
       try {
-        quote = await this.createQuote(actor, enquiryId, locationId, e, quotable, standard, settings.quoteValidDays, row.subject);
-        checks.push({ key: 'quote', label: 'Quotation', result: 'PASS', detail: `${quote.quotationNumber}: ${formatGbp(quote.weeklyTotal)} a week, attached to the reply.` });
+        const made = await this.createQuote(actor, enquiryId, locationId, e, quotable, standard, settings.quoteValidDays, row.subject);
+        if (made.approved) {
+          quote = made;
+          checks.push({ key: 'quote', label: 'Quotation', result: 'PASS', detail: `${made.quotationNumber}: ${formatGbp(made.weeklyTotal)} a week, attached to the reply.` });
+        } else {
+          // RP-07: outside the approval policy's limits an automatic quote waits for a person to approve
+          // it, so it is not sent with the reply.
+          checks.push({
+            key: 'quote',
+            label: 'Quotation',
+            result: 'WARN',
+            detail: `${made.quotationNumber}: ${formatGbp(made.weeklyTotal)} a week, waiting for approval in Finance › Approvals; not attached to the reply.`,
+          });
+        }
       } catch (err) {
         checks.push({ key: 'quote', label: 'Quotation', result: 'WARN', detail: `No quotation made: ${(err as Error).message}` });
       }

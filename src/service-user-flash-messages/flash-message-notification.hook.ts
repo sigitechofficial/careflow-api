@@ -6,6 +6,10 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
+import { formatNotificationDate, loadNotificationDisplay } from '../common/utils/notification-display.util';
+
+const FLASH_KIND = 'service_user.flash_message';
 
 @Injectable()
 export class FlashMessageNotificationHook {
@@ -32,7 +36,7 @@ export class FlashMessageNotificationHook {
 
   private async managerUserIds(): Promise<string[]> {
     const roles = await this.prisma.role.findMany({
-      where: { name: { in: ['Admin', 'Manager'] }, deletedAt: null },
+      where: { systemKey: { in: [SYSTEM_ROLE.ADMIN, SYSTEM_ROLE.MANAGER] }, deletedAt: null },
       select: { id: true },
     });
     if (!roles.length) return [];
@@ -85,26 +89,43 @@ export class FlashMessageNotificationHook {
         return;
       }
 
-      const verb =
-        params.action === 'cleared'
-          ? 'cleared'
-          : params.action === 'created'
-            ? 'set'
-            : 'updated';
-
+      // One current flash notice per client (NTF-033): set and edits update it in place, clearing
+      // resolves it. The body is the message itself, which the title does not say.
+      const subject = { type: 'ServiceUserFlash', id: params.serviceUserId };
+      if (params.action === 'cleared') {
+        await this.notifications.resolve({
+          subjectType: subject.type,
+          subjectId: subject.id,
+          kinds: [FLASH_KIND],
+          reason: 'Flash message cleared',
+          resolvedById: params.createdById ?? null,
+        });
+        return;
+      }
+      const flash = await this.prisma.serviceUserFlashMessage.findUnique({
+        where: { id: params.flashMessageId },
+        select: { message: true, displayUntil: true },
+      });
+      const display = await loadNotificationDisplay(this.prisma);
+      const until = flash?.displayUntil ? ` Shown until ${formatNotificationDate(flash.displayUntil, display)}.` : '';
       await this.notifications.notifyUsers({
         recipientUserIds: [...recipientIds],
         type: NotificationType.SERVICE_USER_UPDATED,
-        title: `Flash message ${verb} — ${params.serviceUserName}`,
-        message: `A flash message was ${verb} for ${params.serviceUserName}.`,
+        title: `Flash message — ${params.serviceUserName}`,
+        message: `${flash?.message?.trim() || 'A flash message was set.'}${until}`.slice(0, 1000),
         module: NotificationModule.SERVICE_USER,
         severity: NotificationSeverity.INFO,
         recordType: 'ServiceUserFlashMessage',
         recordId: params.flashMessageId,
         createdById: params.createdById,
+        kind: FLASH_KIND,
+        subject,
+        dedupeKey: `flash:${params.serviceUserId}`,
+        refreshOpen: true,
         metadata: {
           serviceUserId: params.serviceUserId,
           action: params.action,
+          href: `/service-users/${params.serviceUserId}/view`,
         },
       });
     } catch (err) {

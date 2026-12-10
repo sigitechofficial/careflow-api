@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { OfficeRemindersJob } from '../notifications/office-reminders.job';
 import { DiscoveryModule } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import {
@@ -21,6 +22,7 @@ import { CarePlanReviewRemindersJob } from '../service-user-care-plans/care-plan
 import { SupervisionRemindersJob } from '../supervision/supervision-reminders.job';
 import { ComplianceExpiryRemindersJob } from '../employee-compliance/compliance-expiry-reminders.job';
 import { AssessmentReviewRemindersJob } from '../service-user-assessments/assessment-review-reminders.job';
+import { MedicationReviewRemindersJob } from '../medication-reviews/medication-review-reminders.job';
 import { PolicyAcknowledgementRemindersJob } from '../policies/policy-acknowledgement-reminders.job';
 import { ReferralMailboxService } from '../referral-mailbox/referral-mailbox.service';
 import { OverCareReviewJob } from '../service-user-visit-plans/over-care-review.job';
@@ -62,7 +64,7 @@ describe('JobHandlerRegistry', () => {
 });
 
 describe('job classes', () => {
-  it('each of the 20 jobs has exactly one @JobHandler method', () => {
+  it('each of the 21 jobs has exactly one @JobHandler method', () => {
     const classes = [
       SurveyDistributionJob,
       VisitStartReminderJob,
@@ -78,12 +80,14 @@ describe('job classes', () => {
       SupervisionRemindersJob,
       ComplianceExpiryRemindersJob,
       AssessmentReviewRemindersJob,
+      MedicationReviewRemindersJob,
       PolicyAcknowledgementRemindersJob,
       ReferralMailboxService,
       OverCareReviewJob,
       ApplicationSummaryJob,
       InvoiceRunCalculationRecoveryJob,
       ConversionSideEffectsService,
+      OfficeRemindersJob,
     ];
     const found: string[] = [];
     for (const cls of classes) {

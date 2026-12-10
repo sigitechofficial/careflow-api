@@ -14,8 +14,6 @@ import {
 import { Server, Socket } from 'socket.io';
 import { UsersService } from '../users/users.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
-import { AuditAction } from '../audit-logs/enums/audit-action.enum';
-import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { NotificationsService } from './notifications.service';
 import { corsOrigin } from '../config/cors-origins.util';
 import { stripSecretFields } from '../common/security/secret-fields';
@@ -57,6 +55,11 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     this.server.to(`user:${userId}`).emit('notification:dismissed', payload);
   }
 
+  /** The condition behind the alert no longer holds (visit checked in, request decided, superseded). */
+  emitNotificationResolved(userId: string, payload: { id: string; resolvedAt: string; resolvedReason: string }) {
+    this.server.to(`user:${userId}`).emit('notification:resolved', payload);
+  }
+
   emitUnreadCount(userId: string, count: number) {
     this.server.to(`user:${userId}`).emit('notification:unread-count', { count });
   }
@@ -87,7 +90,7 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
       // An independent reviewer's account (only role "Independent reviewer") never gets the
       // notifications socket: notifications are staff traffic and the account reaches nothing but
       // "Surveys to record". Fail closed: roles we can't read are refused too.
-      if (!Array.isArray(ctx.roles) || isReviewerOnly(ctx.roles)) {
+      if (!Array.isArray(ctx.roles) || isReviewerOnly(ctx)) {
         this.logger.warn('Socket connect rejected: independent reviewer account (or roles unreadable)');
         client.disconnect(true);
         return;
@@ -98,12 +101,10 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
       for (const role of ctx.roles ?? []) {
         await client.join(`role:${role}`);
       }
-      await this.auditLogs.logAudit({
-        userId: ctx.id,
-        module: AuditModule.NOTIFICATION,
-        action: AuditAction.NOTIFICATION_SOCKET_CONNECTED,
-        metadata: { socketId: client.id },
-      });
+      // Not written to the audit log: a socket opens on every page load and reconnect, which buried
+      // the real actions (about 1,100 connect/disconnect rows in two days, logged as UPDATE). Sign-in
+      // and sign-out are what the audit log records about a session.
+      this.logger.debug(`Socket connected user=${ctx.id} socket=${client.id}`);
     } catch (e) {
       this.logger.warn(`Socket connect rejected: ${e instanceof Error ? e.message : 'invalid token'}`);
       client.disconnect(true);
@@ -112,18 +113,7 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
 
   handleDisconnect(client: Socket) {
     const userId = client.data?.userId as string | undefined;
-    if (userId) {
-      // There is no request to answer here. A failed write (for example the user was deleted while
-      // connected) is logged by the audit service; left unhandled it would stop the whole API.
-      this.auditLogs
-        .logAudit({
-          userId,
-          module: AuditModule.NOTIFICATION,
-          action: AuditAction.NOTIFICATION_SOCKET_DISCONNECTED,
-          metadata: { socketId: client.id },
-        })
-        .catch(() => undefined);
-    }
+    if (userId) this.logger.debug(`Socket disconnected user=${userId} socket=${client.id}`);
   }
 
   @SubscribeMessage('notification:subscribe')

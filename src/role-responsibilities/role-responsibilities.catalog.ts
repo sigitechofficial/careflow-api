@@ -119,6 +119,7 @@ export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
     ],
     act: [
       'billing.invoice_runs.manage',
+      'billing.invoices.correct',
       'billing.invoice_templates.manage',
       'billing.charge_cards.manage',
       'billing.payments.manage',
@@ -131,6 +132,14 @@ export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
     description: 'Review completed visits before pay and invoicing.',
     view: ['billing.visit_reconciliations.read'],
     act: ['billing.visit_reconciliations.manage'],
+  },
+  {
+    key: 'financial-approvals',
+    label: 'Approve money (second person)',
+    description:
+      'Approve invoice runs, changes to visit charges, quotes and rate changes that someone else prepared (maker / checker). Nobody approves their own work: the request waits in Approvals for another approver.',
+    view: [],
+    act: ['billing.invoice_runs.approve', 'billing.visit_reconciliations.override_approve', 'crm.quotes.approve', 'billing.rates.approve', 'billing.invoices.credit_approve'],
   },
   {
     key: 'visits-rota',

@@ -35,10 +35,10 @@ jest.mock('./survey-eligibility.util', () => {
 
 /* ─── Fixtures ─────────────────────────────────────────────────────────────── */
 
-const admin: any = { id: 'admin-1', roles: ['Super Admin'], permissions: [], assignedLocationIds: null };
+const admin: any = { id: 'admin-1', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null };
 const leedsManager: any = {
   id: 'mgr-leeds',
-  roles: ['Manager'],
+  roles: ['Manager'], roleKeys: ['MANAGER'],
   permissions: [],
   assignedLocationIds: ['loc-leeds'],
 };
@@ -742,16 +742,17 @@ describe('SurveysService', () => {
       prisma.userRole.findMany.mockResolvedValue([{ userId: 'office-1' }, { userId: 'rated-1' }, { userId: 'other-branch' }]);
       prisma.user.findMany.mockResolvedValue([
         // Branches as at sign-in: given to the account, or (none given) those of their own employment.
-        { id: 'office-1', email: 'o@x', userRoles: [{ role: { name: 'Care Coordinator' } }], userLocations: [{ locationId: 'loc-leeds' }] },
-        { id: 'rated-1', email: 'r@x', userRoles: [{ role: { name: 'Manager' } }], userLocations: [{ locationId: 'loc-leeds' }] },
-        { id: 'other-branch', email: 'b@x', userRoles: [{ role: { name: 'Manager' } }], userLocations: [{ locationId: 'loc-york' }] },
+        { id: 'office-1', email: 'o@x', userRoles: [{ role: { name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' } }], userLocations: [{ locationId: 'loc-leeds' }] },
+        { id: 'rated-1', email: 'r@x', userRoles: [{ role: { name: 'Manager', systemKey: 'MANAGER' } }], userLocations: [{ locationId: 'loc-leeds' }] },
+        { id: 'other-branch', email: 'b@x', userRoles: [{ role: { name: 'Manager', systemKey: 'MANAGER' } }], userLocations: [{ locationId: 'loc-york' }] },
       ]);
       prisma.surveyRecipient.count.mockResolvedValueOnce(12).mockResolvedValueOnce(30);
       await service.flushPendingResponses({ now: new Date('2026-11-05T09:00:00Z') });
       expect(notifications.notifyUsers).toHaveBeenCalledTimes(1);
       const note = notifications.notifyUsers.mock.calls[0][0];
       expect(note.recipientUserIds).toEqual(['office-1']);
-      expect(note.message).toBe('3 answers to "Staff survey" not linked to anyone came in on 4 Nov 2026. 12 of 30 have now answered.');
+      // The survey is in the title; the body does not repeat it (NTF-026).
+      expect(note.message).toBe('3 answers not linked to anyone came in on 4 Nov 2026. 12 of 30 have now answered.');
       expect(note.metadata).toMatchObject({ surveyId: 's1', day: '2026-11-04' });
       // Close the survey's audit for the day in the same run.
       expect(audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'survey_unlinked_answers_counted', recordId: 's1' }));
@@ -772,13 +773,15 @@ describe('SurveysService', () => {
       prisma.role.findMany.mockResolvedValue([{ id: 'sa' }]);
       prisma.userRole.findMany.mockResolvedValue([{ userId: 'office-1' }]);
       prisma.survey.findUnique.mockResolvedValue({ ...surveyRow({ status: 'ACTIVE' }), title: 'Staff survey', isAnonymous: false });
-      prisma.user.findMany.mockResolvedValue([{ id: 'office-1', email: 'o@x', userRoles: [{ role: { name: 'Super Admin' } }], userLocations: [] }]);
+      prisma.user.findMany.mockResolvedValue([{ id: 'office-1', email: 'o@x', userRoles: [{ role: { name: 'Super Admin', systemKey: 'SUPER_ADMIN' } }], userLocations: [] }]);
       prisma.employeePersonalDetail.findFirst.mockResolvedValue({ firstName: 'Jo', lastName: 'Bloggs' });
 
       await service.submitPublicResponse('tok', { answers: [{ questionId: 'q1', booleanValue: true }] });
       await new Promise((r) => setImmediate(r));
       expect(prisma.surveyResponse.create.mock.calls[0][0].data.recipientId).toBe('r1');
-      expect(notifications.notifyUsers.mock.calls[0][0].message).toMatch(/^Jo Bloggs completed/);
+      // One running notice per survey and day (NTF-026): the count, then who answered last.
+      expect(notifications.notifyUsers.mock.calls[0][0].message).toMatch(/Latest: Jo Bloggs\.$/);
+      expect(notifications.notifyUsers.mock.calls[0][0]).toMatchObject({ refreshOpen: true, dedupeKey: expect.stringMatching(/^survey-answers:/) });
     });
 
     it('records a named phone answer on an anonymous survey without linking it', async () => {
@@ -1907,7 +1910,8 @@ describe('SurveysService', () => {
         const [n, s] = notifications.notifyUsers.mock.calls.map((c: any) => c[0]);
         expect([n.recipientUserIds, s.recipientUserIds]).toEqual([['creator-1'], ['scheduler-1']]);
         for (const x of [n, s]) {
-          expect(x.message).toBe('Winter survey closed at its end date — results are ready');
+          expect(x.title).toBe('Survey closed — Winter survey');
+          expect(x.message).toBe('It closed at its end date. The results are ready.');
           expect(x.metadata.href).toBe('/surveys/one-off/responses');
         }
       });
@@ -1920,11 +1924,11 @@ describe('SurveysService', () => {
         const byUser = Object.fromEntries(notifications.notifyUsers.mock.calls.map((c: any) => [c[0].recipientUserIds[0], c[0]]));
         expect(byUser['creator-1']).toMatchObject({
           title: 'Surveys closed',
-          message: '30 of your surveys closed at their end date — results are ready',
+          message: '30 of your surveys closed at their end date. The results are ready.',
           metadata: { href: '/surveys', count: 30, eventType: 'SURVEYS_CLOSED_AT_END_DATE' },
         });
         expect(byUser['creator-1'].message).not.toMatch(/Old survey/);
-        expect(byUser['scheduler-1'].message).toBe('2 of your surveys closed at their end date — results are ready');
+        expect(byUser['scheduler-1'].message).toBe('2 of your surveys closed at their end date. The results are ready.');
         // Still audited one by one.
         expect(audit.logAudit).toHaveBeenCalledTimes(30);
       });
@@ -1935,7 +1939,7 @@ describe('SurveysService', () => {
         await expect(service.closeSurveysPastEndDate(now)).resolves.toBe(205);
         expect(prisma.survey.findMany).toHaveBeenCalledTimes(2);
         expect(notifications.notifyUsers).toHaveBeenCalledTimes(1);
-        expect(notifications.notifyUsers.mock.calls[0][0].message).toBe('205 of your surveys closed at their end date — results are ready');
+        expect(notifications.notifyUsers.mock.calls[0][0].message).toBe('205 of your surveys closed at their end date. The results are ready.');
         // The next run finds nothing more: no notice.
         await expect(service.closeSurveysPastEndDate(now)).resolves.toBe(0);
         expect(notifications.notifyUsers).toHaveBeenCalledTimes(1);
@@ -3063,6 +3067,70 @@ describe('SurveysService', () => {
       });
     });
 
+    describe('families / outside people survey: recording for someone it was sent to', () => {
+      const answers = [{ questionId: 'q1', booleanValue: true }];
+      beforeEach(() => {
+        givenSurvey(surveyRow({ targetKind: 'PUBLIC', status: 'ACTIVE' }));
+        prisma.surveyQuestion.findMany.mockResolvedValue([question()]);
+      });
+
+      it('lists the outside people it was sent to; someone who answered cannot be chosen again', async () => {
+        prisma.surveyRecipient.findMany.mockResolvedValue([
+          { status: 'SENT', externalContact: { id: 'x-henry', name: 'Henry Owen', role: null, kind: 'FAMILY', deletedAt: null } },
+          { status: 'COMPLETED', externalContact: { id: 'x-enid', name: 'Enid Morrison', role: 'Wife', kind: 'FAMILY', deletedAt: null } },
+          { status: 'SENT', externalContact: { id: 'x-gone', name: 'Removed', role: null, kind: 'OTHER', deletedAt: new Date() } },
+        ]);
+        const res = await service.listRecordCandidates(admin, 's1', 'en');
+        expect(res.data).toEqual([
+          expect.objectContaining({ id: 'x-enid', name: 'Enid Morrison (Wife)', hasResponse: true, statusHidden: false }),
+          expect.objectContaining({ id: 'x-henry', name: 'Henry Owen (Family member)', hasResponse: false, recipientStatus: 'SENT' }),
+        ]);
+        expect(prisma.surveyRecipient.findMany.mock.calls[0][0].where).toMatchObject({
+          surveyId: 's1',
+          externalContactId: { not: null },
+          externalContact: { AND: [{ name: { contains: 'en', mode: 'insensitive' } }] },
+        });
+        expect(prisma.employee.findMany).not.toHaveBeenCalled();
+      });
+
+      it('the answer is linked to them and their survey is marked Completed, as their own link would', async () => {
+        prisma.surveyRecipient.findFirst.mockResolvedValue({ id: 'r-henry', status: 'SENT' });
+        await service.recordResponse(admin, 's1', { channel: 'TELEPHONE', consentGiven: true, personId: 'x-henry', answers } as any);
+        expect(prisma.surveyRecipient.findFirst.mock.calls[0][0].where).toMatchObject({ surveyId: 's1', externalContactId: 'x-henry' });
+        expect(prisma.surveyRecipient.updateMany.mock.calls.at(-1)[0]).toMatchObject({ where: { id: 'r-henry' }, data: { status: 'COMPLETED' } });
+        expect(prisma.surveyRecipient.create).not.toHaveBeenCalled();
+        expect(prisma.surveyResponse.create.mock.calls[0][0].data).toMatchObject({ recipientId: 'r-henry', isAnonymous: false });
+      });
+
+      it('Anonymous ticked: linked to no one and nobody is marked Completed', async () => {
+        await service.recordResponse(admin, 's1', { channel: 'PAPER', isAnonymous: true, personId: 'x-henry', answers } as any);
+        expect(prisma.surveyRecipient.updateMany).not.toHaveBeenCalled();
+        expect(prisma.surveyResponse.create.mock.calls[0][0].data).toMatchObject({ recipientId: null, isAnonymous: true });
+      });
+
+      it('nobody chosen: recorded as anonymous, as before', async () => {
+        await service.recordResponse(admin, 's1', { channel: 'PAPER', answers } as any);
+        expect(prisma.surveyResponse.create.mock.calls[0][0].data).toMatchObject({ recipientId: null, isAnonymous: true });
+      });
+
+      it('someone it was not sent to is refused, and no recipient row is ever made', async () => {
+        prisma.surveyRecipient.findFirst.mockResolvedValue(null);
+        await expect(
+          service.recordResponse(admin, 's1', { channel: 'PAPER', personId: 'x-stranger', answers } as any),
+        ).rejects.toThrow(/sent to/);
+        expect(prisma.surveyRecipient.create).not.toHaveBeenCalled();
+        expect(prisma.surveyResponse.create).not.toHaveBeenCalled();
+      });
+
+      it('someone who already answered is refused', async () => {
+        prisma.surveyRecipient.findFirst.mockResolvedValue({ id: 'r-enid', status: 'COMPLETED' });
+        await expect(
+          service.recordResponse(admin, 's1', { channel: 'PAPER', personId: 'x-enid', answers } as any),
+        ).rejects.toThrow(/already answered/);
+        expect(prisma.surveyResponse.create).not.toHaveBeenCalled();
+      });
+    });
+
     it('correcting a recorded answer on an anonymous survey is audited against the survey', async () => {
       givenSurvey(surveyRow({ isAnonymous: true, status: 'ACTIVE' }));
       const existing = {
@@ -3841,11 +3909,11 @@ describe('SurveysService', () => {
       const summary = (res: any, id: string) => res.data.questionSummaries.find((s: any) => s.questionId === id);
 
       describe('per-survey access (survey-access.ts)', () => {
-        const coordinator: any = { id: 'cc-1', roles: ['Care Coordinator'], permissions: ['surveys.read'], assignedLocationIds: null };
+        const coordinator: any = { id: 'cc-1', roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'], permissions: ['surveys.read'], assignedLocationIds: null };
         const hr = { restricted: true, ownerKeys: ['HR_MANAGER'], roleIds: [], userIds: [] };
         beforeEach(() => {
           prisma.role.findMany.mockImplementation(async (args: any) => {
-            const all = [{ id: 'role-hr', name: 'HR' }, { id: 'role-cc', name: 'Care Coordinator' }];
+            const all = [{ id: 'role-hr', name: 'HR', systemKey: 'HR' }, { id: 'role-cc', name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' }];
             return args?.where?.name?.in ? all.filter((r) => args.where.name.in.includes(r.name)) : all;
           });
           prisma.surveyAlertOwnerRole = { findMany: jest.fn().mockResolvedValue([]) };
@@ -5987,7 +6055,7 @@ describe('SurveysService', () => {
       });
 
       describe('delete anyway without CQC evidence (company-wide admins)', () => {
-        const companyAdmin: any = { id: 'adm-2', roles: ['Admin'], permissions: [], assignedLocationIds: null };
+        const companyAdmin: any = { id: 'adm-2', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], assignedLocationIds: null };
         const failing = () => jest.fn(async () => ({ outcome: 'FAILED', detail: 'x' }));
         beforeEach(() => {
           givenSurvey(surveyRow({ status: 'CLOSED', updatedAt: new Date('2026-11-01T00:00:00.000Z') }));
@@ -6036,7 +6104,7 @@ describe('SurveysService', () => {
 
         it('only for an Admin or Super Admin with every branch', async () => {
           const branchAdmin = { ...companyAdmin, assignedLocationIds: ['loc-leeds'] };
-          for (const actor of [leedsManager, branchAdmin, { ...companyAdmin, roles: ['Manager'] }]) {
+          for (const actor of [leedsManager, branchAdmin, { ...companyAdmin, roles: ['Manager'], roleKeys: ['MANAGER'] }]) {
             await expect(withCqc(failing()).removeWithoutEvidence(actor, 's1', 'A good reason')).rejects.toThrow(/Only an Admin with access to every branch/);
           }
           await withCqc(failing()).removeWithoutEvidence(admin, 's1', 'A good reason');

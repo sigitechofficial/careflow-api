@@ -21,7 +21,7 @@ export type ReferralSettingsUpdate = {
   unplacedLocationId?: string | null;
   rules?: ReferralRules;
   screening?: unknown;
-  standardRates?: Array<{ locationId: string | null; hourlyRate: number | null; rates?: unknown; notes?: string | null }>;
+  standardRates?: Array<{ locationId: string | null; hourlyRate: number | null; rates?: unknown; notes?: string | null; effectiveFrom?: string | null }>;
   coverage?: Array<{
     locationId: string;
     localAuthorities: string[];

@@ -11,7 +11,7 @@ describe('HrDocumentsService.expiring branch scope', () => {
 
   it('a branch user sees only staff employed in their branches', async () => {
     const { prisma, service } = serviceWith();
-    await service.expiring(30, { id: 'u', roles: ['HR'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] } as never);
+    await service.expiring(30, { id: 'u', roles: ['HR'], roleKeys: ['HR'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] } as never);
     expect(employeeWhere(prisma).AND).toEqual([
       {
         employment: {
@@ -30,7 +30,7 @@ describe('HrDocumentsService.expiring branch scope', () => {
 
   it('company-wide users are unfiltered', async () => {
     const { prisma, service } = serviceWith();
-    await service.expiring(30, { id: 'a', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null } as never);
+    await service.expiring(30, { id: 'a', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null } as never);
     expect(employeeWhere(prisma).AND).toBeUndefined();
   });
 });

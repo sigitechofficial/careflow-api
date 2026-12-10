@@ -49,6 +49,16 @@ export function invoiceAuditActionLabel(action: InvoiceRunAuditAction): string {
       return 'Calculation did not finish';
     case InvoiceRunAuditAction.EXCEPTIONS_EXCLUDED:
       return 'Exceptions left for the next run';
+    case InvoiceRunAuditAction.PAYMENT_ALLOCATION_REVERSED:
+      return 'Payment allocation reversed';
+    case InvoiceRunAuditAction.INVOICE_VOIDED:
+      return 'Invoice voided';
+    case InvoiceRunAuditAction.CREDIT_NOTE_ISSUED:
+      return 'Credit note issued';
+    case InvoiceRunAuditAction.INVOICE_ADJUSTED:
+      return 'Supplementary charge added';
+    case InvoiceRunAuditAction.INVOICE_DISPUTE:
+      return 'Invoice dispute';
     default:
       return action;
   }

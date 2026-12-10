@@ -12,6 +12,7 @@ import {
   MaxLength,
   Min,
   ValidateNested,
+  MinLength,
 } from 'class-validator';
 import { PaymentRecordStatus, PaymentType } from '@prisma/client';
 
@@ -26,8 +27,9 @@ export class PaymentsQueryDto {
 }
 
 export class PaymentAllocationInputDto {
+  /** RP-34: the one payer's invoice (InvoiceDocument) this money pays. */
   @IsUUID()
-  invoiceRunId!: string;
+  invoiceDocumentId!: string;
 
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
@@ -85,8 +87,9 @@ export class CreatePaymentDto {
 }
 
 export class AddPaymentAllocationDto {
+  /** RP-34: the one payer's invoice (InvoiceDocument) this money pays. */
   @IsUUID()
-  invoiceRunId!: string;
+  invoiceDocumentId!: string;
 
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
@@ -96,4 +99,12 @@ export class AddPaymentAllocationDto {
   @IsString()
   @MaxLength(500)
   notes?: string;
+}
+
+/** RP-35: why an allocation is reversed (kept on the allocation and in the audit trail). */
+export class ReversePaymentAllocationDto {
+  @IsString()
+  @MinLength(5)
+  @MaxLength(2000)
+  reason!: string;
 }

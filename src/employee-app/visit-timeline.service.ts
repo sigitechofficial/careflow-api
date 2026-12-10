@@ -36,15 +36,20 @@ export class VisitTimelineService {
     try {
       const timeZone = await this.orgSettings.getOperationalTimezone();
       const data = buildTimelineUpsertData(input, timeZone);
-      const row = await this.prisma.visitTimelineEvent.upsert({
+      // Keyed among the CURRENT delivery only: events superseded by "Reset to planned" (JRY-183) stay as
+      // history and are never overwritten by the next delivery's events.
+      const current = await this.prisma.visitTimelineEvent.findFirst({
         where: {
-          scheduledJobId_sourceType_sourceId_eventType: {
-            scheduledJobId: data.scheduledJobId,
-            sourceType: data.sourceType,
-            sourceId: data.sourceId,
-            eventType: data.eventType,
-          },
+          scheduledJobId: data.scheduledJobId,
+          sourceType: data.sourceType,
+          sourceId: data.sourceId,
+          eventType: data.eventType,
+          supersededByResetId: null,
         },
+        select: { id: true },
+      });
+      const row = await this.prisma.visitTimelineEvent.upsert({
+        where: { id: current?.id ?? '00000000-0000-0000-0000-000000000000' },
         create: {
           ...data,
         },
@@ -74,17 +79,24 @@ export class VisitTimelineService {
     }
   }
 
-  /** Non-draft events for details → data.log.timeline, oldest → newest. */
-  async listForJob(scheduledJobId: string): Promise<VisitTimelineApiItem[]> {
+  /**
+   * Non-draft events for details → data.log.timeline, oldest → newest. The current delivery only, unless
+   * `includeSuperseded` (the office visit history): then rows an earlier "Reset to planned" superseded are
+   * listed too, each marked `superseded` (JRY-183).
+   */
+  async listForJob(scheduledJobId: string, opts: { includeSuperseded?: boolean } = {}): Promise<VisitTimelineApiItem[]> {
     const timeZone = await this.orgSettings.getOperationalTimezone();
     const rows = await this.prisma.visitTimelineEvent.findMany({
-      where: { scheduledJobId, isDraft: false },
+      where: { scheduledJobId, isDraft: false, ...(opts.includeSuperseded ? {} : { supersededByResetId: null }) },
       orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
     });
     const sorted = sortTimelineRows(rows);
     const officeNames = await this.officeUserNames(sorted);
     const items = sorted.map((row) => {
-      const item = mapRowToTimelineApiItem(row, timeZone);
+      const mapped = mapRowToTimelineApiItem(row, timeZone);
+      const item = row.supersededByResetId
+        ? { ...mapped, superseded: { resetId: row.supersededByResetId, at: row.supersededAt?.toISOString() ?? null } }
+        : mapped;
       if (row.actorKind !== 'office') return item;
       const userId = row.createdByUserId ?? null;
       return {
@@ -194,7 +206,7 @@ export class VisitTimelineService {
         scheduledStartDateTime: { lt: job.scheduledStartDateTime },
         OR: [
           { notes: { not: null } },
-          { timelineEvents: { some: { isDraft: false, eventType: { in: [...PREVIOUS_NOTE_TYPES] } } } },
+          { timelineEvents: { some: { supersededByResetId: null, isDraft: false, eventType: { in: [...PREVIOUS_NOTE_TYPES] } } } },
         ],
       },
       orderBy: { scheduledStartDateTime: 'desc' },
@@ -204,7 +216,7 @@ export class VisitTimelineService {
         scheduledStartDateTime: true,
         notes: true,
         timelineEvents: {
-          where: { isDraft: false, eventType: { in: [...PREVIOUS_NOTE_TYPES] } },
+          where: { supersededByResetId: null, isDraft: false, eventType: { in: [...PREVIOUS_NOTE_TYPES] } },
           orderBy: { occurredAt: 'asc' },
           select: { eventType: true, title: true, detail: true, occurredAt: true },
         },

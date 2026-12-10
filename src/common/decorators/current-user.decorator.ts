@@ -8,13 +8,24 @@ export type RequestUser = {
   /** The signed-in device (office website and Care app sign-ins), for signing out just this one. */
   sessionId?: string;
   email: string;
+  /** Display names of the roles held: for showing and auditing only, never for deciding privilege. */
   roles: string[];
+  /**
+   * System keys of the built-in roles held (`identity.Role.systemKey`, e.g. SUPER_ADMIN): the only role
+   * identity used for privilege (QA-V4-001). Absent or empty = holds no built-in role.
+   */
+  roleKeys?: string[];
   permissions: string[];
   accountKind: AccountKind;
   /** Populated for `temporary_inspector` sessions (for `/auth/me` and audits). */
   firstName?: string;
   lastName?: string;
   username?: string;
+  /**
+   * Temporary inspector sessions: the chosen service users (empty = all) and when the access ends. Enforced in
+   * JwtAuthGuard (temporary-inspectors/inspector-access.ts) and by the service user list.
+   */
+  inspectorAccess?: { serviceUserIds: string[]; validTo: string };
   /** Populated for `service_user` portal sessions. */
   serviceUserId?: string;
   /** Populated for `employee` app sessions. */

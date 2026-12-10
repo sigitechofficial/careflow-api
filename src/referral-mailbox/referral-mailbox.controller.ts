@@ -76,6 +76,8 @@ class StandardRateDto {
   @IsOptional() @IsNumber() hourlyRate!: number | null;
   @IsOptional() @IsObject() rates?: Record<string, unknown> | null;
   @IsOptional() @IsString() @MaxLength(500) notes?: string | null;
+  /** RP-07: the day new rates take effect (YYYY-MM-DD, today or later; default today). */
+  @IsOptional() @IsString() @MaxLength(10) effectiveFrom?: string | null;
 }
 
 class CreateEnquiryFromReferralDto {

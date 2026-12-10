@@ -71,6 +71,11 @@ export type RecordScopeRule =
    * organisation pay configuration, changed only with `payroll.scope.organisation`).
    */
   | { kind: 'payCard'; source?: RecordScopeSource; key: string; optional?: boolean; access: RecordAccess }
+  /**
+   * RP-37: a financial approval request by id: a person's -> their branches, a branch's -> that branch
+   * (404 outside); an organisation-wide one -> the kind's organisation permission (403).
+   */
+  | { kind: 'approvalRequest'; source?: RecordScopeSource; key: string; optional?: boolean }
   /** RP-40: a carer's funder-specific pay card assignment by id: scoped through the carer. */
   | { kind: 'employeeFunderPayAssignment'; source?: RecordScopeSource; key: string; optional?: boolean }
   /**
@@ -130,3 +135,6 @@ export const ScopedInService = (reason: string) => RecordScope({ kind: 'filtered
 /** Organisation-wide record or action: company-wide users, or holders of `permission`. */
 export const OrganisationScope = (permission?: string | string[], message?: string) =>
   RecordScope({ kind: 'organisation', permission, message });
+
+/** RP-37: the route names a financial approval request in `params[param]`. */
+export const ApprovalRequestScope = (param = 'id') => RecordScope({ kind: 'approvalRequest', key: param });

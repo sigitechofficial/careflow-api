@@ -24,7 +24,7 @@ import { PERMISSIONS_KEY } from '../common/decorators/permissions.decorator';
 const ENQ = '3f0c8b1e-7d0a-4c55-9a3e-2a9a2f0c1b11';
 const QUO = '5b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d';
 const VER = '7a8b9c0d-1e2f-4a3b-9c5d-6e7f8a9b0c1d';
-const user = { id: 'u1', roles: ['Manager'], permissions: ['crm.manage', 'service_users.create'], assignedLocationIds: null };
+const user = { id: 'u1', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['crm.manage', 'service_users.create'], assignedLocationIds: null };
 
 const allow: CanActivate = {
   canActivate: (ctx: ExecutionContext) => {

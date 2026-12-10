@@ -22,6 +22,7 @@ import {
 } from './dom-care-settings.dto';
 import { IncidentTypeSettingDto } from './incident-management.dto';
 import { INCIDENT_DEFAULT_STATUSES } from '../incident-management.util';
+import { MAR_DOSE_WINDOW_MODES, type MarDoseWindowMode } from '../mar-settings.util';
 import {
   OptionalAboutMeFieldDto,
   OptionalFamilyShareVisitInfoDto,
@@ -450,6 +451,109 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Min(0)
   @Max(31)
   domMaxBackfillDays?: number;
+
+  @ApiPropertyOptional({
+    description:
+      "RP-90: allow \"Reset this person's rota\". Off by default; while off a manager with scheduling.rota.reset.override " +
+      'can still reset with an override reason. Changing it needs settings.general.update and is audited.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  domRotaResetEnabled?: boolean;
+
+  @ApiPropertyOptional({
+    minimum: 0,
+    maximum: 168,
+    description:
+      'RP-90: how close to now a rota reset may reach — visits starting within this many hours are always kept. ' +
+      'Past, started, worked, priced and invoiced visits are always kept whatever this is. Audited.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(168)
+  domRotaResetNoticeHours?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'JRY-79: a carer must be clocked in to the visit before recording a dose (default on). Office staff can still record on a carer’s behalf from the MAR with a reason.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  marRequireCheckIn?: boolean;
+
+  @ApiPropertyOptional({
+    enum: MAR_DOSE_WINDOW_MODES,
+    description:
+      'JRY-79: a scheduled dose given outside its window. OFF nothing; REASON (default) the carer gives a reason and the office is alerted; BLOCK refused.',
+  })
+  @IsOptional()
+  @IsIn([...MAR_DOSE_WINDOW_MODES])
+  marDoseWindowMode?: MarDoseWindowMode;
+
+  @ApiPropertyOptional({ minimum: 5, maximum: 720, description: 'JRY-79: minutes either side of the due time for a dose that is not time-critical (default 60).' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(5)
+  @Max(720)
+  marDoseWindowMinutes?: number;
+
+  @ApiPropertyOptional({ description: 'JRY-81: a PRN medicine needs its indication, minimum gap and maximums before it can be saved (default on).' })
+  @IsOptional()
+  @IsBoolean()
+  marPrnLimitsRequired?: boolean;
+
+  @ApiPropertyOptional({
+    enum: ['BLOCK', 'WARN'],
+    description:
+      'JRY-134: a medicine in the class of a recorded allergy. BLOCK (default): refused unless a user with service_users.medications.allergy_override gives a reason; WARN: saved with a warning.',
+  })
+  @IsOptional()
+  @IsIn(['BLOCK', 'WARN'])
+  marAllergyConflictMode?: 'BLOCK' | 'WARN';
+
+  @ApiPropertyOptional({
+    enum: ['BLOCK', 'WARN'],
+    description:
+      'JRY-144: a regular medicine whose dose times no visit covers. BLOCK (default): saved only with a resolution (family or self, or a visit to be added) and a note. WARN: saved, and shown as not on a visit on the MAR.',
+  })
+  @IsOptional()
+  @IsIn(['BLOCK', 'WARN'])
+  marUncoveredDoseMode?: 'BLOCK' | 'WARN';
+
+  @ApiPropertyOptional({
+    description:
+      'JRY-145: pausing, stopping, cancelling or restarting a medicine needs a reason and who authorised it (default true).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  marStatusChangeDetailsRequired?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'JRY-183: allow "Reset to planned" on one visit (the earlier delivery is kept and marked superseded). On by ' +
+      'default; while off a manager with scheduling.visit.reset.override can still reset with an override reason. ' +
+      'Changing it needs settings.general.update and is audited.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  domVisitResetEnabled?: boolean;
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: 720,
+    description:
+      'JRY-183: a visit whose planned start is more than this many hours ago needs the manager override to be reset ' +
+      '(default 72). Invoiced, charge-locked and paid visits can never be reset. Audited.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(720)
+  domVisitResetWindowHours?: number;
 
   @ApiPropertyOptional()
   @IsOptional()

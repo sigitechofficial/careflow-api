@@ -408,7 +408,7 @@ describe('Phase 4A — care plan ↔ visit task reconciliation', () => {
         getClass: () => ServiceUserCarePlansController,
         switchToHttp: () => ({
           getRequest: () => ({
-            user: { roles: ['Carer/Domestic'], permissions },
+            user: { roles: ['Carer/Domestic'], roleKeys: ['CARER_DOMESTIC'], permissions },
           }),
         }),
       } as unknown as ExecutionContext);

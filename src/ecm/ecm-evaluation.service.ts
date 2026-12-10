@@ -153,6 +153,8 @@ export class EcmEvaluationService {
           },
         },
         attendanceEvents: {
+          // Current delivery only (JRY-183): clock events superseded by "Reset to planned" never count.
+          where: { supersededByResetId: null },
           orderBy: { occurredAt: 'desc' },
           take: 20,
         },

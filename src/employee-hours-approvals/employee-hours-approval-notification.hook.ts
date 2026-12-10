@@ -3,6 +3,9 @@ import { NotificationModule, NotificationSeverity, NotificationType } from '@pri
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
+
+/** A request waiting for an approver (resolved on every decision path, NTF-010/036). */
+const HOURS_REQUEST_KIND = 'hours.request';
 @Injectable()
 export class EmployeeHoursApprovalNotificationHook {
   private readonly logger = new Logger(EmployeeHoursApprovalNotificationHook.name);
@@ -67,9 +70,10 @@ export class EmployeeHoursApprovalNotificationHook {
       await this.notifications.notifyUsers({
         recipientUserIds,
         type: NotificationType.SYSTEM_MESSAGE,
-        title: `+${params.extraHours}h over contract — ${employeeName}`,
-        message: `${employeeName} would work ~${params.projectedWeeklyHours}h/week on ${serviceUserName}'s visit plan (contracted ${params.contractedWeeklyHours}h/week). Open Hours Approvals to approve or reject.`,
+        title: `Over contract by ${params.extraHours}h a week — ${employeeName}`,
+        message: `Would work about ${params.projectedWeeklyHours}h a week with ${serviceUserName}'s visit plan (contracted ${params.contractedWeeklyHours}h). Approve or reject it in Hours approvals.`,
         module: NotificationModule.SERVICE_USER,
+        kind: HOURS_REQUEST_KIND,
         severity: NotificationSeverity.WARNING,
         recordType: 'EmployeeHoursApproval',
         recordId: params.approvalId,
@@ -112,9 +116,10 @@ export class EmployeeHoursApprovalNotificationHook {
       await this.notifications.notifyUsers({
         recipientUserIds,
         type: NotificationType.SYSTEM_MESSAGE,
-        title: `+${params.extraHours}h extra hours — ${employeeName}`,
-        message: `${employeeName}: ${params.extraHours}h extra weekly hours (${params.periodLabel}) are waiting for approval. Open Hours Approvals to approve or reject.`,
+        title: `Extra hours to approve — ${employeeName}`,
+        message: `${params.extraHours}h a week extra (${params.periodLabel}). Approve or reject it in Hours approvals.`,
         module: NotificationModule.EMPLOYEE,
+        kind: HOURS_REQUEST_KIND,
         severity: NotificationSeverity.WARNING,
         recordType: 'EmployeeHoursApproval',
         recordId: params.approvalId,
@@ -146,7 +151,7 @@ export class EmployeeHoursApprovalNotificationHook {
       const employeeName =
         `${employee?.personalDetail?.firstName ?? ''} ${employee?.personalDetail?.lastName ?? ''}`.trim() ||
         'A carer';
-      const from = params.previousContractedWeeklyHours ?? 0;
+      const from = params.previousContractedWeeklyHours;
       const unassignText =
         params.rotaVisitsToUnassign > 0
           ? ` If approved, ${params.rotaVisitsToUnassign} upcoming visit${params.rotaVisitsToUnassign === 1 ? '' : 's'} over the new limit will be unassigned.`
@@ -155,8 +160,9 @@ export class EmployeeHoursApprovalNotificationHook {
         recipientUserIds,
         type: NotificationType.SYSTEM_MESSAGE,
         title: `Contracted hours change — ${employeeName}`,
-        message: `${employeeName}: contracted weekly hours ${from}h → ${params.requestedContractedWeeklyHours}h needs approval.${unassignText} Open Hours Approvals to approve or reject.`,
-        module: NotificationModule.SERVICE_USER,
+        message: `${from == null ? `Contracted hours to be set to ${params.requestedContractedWeeklyHours}h a week` : `Contracted hours from ${from}h to ${params.requestedContractedWeeklyHours}h a week`}.${unassignText} Approve or reject it in Hours approvals.`,
+        module: NotificationModule.EMPLOYEE,
+        kind: HOURS_REQUEST_KIND,
         severity: NotificationSeverity.WARNING,
         recordType: 'EmployeeHoursApproval',
         recordId: params.approvalId,
@@ -190,13 +196,14 @@ export class EmployeeHoursApprovalNotificationHook {
         select: { firstName: true, lastName: true },
       });
       const suName = `${su?.firstName ?? ''} ${su?.lastName ?? ''}`.trim() || 'A service user';
-      const from = params.previousWeeklyHours ?? 0;
+      const from = params.previousWeeklyHours;
       await this.notifications.notifyUsers({
         recipientUserIds,
         type: NotificationType.SYSTEM_MESSAGE,
         title: `Weekly hours change — ${suName}`,
-        message: `${suName}: weekly contracted hours ${from}h → ${params.requestedWeeklyHours}h needs approval. Open Hours Approvals to approve or reject.`,
+        message: `${from == null ? `Weekly hours to be set to ${params.requestedWeeklyHours}h` : `Weekly hours from ${from}h to ${params.requestedWeeklyHours}h`}. Approve or reject it in Hours approvals.`,
         module: NotificationModule.SERVICE_USER,
+        kind: HOURS_REQUEST_KIND,
         severity: NotificationSeverity.WARNING,
         recordType: 'EmployeeHoursApproval',
         recordId: params.approvalId,
@@ -234,8 +241,9 @@ export class EmployeeHoursApprovalNotificationHook {
         recipientUserIds,
         type: NotificationType.SYSTEM_MESSAGE,
         title: `Draft visit plan over weekly hours — ${suName}`,
-        message: `${suName}: the draft visit plan's ${params.weekHoursLabel}. It can't be activated until approved. Open Hours Approvals to approve or reject.`,
+        message: `The draft visit plan's ${params.weekHoursLabel}. It can't be activated until approved. Approve or reject it in Hours approvals.`,
         module: NotificationModule.SERVICE_USER,
+        kind: HOURS_REQUEST_KIND,
         severity: NotificationSeverity.WARNING,
         recordType: 'EmployeeHoursApproval',
         recordId: params.approvalId,
@@ -271,8 +279,9 @@ export class EmployeeHoursApprovalNotificationHook {
         recipientUserIds,
         type: NotificationType.SYSTEM_MESSAGE,
         title: `${kind.charAt(0).toUpperCase()}${kind.slice(1)} over weekly hours — ${suName}`,
-        message: `${suName}: ${kind} on ${params.visitLabel} takes the week to ${params.weekHoursLabel}. Open Hours Approvals to approve or reject.`,
+        message: `The ${kind} on ${params.visitLabel} takes the week to ${params.weekHoursLabel}. Approve or reject it in Hours approvals.`,
         module: NotificationModule.SERVICE_USER,
+        kind: HOURS_REQUEST_KIND,
         severity: NotificationSeverity.WARNING,
         recordType: 'EmployeeHoursApproval',
         recordId: params.approvalId,
@@ -325,6 +334,7 @@ export class EmployeeHoursApprovalNotificationHook {
           ? `${employeeName}: extra visit${suName ? ` with ${suName}` : ''} changed from ${params.heldEditFrom} to ${params.visitLabel} takes the week to ${params.projectedWeeklyHours}h (contracted ${params.contractedWeeklyHours}h). The visit keeps its current time and carers until approved. Open Hours Approvals to approve or reject.`
           : `${employeeName}: visit${suName ? ` with ${suName}` : ''} on ${params.visitLabel} takes the week to ${params.projectedWeeklyHours}h (contracted ${params.contractedWeeklyHours}h). The carer is not on it until approved. Open Hours Approvals to approve or reject.`,
         module: NotificationModule.SERVICE_USER,
+        kind: HOURS_REQUEST_KIND,
         severity: NotificationSeverity.WARNING,
         recordType: 'EmployeeHoursApproval',
         recordId: params.approvalId,
@@ -342,6 +352,11 @@ export class EmployeeHoursApprovalNotificationHook {
     requestedById?: string;
   }): Promise<void> {
     if (!this.notifications || !params.approved.length) return;
+    // The "waiting for approval" notices for these requests are answered.
+    await this.resolveWaiting(
+      params.approved.map((a) => a.approvalId),
+      'Approved automatically: back within the weekly hours',
+    );
     try {
       const recipientUserIds = await this.approverUserIds();
       if (!recipientUserIds.length) return;
@@ -350,9 +365,10 @@ export class EmployeeHoursApprovalNotificationHook {
       await this.notifications.notifyUsers({
         recipientUserIds,
         type: NotificationType.SYSTEM_MESSAGE,
-        title: `${n} hours request${n === 1 ? '' : 's'} approved automatically`,
+        title: n === 1 ? 'Hours request approved automatically' : `${n} hours requests approved automatically`,
+        kind: 'hours.auto_approved',
         message:
-          `The carer is back within their weekly hours, so ${n === 1 ? 'this request was' : 'these requests were'} approved and the carer put on the visit: ` +
+          `${n === 1 ? 'The carer is' : 'The carers are'} back within their weekly hours, so ${n === 1 ? 'this request was' : 'these requests were'} approved and put on the visit: ` +
           `${shown.join('; ')}${n > shown.length ? ` and ${n - shown.length} more` : ''}. See Hours Approvals → Approved.`,
         module: NotificationModule.SERVICE_USER,
         severity: NotificationSeverity.INFO,
@@ -383,7 +399,8 @@ export class EmployeeHoursApprovalNotificationHook {
       await this.notifications.notifyUsers({
         recipientUserIds,
         type: NotificationType.SYSTEM_MESSAGE,
-        title: `Attention required: over care to review (${n} service user${n === 1 ? '' : 's'})`,
+        title: `Over care to review (${n} service user${n === 1 ? '' : 's'})`,
+        kind: 'hours.over_care',
         message:
           `Care given over the weekly hours in the week of ${params.overWeekLabel}: ` +
           `${shown.join('; ')}${n > shown.length ? ` and ${n - shown.length} more` : ''}. ` +
@@ -397,13 +414,27 @@ export class EmployeeHoursApprovalNotificationHook {
     }
   }
 
-  /** Requests approved by the person who sent them: the "waiting for you" notifications go. */
+  /** Requests approved by the person who sent them: the "waiting for you" notifications are resolved. */
   async dismissWaiting(approvalIds: string[], sentBefore: Date): Promise<void> {
+    await this.resolveWaiting(approvalIds, 'Approved by the person who asked', sentBefore);
+  }
+
+  /**
+   * A request was decided: every approver's "waiting for approval" notice about it is resolved (not
+   * left saying "approve or reject" next to the decision). Never throws.
+   */
+  private async resolveWaiting(approvalIds: string[], reason: string, sentBefore = new Date(), resolvedById?: string): Promise<void> {
     if (!this.notifications || !approvalIds.length) return;
     try {
-      await this.notifications.dismissForRecords('EmployeeHoursApproval', approvalIds, sentBefore);
+      await this.notifications.resolve({
+        recordType: 'EmployeeHoursApproval',
+        recordIds: approvalIds,
+        createdBefore: sentBefore,
+        reason,
+        resolvedById,
+      });
     } catch (err) {
-      this.logger.warn(`Hours request notification dismiss failed: ${(err as Error).message}`);
+      this.logger.warn(`Hours request notification resolve failed: ${(err as Error).message}`);
     }
   }
 
@@ -417,6 +448,8 @@ export class EmployeeHoursApprovalNotificationHook {
     message: string;
     href?: string;
   }): Promise<void> {
+    // Every decision path ends here, so this is where the approvers' "waiting" notices are answered.
+    await this.resolveWaiting([params.approvalId], params.approved ? 'Approved' : 'Rejected', new Date(), params.decidedById);
     if (!this.notifications || !params.requestedById || params.requestedById === params.decidedById) return;
     try {
       await this.notifications.notifyUsers({
@@ -424,6 +457,7 @@ export class EmployeeHoursApprovalNotificationHook {
         type: NotificationType.SYSTEM_MESSAGE,
         title: params.title,
         message: params.message,
+        kind: 'hours.decision',
         module: NotificationModule.SERVICE_USER,
         severity: params.approved ? NotificationSeverity.INFO : NotificationSeverity.WARNING,
         recordType: 'EmployeeHoursApproval',

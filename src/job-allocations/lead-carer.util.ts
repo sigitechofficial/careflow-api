@@ -124,18 +124,6 @@ export function planLeadChangePushes(input: {
   };
 }
 
-/** VISIT_ASSIGN body; multi-carer visits say which role the carer has. */
-export function visitAssignPushBody(
-  jobName: string,
-  timeSuffix: string,
-  role?: 'lead' | 'support' | null,
-): string {
-  const base = `You have been allocated to "${jobName}"${timeSuffix}`;
-  if (role === 'lead') return `${base} — you are Lead.`;
-  if (role === 'support') return `${base} — you are Support.`;
-  return `${base}.`;
-}
-
 /** Message when a visit has no free carer place (single allocate), else null. */
 export function fullVisitMessage(activeCarers: number, requiredCarers: number): string | null {
   const required = Math.max(1, requiredCarers ?? 1);

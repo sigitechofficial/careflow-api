@@ -65,6 +65,14 @@ export class ChargeCardsController {
     return this.service.assignToMatching(user.id, id, dto, getRequestAuditMeta(req));
   }
 
+  @Get(':id/versions')
+  @Permissions('billing.charge_cards.read')
+  @ChargeCardScope('read')
+  @ApiOperation({ summary: 'RP-07: rate versions of the card (effective dates, rates, who made and approved each) and any change waiting for approval' })
+  versions(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.service.versions(user, id);
+  }
+
   @Get(':id')
   @Permissions('billing.charge_cards.read')
   @ChargeCardScope('read')

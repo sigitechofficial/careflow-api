@@ -17,6 +17,7 @@ describe('visitDoseRecordWhere', () => {
       visitId: 'visit-1',
       isPrn: false,
       deletedAt: null,
+      supersededAt: null,
       OR: [
         { medicationScheduleId: 'sch-1' },
         { medicationScheduleId: null },
@@ -34,6 +35,7 @@ describe('visitDoseRecordWhere', () => {
       visitId: 'visit-1',
       isPrn: true,
       deletedAt: null,
+      supersededAt: null,
     });
   });
 

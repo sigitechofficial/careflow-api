@@ -261,6 +261,24 @@ export class EmployeeAppMedicationAdminDto {
   witnessEmployeeId?: string;
 
   @ApiPropertyOptional({
+    description:
+      'Required when changing a scheduled dose already recorded on this visit (min 10 characters). The original record is kept and marked superseded.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  correctionReason?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Required when a scheduled dose is given outside its window and Settings › Medication recording asks for a reason (409 MAR_TIMING_REASON_REQUIRED). Min 10 characters; the office is told.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  timingExceptionReason?: string;
+
+  @ApiPropertyOptional({
     description: 'Required when a controlled drug is given with no witness',
     enum: ['SINGLE_CARER_VISIT', 'NO_ONE_ELSE_PRESENT', 'OTHER'],
   })

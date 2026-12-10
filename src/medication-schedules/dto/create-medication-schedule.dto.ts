@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsArray,
+  IsIn,
   IsDateString,
   IsOptional,
   IsString,
@@ -8,6 +9,10 @@ import {
   Matches,
   MaxLength,
 } from 'class-validator';
+import {
+  DOSE_COVERAGE_RESOLUTIONS,
+  type DoseCoverageResolution,
+} from '../medication-visit-coverage.util';
 
 export class CreateMedicationScheduleDto {
   @ApiPropertyOptional()
@@ -59,4 +64,18 @@ export class CreateMedicationScheduleDto {
   @IsString()
   @MaxLength(2000)
   instructions?: string;
+
+  @ApiPropertyOptional({
+    enum: DOSE_COVERAGE_RESOLUTIONS,
+    description: 'JRY-144: how this dose will be given when no visit covers its time. Needs doseCoverageNote.',
+  })
+  @IsOptional()
+  @IsIn([...DOSE_COVERAGE_RESOLUTIONS])
+  doseCoverageResolution?: DoseCoverageResolution;
+
+  @ApiPropertyOptional({ maxLength: 500 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  doseCoverageNote?: string;
 }

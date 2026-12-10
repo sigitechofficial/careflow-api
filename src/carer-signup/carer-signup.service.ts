@@ -25,7 +25,6 @@ import { EmployeesService } from '../employees/employees.service';
 import { AllocationComplianceService } from '../employee-compliance/allocation-compliance.service';
 import { hashPassword } from '../common/utils/password.util';
 import { branchLabelsById } from '../location-management/location-management.util';
-import { IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
@@ -35,6 +34,7 @@ import type {
   CarerSignupDecisionDto,
   CarerSignupDto,
 } from './dto/carer-signup.dto';
+import { SYSTEM_ROLE, holdsAnySystemRole, type SystemRoleKey } from '../common/auth/system-roles';
 export * from './carer-signup.constants';
 
 /** RoleTask.sourceType values raised by this feature (shown in admin › My tasks). */
@@ -46,12 +46,12 @@ export const CARER_DELETION_TASK_SOURCE = 'CARER_DELETION_REQUEST';
  * Managers and Branch Admins, plus Admins and Super Admins (company-wide). One My-tasks task per role;
  * a decision by any of them closes them all.
  */
-export const CARER_REVIEW_ROLE_NAMES = [
-  IDENTITY_ROLE.MANAGER,
-  IDENTITY_ROLE.BRANCH_ADMIN,
-  IDENTITY_ROLE.ADMIN,
-  IDENTITY_ROLE.SUPER_ADMIN,
-] as const;
+export const CARER_REVIEW_ROLE_KEYS: readonly SystemRoleKey[] = [
+  SYSTEM_ROLE.MANAGER,
+  SYSTEM_ROLE.BRANCH_ADMIN,
+  SYSTEM_ROLE.ADMIN,
+  SYSTEM_ROLE.SUPER_ADMIN,
+];
 
 /** Job details given on approval when the office does not choose others (approved default, 19 Nov 2026). */
 const DEFAULT_ROLE_NAME = 'Carer';
@@ -74,9 +74,13 @@ const fullName = (p: { firstName?: string | null; lastName?: string | null } | n
  * (sign-up) / delete staff (delete request).
  */
 export function canDecideCarerRequest(actor: RequestUser, kind: 'signup' | 'deletion'): boolean {
-  if ((actor.roles ?? []).some((r) => (CARER_REVIEW_ROLE_NAMES as readonly string[]).includes(r))) return true;
+  if (holdsAnySystemRole(actor, CARER_REVIEW_ROLE_KEYS)) return true;
   return (actor.permissions ?? []).includes(kind === 'signup' ? 'employees.update' : 'employees.delete');
 }
+
+/** Notification kinds for carer requests that wait for an office decision (resolved when decided). */
+const SIGNUP_REVIEW_KIND = 'carer.signup_review';
+const DELETION_REVIEW_KIND = 'carer.deletion_review';
 
 @Injectable()
 export class CarerSignupService {
@@ -292,7 +296,7 @@ export class CarerSignupService {
 
     await this.notifyReviewers(locationId, {
       title: 'Account delete request',
-      message: `${name} asked to delete their Care app account. It waits for your approval.`,
+      message: `${name} asked to delete their Care app account. It is waiting for approval.`,
       recordType: 'Employee',
       recordId: employeeId,
       href: `/employee/${employeeId}/review`,
@@ -493,6 +497,7 @@ export class CarerSignupService {
           userAgent: meta?.userAgent ?? undefined,
         });
       });
+      await this.resolveReviewAlerts(SIGNUP_REVIEW_KIND, employeeId, 'Sign-up approved', actor.id);
       return {
         message: `${name} is approved and can now log in to the Care app.`,
         data: { ...(await this.review(employeeId)).data, missing: await this.missingSetup(employeeId) },
@@ -525,6 +530,7 @@ export class CarerSignupService {
         userAgent: meta?.userAgent ?? undefined,
       });
     });
+    await this.resolveReviewAlerts(SIGNUP_REVIEW_KIND, employeeId, 'Sign-up declined', actor.id);
     return { message: `${name}’s sign-up was declined.`, data: (await this.review(employeeId)).data };
   }
 
@@ -570,6 +576,7 @@ export class CarerSignupService {
         meta,
         `Carer asked to delete their account in the Care app: ${request.reason}`.slice(0, 500),
       );
+      await this.resolveReviewAlerts(DELETION_REVIEW_KIND, employeeId, 'Delete request approved', actor.id);
       return { message: 'The account is deleted. Their past records are kept.', data: { scheduleImpact: result.scheduleImpact ?? null } };
     }
 
@@ -591,6 +598,7 @@ export class CarerSignupService {
         userAgent: meta?.userAgent ?? undefined,
       });
     });
+    await this.resolveReviewAlerts(DELETION_REVIEW_KIND, employeeId, 'Delete request declined', actor.id);
     return { message: 'The delete request was declined.', data: (await this.review(employeeId)).data };
   }
 
@@ -649,7 +657,7 @@ export class CarerSignupService {
     input: { sourceType: string; sourceId: string; locationId: string | null; title: string; description: string; link: string },
   ) {
     const roles = await tx.role.findMany({
-      where: { name: { in: [...CARER_REVIEW_ROLE_NAMES] }, deletedAt: null },
+      where: { systemKey: { in: [...CARER_REVIEW_ROLE_KEYS] }, deletedAt: null },
       select: { id: true },
     });
     const today = new Date();
@@ -677,6 +685,15 @@ export class CarerSignupService {
     });
   }
 
+  /** One reviewer decided: every reviewer's "waiting for approval" notice is resolved with the decision. Never fails the caller. */
+  private async resolveReviewAlerts(kind: string, employeeId: string, reason: string, actorId: string) {
+    try {
+      await this.notifications.resolve({ subjectType: 'Employee', subjectId: employeeId, kinds: [kind], reason, resolvedById: actorId });
+    } catch (e) {
+      this.logger.warn(`Carer review notification resolve failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   /** Office users with a review role who can see this branch (company-wide users always). Never fails the caller. */
   private async notifyReviewers(
     locationId: string | null,
@@ -685,22 +702,22 @@ export class CarerSignupService {
     try {
       const links = await this.prisma.userRole.findMany({
         where: {
-          role: { name: { in: [...CARER_REVIEW_ROLE_NAMES] }, deletedAt: null },
+          role: { systemKey: { in: [...CARER_REVIEW_ROLE_KEYS] }, deletedAt: null },
           user: { deletedAt: null, isActive: true },
         },
         select: {
           userId: true,
-          role: { select: { name: true } },
+          role: { select: { systemKey: true } },
           user: { select: { userLocations: { select: { locationId: true } } } },
         },
       });
-      const companyWide = new Set<string>([IDENTITY_ROLE.SUPER_ADMIN, IDENTITY_ROLE.ADMIN]);
+      const companyWide = new Set<string>([SYSTEM_ROLE.SUPER_ADMIN, SYSTEM_ROLE.ADMIN]);
       const ids = [
         ...new Set(
           links
             .filter(
               (l) =>
-                companyWide.has(l.role.name) ||
+                companyWide.has(l.role.systemKey ?? '') ||
                 !locationId ||
                 !l.user.userLocations.length ||
                 l.user.userLocations.some((x) => x.locationId === locationId),
@@ -718,6 +735,8 @@ export class CarerSignupService {
         message: n.message,
         recordType: n.recordType,
         recordId: n.recordId,
+        kind: n.eventType === 'CARER_DELETION_REQUESTED' ? DELETION_REVIEW_KIND : SIGNUP_REVIEW_KIND,
+        subject: { type: 'Employee', id: n.recordId },
         metadata: { href: n.href, eventType: n.eventType },
       });
     } catch (e) {

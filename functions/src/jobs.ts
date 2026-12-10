@@ -21,11 +21,13 @@ export const FUNCTION_JOBS = [
   { name: 'supervision-reminders', schedule: '0 10 * * * *', description: 'hourly at :10' },
   { name: 'compliance-expiry-reminders', schedule: '0 20 * * * *', description: 'hourly at :20' },
   { name: 'assessment-review-reminders', schedule: '0 25 * * * *', description: 'hourly at :25' },
+  { name: 'medication-review-reminders', schedule: '0 30 * * * *', description: 'hourly at :30' },
   { name: 'policy-acknowledgement-reminders', schedule: '0 35 * * * *', description: 'hourly at :35' },
   { name: 'referral-mailbox-check', schedule: '0 */2 * * * *', description: 'every 2 minutes' },
   { name: 'recruitment-application-summary', schedule: '0 40 * * * *', description: 'hourly at :40' },
   { name: 'invoice-run-calculation-recovery', schedule: '0 */5 * * * *', description: 'every 5 minutes' },
   { name: 'conversion-side-effects', schedule: '0 */2 * * * *', description: 'every 2 minutes' },
+  { name: 'office-reminders', schedule: '0 */5 * * * *', description: 'every 5 minutes' },
 ] as const;
 
 export type FunctionJobName = (typeof FUNCTION_JOBS)[number]['name'];

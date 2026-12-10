@@ -1,12 +1,15 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { NotificationModule, NotificationSeverity, NotificationType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { VisitAlertsService, VISIT_SUBJECT } from '../notifications/visit-alerts.service';
+import { safeguardingMissedBody, safeguardingMissedTitle } from '../notifications/visit-alert-text.util';
+import { SAFEGUARDING_MISSED_VISIT_KIND } from '../notifications/notification-kinds';
 import { UsersService } from '../users/users.service';
 import { jobMeta, missedVisitReviewWhere, missedVisitSource } from './safeguarding.service';
+import { SYSTEM_ROLE, isSuperAdmin } from '../common/auth/system-roles';
 
 const MANAGE_PERMISSION = 'safeguarding.manage';
-const SUPER_ADMIN_ROLE = 'Super Admin';
 /** Only visits from the last day are alerted, so older ones (and a first run) do not flood the bell. */
 const ALERT_LOOKBACK_MS = 24 * 60 * 60_000;
 /** Most visits alerted in one run; the rest are picked up by the next run. */
@@ -27,6 +30,7 @@ export class SafeguardingMissedVisitAlertsService {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
     private readonly users: UsersService,
+    @Optional() private readonly visitAlerts?: VisitAlertsService,
   ) {}
 
   async alertNewMissedVisits(now = new Date()): Promise<{ alerted: number; candidates: number }> {
@@ -47,10 +51,14 @@ export class SafeguardingMissedVisitAlertsService {
         serviceUser: { select: { firstName: true, lastName: true, preferredName: true, locationId: true } },
       },
     });
+    // New on the list, or upgraded from "no check-in" to missed (the earlier alert is then replaced).
     const pending = jobs
       .filter(j => {
         const m = jobMeta(j.metadata);
-        return !m.safeguardingDecision && !m.safeguardingAlertedAt;
+        if (m.safeguardingDecision) return false;
+        if (!m.safeguardingAlertedAt) return true;
+        const source = missedVisitSource(j.status, j.ecmEvaluation?.missedClassification);
+        return m.safeguardingAlertedSource === 'NOT_CHECKED_IN' && source !== 'NOT_CHECKED_IN';
       })
       .slice(0, BATCH);
     if (pending.length === 0) return { alerted: 0, candidates: 0 };
@@ -63,52 +71,61 @@ export class SafeguardingMissedVisitAlertsService {
         .filter(m => m.assignedLocationIds === null || (branch !== null && m.assignedLocationIds.includes(branch)))
         .map(m => m.userId);
 
-      if (recipients.length > 0) {
-        const source = missedVisitSource(job.status, job.ecmEvaluation?.missedClassification);
-        const su = job.serviceUser;
-        const name = su ? [su.preferredName || su.firstName, su.lastName].filter(Boolean).join(' ') : 'A service user';
-        const when = job.scheduledStartDateTime.toLocaleString('en-GB', {
-          timeZone: 'Europe/London',
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        });
-        const what =
-          source === 'NOT_CHECKED_IN'
-            ? 'has passed with no check-in'
-            : source === 'ECM_CONFIRMED'
-              ? 'was confirmed missed'
-              : 'was marked missed';
-        try {
-          await this.notifications.notifyUsers({
-            recipientUserIds: recipients,
-            type: NotificationType.SCHEDULE_UNALLOCATED_VISIT,
-            module: NotificationModule.SCHEDULING,
-            severity: source === 'NOT_CHECKED_IN' ? NotificationSeverity.WARNING : NotificationSeverity.CRITICAL,
-            title: 'Missed visit: safeguarding decision needed',
-            message: `${name}'s visit${job.jobName ? ` (${job.jobName})` : ''} on ${when} ${what}. Decide whether to raise a safeguarding concern.`,
-            recordType: 'ScheduledJob',
-            recordId: job.id,
-            metadata: { kind: 'SAFEGUARDING_MISSED_VISIT', scheduledJobId: job.id, source, href: '/safeguarding' },
-          });
-          alerted++;
-        } catch (err) {
-          // e.g. everyone has these alerts switched off; still marked below so it is not retried every run.
-          this.logger.debug(`Safeguarding missed-visit alert not sent for job=${job.id}: ${String(err)}`);
+      const source = missedVisitSource(job.status, job.ecmEvaluation?.missedClassification);
+      if (recipients.length > 0 && this.visitAlerts) {
+        const visit = await this.visitAlerts.loadVisit(job.id);
+        const display = await this.visitAlerts.display();
+        if (visit) {
+          try {
+            const sent = await this.notifications.notifyUsers({
+              recipientUserIds: recipients,
+              type: NotificationType.SCHEDULE_UNALLOCATED_VISIT,
+              module: NotificationModule.SCHEDULING,
+              severity: source === 'NOT_CHECKED_IN' ? NotificationSeverity.WARNING : NotificationSeverity.CRITICAL,
+              title: safeguardingMissedTitle(visit, source),
+              message: safeguardingMissedBody(visit, display, source),
+              recordType: 'ScheduledJob',
+              recordId: job.id,
+              kind: SAFEGUARDING_MISSED_VISIT_KIND,
+              subject: { type: VISIT_SUBJECT, id: job.id },
+              dedupeKey: `safeguarding-missed:${job.id}:${source}`,
+              metadata: {
+                kind: 'SAFEGUARDING_MISSED_VISIT',
+                scheduledJobId: job.id,
+                source,
+                // The safeguarding page opens on the missed-visit review list (no per-visit deep link there yet).
+                href: '/safeguarding',
+              },
+            });
+            if (sent.id && !sent.deduped) {
+              alerted++;
+              // "No check-in" became "missed": the earlier alert is replaced, not left beside it.
+              await this.notifications.resolve({
+                subjectType: VISIT_SUBJECT,
+                subjectId: job.id,
+                kinds: [SAFEGUARDING_MISSED_VISIT_KIND],
+                createdBefore: new Date(now.getTime() - 1),
+                reason: source === 'ECM_CONFIRMED' ? 'Updated: the visit was confirmed missed' : 'Updated: the visit was marked missed',
+              });
+            }
+          } catch (err) {
+            this.logger.debug(`Safeguarding missed-visit alert not sent for job=${job.id}: ${String(err)}`);
+          }
         }
       }
 
       // Mark it even with no recipients, so it is not looked at again every run.
-      await this.markAlerted(job.id, now);
+      await this.markAlerted(job.id, now, source);
     }
     return { alerted, candidates: pending.length };
   }
 
   /** Re-read the metadata just before writing so a concurrent outcome save is not lost. */
-  private async markAlerted(jobId: string, now: Date) {
+  private async markAlerted(jobId: string, now: Date, source: string) {
     const fresh = await this.prisma.scheduledJob.findUnique({ where: { id: jobId }, select: { metadata: true } });
     await this.prisma.scheduledJob.update({
       where: { id: jobId },
-      data: { metadata: { ...jobMeta(fresh?.metadata ?? null), safeguardingAlertedAt: now.toISOString() } as Prisma.InputJsonValue },
+      data: { metadata: { ...jobMeta(fresh?.metadata ?? null), safeguardingAlertedAt: now.toISOString(), safeguardingAlertedSource: source } as Prisma.InputJsonValue },
     });
   }
 
@@ -123,7 +140,7 @@ export class SafeguardingMissedVisitAlertsService {
             role: {
               deletedAt: null,
               OR: [
-                { name: SUPER_ADMIN_ROLE },
+                { systemKey: SYSTEM_ROLE.SUPER_ADMIN },
                 { rolePermissions: { some: { permission: { key: MANAGE_PERMISSION } } } },
               ],
             },
@@ -136,7 +153,7 @@ export class SafeguardingMissedVisitAlertsService {
     for (const c of candidates) {
       const ctx = await this.users.getAuthContext(c.id);
       if (!ctx) continue;
-      if (!ctx.permissions.includes(MANAGE_PERMISSION) && !ctx.roles.includes(SUPER_ADMIN_ROLE)) continue;
+      if (!ctx.permissions.includes(MANAGE_PERMISSION) && !isSuperAdmin(ctx)) continue;
       out.push({ userId: ctx.id, assignedLocationIds: ctx.assignedLocationIds ?? null });
     }
     return out;

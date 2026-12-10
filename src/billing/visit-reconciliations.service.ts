@@ -10,10 +10,12 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
 import {
   AllocationStatus,
+  ApprovalKind,
   FinanceExceptionCode,
   InvoiceRunStatus,
   Prisma,
@@ -24,6 +26,9 @@ import {
   VisitReconciliationStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { chargeRulesInForce } from './charge-card-version.util';
+import { ApprovalsService } from '../approvals/approvals.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { PayCardsService, ChargeCardsService } from './billing-cards.service';
@@ -392,7 +397,7 @@ export async function loadBankHolidayDateSet(
 }
 
 @Injectable()
-export class VisitReconciliationsService {
+export class VisitReconciliationsService implements OnModuleInit {
   private readonly logger = new Logger(VisitReconciliationsService.name);
 
   constructor(
@@ -403,7 +408,13 @@ export class VisitReconciliationsService {
     private readonly auditLogs: AuditLogsService,
     private readonly payItems: PayItemsService,
     private readonly drivingTravel: DrivingTravelService,
+    private readonly approvals: ApprovalsService,
   ) {}
+
+  /** RP-37: registers this service's approval handler with the maker / checker mechanism. */
+  onModuleInit() {
+    this.registerBillableOverrideHandler();
+  }
 
   /** The open transaction behind a client, to pass on to an audit entry; none for the plain client. */
   private txOf(db: DbClient): Prisma.TransactionClient | undefined {
@@ -660,10 +671,10 @@ export class VisitReconciliationsService {
 
       const existing = allocation.id
         ? await db.visitReconciliation.findFirst({
-            where: { scheduledVisitId: visit.id, jobAllocationId: allocation.id },
+            where: { supersededByResetId: null, scheduledVisitId: visit.id, jobAllocationId: allocation.id },
           })
         : await db.visitReconciliation.findFirst({
-            where: { scheduledVisitId: visit.id, jobAllocationId: null },
+            where: { supersededByResetId: null, scheduledVisitId: visit.id, jobAllocationId: null },
           });
 
       if (existing) {
@@ -727,7 +738,7 @@ export class VisitReconciliationsService {
   /** Rows of this visit split by whether their allocation is still live (not removed or cancelled). */
   private async rowsByAllocationState(db: DbClient, scheduledVisitId: string) {
     const rows = await db.visitReconciliation.findMany({
-      where: { scheduledVisitId, jobAllocationId: { not: null } },
+      where: { supersededByResetId: null, scheduledVisitId, jobAllocationId: { not: null } },
       select: {
         id: true,
         visitRef: true,
@@ -998,6 +1009,7 @@ export class VisitReconciliationsService {
     const sameDay = (
       await db.visitReconciliation.findMany({
         where: {
+          supersededByResetId: null,
           employeeId: row.employeeId,
           id: { not: row.id },
           actualStartDateTime: { not: null },
@@ -1434,7 +1446,10 @@ export class VisitReconciliationsService {
   async list(query: VisitReconciliationsQueryDto) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
-    const where: Prisma.VisitReconciliationWhereInput = {};
+    // The current delivery's records only, unless SUPERSEDED is asked for: a record of a delivery that
+    // "Reset to planned" superseded (JRY-183) stays readable but never mixes with the live list.
+    const where: Prisma.VisitReconciliationWhereInput =
+      query.status === VisitReconciliationStatus.SUPERSEDED ? {} : { supersededByResetId: null };
 
     if (query.status) where.status = query.status;
     if (query.serviceUserId) where.serviceUserId = query.serviceUserId;
@@ -1547,6 +1562,7 @@ export class VisitReconciliationsService {
     const rows = await this.prisma.$queryRaw<Array<{ scheduledVisitId: string }>>(Prisma.sql`
       SELECT "scheduledVisitId"
       FROM "billing"."VisitReconciliation"
+      WHERE "supersededByResetId" IS NULL
       GROUP BY "scheduledVisitId"
       HAVING COUNT("billableAmount") > 0
         AND ROUND(COALESCE(SUM("payableAmount"), 0) - COALESCE(SUM("billableAmount"), 0), 2) > 0
@@ -1679,6 +1695,7 @@ export class VisitReconciliationsService {
   async reEvaluateForServiceUser(serviceUserId: string): Promise<{ reEvaluated: number }> {
     const pending = await this.prisma.visitReconciliation.findMany({
       where: {
+        supersededByResetId: null,
         serviceUserId,
         status: { not: VisitReconciliationStatus.LOCKED },
       },
@@ -2010,25 +2027,17 @@ export class VisitReconciliationsService {
   /**
    * Manually set billable (client/funder) amount. Optionally accept the visit for invoice.
    * Stores the visit total; multi-funder % splits continue from that total on invoice runs.
+   *
+   * RP-37: a change to a client charge goes through the maker / checker mechanism. When the
+   * organisation's policy needs a second person for a change of this size, the visit is left as it is
+   * and a request waits in the Approvals queue; the checker's approval sets the amount (and, when asked,
+   * accepts the visit for invoice in the checker's name). Invoice runs treat a visit with a waiting
+   * change as an exception until it is decided.
    */
-  async setBillableAmount(userId: string, id: string, dto: SetVisitBillableAmountDto, meta?: RequestAuditMeta) {
+  async setBillableAmount(maker: RequestUser, id: string, dto: SetVisitBillableAmountDto, meta?: RequestAuditMeta) {
     const existing = await this.prisma.visitReconciliation.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Visit reconciliation not found');
-    if (existing.status === VisitReconciliationStatus.LOCKED) {
-      throw new BadRequestException('Reconciliation is locked');
-    }
-    if (existing.includedInInvoiceRunId) {
-      const run = await this.prisma.invoiceRun.findUnique({
-        where: { id: existing.includedInInvoiceRunId },
-        select: { invoiceNumber: true, periodLabel: true },
-      });
-      throw new ConflictException(chargeFrozenMessage(run, 'visit'));
-    }
-
-    // Approved (but not yet locked) invoice runs do not set includedInInvoiceRunId,
-    // so guard against them here — the invoice charge is already frozen and cannot be
-    // recalculated, so editing the amount would desync the reconciliation and invoice.
-    await this.assertBillableNotOnApprovedInvoice(id);
+    await this.assertBillableOverridable(existing);
 
     const amountDecimal = (() => {
       try {
@@ -2040,12 +2049,145 @@ export class VisitReconciliationsService {
     if (!amountDecimal || !amountDecimal.isFinite() || amountDecimal.isNegative()) {
       throw new BadRequestException('Billable amount must be a valid non-negative number');
     }
-    const amount = amountDecimal.toNumber();
 
     const approveForInvoice = dto.approveForInvoice !== false;
     const note = dto.notes?.trim() || null;
+    const invoiceApproved =
+      existing.status === VisitReconciliationStatus.APPROVED_FOR_INVOICE ||
+      existing.status === VisitReconciliationStatus.APPROVED_FOR_BOTH;
+
+    // The same amount, already entered by hand, with nothing to approve: nothing is written or
+    // audited, so sending the request again changes nothing.
+    const previous = existing.billableAmount == null ? null : new Prisma.Decimal(existing.billableAmount).toFixed(2);
+    if (
+      previous === amountDecimal.toFixed(2) &&
+      hasManualBillableOverride(existing) &&
+      (!approveForInvoice || invoiceApproved)
+    ) {
+      return this.getById(id);
+    }
+
+    const snapshot = this.billableOverrideSnapshot(existing, amountDecimal.toFixed(2), approveForInvoice, note);
+    const su = await this.prisma.serviceUser.findUnique({
+      where: { id: existing.serviceUserId },
+      select: { locationId: true, firstName: true, lastName: true },
+    });
+    const change = amountDecimal.minus(new Prisma.Decimal(previous ?? '0')).abs();
+    const outcome = await this.prisma.$transaction(
+      (tx) =>
+        this.approvals.request(tx, {
+          kind: ApprovalKind.BILLABLE_OVERRIDE,
+          subjectType: 'VisitReconciliation',
+          subjectId: id,
+          title: `Visit ${existing.visitRef} · ${[su?.firstName, su?.lastName].filter(Boolean).join(' ')} · charge £${previous ?? '0.00'} → £${amountDecimal.toFixed(2)}`,
+          amount: amountDecimal,
+          measure: change,
+          snapshot,
+          locationId: su?.locationId ?? null,
+          serviceUserId: existing.serviceUserId,
+          actor: maker,
+          preparedByIds: [maker.id],
+          reason: note,
+          actorApproves: false,
+          meta,
+        }),
+      DECISION_TRANSACTION,
+    );
+    const view = await this.getById(id);
+    return {
+      ...view,
+      ...(outcome.outcome === 'PENDING'
+        ? {
+            message:
+              'The new charge is waiting for approval: someone other than you must approve it before it is used. The visit keeps its current charge and is not invoiced until then.',
+          }
+        : {}),
+      approval: { outcome: outcome.outcome, requestId: outcome.request.id },
+    };
+  }
+
+  /** RP-37: refuses a charge change on a locked, invoiced or charge-frozen visit (409 names the invoice). */
+  private async assertBillableOverridable(existing: {
+    id: string;
+    status: VisitReconciliationStatus;
+    includedInInvoiceRunId: string | null;
+  }) {
+    if (existing.status === VisitReconciliationStatus.LOCKED) {
+      throw new BadRequestException('Reconciliation is locked');
+    }
+    if (existing.includedInInvoiceRunId) {
+      const run = await this.prisma.invoiceRun.findUnique({
+        where: { id: existing.includedInInvoiceRunId },
+        select: { invoiceNumber: true, periodLabel: true },
+      });
+      throw new ConflictException(chargeFrozenMessage(run, 'visit'));
+    }
+    // Approved (but not yet locked) invoice runs do not set includedInInvoiceRunId,
+    // so guard against them here — the invoice charge is already frozen and cannot be
+    // recalculated, so editing the amount would desync the reconciliation and invoice.
+    await this.assertBillableNotOnApprovedInvoice(existing.id);
+  }
+
+  /**
+   * RP-37: what the checker approves for a charge change: the visit, its charge and status when it was
+   * asked for, the new amount, whether to accept it for invoice, and the note. A visit whose charge or
+   * status changed since is a different request.
+   */
+  private billableOverrideSnapshot(
+    row: { id: string; billableAmount: Prisma.Decimal | null; status: VisitReconciliationStatus },
+    proposedAmount: string,
+    approveForInvoice: boolean,
+    note: string | null,
+  ) {
+    return {
+      visitReconciliationId: row.id,
+      previousAmount: row.billableAmount == null ? null : new Prisma.Decimal(row.billableAmount).toFixed(2),
+      previousStatus: String(row.status),
+      proposedAmount,
+      approveForInvoice,
+      note,
+    };
+  }
+
+  /** RP-37 handler: visit charge changes. */
+  private registerBillableOverrideHandler() {
+    this.approvals.register({
+      kind: ApprovalKind.BILLABLE_OVERRIDE,
+      currentSnapshot: async (tx, request) => {
+        const row = await tx.visitReconciliation.findUnique({ where: { id: request.subjectId } });
+        if (!row || row.status === VisitReconciliationStatus.LOCKED || row.includedInInvoiceRunId || isChargeLocked(row)) {
+          return null;
+        }
+        const asked = request.snapshot as { proposedAmount: string; approveForInvoice: boolean; note: string | null };
+        return this.billableOverrideSnapshot(row, asked.proposedAmount, asked.approveForInvoice, asked.note ?? null);
+      },
+      apply: async (tx, request, ctx) => {
+        const row = await tx.visitReconciliation.findUniqueOrThrow({ where: { id: request.subjectId } });
+        await this.assertBillableOverridable(row);
+        const asked = request.snapshot as { proposedAmount: string; approveForInvoice: boolean; note: string | null };
+        await this.applyBillableOverride(tx, row, new Prisma.Decimal(asked.proposedAmount), asked.approveForInvoice, asked.note ?? null, {
+          makerId: request.requestedById,
+          approverId: ctx.approverId ?? request.requestedById,
+          approvalRequestId: request.id,
+          mode: ctx.mode,
+        });
+      },
+      link: (request) => (request.serviceUserId ? `/billing/visit-reconciliation?serviceUserId=${request.serviceUserId}` : '/billing/visit-reconciliation'),
+    });
+  }
+
+  /** Writes an approved charge change (inside the decision's transaction): amount, shares, status, audit. */
+  private async applyBillableOverride(
+    tx: Prisma.TransactionClient,
+    existing: Awaited<ReturnType<Prisma.TransactionClient['visitReconciliation']['findUniqueOrThrow']>>,
+    amountDecimal: Prisma.Decimal,
+    approveForInvoice: boolean,
+    note: string | null,
+    who: { makerId: string; approverId: string; approvalRequestId: string; mode: string },
+  ) {
+    const amount = amountDecimal.toFixed(2);
     const existingNote = existing.approvalNotes?.trim() || '';
-    const amountNote = `Billable amount set to £${amount.toFixed(2)}`;
+    const amountNote = `Billable amount set to £${amount}`;
     const combinedNotes = [existingNote, note ? `${amountNote}: ${note}` : amountNote]
       .filter(Boolean)
       .join('\n')
@@ -2054,9 +2196,8 @@ export class VisitReconciliationsService {
     const data: Prisma.VisitReconciliationUpdateInput = {
       billableAmount: amountDecimal,
       approvalNotes: combinedNotes || null,
-      pricingSnapshot: this.patchManualAmountSnapshot(existing.pricingSnapshot, 'bill', amount),
+      pricingSnapshot: this.patchManualAmountSnapshot(existing.pricingSnapshot, 'bill', amountDecimal.toNumber()),
     };
-
     const invoiceApproved =
       existing.status === VisitReconciliationStatus.APPROVED_FOR_INVOICE ||
       existing.status === VisitReconciliationStatus.APPROVED_FOR_BOTH;
@@ -2065,42 +2206,43 @@ export class VisitReconciliationsService {
         existing.status === VisitReconciliationStatus.APPROVED_FOR_PAY
           ? VisitReconciliationStatus.APPROVED_FOR_BOTH
           : VisitReconciliationStatus.APPROVED_FOR_INVOICE;
-      data.approvedById = userId;
+      data.approvedById = who.approverId;
       data.approvedAt = new Date();
     }
-
-    // The same amount, already entered by hand, with nothing to approve: nothing is written or
-    // audited, so sending the request again changes nothing.
-    const previous = existing.billableAmount == null ? null : Number(existing.billableAmount).toFixed(2);
-    if (previous === amount.toFixed(2) && hasManualBillableOverride(existing) && !data.status) {
-      return this.getById(id);
-    }
+    const previous = existing.billableAmount == null ? null : new Prisma.Decimal(existing.billableAmount).toFixed(2);
 
     // The charge (and the invoice approval it implies) and its audit entry are saved together or
     // not at all. Carer pay is not touched.
-    await this.prisma.$transaction(async (tx) => {
-      await tx.visitReconciliation.update({ where: { id }, data });
-      // RP-28: the new amount is shared between the payers again, in the same write.
-      await this.reshareCharge(tx, existing, amountDecimal);
-      await this.auditVisit(
-        AuditAction.VISIT_RECONCILIATION_BILLABLE_AMOUNT_SET,
-        userId,
-        existing,
-        {
-          oldValues: { billableAmount: previous, status: String(existing.status) },
-          newValues: {
-            billableAmount: amount.toFixed(2),
-            status: String(data.status ?? existing.status),
-            approvedForInvoice: !!data.status,
-            permission: 'billing.visit_reconciliations.manage',
-          },
-          reason: note,
+    const done = await tx.visitReconciliation.updateMany({
+      where: { id: existing.id, status: existing.status, chargeLockedByInvoiceRunId: null },
+      data: data as Prisma.VisitReconciliationUpdateManyMutationInput,
+    });
+    if (!done.count) {
+      throw new ConflictException('This visit changed while the new charge was being approved. Reload it and try again.');
+    }
+    // RP-28: the new amount is shared between the payers again, in the same write.
+    await this.reshareCharge(tx, existing, amountDecimal);
+    await this.auditVisit(
+      AuditAction.VISIT_RECONCILIATION_BILLABLE_AMOUNT_SET,
+      who.approverId,
+      existing,
+      {
+        oldValues: { billableAmount: previous, status: String(existing.status) },
+        newValues: {
+          billableAmount: amount,
+          status: String(data.status ?? existing.status),
+          approvedForInvoice: !!data.status,
+          permission: 'billing.visit_reconciliations.manage',
+          changedById: who.makerId,
+          approvedById: who.approverId,
+          approvalMode: who.mode,
+          approvalRequestId: who.approvalRequestId,
         },
-        meta,
-        tx,
-      );
-    }, DECISION_TRANSACTION);
-    return this.getById(id);
+        reason: note,
+      },
+      undefined,
+      tx,
+    );
   }
 
   /** Keep frozen pricing preview totals in sync with a manual amount override. */
@@ -2807,7 +2949,8 @@ export class VisitReconciliationsService {
     // Visits whose pay is settled stay in scope for their charge side only: evaluateInternal never
     // reprices or rewrites the pay snapshot of a settled visit, forced or not.
     const where: Prisma.VisitReconciliationWhereInput = {
-      status: { not: VisitReconciliationStatus.LOCKED },
+      status: { notIn: [VisitReconciliationStatus.LOCKED, VisitReconciliationStatus.SUPERSEDED] },
+      supersededByResetId: null,
     };
 
     if (dto.ids?.length) {
@@ -3090,7 +3233,7 @@ export class VisitReconciliationsService {
         },
       }),
       this.prisma.visitReconciliation.count({
-        where: { ...locationScope, exceptions: { some: { resolvedAt: null } } },
+        where: { supersededByResetId: null, ...locationScope, exceptions: { some: { resolvedAt: null } } },
       }),
       this.prisma.visitReconciliation.count({
         where: {
@@ -3423,6 +3566,7 @@ export class VisitReconciliationsService {
     }.`;
     const rows = await this.prisma.visitReconciliation.findMany({
       where: {
+        supersededByResetId: null,
         scheduledVisitId,
         ...(jobAllocationId ? { jobAllocationId } : {}),
         status: { notIn: [VisitReconciliationStatus.REJECTED_FOR_PAY, VisitReconciliationStatus.REJECTED_FOR_INVOICE] },
@@ -3493,7 +3637,7 @@ export class VisitReconciliationsService {
     const payBefore = new Map(
       (
         await this.prisma.visitReconciliation.findMany({
-          where: { scheduledVisitId },
+          where: { supersededByResetId: null, scheduledVisitId },
           select: {
             id: true,
             status: true,
@@ -3511,7 +3655,7 @@ export class VisitReconciliationsService {
     const result = await this.prisma.$transaction(async (tx) => {
       // The flag of an earlier failed pay step is answered by doing the pay step now.
       await tx.visitReconciliation.updateMany({
-        where: { scheduledVisitId, evidenceChangedReason: { startsWith: PAY_STEP_FAILED } },
+        where: { supersededByResetId: null, scheduledVisitId, evidenceChangedReason: { startsWith: PAY_STEP_FAILED } },
         data: { evidenceChangedReason: null, evidenceChangedAt: null },
       });
       await tx.financeException.deleteMany({
@@ -3520,6 +3664,7 @@ export class VisitReconciliationsService {
       await this.ensureForVisit(scheduledVisitId, tx);
       const rows = await tx.visitReconciliation.findMany({
         where: {
+          supersededByResetId: null,
           scheduledVisitId,
           ...(input.jobAllocationId ? { jobAllocationId: input.jobAllocationId } : {}),
           status: {
@@ -4146,7 +4291,7 @@ export class VisitReconciliationsService {
       orgChargeMode?.multiCarerFunderChargeMode === 'FIXED' ? 'FIXED' : 'COMBINED';
 
     const siblingRecons = await db.visitReconciliation.findMany({
-      where: { scheduledVisitId: row.scheduledVisitId },
+      where: { supersededByResetId: null, scheduledVisitId: row.scheduledVisitId },
       select: { id: true, jobAllocationId: true, createdAt: true },
       orderBy: { createdAt: 'asc' },
     });
@@ -4354,9 +4499,8 @@ export class VisitReconciliationsService {
         }
       }
     } else if (!keepFrozenBillable && chargeCard && billMinutes) {
-      const chargeRules = await db.chargeCardRule.findMany({
-        where: { chargeCardId: chargeCard.id },
-      });
+      // RP-07: the card's rates in force on the visit's day (an earlier version for an earlier visit).
+      const chargeRules = await chargeRulesInForce(db, chargeCard.id, approvedBillStart ?? row.plannedStartDateTime, timeZone);
       const card = await db.chargeCard.findUnique({
         where: { id: chargeCard.id },
         select: { defaultChargeMethod: true },
@@ -4411,6 +4555,7 @@ export class VisitReconciliationsService {
     ) {
       const prev = await db.visitReconciliation.findFirst({
         where: {
+          supersededByResetId: null,
           employeeId: row.employeeId,
           id: { not: id },
           approvedPayEnd: { not: null, lte: approvedPayStart },
@@ -4615,6 +4760,7 @@ export class VisitReconciliationsService {
   private async hasIncompleteTasks(db: DbClient, jobId: string): Promise<boolean> {
     const incomplete = await db.scheduledVisitTaskCompletion.count({
       where: {
+        supersededByResetId: null,
         scheduledJobId: jobId,
         isCompleted: false,
       },
@@ -4947,7 +5093,7 @@ export class VisitReconciliationsService {
       visitIds.length
         ? this.prisma.visitReconciliation.groupBy({
             by: ['scheduledVisitId'],
-            where: { scheduledVisitId: { in: visitIds } },
+            where: { supersededByResetId: null, scheduledVisitId: { in: visitIds } },
             _sum: { payableAmount: true, billableAmount: true },
             _count: { billableAmount: true },
           })
@@ -5104,7 +5250,7 @@ export class VisitReconciliationsService {
       orgChargeMode?.multiCarerFunderChargeMode === 'FIXED' ? 'FIXED' : 'COMBINED';
 
     const siblingCount = await db.visitReconciliation.count({
-      where: { scheduledVisitId: row.scheduledVisitId },
+      where: { supersededByResetId: null, scheduledVisitId: row.scheduledVisitId },
     });
     const isMultiCarer = siblingCount > 1;
     const isFunderBillingRow = Boolean(billStart && billEnd && (row.billableMinutes ?? 0) > 0);
@@ -5229,7 +5375,7 @@ export class VisitReconciliationsService {
               where: { id: line.chargeCardId },
               select: { name: true, code: true, defaultChargeMethod: true },
             }),
-            db.chargeCardRule.findMany({ where: { chargeCardId: line.chargeCardId } }),
+            chargeRulesInForce(db, line.chargeCardId, billStart, timeZone),
           ]);
           breakdown = buildChargeRateBreakdown(
             chargeRules,
@@ -5321,7 +5467,7 @@ export class VisitReconciliationsService {
           where: { id: row.chargeCardId },
           select: { name: true, code: true, defaultChargeMethod: true },
         }),
-        db.chargeCardRule.findMany({ where: { chargeCardId: row.chargeCardId } }),
+        chargeRulesInForce(db, row.chargeCardId, billStart, timeZone),
       ]);
       clientCharge = buildChargeRateBreakdown(
         chargeRules,

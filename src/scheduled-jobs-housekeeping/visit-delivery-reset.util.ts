@@ -46,9 +46,23 @@ export function hasIsoTimestamp(value: string | Date | null | undefined): boolea
   return value.trim().length > 0;
 }
 
+/**
+ * The delivery keys of a visit's metadata as they were before a reset. JRY-183: kept on the
+ * VisitDeliveryReset row (priorSnapshot) so nothing the carer app recorded is lost.
+ */
+export function deliveryMetadataSnapshot(metadata: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of DELIVERY_METADATA_KEYS) if (key in metadata) out[key] = metadata[key];
+  return out;
+}
+
+/**
+ * Clears the delivery keys so the carer app starts the visit again, and records the reset. The cleared
+ * values are kept in the reset record's snapshot (deliveryMetadataSnapshot), never thrown away.
+ */
 export function applyVisitDeliveryResetMetadata(
   metadata: Record<string, unknown>,
-  input: { resetAt: string; reason: string; resetById: string },
+  input: { resetAt: string; reason: string; resetById: string; resetId?: string; attemptNumber?: number },
 ): Record<string, unknown> {
   const next = { ...metadata };
   for (const key of DELIVERY_METADATA_KEYS) {
@@ -58,6 +72,14 @@ export function applyVisitDeliveryResetMetadata(
   next.deliveryResetAt = input.resetAt;
   next.deliveryResetReason = input.reason;
   next.deliveryResetById = input.resetById;
+  if (input.resetId) {
+    next.deliveryResetId = input.resetId;
+    const history = Array.isArray(metadata.deliveryResets) ? (metadata.deliveryResets as unknown[]) : [];
+    next.deliveryResets = [
+      ...history,
+      { resetId: input.resetId, attemptNumber: input.attemptNumber ?? history.length + 1, at: input.resetAt, byUserId: input.resetById },
+    ];
+  }
   return next;
 }
 

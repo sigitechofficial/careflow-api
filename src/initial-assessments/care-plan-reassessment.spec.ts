@@ -705,7 +705,7 @@ describe('existing risk update endpoint', () => {
       InitialAssessmentsService.prototype.updateRiskRecord as (
         ...a: unknown[]
       ) => Promise<unknown>
-    ).call(self, { id: 'mgr', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null }, SU, 'ia-1', 'r1', dto);
+    ).call(self, { id: 'mgr', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null }, SU, 'ia-1', 'r1', dto);
     return { run, updates, linkUpdates };
   }
   const base = {

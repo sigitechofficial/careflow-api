@@ -1235,6 +1235,15 @@ export class UpsertLearningSettingsDto {
   @IsInt()
   defaultAssignmentDueDays?: number;
 
+  /** Days before the due date that "due soon" is sent (once per course). 0 = never. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(90)
+  assignmentDueSoonDays?: number;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsBoolean()

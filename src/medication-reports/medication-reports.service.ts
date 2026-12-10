@@ -68,6 +68,7 @@ export class MedicationReportsService {
     this.assertServiceUserScope(q);
     const where: Prisma.MedicationAdministrationEventWhereInput = {
       deletedAt: null,
+      supersededAt: null,
       isActive: true,
       actualDateTime: { gte: from, lte: to },
     };
@@ -137,6 +138,7 @@ export class MedicationReportsService {
 
     const where: Prisma.MedicationAdministrationEventWhereInput = {
       deletedAt: null,
+      supersededAt: null,
       isActive: true,
       status: MedicationAdministrationStatus.GIVEN,
       scheduledDateTime: { not: null },
@@ -210,6 +212,7 @@ export class MedicationReportsService {
 
     const eventWhere: Prisma.MedicationAdministrationEventWhereInput = {
       deletedAt: null,
+      supersededAt: null,
       createdAt: { gte: from, lte: to },
     };
     if (!q.allServiceUsers && q.serviceUserId) eventWhere.serviceUserId = q.serviceUserId;

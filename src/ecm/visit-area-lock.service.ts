@@ -63,11 +63,11 @@ export class VisitAreaLockService {
   async getState(scheduledJobId: string): Promise<VisitAreaLockState> {
     const [locked, allowed] = await Promise.all([
       this.prisma.visitAreaLock.findFirst({
-        where: { scheduledJobId, status: VisitAreaLockStatus.LOCKED },
+        where: { supersededByResetId: null, scheduledJobId, status: VisitAreaLockStatus.LOCKED },
         orderBy: { lockedAt: 'desc' },
       }),
       this.prisma.visitAreaLock.findFirst({
-        where: { scheduledJobId, status: VisitAreaLockStatus.ALLOWED },
+        where: { supersededByResetId: null, scheduledJobId, status: VisitAreaLockStatus.ALLOWED },
         orderBy: { allowedAt: 'desc' },
       }),
     ]);
@@ -104,6 +104,7 @@ export class VisitAreaLockService {
 
     const existing = await this.prisma.visitAreaLock.findFirst({
       where: {
+        supersededByResetId: null,
         scheduledJobId: input.scheduledJobId,
         status: VisitAreaLockStatus.LOCKED,
       },
@@ -122,6 +123,7 @@ export class VisitAreaLockService {
 
     const alreadyAllowed = await this.prisma.visitAreaLock.findFirst({
       where: {
+        supersededByResetId: null,
         scheduledJobId: input.scheduledJobId,
         status: VisitAreaLockStatus.ALLOWED,
       },
@@ -223,7 +225,7 @@ export class VisitAreaLockService {
     input: { reasonId: string; note?: string },
   ) {
     const lock = await this.prisma.visitAreaLock.findFirst({
-      where: { scheduledJobId, status: VisitAreaLockStatus.LOCKED },
+      where: { supersededByResetId: null, scheduledJobId, status: VisitAreaLockStatus.LOCKED },
       orderBy: { lockedAt: 'desc' },
     });
     if (!lock) {
@@ -279,6 +281,7 @@ export class VisitAreaLockService {
           ownerUserId: adminUserId,
         },
       });
+      await this.alerts.resolveAlert(lock.ecmExceptionId, 'The office allowed the carer to continue', adminUserId);
     }
 
     await this.logAreaLock(scheduledJobId, lock.employeeId, areaAllowedEntry(updated), allowedAt);

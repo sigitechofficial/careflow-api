@@ -56,10 +56,10 @@ describe('locationScopeWhere', () => {
 });
 
 describe('OnCallService rules', () => {
-  const companyUser = { id: 'u1', roles: ['Super Admin'] } as never;
+  const companyUser = { id: 'u1', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'] } as never;
   const branchUser = {
     id: 'u2',
-    roles: ['Care Coordinator'],
+    roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'],
     assignedLocationIds: ['b1'],
   } as never;
 

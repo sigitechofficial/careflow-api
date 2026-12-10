@@ -7,8 +7,8 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { ServiceUsersService } from './service-users.service';
 
-const admin: any = { id: 'admin', roles: ['Admin'], permissions: [], accountKind: 'user', assignedLocationIds: null };
-const branchA: any = { id: 'u-a', roles: ['Manager'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
+const admin: any = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: [], accountKind: 'user', assignedLocationIds: null };
+const branchA: any = { id: 'u-a', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], accountKind: 'user', assignedLocationIds: ['loc-a'] };
 
 function setup() {
   const prisma: any = {

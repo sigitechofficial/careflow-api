@@ -10,8 +10,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 
-const admin: any = { id: 'u1', roles: ['Super Admin'], permissions: [], assignedLocationIds: null };
-const branchUser: any = { id: 'u3', roles: ['Manager'], permissions: [], assignedLocationIds: ['loc-a'] };
+const admin: any = { id: 'u1', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null };
+const branchUser: any = { id: 'u3', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], assignedLocationIds: ['loc-a'] };
 
 function baseRow(overrides: Record<string, unknown> = {}) {
   const now = new Date();

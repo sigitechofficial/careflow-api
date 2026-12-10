@@ -29,10 +29,14 @@ import {
   type OutstandingAcknowledgement,
 } from './policy-acknowledgements.service';
 import { formatVersionLabel } from './policy-status';
+import { SYSTEM_ROLE, isSuperAdmin } from '../common/auth/system-roles';
+
+/** One "read and acknowledge" notice per person and policy (NTF-030). */
+export const POLICY_READ_KIND = 'policy.read';
+export const POLICY_READER_SUBJECT = 'PolicyReader';
 
 export const POLICY_ACKNOWLEDGEMENT_PUSH_TYPE = 'POLICY_ACKNOWLEDGEMENT';
 const MANAGE_PERMISSION = 'policies.acknowledgements.manage';
-const SUPER_ADMIN_ROLE = 'Super Admin';
 const DAY_MS = 86_400_000;
 
 export type PolicyPublishNotificationSummary = {
@@ -102,6 +106,53 @@ export class PolicyAcknowledgementNotificationsService {
    * scope who still has to acknowledge it (an acknowledgement of an earlier minor of the same major
    * counts), then tell them. Delivery failures are logged, never thrown.
    */
+  /**
+   * One person's "read this policy" notice (NTF-030). Each reader has their own, so acknowledging
+   * resolves it for that person only; a reminder replaces their earlier notice for the same policy.
+   */
+  private async sendRead(
+    userId: string,
+    p: {
+      title: string;
+      message: string;
+      severity: NotificationSeverity;
+      documentId: string;
+      versionId: string;
+      reminderKind: string;
+      dueAt: string | null;
+    },
+  ): Promise<boolean> {
+    const sent = await this.notifications.notifyUsers({
+      recipientUserIds: [userId],
+      type: NotificationType.POLICY_ACKNOWLEDGEMENT_DUE,
+      title: p.title,
+      message: p.message,
+      module: NotificationModule.POLICY,
+      severity: p.severity,
+      recordType: 'PolicyDocument',
+      recordId: p.documentId,
+      kind: POLICY_READ_KIND,
+      subject: { type: POLICY_READER_SUBJECT, id: userId },
+      dedupeKey: `policy-read:${p.versionId}:${userId}:${p.reminderKind}`,
+      metadata: { href: `/policies/${p.documentId}`, documentId: p.documentId, versionId: p.versionId, reminderKind: p.reminderKind, dueAt: p.dueAt },
+    });
+    if (sent.id && !sent.deduped) {
+      const earlier = await this.prisma.notification.findMany({
+        where: {
+          kind: POLICY_READ_KIND,
+          subjectType: POLICY_READER_SUBJECT,
+          subjectId: userId,
+          resolvedAt: null,
+          id: { not: sent.id },
+          metadata: { path: ['documentId'], equals: p.documentId },
+        },
+        select: { id: true },
+      });
+      if (earlier.length) await this.notifications.resolve({ ids: earlier.map((n) => n.id), reason: 'A later reminder was sent' });
+    }
+    return Boolean(sent.id);
+  }
+
   async onVersionPublished(documentId: string, versionId: string, now = new Date()): Promise<PolicyPublishNotificationSummary> {
     const outstanding = (await this.acknowledgements.collectOutstanding({ documentId, now })).filter(
       (o) => o.version.id === versionId,
@@ -149,7 +200,7 @@ export class PolicyAcknowledgementNotificationsService {
             group.map((o) => o.subject.employeeId),
             {
               title: `New policy to read: ${title}`,
-              body: `Please read and acknowledge ${reference} (${label})${by}.`,
+              body: `Read and acknowledge it${by}.`,
               data: { type: POLICY_ACKNOWLEDGEMENT_PUSH_TYPE, documentId },
             }, 'policies'
           );
@@ -159,20 +210,18 @@ export class PolicyAcknowledgementNotificationsService {
         }
       }
       const userIds = [...new Set(group.map((o) => o.subject.linkedUserId).filter((id): id is string => !!id))];
-      if (userIds.length) {
+      for (const userId of userIds) {
         try {
-          await this.notifications.notifyUsers({
-            recipientUserIds: userIds,
-            type: NotificationType.POLICY_ACKNOWLEDGEMENT_DUE,
+          const sent = await this.sendRead(userId, {
             title: `New policy to read: ${title}`,
-            message: `Please read and acknowledge ${reference} ${title} (${label})${by}.`,
-            module: NotificationModule.POLICY,
+            message: `Read and acknowledge it${by}. Version ${label}, reference ${reference}.`,
             severity: NotificationSeverity.INFO,
-            recordType: 'PolicyDocument',
-            recordId: documentId,
-            metadata: { href: `/policies/${documentId}`, documentId, versionId, dueAt: dueAt?.toISOString() ?? null },
+            documentId,
+            versionId,
+            reminderKind: 'PUBLISHED',
+            dueAt: dueAt?.toISOString() ?? null,
           });
-          summary.webNotified += userIds.length;
+          if (sent) summary.webNotified += 1;
         } catch (err) {
           this.logger.warn(`Policy ${reference} published: in-app notification failed: ${(err as Error).message}`);
         }
@@ -294,9 +343,11 @@ export class PolicyAcknowledgementNotificationsService {
     const { version, reminder, dueAt } = group;
     const { title, reference } = version.document;
     const documentId = version.documentId;
-    const when = policyDueText(reminder.days);
     const heading = reminder.overdue ? `Policy overdue: ${title}` : `Policy to read: ${title}`;
-    const text = `Please read and acknowledge ${reference} ${title}. It is ${when} (due ${fmt(dueAt)}).`;
+    // Title names the policy; the body says by when, once.
+    const text = reminder.overdue
+      ? `It was due ${fmt(dueAt)} (${policyDueText(reminder.days)}). Read and acknowledge it now. Reference ${reference}.`
+      : `Read and acknowledge it by ${fmt(dueAt)}. Reference ${reference}.`;
 
     let pushed = false;
     let pushErrored = false;
@@ -316,26 +367,21 @@ export class PolicyAcknowledgementNotificationsService {
     const userIds = [...new Set(group.claimed.map((c) => c.linkedUserId).filter((id): id is string => !!id))];
     let notified = false;
     let notifyErrored = false;
-    if (userIds.length) {
+    for (const userId of userIds) {
       try {
-        await this.notifications.notifyUsers({
-          recipientUserIds: userIds,
-          type: NotificationType.POLICY_ACKNOWLEDGEMENT_DUE,
-          title: heading,
-          message: text,
-          module: NotificationModule.POLICY,
-          severity: reminder.overdue ? NotificationSeverity.WARNING : NotificationSeverity.INFO,
-          recordType: 'PolicyDocument',
-          recordId: documentId,
-          metadata: {
-            href: `/policies/${documentId}`,
+        if (
+          await this.sendRead(userId, {
+            title: heading,
+            message: text,
+            severity: reminder.overdue ? NotificationSeverity.WARNING : NotificationSeverity.INFO,
             documentId,
             versionId: version.id,
             reminderKind: reminder.kind,
             dueAt: dueAt.toISOString(),
-          },
-        });
-        notified = true;
+          })
+        ) {
+          notified = true;
+        }
       } catch (err) {
         notifyErrored = true;
         this.logger.warn(`Policy reminder ${reference} ${reminder.kind}: in-app failed: ${(err as Error).message}`);
@@ -373,7 +419,7 @@ export class PolicyAcknowledgementNotificationsService {
             role: {
               deletedAt: null,
               OR: [
-                { name: SUPER_ADMIN_ROLE },
+                { systemKey: SYSTEM_ROLE.SUPER_ADMIN },
                 { rolePermissions: { some: { permission: { key: MANAGE_PERMISSION } } } },
               ],
             },
@@ -386,7 +432,7 @@ export class PolicyAcknowledgementNotificationsService {
     for (const candidate of candidates) {
       const ctx = await this.users.getAuthContext(candidate.id);
       if (!ctx) continue;
-      if (!ctx.permissions.includes(MANAGE_PERMISSION) && !ctx.roles.includes(SUPER_ADMIN_ROLE)) continue;
+      if (!ctx.permissions.includes(MANAGE_PERMISSION) && !isSuperAdmin(ctx)) continue;
       out.push({ userId: ctx.id, assignedLocationIds: ctx.assignedLocationIds ?? null });
     }
     return out;
@@ -446,8 +492,8 @@ export class PolicyAcknowledgementNotificationsService {
           await this.notifications.notifyUsers({
             recipientUserIds: userIds,
             type: NotificationType.POLICY_ACKNOWLEDGEMENT_SUMMARY,
-            title: `Overdue: ${staff} ${verb} not acknowledged ${reference}`,
-            message: `${staff} in your branches ${verb} not read and acknowledged ${reference} ${title} (${label}) by the due date. Open Staff acknowledgements to see who.`,
+            title: `Policy overdue: ${title}`,
+            message: `${staff} in your branches ${verb} not acknowledged version ${label} (reference ${reference}) by the due date. Open Staff acknowledgements to see who.`,
             module: NotificationModule.POLICY,
             severity: NotificationSeverity.WARNING,
             recordType: 'PolicyDocument',

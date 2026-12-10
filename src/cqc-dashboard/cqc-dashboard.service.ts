@@ -16,8 +16,8 @@ import {
   type InspectionResult,
 } from '../cqc-mock-inspection/cqc-mock-inspection-scoring.util';
 import { averageComparison, type Named } from './cqc-dashboard-comparison.util';
+import { isSuperAdmin } from '../common/auth/system-roles';
 
-const SUPER_ADMIN = 'Super Admin';
 const OPEN_NOTIFICATION: CqcNotificationStatus[] = [
   CqcNotificationStatus.DRAFT,
   CqcNotificationStatus.READY,
@@ -75,7 +75,7 @@ export class CqcDashboardService {
 
   private can(user: RequestUser, permission: string) {
     return (
-      Boolean(user.roles?.includes(SUPER_ADMIN)) ||
+      Boolean(isSuperAdmin(user)) ||
       Boolean(user.permissions?.includes(permission))
     );
   }
