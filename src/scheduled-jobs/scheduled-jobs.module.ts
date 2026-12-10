@@ -1,3 +1,4 @@
+import { VisitTimingThresholdsModule } from '../scheduling/visit-timing-thresholds.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module';
@@ -9,7 +10,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { CareStartReadinessModule } from '../care-start-readiness/care-start-readiness.module';
 
 @Module({
-  imports: [
+  imports: [VisitTimingThresholdsModule, 
     PrismaModule,
     AuditLogsModule,
     forwardRef(() => EcmModule),

@@ -1,3 +1,4 @@
+import type { VisitTimingThresholds } from './visit-timing-thresholds.service';
 import { AllocationStatus, type Prisma } from '@prisma/client';
 import { formatScheduleDate } from '../schedules/schedules-date.util';
 import { jobDurationMinutes } from './schedule-date-range.util';
@@ -224,7 +225,7 @@ function mapCareNotDelivered(row: TimelineJobRow) {
   });
 }
 
-export function mapTimelineJob(row: TimelineJobRow) {
+export function mapTimelineJob(row: TimelineJobRow, timing?: VisitTimingThresholds) {
   const visitPlanContext = mapVisitPlanContext(row);
   const primaryVisit = row.visits[0];
   const actualStartDateTime = primaryVisit?.actualStartDateTime?.toISOString() ?? null;
@@ -314,6 +315,8 @@ export function mapTimelineJob(row: TimelineJobRow) {
   return {
     ...mapped,
     deliveryAssessment: assessVisitDeliveryFromJobLike({
+      // D53: the organisation's thresholds (as the clock-out gate); platform defaults when absent.
+      ...timing,
       status: mapped.status,
       requiredCarers: mapped.requiredCarers,
       allocatedCarers: visitPlanContext.allocatedCarers,

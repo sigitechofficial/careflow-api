@@ -1,3 +1,4 @@
+import { VisitTimingThresholdsService, type VisitTimingThresholds } from '../scheduling/visit-timing-thresholds.service';
 import { existsSync } from 'fs';
 import {
   BadRequestException,
@@ -221,6 +222,7 @@ export class ScheduledJobsHousekeepingService {
     private readonly visitReset: VisitDeliveryResetService,
     private readonly taskReset: VisitTaskResetService,
     private readonly consentVoid: VisitConsentVoidService,
+    private readonly visitTimingThresholds: VisitTimingThresholdsService,
     @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
 
@@ -659,8 +661,8 @@ export class ScheduledJobsHousekeepingService {
     return where;
   }
 
-  private mapDayJob(row: HousekeepingJobRow) {
-    const timeline = mapTimelineJob(row);
+  private mapDayJob(row: HousekeepingJobRow, timing?: VisitTimingThresholds) {
+    const timeline = mapTimelineJob(row, timing);
     const visits = row.visits.map((v) => ({
       id: v.id,
       visitName: v.visitName,
@@ -709,6 +711,7 @@ export class ScheduledJobsHousekeepingService {
   }
 
   async jobsNotStarted(user: RequestUser, query: HousekeepingQueryDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTimingThresholds.current();
     const userId = user.id;
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
@@ -772,12 +775,13 @@ export class ScheduledJobsHousekeepingService {
     });
 
     return {
-      data: rows.map((r) => this.mapDayJob(r)),
+      data: rows.map((r) => this.mapDayJob(r, timing)),
       meta: buildPaginationMeta({ page, limit, total }),
     };
   }
 
   async jobsNeedingAttention(user: RequestUser, query: HousekeepingQueryDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTimingThresholds.current();
     const userId = user.id;
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
@@ -839,7 +843,7 @@ export class ScheduledJobsHousekeepingService {
 
     return {
       data: rows.map((r) => ({
-        ...this.mapDayJob(r),
+        ...this.mapDayJob(r, timing),
         attentionReasons: this.buildAttentionReasons(r),
       })),
       meta: buildPaginationMeta({ page, limit, total }),
@@ -871,6 +875,7 @@ export class ScheduledJobsHousekeepingService {
   }
 
   async dayJobs(user: RequestUser, query: HousekeepingQueryDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTimingThresholds.current();
     if (!query.date) throw new BadRequestException('date is required for day jobs');
     const userId = user.id;
     const page = query.page ?? 1;
@@ -911,7 +916,7 @@ export class ScheduledJobsHousekeepingService {
     });
 
     return {
-      data: { date, jobs: rows.map((r) => this.mapDayJob(r)) },
+      data: { date, jobs: rows.map((r) => this.mapDayJob(r, timing)) },
       meta: buildPaginationMeta({ page, limit, total }),
     };
   }
@@ -1053,8 +1058,8 @@ export class ScheduledJobsHousekeepingService {
     actualEnd: Date,
   ) {
     const slot = existing.visits?.[0]?.visitPlanSlot;
-    // RT8: judged by the ECM thresholds (organisation late tolerance, short and long visit).
-    const thresholds = await this.ecmEvaluation.clockOutThresholds(slot);
+    // RT8 / D53: judged by the shared thresholds (organisation late tolerance, short and long visit).
+    const thresholds = await this.visitTimingThresholds.current();
     return assessVisitDeliveryFromJobLike({
       ...thresholds,
       status: storedVisitStatus,
@@ -1091,7 +1096,7 @@ export class ScheduledJobsHousekeepingService {
   async startToleranceMinutes(
     slot?: { timeCritical?: boolean | null; timeToleranceMinutes?: number | null } | null,
   ): Promise<number> {
-    const t = await this.ecmEvaluation.clockOutThresholds(slot);
+    const t = await this.visitTimingThresholds.current();
     return resolveVisitDeliveryToleranceMinutes({
       timeCritical: slot?.timeCritical,
       timeToleranceMinutes: slot?.timeToleranceMinutes,
@@ -1135,6 +1140,7 @@ export class ScheduledJobsHousekeepingService {
     dto: CompleteJobDto,
     meta?: RequestAuditMeta,
   ) {
+    const timing = await this.visitTimingThresholds.current();
     const userId = this.actorUserId(actor);
     await this.assertJobForStaffActor(actor, id);
     const existing = await this.prisma.scheduledJob.findFirst({
@@ -1342,7 +1348,12 @@ export class ScheduledJobsHousekeepingService {
         timingExceptionNotes = dto.timingExceptionNotes?.trim() || null;
         const reasonMeta = VISIT_TIMING_EXCEPTION_REASONS.find((r) => r.code === code);
         if (reasonMeta?.requiresNotes && !timingExceptionNotes) {
-          throw new BadRequestException('Notes are required when the timing exception reason is Other.');
+          // Coded like the other timing refusals, so the app can reopen the right section.
+          throw new BadRequestException({
+            code: 'TIMING_NOTES_REQUIRED',
+            message: 'Add a note to explain the visit timing when the reason is “Other”.',
+            ...timingReasonSide(deliveryAssessment),
+          });
         }
       }
 
@@ -1653,7 +1664,7 @@ export class ScheduledJobsHousekeepingService {
 
       return {
         message: completing ? 'Scheduled job completed' : 'Visit outcome saved',
-        data: this.mapDayJob(updated),
+        data: this.mapDayJob(updated, timing),
       };
     });
 
@@ -1807,6 +1818,7 @@ export class ScheduledJobsHousekeepingService {
   }
 
   async cancelJob(user: RequestUser, id: string, dto: CancelJobDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTimingThresholds.current();
     const userId = user.id;
     await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), id);
     const existing = await this.prisma.scheduledJob.findFirst({
@@ -2000,7 +2012,7 @@ export class ScheduledJobsHousekeepingService {
 
       return {
         message: dto.outcome === 'CALLED_OFF' ? 'Visit called off' : 'Scheduled job cancelled',
-        data: { ...this.mapDayJob(updated), cancellationId: cancellation.id },
+        data: { ...this.mapDayJob(updated, timing), cancellationId: cancellation.id },
       };
     });
 
@@ -2151,6 +2163,7 @@ export class ScheduledJobsHousekeepingService {
   }
 
   async reinstateJob(user: RequestUser, id: string, dto: ReinstateJobDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTimingThresholds.current();
     const userId = user.id;
     await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), id);
     const existing = await this.prisma.scheduledJob.findFirst({
@@ -2285,7 +2298,7 @@ export class ScheduledJobsHousekeepingService {
 
       return {
         message: 'Visit reinstated on rota',
-        data: this.mapDayJob(updated),
+        data: this.mapDayJob(updated, timing),
       };
     });
 
@@ -2308,6 +2321,7 @@ export class ScheduledJobsHousekeepingService {
     dto: ResetJobDeliveryDto,
     meta?: RequestAuditMeta,
   ) {
+    const timing = await this.visitTimingThresholds.current();
     await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), id);
     const outcome = await this.visitReset.reset(user, id, dto, meta);
     await this.ecmEvaluation.evaluateJobSafe(id);
@@ -2318,7 +2332,7 @@ export class ScheduledJobsHousekeepingService {
     if (!updated) throw new NotFoundException('Scheduled job not found');
     return {
       message: outcome.override ? 'Visit reset to planned by override' : 'Visit reset to planned',
-      data: { ...this.mapDayJob(updated), reset: outcome },
+      data: { ...this.mapDayJob(updated, timing), reset: outcome },
     };
   }
 

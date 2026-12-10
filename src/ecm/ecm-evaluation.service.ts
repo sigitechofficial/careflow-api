@@ -66,39 +66,6 @@ export class EcmEvaluationService {
    * Safe to call after check-in, check-out, cron, or cancellation.
    * Does not mutate ScheduledJobStatus — ECM lifecycle is parallel.
    */
-  /**
-   * RT8 (run 28): the thresholds a clock-out is judged by, resolved as the ECM verdict resolves them
-   * (platform, organisation, time-critical slot). The carer clock-out gate and the app's check use
-   * these so a reason is asked for exactly when the office will see an exception.
-   */
-  async clockOutThresholds(slot?: { timeCritical?: boolean | null; timeToleranceMinutes?: number | null } | null) {
-    const platform = await this.thresholdLookups.toPlatformLayer();
-    const org = await this.prisma.organisationGeneralSettings.findFirst({
-      select: {
-        domLateVisitAlertMinutes: true,
-        domGlobalToleranceMinutes: true,
-        domGeofenceDistanceMeters: true,
-        domGeofenceToleranceMeters: true,
-      },
-    });
-    const resolved = resolveEcmSettings({
-      platform,
-      organisation: orgSettingsToEcmLayer(org),
-      slotTimeCritical: slot?.timeCritical,
-      slotTimeToleranceMinutes: slot?.timeToleranceMinutes,
-    });
-    return {
-      orgLateAlertMinutes: org?.domLateVisitAlertMinutes ?? null,
-      orgGlobalToleranceMinutes: org?.domGlobalToleranceMinutes ?? null,
-      durationTolerances: {
-        shortVisitToleranceMinutes: resolved.shortVisitToleranceMinutes,
-        shortVisitTolerancePercent: resolved.shortVisitTolerancePercent,
-        longVisitToleranceMinutes: resolved.longVisitToleranceMinutes,
-        excessiveOverrunMinutes: resolved.excessiveOverrunMinutes,
-      },
-    };
-  }
-
   async evaluateJob(scheduledJobId: string, options: EvaluateJobOptions = {}) {
     const {
       job,

@@ -1,3 +1,4 @@
+import { VisitTimingThresholdsService, type VisitTimingThresholds } from '../scheduling/visit-timing-thresholds.service';
 import { movedVisitTimes } from './scheduled-job-visit-times.util';
 import { ConflictException, Inject, Injectable, NotFoundException, forwardRef } from '@nestjs/common';
 import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
@@ -109,9 +110,17 @@ export class ScheduledJobsService {
     private readonly jobAllocations: JobAllocationsService,
     private readonly carerPush: CarerVisitPushHook,
     private readonly careStart: CareStartReadinessService,
+    private readonly visitTimingThresholds: VisitTimingThresholdsService,
   ) {}
 
+  /** D53: the thresholds visits are judged by (the same as the clock-out gate). */
+  private visitTiming(): Promise<VisitTimingThresholds> {
+    return this.visitTimingThresholds.current();
+  }
+
+
   async list(query: ScheduledJobQueryDto, actor?: RequestUser) {
+    const timing = await this.visitTiming();
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
@@ -160,10 +169,11 @@ export class ScheduledJobsService {
       this.prisma.scheduledJob.count({ where }),
       this.prisma.scheduledJob.findMany({ where, orderBy, skip, take: limit, include: jobInclude }),
     ]);
-    return { data: rows.map((r) => this.mapJob(r)), meta: buildPaginationMeta({ page, limit, total }) };
+    return { data: rows.map((r) => this.mapJob(r, timing)), meta: buildPaginationMeta({ page, limit, total }) };
   }
 
   async getById(id: string, actor?: RequestUser) {
+    const timing = await this.visitTiming();
     if (actor) {
       await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(actor), id);
     }
@@ -172,7 +182,7 @@ export class ScheduledJobsService {
       include: jobDetailInclude,
     });
     if (!row) throw new NotFoundException('Scheduled job not found');
-    const detail = this.mapJobDetail(row);
+    const detail = this.mapJobDetail(row, timing);
     const [withRef] = await attachVisitRefsToJobs(this.prisma, [detail]);
     return { data: withRef };
   }
@@ -270,6 +280,7 @@ export class ScheduledJobsService {
   }
 
   async create(userId: string, dto: CreateScheduledJobDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const start = parseIsoDateTime(dto.scheduledStartDateTime, 'scheduledStartDateTime');
     const end = dto.scheduledEndDateTime
       ? parseIsoDateTime(dto.scheduledEndDateTime, 'scheduledEndDateTime')
@@ -325,11 +336,12 @@ export class ScheduledJobsService {
         plannedEndDateTime: created.scheduledEndDateTime,
         changedById: userId,
       });
-      return { message: 'Scheduled job created', data: this.mapJob(created) };
+      return { message: 'Scheduled job created', data: this.mapJob(created, timing) };
     });
   }
 
   async update(userId: string, id: string, dto: UpdateScheduledJobDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const existing = await this.prisma.scheduledJob.findFirst({
       where: { id, deletedAt: null },
       include: jobInclude,
@@ -450,7 +462,7 @@ export class ScheduledJobsService {
           serviceUserId: updated.serviceUserId,
         });
       }
-      return { message: 'Scheduled job updated', data: this.mapJob(updated) };
+      return { message: 'Scheduled job updated', data: this.mapJob(updated, timing) };
     });
   }
 
@@ -460,6 +472,7 @@ export class ScheduledJobsService {
     dto: UpdateScheduledJobStatusDto,
     meta?: RequestAuditMeta,
   ) {
+    const timing = await this.visitTiming();
     const existing = await this.prisma.scheduledJob.findFirst({
       where: { id, deletedAt: null },
       include: jobInclude,
@@ -488,11 +501,12 @@ export class ScheduledJobsService {
         ipAddress: meta?.ipAddress,
         userAgent: meta?.userAgent,
       });
-      return { message: 'Scheduled job status updated', data: this.mapJob(updated) };
+      return { message: 'Scheduled job status updated', data: this.mapJob(updated, timing) };
     });
   }
 
   async remove(userId: string, id: string, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const existing = await this.prisma.scheduledJob.findFirst({
       where: { id, deletedAt: null },
       include: jobInclude,
@@ -516,7 +530,7 @@ export class ScheduledJobsService {
         ipAddress: meta?.ipAddress,
         userAgent: meta?.userAgent,
       });
-      return { message: 'Scheduled job deleted', data: this.mapJob(deleted) };
+      return { message: 'Scheduled job deleted', data: this.mapJob(deleted, timing) };
     });
   }
 
@@ -689,7 +703,7 @@ export class ScheduledJobsService {
     return { jobIds, visitCount };
   }
 
-  mapJob(row: Prisma.ScheduledJobGetPayload<{ include: typeof jobInclude }>) {
+  mapJob(row: Prisma.ScheduledJobGetPayload<{ include: typeof jobInclude }>, timing?: VisitTimingThresholds) {
     const visits = row.visits?.map((v) => ({
       id: v.id,
       visitName: v.visitName,
@@ -743,6 +757,8 @@ export class ScheduledJobsService {
     return {
       ...mapped,
       deliveryAssessment: assessVisitDeliveryFromJobLike({
+        // D53: the organisation's thresholds, as the clock-out gate.
+        ...timing,
         status: mapped.status,
         requiredCarers: mapped.requiredCarers,
         scheduledStartDateTime: mapped.scheduledStartDateTime,
@@ -754,8 +770,11 @@ export class ScheduledJobsService {
     };
   }
 
-  private mapJobDetail(row: Prisma.ScheduledJobGetPayload<{ include: typeof jobDetailInclude }>) {
-    const timeline = mapTimelineJob(row);
+  private mapJobDetail(
+    row: Prisma.ScheduledJobGetPayload<{ include: typeof jobDetailInclude }>,
+    timing?: VisitTimingThresholds,
+  ) {
+    const timeline = mapTimelineJob(row, timing);
     const latestAttendance = row.attendanceEvents[0] ?? null;
     const meta =
       row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
@@ -771,6 +790,7 @@ export class ScheduledJobsService {
       typeof meta.overrunReason === 'string' ? meta.overrunReason : null;
 
     const deliveryAssessment = assessVisitDeliveryFromJobLike({
+      ...timing,
       status: timeline.status,
       requiredCarers: timeline.requiredCarers,
       allocatedCarers: timeline.allocatedCarers,

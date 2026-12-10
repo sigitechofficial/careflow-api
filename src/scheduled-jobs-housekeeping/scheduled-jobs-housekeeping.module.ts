@@ -1,3 +1,4 @@
+import { VisitTimingThresholdsModule } from '../scheduling/visit-timing-thresholds.module';
 import { CarePoliciesModule } from '../care-policies/care-policies.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
@@ -17,7 +18,7 @@ import { VisitTaskResetService } from './visit-task-reset.service';
 import { VisitConsentVoidService } from './visit-consent-void.service';
 
 @Module({
-  imports: [
+  imports: [VisitTimingThresholdsModule, 
     PrismaModule,
     AuditLogsModule,
     ScheduledJobsModule,
