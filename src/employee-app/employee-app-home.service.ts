@@ -306,6 +306,13 @@ export class EmployeeAppHomeService {
         taskProgress,
         address,
         durationMinutes: durationMinutes(startAt, endAt, job.estimatedDurationMinutes),
+        // SUM1-R: this carer's own clocked time (open visit: up to now).
+        clockedMinutes: carerClockedMinutes({
+          start: allocation.actualStartDateTime ?? primaryVisit?.actualStartDateTime ?? null,
+          end: allocation.actualEndDateTime ?? primaryVisit?.actualEndDateTime ?? null,
+          stillClockedIn: uiStatus === 'in_progress',
+          now,
+        }),
         travelMinutes: null as number | null,
         distanceMiles: null as number | null,
         nightDuty,
@@ -407,6 +414,11 @@ export class EmployeeAppHomeService {
         v.status === 'in_progress' ||
         v.status === 'needs_attention',
     ).length;
+    // SUM1-R: time actually clocked today (finished visits, plus the open one so far).
+    const clockedRows = visitRows.filter((v) => v.clockedMinutes != null);
+    const clockedMinutes = clockedRows.reduce((sum, v) => sum + (v.clockedMinutes ?? 0), 0);
+    // Pay is settled at visit reconciliation (overruns at planned time unless approved, short visits
+    // against the duration tolerance), so the Home estimate stays on planned time and says so.
     const estimatedPay =
       hourlyRate != null ? Math.round(hourlyRate * (totalMinutes / 60) * 100) / 100 : null;
 
@@ -435,11 +447,20 @@ export class EmployeeAppHomeService {
         endOfShift: {
           enabled: totalCount > 0,
           durationLabel: formatDurationLabel(totalMinutes),
+          plannedMinutes: totalMinutes,
+          clockedMinutes: clockedRows.length ? clockedMinutes : null,
+          clockedLabel: clockedRows.length ? formatDurationLabel(clockedMinutes) : null,
           estimatedPay,
+          estimatedPayBasis: 'PLANNED',
           estimatedPayLabel: estimatedPay != null ? formatGbp(estimatedPay) : null,
           currency: 'GBP',
           outstandingCount,
-          subtitle: buildEndOfShiftSubtitle(totalMinutes, estimatedPay, outstandingCount),
+          subtitle: buildEndOfShiftSubtitle(
+            clockedRows.length ? clockedMinutes : null,
+            totalMinutes,
+            estimatedPay,
+            outstandingCount,
+          ),
         },
       }),
     };
@@ -908,6 +929,19 @@ function durationMinutes(startAt: Date, endAt: Date | null, estimated: number | 
   return 30;
 }
 
+/** SUM1-R: minutes this carer was clocked in; null before clock-in. */
+export function carerClockedMinutes(input: {
+  start: Date | null;
+  end: Date | null;
+  stillClockedIn: boolean;
+  now: Date;
+}): number | null {
+  if (!input.start) return null;
+  const end = input.end ?? (input.stillClockedIn ? input.now : null);
+  if (!end) return null;
+  return Math.max(0, Math.round((end.getTime() - input.start.getTime()) / 60_000));
+}
+
 function formatDurationLabel(totalMinutes: number): string {
   const h = Math.floor(totalMinutes / 60);
   const m = totalMinutes % 60;
@@ -920,13 +954,17 @@ function formatGbp(amount: number): string {
   return `£${amount.toFixed(2)}`;
 }
 
-function buildEndOfShiftSubtitle(
-  totalMinutes: number,
+/** SUM1-R: clocked time first; planned time named as planned (never passed off as worked). */
+export function buildEndOfShiftSubtitle(
+  clockedMinutes: number | null,
+  plannedMinutes: number,
   estimatedPay: number | null,
   outstandingCount: number,
 ): string {
-  const parts = [formatDurationLabel(totalMinutes)];
-  if (estimatedPay != null) parts.push(`${formatGbp(estimatedPay)} est. pay`);
+  const parts: string[] = [];
+  if (clockedMinutes != null) parts.push(`${formatDurationLabel(clockedMinutes)} clocked`);
+  parts.push(`${formatDurationLabel(plannedMinutes)} planned`);
+  if (estimatedPay != null) parts.push(`${formatGbp(estimatedPay)} est. pay (planned time)`);
   parts.push(`${outstandingCount} outstanding`);
   return parts.join(' · ');
 }
