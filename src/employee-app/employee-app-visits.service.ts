@@ -246,7 +246,7 @@ import {
 } from '../medications/mar-record.util';
 import {
   MAR_SETTINGS_SELECT,
-  marDoseOutsideWindow,
+  marDoseWindowForMedicine,
   parseMarSettings,
 } from '../organisation-general-settings/mar-settings.util';
 import { recordDoseUsed, reverseDoseUsed, stockBalance } from '../medications/medication-stock-ledger.util';
@@ -4736,13 +4736,7 @@ export class EmployeeAppVisitsService {
     let timingExceptionReason: string | null = null;
     let outsideWindowMinutes: number | null = null;
     if (minutesFromDue != null && mapped.status === MedicationAdministrationStatus.GIVEN) {
-      const window = marDoseOutsideWindow({
-        minutesFromDue,
-        timeCritical: Boolean(med.timeCritical),
-        medicineToleranceMinutes: med.timeToleranceMinutes,
-        adminRules: med.medicationPack?.adminRules,
-        settings: marSettings,
-      });
+      const window = marDoseWindowForMedicine(med, minutesFromDue, marSettings);
       if (window.outside && marSettings.windowMode !== 'OFF') {
         const when = `${Math.abs(minutesFromDue)} min ${minutesFromDue < 0 ? 'early' : 'late'} (window ±${window.toleranceMinutes} min)`;
         if (marSettings.windowMode === 'BLOCK') {
@@ -8212,6 +8206,7 @@ export class EmployeeAppVisitsService {
           howAssisted: true,
           isControlledMedication: true,
           timeCritical: true,
+          timeToleranceMinutes: true,
           medicationPackId: true,
           status: true,
           ...VISIT_DUE_MEDICATION_SELECT,
@@ -8251,6 +8246,7 @@ export class EmployeeAppVisitsService {
           howAssisted: true,
           isControlledMedication: true,
           timeCritical: true,
+          timeToleranceMinutes: true,
           prnMinGapHours: true,
           prnMaxDosesIn24Hours: true,
           prnMaxDosePerTime: true,
@@ -8298,6 +8294,7 @@ export class EmployeeAppVisitsService {
                   howAssisted: true,
                   isControlledMedication: true,
                   timeCritical: true,
+                  timeToleranceMinutes: true,
                   route: { select: { name: true } },
                   medicationPack: { select: { adminRules: true } },
                   ...VISIT_DUE_MEDICATION_SELECT,
@@ -8551,13 +8548,7 @@ export class EmployeeAppVisitsService {
         !isPrn && dueTime ? doseDueAt(ctx.primaryVisit.scheduledStartDateTime, formatHm(dueTime), ctx.timeZone) : null;
       const rowTolerance = isPrn
         ? null
-        : marDoseOutsideWindow({
-            minutesFromDue: 0,
-            timeCritical: Boolean(m.timeCritical),
-            medicineToleranceMinutes: (m as { timeToleranceMinutes?: number | null }).timeToleranceMinutes,
-            adminRules,
-            settings: marWindowSettings,
-          }).toleranceMinutes;
+        : marDoseWindowForMedicine(m, 0, marWindowSettings).toleranceMinutes;
       const prnInfo = isPrn && 'prnMinGapHours' in m ? prnInfoFor(m) : null;
       const relatedAllergy = allergyHit ? allergyMatches.map((x) => x.allergy).join(', ') : null;
 

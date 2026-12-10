@@ -69,3 +69,26 @@ export function marDoseOutsideWindow(input: {
   return { outside: Math.abs(input.minutesFromDue) > toleranceMinutes, toleranceMinutes };
 }import { medicineIsTimeSensitive, medicineToleranceMinutes } from '../scheduling/time-sensitive-visit.util';
 
+/**
+ * MD11 (run 25): the one way the MAR row (read) and the dose write (save) get a medicine's window.
+ * Every field is required on purpose: a medicine query that leaves `timeToleranceMinutes` out no
+ * longer compiles, instead of silently falling back to 30 minutes.
+ */
+export function marDoseWindowForMedicine(
+  medicine: {
+    timeCritical: boolean | null;
+    timeToleranceMinutes: number | null;
+    /** Optional: PRN queries skip it (a PRN dose has no window). */
+    medicationPack?: { adminRules: unknown } | null;
+  },
+  minutesFromDue: number,
+  settings: MarSettings,
+): { outside: boolean; toleranceMinutes: number } {
+  return marDoseOutsideWindow({
+    minutesFromDue,
+    timeCritical: Boolean(medicine.timeCritical),
+    medicineToleranceMinutes: medicine.timeToleranceMinutes,
+    adminRules: medicine.medicationPack?.adminRules,
+    settings,
+  });
+}
