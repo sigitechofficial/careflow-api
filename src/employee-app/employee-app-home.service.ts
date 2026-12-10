@@ -650,12 +650,28 @@ type VisitRow = {
   openSinceLabel: string | null;
 };
 
+/** UI2-S: "45 min", "1 hour", "1 h 30 min" from the planned start and end; null when unknown. */
+export function plannedLengthLabel(startIso: string | null, endIso: string | null): string | null {
+  if (!startIso || !endIso) return null;
+  const minutes = Math.round((new Date(endIso).getTime() - new Date(startIso).getTime()) / 60_000);
+  if (!Number.isFinite(minutes) || minutes <= 0) return null;
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (m === 0) return h === 1 ? '1 hour' : `${h} hours`;
+  return `${h} h ${m} min`;
+}
+
 function buildActiveVisit(row: VisitRow) {
   const allergiesLabel =
     row.allergyNames.length > 0 ? `Allergies: ${row.allergyNames.join(', ')}` : null;
+  // UI2-S (run 31): no raw elapsed minutes ("· 1890 min") in the card's text. An in-progress visit
+  // shows when it was opened (a visit left open from an earlier day) or its planned length; the
+  // numbers stay in elapsedMinutes / scheduled times for the app's own wording.
   const subtitleParts = [row.visitTypeLong];
-  if (row.elapsedMinutes != null) subtitleParts.push(`${row.elapsedMinutes} min`);
-  else if (row.travelMinutes != null) subtitleParts.push(`${row.travelMinutes} min`);
+  const planned = plannedLengthLabel(row.scheduledStartIso, row.scheduledEndIso);
+  if (row.carriedOver && row.openSinceLabel) subtitleParts.push(`since ${row.openSinceLabel}`);
+  else if (planned) subtitleParts.push(planned);
   if (row.distanceMiles != null) subtitleParts.push(`${row.distanceMiles} mi`);
 
   const mapsUrl =

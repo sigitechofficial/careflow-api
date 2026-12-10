@@ -573,3 +573,24 @@ export function timingReasonMessage(
   }
   return 'Choose a reason for the visit timing.';
 }
+
+/**
+ * LS1 (run 31): every part of the visit that needs a reason, end first. A late start and a short
+ * visit both need one: the end reason answers why the carer left early, the start reason why they
+ * arrived late (stored as that carer's arrival reason).
+ */
+export function timingReasonSides(
+  a: Pick<VisitDeliveryAssessment, 'durationExceptions' | 'timingStatus'>,
+): Array<{ part: 'END' | 'START'; side: 'early' | 'late' }> {
+  const out: Array<{ part: 'END' | 'START'; side: 'early' | 'late' }> = [];
+  if (a.durationExceptions.some((c) => c === 'EARLY_END' || c === 'ACTUAL_SHORT_VISIT')) {
+    out.push({ part: 'END', side: 'early' });
+  } else if (a.durationExceptions.includes('OVERRUN')) {
+    out.push({ part: 'END', side: 'late' });
+  }
+  if (a.timingStatus === 'EARLY_ARRIVAL') out.push({ part: 'START', side: 'early' });
+  else if (a.timingStatus === 'LATE_START' || a.timingStatus === 'CRITICALLY_LATE') {
+    out.push({ part: 'START', side: 'late' });
+  }
+  return out;
+}

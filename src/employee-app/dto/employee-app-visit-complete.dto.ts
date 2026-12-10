@@ -152,6 +152,22 @@ export class EmployeeAppVisitCompleteDto {
   @MaxLength(2000)
   timingExceptionNotes?: string;
 
+  @ApiPropertyOptional({
+    description:
+      'LS1: why the carer arrived early or late, when the start needs a reason and none was given at clock-in (clock-out-check: reasonsFor has part START and checkInReasonOnFile is null). A label from the office arrival-reason catalogue (as at clock-in). Stored as this carer\'s arrival reason.',
+    example: 'Traffic',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  arrivalReasonCode?: string;
+
+  @ApiPropertyOptional({ description: 'LS1: notes for the arrival reason (when the reason requires notes).' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  arrivalReasonNotes?: string;
+
   @ApiPropertyOptional({ type: EmployeeAppLeavingSafeChecksDto })
   @IsOptional()
   @IsObject()

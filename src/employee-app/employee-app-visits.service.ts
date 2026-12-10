@@ -73,7 +73,7 @@ import {
   syncMedicationVisitOutcomesFromStatusCodes,
 } from '../lookups/visit-outcome-medication.util';
 import { ScheduledJobsHousekeepingService } from '../scheduled-jobs-housekeeping/scheduled-jobs-housekeeping.service';
-import { timingReasonSide } from '../scheduling/visit-delivery-assessment.util';
+import { timingReasonSide, timingReasonSides } from '../scheduling/visit-delivery-assessment.util';
 import { SaveVisitJobTasksDto } from '../scheduled-jobs-housekeeping/dto/save-visit-job-tasks.dto';
 import { BodyMapService } from '../body-map/body-map.service';
 import { bodyMapDiagramCatalogForMobile } from '../body-map/body-map-diagram-catalog.util';
@@ -1195,7 +1195,16 @@ export class EmployeeAppVisitsService {
           ? VisitClockInArrivalKind.LATE
           : null;
     if (!kind) return;
+    await this.assertArrivalReasonForKind(kind, dto.timingExceptionReasonCode, dto.timingExceptionNotes);
+  }
 
+  /** The arrival-reason rule for one direction (clock-in, or clock-out when it was not given then: LS1). */
+  private async assertArrivalReasonForKind(
+    kind: VisitClockInArrivalKind,
+    reasonCode: string | null | undefined,
+    reasonNotes: string | null | undefined,
+  ) {
+    const dto = { timingExceptionReasonCode: reasonCode ?? undefined, timingExceptionNotes: reasonNotes ?? undefined };
     const rows = await this.prisma.visitClockInArrivalReasonCatalog.findMany({
       where: { isActive: true, kind },
       select: { label: true, requiresNotes: true },
@@ -3250,6 +3259,7 @@ export class EmployeeAppVisitsService {
           )
         : null;
     await this.assertClockOutEndReason(dto, clockOutTiming);
+    const arrivalAtClockOut = await this.arrivalReasonAtClockOut(ctx.job.metadata, employeeId, dto, clockOutTiming);
 
     const previousMetaForTiming = this.parseMetadata(ctx.job.metadata);
     const eaMeta =
@@ -3300,9 +3310,14 @@ export class EmployeeAppVisitsService {
       actualStartDateTime: startIso,
       actualEndDateTime: endIso,
       overrunReason: dto.overrunReason,
-      timingExceptionReasonCode: dto.timingExceptionReasonCode?.trim() || checkInReason || undefined,
-      timingExceptionNotes: dto.timingExceptionNotes?.trim() || checkInNotes || undefined,
+      timingExceptionReasonCode:
+        dto.timingExceptionReasonCode?.trim() || checkInReason || arrivalAtClockOut?.code || undefined,
+      timingExceptionNotes:
+        dto.timingExceptionNotes?.trim() || checkInNotes || arrivalAtClockOut?.notes || undefined,
     });
+    if (arrivalAtClockOut) {
+      await this.storeArrivalReasonGivenAtClockOut(jobId, employeeId, arrivalAtClockOut);
+    }
 
     // Lead allocation clock-out only — do not force support allocation end if still on site.
     if (myAllocation?.id) {
@@ -4168,6 +4183,70 @@ export class EmployeeAppVisitsService {
     };
   }
 
+  /**
+   * LS1 (run 31): when the start needs a reason (late or early arrival) and this carer gave none at
+   * clock-in, the clock-out must carry one (arrivalReasonCode), checked against the same office
+   * catalogue as clock-in. Returns it to store, or null when nothing is needed.
+   */
+  private async arrivalReasonAtClockOut(
+    metadata: Prisma.JsonValue | undefined,
+    employeeId: string,
+    dto: EmployeeAppVisitCompleteDto,
+    timing: { durationExceptions: string[]; timingStatus: string; requiresReason: boolean } | null,
+  ): Promise<{ code: string | null; notes: string | null; side: 'early' | 'late' } | null> {
+    if (!timing?.requiresReason) return null;
+    const start = timingReasonSides(timing as Parameters<typeof timingReasonSides>[0]).find((r) => r.part === 'START');
+    if (!start || this.checkInReasonOnFile(metadata, employeeId)) return null;
+    const code = dto.arrivalReasonCode?.trim() || null;
+    const notes = dto.arrivalReasonNotes?.trim() || null;
+    if (!code && !notes) {
+      throw new ConflictException({
+        code: 'TIMING_REASON_REQUIRED',
+        message:
+          start.side === 'late'
+            ? 'You arrived late and no reason was given at clock-in. Choose a reason for the late arrival.'
+            : 'You arrived early and no reason was given at clock-in. Choose a reason for the early arrival.',
+        part: 'START',
+        side: start.side,
+      });
+    }
+    await this.assertArrivalReasonForKind(
+      start.side === 'late' ? VisitClockInArrivalKind.LATE : VisitClockInArrivalKind.EARLY,
+      code,
+      notes,
+    );
+    return { code, notes, side: start.side };
+  }
+
+  /** LS1: the arrival reason given at clock-out is stored where clock-in keeps it (ECM reads it there). */
+  private async storeArrivalReasonGivenAtClockOut(
+    jobId: string,
+    employeeId: string,
+    reason: { code: string | null; notes: string | null; side: 'early' | 'late' },
+  ) {
+    const job = await this.prisma.scheduledJob.findUnique({ where: { id: jobId }, select: { metadata: true } });
+    const meta = this.parseMetadata(job?.metadata);
+    const ea = typeof meta.employeeApp === 'object' && meta.employeeApp ? (meta.employeeApp as Record<string, unknown>) : {};
+    const checkIns = typeof ea.checkIns === 'object' && ea.checkIns ? (ea.checkIns as Record<string, unknown>) : {};
+    const mine = typeof checkIns[employeeId] === 'object' && checkIns[employeeId] ? (checkIns[employeeId] as Record<string, unknown>) : {};
+    const nextMine = {
+      ...mine,
+      timingStatus: mine.timingStatus ?? reason.side,
+      timingExceptionReasonCode: reason.code,
+      timingExceptionNotes: reason.notes,
+      reasonGivenAtClockOut: true,
+    };
+    await this.prisma.scheduledJob.update({
+      where: { id: jobId },
+      data: {
+        metadata: {
+          ...meta,
+          employeeApp: { ...ea, checkIns: { ...checkIns, [employeeId]: nextMine } },
+        } as Prisma.InputJsonValue,
+      },
+    });
+  }
+
   /** RT10: a finish the carer gives must be after their clock-in (any age; VW-02 flags late ones). */
   private assertEndAfterClockIn(
     ctx: { job: VisitJobRow; primaryVisit: VisitJobRow['visits'][number]; timeZone: string },
@@ -4245,7 +4324,12 @@ export class EmployeeAppVisitsService {
         // RT8: the side and part the reason is for, and whether the check-in reason already covers a
         // start-only exception (if not, the carer is asked for one at clock-out).
         reasonFor: timingReasonSide(timing),
+        // LS1: every part that needs a reason (end first). A START entry with no checkInReasonOnFile
+        // means: ask why they arrived late/early and send it as arrivalReasonCode.
+        reasonsFor: timing.requiresReason ? timingReasonSides(timing) : [],
         checkInReasonOnFile: startReason,
+        arrivalReasonNeeded: timing.requiresReason && !startReason && timingReasonSides(timing).some((r) => r.part === 'START'),
+        ...(await this.getClockInArrivalReasons()),
       },
     };
   }
