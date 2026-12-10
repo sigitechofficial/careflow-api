@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ApprovalKind, Prisma } from '@prisma/client';
 import { ApprovalsService } from '../approvals/approvals.service';
@@ -52,6 +53,8 @@ import {
   operationalDayBounds,
 } from '../common/utils/operational-day.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { MinimumWageRatesService, type PayCardForCheck } from './minimum-wage-rates.service';
+import type { PayRuleForCheck } from './minimum-wage-rates.util';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
@@ -248,7 +251,13 @@ export class PayCardsService {
     private readonly audit: AuditLogsService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
     private readonly orgScope: OrgScopeService,
+    @Optional() private readonly minimumWage?: MinimumWageRatesService,
   ) {}
+
+  /** PAY1 (D42): hourly rates below the minimum wage (warn, block or off by the PAY_RATE_MIN_WAGE_CHECK setting). */
+  private minimumWageCheck(card: PayCardForCheck, mayBlock = true): Promise<string[]> {
+    return this.minimumWage ? this.minimumWage.checkPayCardOnSave(card, { mayBlock }) : Promise.resolve([]);
+  }
 
   /**
    * RP-40: pay cards a branch-limited user may see: organisation pay configuration (role, employment
@@ -335,6 +344,13 @@ export class PayCardsService {
       });
     }
     await this.assertPayCardCodeFree(dto.code.trim().toUpperCase());
+    const minimumWageWarnings = await this.minimumWageCheck({
+      assignmentLevel: dto.assignmentLevel ?? 'ORGANISATION_DEFAULT',
+      assignmentTargetId: dto.assignmentTargetId ?? null,
+      status: dto.status ?? 'DRAFT',
+      rules: mapPayRules(dto.rules),
+      appliesFrom: parseDateOnly(dto.effectiveFrom),
+    });
     try {
       const created = await this.prisma.$transaction(async (tx) => {
         const assignment = await buildPayCardAssignmentData(tx, dto);
@@ -389,7 +405,7 @@ export class PayCardsService {
         });
         return card;
       });
-      return { message: 'Pay card created', data: created };
+      return { message: 'Pay card created', data: created, warnings: minimumWageWarnings };
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException('A pay card with this code already exists');
@@ -447,6 +463,23 @@ export class PayCardsService {
         throw new BadRequestException('New rates cannot start after the card ends.');
       }
     }
+
+    const nextStatus = dto.status ?? existing.status;
+    const nextLevel = dto.assignmentLevel ?? existing.assignmentLevel;
+    const nextTarget = dto.assignmentTargetId !== undefined ? (dto.assignmentTargetId ?? null) : existing.assignmentTargetId;
+    const minimumWageWarnings = await this.minimumWageCheck(
+      {
+        assignmentLevel: nextLevel,
+        assignmentTargetId: nextTarget,
+        status: nextStatus,
+        rules: (nextRules ?? existing.rules),
+        appliesFrom: versionEffectiveFrom ?? (dto.effectiveFrom ? parseDateOnly(dto.effectiveFrom) : existing.effectiveFrom),
+      },
+      rulesChanged ||
+        nextStatus !== existing.status ||
+        nextLevel !== existing.assignmentLevel ||
+        nextTarget !== existing.assignmentTargetId,
+    );
 
     try {
       const updated = await this.prisma.$transaction(async (tx) => {
@@ -577,6 +610,7 @@ export class PayCardsService {
       return {
         message: createsVersion ? `Pay card updated — rates saved as version ${nextVersion}` : 'Pay card updated',
         data: updated,
+        warnings: minimumWageWarnings,
       };
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
@@ -730,6 +764,18 @@ export class PayCardsService {
       }
     }
 
+    // PAY1 (D42): the carer's own band, for a personal card and for an existing card given to them.
+    const chosenRules = dto.personalCard
+      ? (mapPayRules(dto.personalCard.rules) as unknown as PayRuleForCheck[])
+      : await this.prisma.payCardRule.findMany({ where: { payCardId: dto.payCardId!, supersededAt: null } });
+    const minimumWageWarnings = await this.minimumWageCheck({
+      assignmentLevel: 'INDIVIDUAL',
+      assignmentTargetId: employeeId,
+      status: 'ACTIVE',
+      rules: chosenRules,
+      appliesFrom: from,
+    });
+
     const newCardId = await this.prisma.$transaction(async (tx) => {
       let cardId: string;
       if (dto.personalCard) {
@@ -835,6 +881,7 @@ export class PayCardsService {
         affectedPricedVisitCount,
         gradeName: gradeChange?.name ?? null,
       },
+      warnings: minimumWageWarnings,
     };
   }
 

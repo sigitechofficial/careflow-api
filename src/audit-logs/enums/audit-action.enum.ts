@@ -669,6 +669,7 @@ export enum AuditAction {
   PAY_CARD_UPDATED = 'pay_card_updated',
   PAY_CARD_RATES_VERSIONED = 'pay_card_rates_versioned',
   PAY_CARD_DELETED = 'pay_card_deleted',
+  MINIMUM_WAGE_RATE_CHANGED = 'minimum_wage_rate_changed',
   EMPLOYEE_PAY_CARD_CHANGED = 'employee_pay_card_changed',
   WAGE_TYPE_UPDATED = 'wage_type_updated',
   BANK_HOLIDAY_CREATED = 'bank_holiday_created',

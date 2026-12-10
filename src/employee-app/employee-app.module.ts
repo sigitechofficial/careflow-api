@@ -1,3 +1,4 @@
+import { EmployeeEmergencyContactsModule } from '../employee-emergency-contacts/employee-emergency-contacts.module';
 import { ObservationEscalationModule } from '../service-user-observations/observation-escalation.module';
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
@@ -65,6 +66,7 @@ import { CareAlertsModule } from '../care-alerts/care-alerts.module';
     NotificationsModule,
     IncidentsModule,
     EmployeeComplianceModule,
+    EmployeeEmergencyContactsModule,
     PoliciesModule,
     EmployeeDocumentsModule,
     JwtModule.registerAsync({

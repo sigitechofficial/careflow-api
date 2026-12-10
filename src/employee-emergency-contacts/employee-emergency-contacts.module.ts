@@ -7,6 +7,8 @@ import { AuditLogsModule } from '../audit-logs/audit-logs.module';
   imports: [AuditLogsModule],
   controllers: [EmployeeEmergencyContactsController],
   providers: [EmployeeEmergencyContactsService],
+  // ME-P2 (D42): the carer app adds and corrects the carer's own contacts through the same service.
+  exports: [EmployeeEmergencyContactsService],
 })
 export class EmployeeEmergencyContactsModule {}
 

@@ -1,4 +1,21 @@
-import { Controller, Get, Param, ParseUUIDPipe, Req, Res, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { EmployeeEmergencyContactsService } from '../employee-emergency-contacts/employee-emergency-contacts.service';
+import { CreateEmergencyContactDto } from '../employee-emergency-contacts/dto/create-emergency-contact.dto';
+import { UpdateEmergencyContactDto } from '../employee-emergency-contacts/dto/update-emergency-contact.dto';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -9,14 +26,55 @@ import { EmployeeAppAuthGuard } from './guards/employee-app-auth.guard';
 import { EmployeeAppProfileService } from './employee-app-profile.service';
 
 /**
- * Carer "My profile" — read-only, scoped to JWT employeeId.
+ * Carer "My profile", scoped to JWT employeeId. Read-only, except the carer's own emergency contacts
+ * (ME-P2, D42; setting CARER_EDITS_EMERGENCY_CONTACTS).
  */
 @ApiTags('Employee App Profile')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, EmployeeAppAuthGuard)
 @Controller('employee-app/me')
 export class EmployeeAppProfileController {
-  constructor(private readonly profileService: EmployeeAppProfileService) {}
+  constructor(
+    private readonly profileService: EmployeeAppProfileService,
+    private readonly emergencyContacts: EmployeeEmergencyContactsService,
+    private readonly carePolicies: CarePolicyService,
+  ) {}
+
+  private async assertCanEditContacts() {
+    if ((await this.carePolicies.value<string>('CARER_EDITS_EMERGENCY_CONTACTS', {})) === 'NO') {
+      throw new ForbiddenException('Ask the office to change your emergency contacts.');
+    }
+  }
+
+  @Post('emergency-contacts')
+  @ApiOperation({ summary: 'Add one of my emergency contacts (setting: carers can change their own emergency contacts)' })
+  async addEmergencyContact(@CurrentUser() user: RequestUser, @Body() dto: CreateEmergencyContactDto, @Req() req: Request) {
+    await this.assertCanEditContacts();
+    return this.emergencyContacts.create(user.id, user.employeeId!, dto, getRequestAuditMeta(req));
+  }
+
+  @Patch('emergency-contacts/:contactId')
+  @ApiOperation({ summary: 'Correct one of my emergency contacts' })
+  async updateEmergencyContact(
+    @CurrentUser() user: RequestUser,
+    @Param('contactId', ParseUUIDPipe) contactId: string,
+    @Body() dto: UpdateEmergencyContactDto,
+    @Req() req: Request,
+  ) {
+    await this.assertCanEditContacts();
+    return this.emergencyContacts.update(user.id, user.employeeId!, contactId, dto, getRequestAuditMeta(req));
+  }
+
+  @Delete('emergency-contacts/:contactId')
+  @ApiOperation({ summary: 'Remove one of my emergency contacts' })
+  async removeEmergencyContact(
+    @CurrentUser() user: RequestUser,
+    @Param('contactId', ParseUUIDPipe) contactId: string,
+    @Req() req: Request,
+  ) {
+    await this.assertCanEditContacts();
+    return this.emergencyContacts.remove(user.id, user.employeeId!, contactId, getRequestAuditMeta(req));
+  }
 
   @Get('profile')
   @ApiOperation({

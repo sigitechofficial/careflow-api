@@ -39,7 +39,8 @@ export type CarePolicyGroup =
   | 'CARER_APP'
   | 'BODY_MAP'
   | 'CARE_RECORDS'
-  | 'MEDICINES';
+  | 'MEDICINES'
+  | 'PAY';
 
 export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   ALERTS: 'Alerts to the office',
@@ -48,6 +49,7 @@ export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   BODY_MAP: 'Body map',
   CARE_RECORDS: 'Tasks and observations',
   MEDICINES: 'Medicines',
+  PAY: 'Pay and charges',
 };
 
 export type CarePolicyOption = { value: string; label: string };
@@ -979,6 +981,95 @@ const bowelNotOpenedDays = wholeNumberRule(
   'a number of days',
 );
 
+// ---------------------------------------------------------------------------
+// PAY1 / PAY2 (D42): pay and charges
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_PAY_SHORT_VISIT_TOLERANCE = { minutes: 10, percent: 25 } as const;
+export const DEFAULT_CHARGE_SHORT_VISIT_TOLERANCE = { minutes: 5, percent: 10 } as const;
+
+const shortVisitRules: NumberRule[] = (
+  [
+    ['PAY', 'carer pay', 'paid', DEFAULT_PAY_SHORT_VISIT_TOLERANCE],
+    ['CHARGE', 'client charge', 'charged', DEFAULT_CHARGE_SHORT_VISIT_TOLERANCE],
+  ] as const
+).flatMap(([side, who, verb, defaults]) => [
+  wholeNumberRule(
+    {
+      key: `${side}_SHORT_VISIT_TOLERANCE_MINUTES`,
+      group: 'PAY',
+      label: `Short visit still ${verb} in full: up to (minutes short), ${who}`,
+      description: `A visit that ends early by no more than this (and no more than the % below) is ${verb} its planned length; otherwise the time on site. Off: always the time on site.`,
+      levels: ['ORGANISATION', 'SERVICE_USER'],
+      default: defaults.minutes,
+      decision: 'D42 (PAY2)',
+      unit: 'minutes',
+      min: 1,
+      max: 120,
+      allowOff: true,
+    },
+    'a number of minutes',
+  ),
+  wholeNumberRule(
+    {
+      key: `${side}_SHORT_VISIT_TOLERANCE_PERCENT`,
+      group: 'PAY',
+      label: `Short visit still ${verb} in full: up to (% of the visit), ${who}`,
+      description: `Caps the minutes above as a share of the planned length, so a short visit can't be ${verb} in full after a few minutes on site. Off: no cap.`,
+      levels: ['ORGANISATION', 'SERVICE_USER'],
+      default: defaults.percent,
+      decision: 'D42 (PAY2)',
+      unit: '%',
+      min: 1,
+      max: 100,
+      allowOff: true,
+    },
+    'a percentage',
+  ),
+]);
+
+export const PAY_RATE_MIN_WAGE_CHECK_OPTIONS: CarePolicyOption[] = [
+  { value: 'WARN', label: 'Warn' },
+  { value: 'BLOCK', label: 'Block' },
+  { value: 'OFF', label: 'Off' },
+];
+
+const payRateMinWageCheck = choiceRule(
+  {
+    key: 'PAY_RATE_MIN_WAGE_CHECK',
+    group: 'PAY',
+    label: 'Pay rate below the minimum wage',
+    description:
+      "Checks hourly pay card rates against the statutory minimum wage (Settings › Minimum wage rates) for the carer's age band, or the 21-and-over rate for cards not tied to one carer. Warn: saved with a warning. Block: not saved. The payroll run still checks each pay period and adds any top-up.",
+    levels: ['ORGANISATION'],
+    default: 'WARN',
+    decision: 'D42 (PAY1)',
+    options: PAY_RATE_MIN_WAGE_CHECK_OPTIONS,
+  },
+  'Choose warn, block or off.',
+);
+
+export const CARER_EMERGENCY_CONTACTS_OPTIONS: CarePolicyOption[] = [
+  { value: 'YES', label: 'Yes: carers add and correct their own' },
+  { value: 'NO', label: 'No: only the office changes them' },
+];
+
+/** ME-P2 (D42): before, the carer app could only show emergency contacts, so a carer with none could not add one. */
+const carerEditsEmergencyContacts = choiceRule(
+  {
+    key: 'CARER_EDITS_EMERGENCY_CONTACTS',
+    group: 'CARER_APP',
+    label: 'Carers can change their own emergency contacts in the app',
+    description:
+      'Every change is recorded in the audit log under the carer, and the office still sees and changes the contacts on the employee record.',
+    levels: ['ORGANISATION'],
+    default: 'YES',
+    decision: 'D42 (ME-P2)',
+    options: CARER_EMERGENCY_CONTACTS_OPTIONS,
+  },
+  'Choose yes or no.',
+);
+
 export const UNABLE_TO_START_FOLLOW_UP_REQUIRED_OPTIONS: CarePolicyOption[] = [
   { value: 'ALL', label: 'For every reason' },
   {
@@ -1409,6 +1500,9 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   fluidBelowTargetCheckHour,
   bowelLooseStoolAlertCount,
   bowelNotOpenedDays,
+  ...shortVisitRules,
+  payRateMinWageCheck,
+  carerEditsEmergencyContacts,
   handledAlertInBell,
   ...alertMinutesRules,
   urgentAlertEmail,

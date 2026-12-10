@@ -11768,6 +11768,28 @@ model SalariedHoursAnnualisation {
   @@schema("payroll")
 }
 
+/**
+ * PAY1 (D42): statutory minimum wage rates by band and the date they start (National Living Wage
+ * and National Minimum Wage). Edited in Settings > Minimum wage rates; the payroll minimum wage
+ * assessment and the pay card check read the row in force on the date.
+ * category: AGE_21_AND_OVER | AGE_18_TO_20 | UNDER_18 | APPRENTICE
+ */
+model MinimumWageRate {
+  id            String    @id @default(uuid()) @db.Uuid
+  category      String
+  effectiveFrom DateTime  @db.Date
+  hourlyRate    Decimal   @db.Decimal(8, 2)
+  note          String?
+  createdById   String?   @db.Uuid
+  updatedById   String?   @db.Uuid
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  @@index([category, effectiveFrom])
+  @@schema("billing")
+}
+
 model NmwPeriodAssessment {
   id                 String    @id @default(uuid()) @db.Uuid
   /// The visit pay run that made the assessment (time work). Empty for a UK payroll run.
