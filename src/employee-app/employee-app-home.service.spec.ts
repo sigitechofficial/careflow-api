@@ -36,11 +36,12 @@ describe('buildEmployeeAppHomeData', () => {
       date: '2026-08-04',
       organisationTimezone: 'Asia/Karachi',
       activeVisit: null,
+      openVisitsFromEarlierDays: [],
       visits: expect.any(Array),
       endOfShift: expect.objectContaining({ enabled: true }),
     });
     expect(Object.keys(data).sort()).toEqual(
-      ['activeVisit', 'date', 'endOfShift', 'organisationTimezone', 'visits'].sort(),
+      ['activeVisit', 'date', 'endOfShift', 'openVisitsFromEarlierDays', 'organisationTimezone', 'visits'].sort(),
     );
 
     expect(data.visits[0]).toEqual(
