@@ -75,6 +75,7 @@ import {
   type PolicyLinkRow,
   type PolicyMatchContext,
 } from './policy-targeting';
+import { normaliseKeyPointsInput, resolveKeyPoints } from './policy-key-points.util';
 
 type Db = PrismaService | Prisma.TransactionClient;
 
@@ -171,6 +172,7 @@ export class PoliciesService {
       titleSnapshot: string;
       contentJson: Prisma.JsonValue;
       contentHtml: string | null;
+      keyPoints?: Prisma.JsonValue;
       changeSummary: string | null;
       fileName?: string | null;
       mimeType?: string | null;
@@ -218,6 +220,8 @@ export class PoliciesService {
       titleSnapshot: row.titleSnapshot,
       contentJson: row.contentJson,
       contentHtml: row.contentHtml,
+      // Stored key points, or (never set) the ready-made "Key points for staff" heading; null = none.
+      keyPoints: resolveKeyPoints(row.keyPoints, row.contentHtml),
       changeSummary: row.changeSummary,
       fileName: row.fileName ?? null,
       mimeType: row.mimeType ?? null,
@@ -1087,6 +1091,9 @@ export class PoliciesService {
             ? { contentJson: dto.contentJson as Prisma.InputJsonValue }
             : {}),
           ...(dto.contentHtml !== undefined ? { contentHtml: sanitizeRichTextHtml(dto.contentHtml) } : {}),
+          ...(dto.keyPoints !== undefined
+            ? { keyPoints: normaliseKeyPointsInput(dto.keyPoints) as unknown as Prisma.InputJsonValue }
+            : {}),
           ...(dto.effectiveDate !== undefined ? { effectiveDate: this.toDateOnly(dto.effectiveDate) ?? null } : {}),
           ...(dto.reviewDate !== undefined ? { reviewDate: this.toDateOnly(dto.reviewDate) ?? null } : {}),
           ...(dto.acknowledgementRequired !== undefined
@@ -1775,6 +1782,7 @@ export class PoliciesService {
       id: string;
       contentJson: Prisma.JsonValue;
       contentHtml: string | null;
+      keyPoints?: Prisma.JsonValue;
       fileName?: string | null;
       mimeType?: string | null;
       fileSize?: number | null;
@@ -1803,6 +1811,11 @@ export class PoliciesService {
                 : source.contentJson
               : Prisma.JsonNull,
             contentHtml: reusePreviousContent ? source.contentHtml : null,
+            // Key points travel with the content they summarise.
+            keyPoints:
+              reusePreviousContent && source.keyPoints !== null && source.keyPoints !== undefined
+                ? (source.keyPoints as Prisma.InputJsonValue)
+                : Prisma.JsonNull,
             changeSummary: changeSummary ?? null,
             effectiveDate: source.effectiveDate,
             reviewDate: source.reviewDate,
@@ -1894,6 +1907,9 @@ export class PoliciesService {
           titleSnapshot: document.title,
           contentJson: dto.contentJson === undefined ? undefined : (dto.contentJson as Prisma.InputJsonValue),
           contentHtml: sanitizeOptionalRichTextHtml(dto.contentHtml ?? null),
+          ...(dto.keyPoints !== undefined
+            ? { keyPoints: normaliseKeyPointsInput(dto.keyPoints) as unknown as Prisma.InputJsonValue }
+            : {}),
           effectiveDate: this.toDateOnly(dto.effectiveDate) ?? null,
           reviewDate: this.toDateOnly(dto.reviewDate) ?? null,
           acknowledgementRequired: dto.acknowledgementRequired ?? false,

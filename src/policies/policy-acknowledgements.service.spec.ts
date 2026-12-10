@@ -84,11 +84,23 @@ describe('PolicyAcknowledgementsService', () => {
     expect(store.acks[0].status).toBe(PolicyAcknowledgementStatus.ACKNOWLEDGED);
   });
 
-  it('rejects acknowledging a policy that is not required for the employee', async () => {
+  it('optional policy (not marked required): can be acknowledged, with no due date', async () => {
+    const { service, store } = seed();
+    const opened = await service.getForEmployee('emp-anna', 'doc-3');
+    expect(opened.data.acknowledgement).toMatchObject({
+      required: false,
+      status: PolicyAcknowledgementStatus.VIEWED,
+      dueAt: null,
+      overdue: false,
+    });
+    const res = await service.acknowledgeForEmployee('emp-anna', 'doc-3');
+    expect(res.data).toMatchObject({ required: false, status: PolicyAcknowledgementStatus.ACKNOWLEDGED, dueAt: null });
+    expect(store.acks.find((a) => a.versionId === 'v3-0')?.channel).toBe('EMPLOYEE_APP');
+  });
+
+  it('rejects acknowledging a policy that does not apply to the employee', async () => {
     const { service, store, audit } = seed();
     const cara = webUser('cara@care.test');
-    // Not required at all.
-    await expect(service.acknowledgeForUser(cara, 'doc-3')).rejects.toBeInstanceOf(BadRequestException);
     // Required, but not for this audience (carers only).
     await expect(service.acknowledgeForUser(cara, 'doc-1')).rejects.toBeInstanceOf(BadRequestException);
     // Catalogue documents are never staff policies.
@@ -167,16 +179,53 @@ describe('PolicyAcknowledgementsService', () => {
     ]);
     expect(report.data.totals.overdue).toBe(2);
 
-    const notRequired = await service.documentReport(webUser('boss@care.test'), 'doc-3');
-    expect(notRequired.data.acknowledgementRequired).toBe(false);
-    expect(notRequired.data.rows).toEqual([]);
+    // Optional policy: everyone it applies to is listed, never overdue and with no due date.
+    const optional = await service.documentReport(webUser('boss@care.test'), 'doc-3');
+    expect(optional.data.acknowledgementRequired).toBe(false);
+    expect(optional.data.rows.length).toBeGreaterThan(0);
+    expect(optional.data.rows.every((r) => r.dueAt === null && !r.overdue)).toBe(true);
+  });
+
+  it('carer profile report: status, channel, overdue and branch scope', async () => {
+    const { service, store } = seed();
+    const boss = webUser('boss@care.test', { assignedLocationIds: null });
+    const before = await service.employeeReport(boss, 'emp-anna');
+    const refs = before.data.rows.map((r) => r.reference);
+    expect(refs).toEqual(expect.arrayContaining(['POL-1', 'POL-2']));
+    expect(before.data.rows.find((r) => r.reference === 'POL-1')).toMatchObject({ overdue: true, acknowledgementRequired: true });
+    expect(before.data.totals.acknowledged).toBe(0);
+    expect(before.data.totals.overdue).toBe(1);
+    expect(before.data.totals.total).toBe(before.data.rows.length);
+
+    store.acks.push({
+      id: 'a-web',
+      versionId: 'v2-0',
+      employeeId: 'emp-anna',
+      status: PolicyAcknowledgementStatus.ACKNOWLEDGED,
+      viewedAt: daysAgo(1),
+      acknowledgedAt: daysAgo(1),
+      channel: 'WEB',
+    });
+    const after = await service.employeeReport(boss, 'emp-anna');
+    expect(after.data.rows.find((r) => r.reference === 'POL-2')).toMatchObject({
+      status: 'ACKNOWLEDGED',
+      acknowledgedVia: 'WEB',
+    });
+    expect(after.data.totals.acknowledged).toBe(1);
+    expect(after.data.totals.notAcknowledged + after.data.totals.overdue + 1).toBe(after.data.totals.total);
+
+    await expect(
+      service.employeeReport(webUser('boss@care.test', { assignedLocationIds: ['loc-b'] }), 'emp-anna'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.employeeReport(boss, 'emp-missing')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('summary gives required / acknowledged / overdue per policy within branch scope', async () => {
     const { service } = seed();
     const res = await service.summary(webUser('boss@care.test', { assignedLocationIds: ['loc-a'] }));
     const byRef = Object.fromEntries(res.data.map((row) => [row.reference, row]));
-    expect(Object.keys(byRef).sort()).toEqual(['POL-1', 'POL-2']);
+    expect(Object.keys(byRef).sort()).toEqual(['POL-1', 'POL-2', 'POL-3']);
+    expect(byRef['POL-3']).toMatchObject({ acknowledgementRequired: false, acknowledged: 0, overdue: 0 });
     expect(byRef['POL-1']).toMatchObject({ required: 1, acknowledged: 0, overdue: 1 });
     expect(byRef['POL-2']).toMatchObject({ required: 2, acknowledged: 0, overdue: 0 });
   });

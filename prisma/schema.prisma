@@ -15049,6 +15049,9 @@ model PolicyVersion {
   titleSnapshot           String
   contentJson             Json?
   contentHtml             String?      @db.Text
+  /// Key points for staff, shown first in the carer app: { intro: string | null, points: string[] }.
+  /// Null when the office has not written any (library policies fall back to their "Key points for staff" heading).
+  keyPoints               Json?
   changeSummary           String?      @db.Text
   fileName                String?
   mimeType                String?

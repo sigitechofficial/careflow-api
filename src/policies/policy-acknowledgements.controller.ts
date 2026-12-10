@@ -43,6 +43,13 @@ export class PolicyAcknowledgementsController {
     return this.service.publishPreview(documentId);
   }
 
+  @Get('employees/:employeeId')
+  @Permissions('policies.acknowledgements.manage')
+  @ApiOperation({ summary: 'Carer profile: every policy the carer sees in the app, with acknowledgement status' })
+  employeeReport(@CurrentUser() user: RequestUser, @Param('employeeId', ParseUUIDPipe) employeeId: string) {
+    return this.service.employeeReport(user, employeeId);
+  }
+
   @Get('policies/:documentId')
   @Permissions('policies.acknowledgements.manage')
   @ApiOperation({ summary: 'Staff acknowledgements for the current published version of a policy' })

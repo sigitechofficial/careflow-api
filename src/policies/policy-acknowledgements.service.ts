@@ -26,6 +26,7 @@ import {
 import { formatVersionLabel } from './policy-status';
 import { policyIsVisible, type PolicyMatchContext } from './policy-targeting';
 import { contentDisposition, POLICY_UPLOAD_MIME, resolveSafePolicyPath } from './policy-upload.util';
+import { resolveKeyPoints } from './policy-key-points.util';
 
 const employeeSelect = {
   id: true,
@@ -84,7 +85,13 @@ const requiredVersionInclude = {
 export type RequiredVersion = Prisma.PolicyVersionGetPayload<{ include: typeof requiredVersionInclude }>;
 
 /** An acknowledgement row as loaded for status and reminders. */
-export type LoadedAck = AckRow & { employeeId: string; metadata: Prisma.JsonValue | null; updatedAt: Date };
+export type LoadedAck = AckRow & {
+  employeeId: string;
+  /** WEB | EMPLOYEE_APP: where the latest action came from. */
+  channel: string | null;
+  metadata: Prisma.JsonValue | null;
+  updatedAt: Date;
+};
 
 /** A staff member who still has to acknowledge the current published version of a policy. */
 export type OutstandingAcknowledgement = {
@@ -235,12 +242,16 @@ export class PolicyAcknowledgementsService {
   // Required versions
   // ---------------------------------------------------------------------------
 
-  /** Current PUBLISHED versions that need acknowledging (staff policies only, never catalogue). */
-  private async loadRequiredVersions(documentId?: string): Promise<RequiredVersion[]> {
+  /**
+   * Current PUBLISHED versions that need acknowledging (staff policies only, never catalogue).
+   * With includeOptional, every published policy: since 10 Dec 2026 staff can acknowledge any policy,
+   * and only the ones the office marked "must read and acknowledge" have a due date and reminders.
+   */
+  private async loadRequiredVersions(documentId?: string, includeOptional = false): Promise<RequiredVersion[]> {
     return this.prisma.policyVersion.findMany({
       where: {
         status: PolicyStatus.PUBLISHED,
-        acknowledgementRequired: true,
+        ...(includeOptional ? {} : { acknowledgementRequired: true }),
         ...(documentId ? { documentId } : {}),
         document: { deletedAt: null, isCatalogue: false },
       },
@@ -299,6 +310,7 @@ export class PolicyAcknowledgementsService {
         status: true,
         viewedAt: true,
         acknowledgedAt: true,
+        channel: true,
         metadata: true,
         updatedAt: true,
       },
@@ -319,13 +331,15 @@ export class PolicyAcknowledgementsService {
     now: Date,
   ): AcknowledgementState {
     const familyIds = new Set(family.map((v) => v.id));
-    return resolveAcknowledgementState({
+    const state = resolveAcknowledgementState({
       current: version,
       versions: family,
       acknowledgements: acknowledgements.filter((row) => row.versionId === version.id || familyIds.has(row.versionId)),
       employeeStartedAt: subject.startedAt,
       now,
     });
+    // Optional acknowledgement (office did not mark it required): no due date, never overdue.
+    return version.acknowledgementRequired ? state : { ...state, dueAt: null, overdue: false };
   }
 
   private iso(value: Date | null | undefined): string | null {
@@ -451,9 +465,6 @@ export class PolicyAcknowledgementsService {
     if (!version || !this.appliesTo(version, subject)) {
       return { version: null, visible: false, required: false, state: null };
     }
-    if (!version.acknowledgementRequired) {
-      return { version, visible: true, required: false, state: null };
-    }
     const families = await this.loadVersionFamilies([documentId]);
     const family = families.get(documentId) ?? [];
     const acks =
@@ -462,7 +473,7 @@ export class PolicyAcknowledgementsService {
         [subject.employeeId],
       )).get(subject.employeeId) ?? [];
     const state = this.stateFor(version, family, acks, subject, new Date());
-    return { version, visible: true, required: true, state };
+    return { version, visible: true, required: version.acknowledgementRequired, state };
   }
 
   private statusPayload(
@@ -488,7 +499,7 @@ export class PolicyAcknowledgementsService {
     resolved: Awaited<ReturnType<PolicyAcknowledgementsService['resolveForSubject']>>,
     actor: Actor,
   ) {
-    if (!resolved.required || !resolved.version || !resolved.state) return resolved;
+    if (!resolved.version || !resolved.state) return resolved;
     if (resolved.state.status !== PolicyAcknowledgementStatus.PENDING) return resolved;
     const now = new Date();
     await this.prisma.policyAcknowledgement.upsert({
@@ -516,7 +527,7 @@ export class PolicyAcknowledgementsService {
     meta?: RequestAuditMeta,
   ) {
     const resolved = await this.resolveForSubject(subject, documentId);
-    if (!resolved.required || !resolved.version || !resolved.state) {
+    if (!resolved.version || !resolved.state) {
       throw new BadRequestException('You do not need to acknowledge this policy');
     }
     if (resolved.state.status === PolicyAcknowledgementStatus.ACKNOWLEDGED) {
@@ -600,7 +611,7 @@ export class PolicyAcknowledgementsService {
     return subject;
   }
 
-  /** Web: record that the signed-in user opened the policy. Not-required policies are a no-op. */
+  /** Web: record that the signed-in user opened the policy (any published policy that applies to them). */
   async recordViewedForUser(user: RequestUser, documentId: string) {
     const employeeId = await this.findEmployeeIdForUser(user);
     const subject = employeeId ? await this.loadSubject(employeeId) : null;
@@ -641,11 +652,10 @@ export class PolicyAcknowledgementsService {
   /**
    * Employee App › Help & policies (2 Dec 2026): published policies the office tagged "Carer app" that apply to
    * this carer. Read-only list (user decision: no read-by / overdue in the app for now). Opening one uses
-   * getForEmployee, which only records a view for policies that need acknowledging.
+   * getForEmployee, which records the view (10 Dec 2026: every policy can be acknowledged).
    */
-  async listCarerAppPolicies(employeeId: string) {
-    const subject = await this.loadSubject(employeeId);
-    if (!subject) return { data: { items: [] as Array<Record<string, unknown>> } };
+  /** Policies the carer sees in the app (tagged "Carer app" or required), with their state. */
+  private async carerAppStates(subject: AcknowledgementSubject, now = new Date()) {
     const versions = await this.prisma.policyVersion.findMany({
       where: {
         status: PolicyStatus.PUBLISHED,
@@ -664,20 +674,72 @@ export class PolicyAcknowledgementsService {
       include: requiredVersionInclude,
       orderBy: { titleSnapshot: 'asc' },
     });
-    const items = versions
-      .filter((version) => this.appliesTo(version, subject))
-      .map((version) => ({
+    const mine = versions.filter((version) => this.appliesTo(version, subject));
+    const families = await this.loadVersionFamilies(mine.map((v) => v.documentId));
+    const acks =
+      (await this.loadAcknowledgements(
+        [...new Set([...mine.map((v) => v.id), ...[...families.values()].flat().map((v) => v.id)])],
+        [subject.employeeId],
+      )).get(subject.employeeId) ?? [];
+    return mine.map((version) => {
+      const state = this.stateFor(version, families.get(version.documentId) ?? [], acks, subject, now);
+      const acknowledgedVia = state.acknowledgedVersionId
+        ? acks.find((row) => row.versionId === state.acknowledgedVersionId)?.channel ?? null
+        : null;
+      return { version, state, acknowledgedVia };
+    });
+  }
+
+  async listCarerAppPolicies(employeeId: string) {
+    const subject = await this.loadSubject(employeeId);
+    if (!subject) return { data: { items: [] as Array<Record<string, unknown>> } };
+    // My status per policy (10 Dec 2026), so the app can split "To acknowledge" and "Acknowledged".
+    const items = (await this.carerAppStates(subject)).map(({ version, state }) => ({
+      documentId: version.documentId,
+      reference: version.document.reference,
+      title: version.document.title,
+      category: version.document.primaryCategory?.name ?? null,
+      versionLabel: formatVersionLabel(version.versionMajor, version.versionMinor),
+      publishedAt: this.iso(version.publishedAt),
+      acknowledgement: { required: version.acknowledgementRequired, ...this.mapState(state) },
+    }));
+    return { data: { items } };
+  }
+
+  /**
+   * Admin carer profile → Policies tab (10 Dec 2026): the same policies the carer sees in the app,
+   * with status, date, channel and due date. Manager branch scope applies.
+   */
+  async employeeReport(user: RequestUser, employeeId: string) {
+    const subject = await this.loadSubject(employeeId);
+    if (!subject || !employeeInManagerScope(user.assignedLocationIds, subject.branchIds)) {
+      throw new NotFoundException('Employee not found');
+    }
+    const rows = (await this.carerAppStates(subject))
+      .map(({ version, state, acknowledgedVia }) => ({
         documentId: version.documentId,
         reference: version.document.reference,
         title: version.document.title,
         category: version.document.primaryCategory?.name ?? null,
         versionLabel: formatVersionLabel(version.versionMajor, version.versionMinor),
         publishedAt: this.iso(version.publishedAt),
-      }));
-    return { data: { items } };
+        acknowledgementRequired: version.acknowledgementRequired,
+        ...this.mapState(state),
+        acknowledgedVia,
+      }))
+      .sort((a, b) => a.title.localeCompare(b.title));
+    const acknowledged = rows.filter((r) => r.status === PolicyAcknowledgementStatus.ACKNOWLEDGED).length;
+    const overdue = rows.filter((r) => r.status !== PolicyAcknowledgementStatus.ACKNOWLEDGED && r.overdue).length;
+    return {
+      data: {
+        employeeId,
+        name: subject.name,
+        totals: { total: rows.length, acknowledged, notAcknowledged: rows.length - acknowledged - overdue, overdue },
+        rows,
+      },
+    };
   }
 
-  /** Employee App: the policy content plus my status; records VIEWED. */
   async getForEmployee(employeeId: string, documentId: string, portalAccountId?: string) {
     const subject = await this.requireSubject(employeeId);
     const resolved = await this.resolveForSubject(subject, documentId);
@@ -703,6 +765,8 @@ export class PolicyAcknowledgementsService {
         // Sanitised again on the way out: carers' devices render it, and rows saved before save-time
         // sanitising may hold anything.
         contentHtml: isUpload ? null : sanitizeOptionalRichTextHtml(version.contentHtml),
+        // Shown first in the app, before the complete policy (10 Dec 2026). Null: show the complete policy.
+        keyPoints: resolveKeyPoints(version.keyPoints, version.contentHtml),
         file: isUpload
           ? {
               fileName: version.fileName,
@@ -780,7 +844,7 @@ export class PolicyAcknowledgementsService {
       dueWithinDays: POLICY_ACKNOWLEDGEMENT_DUE_DAYS,
       branchScoped: user.assignedLocationIds != null,
     };
-    if (!published || !published.acknowledgementRequired) {
+    if (!published) {
       return { data: { ...base, totals: summariseAcknowledgementStates([]), rows: [] } };
     }
 
@@ -796,13 +860,19 @@ export class PolicyAcknowledgementsService {
     const now = new Date();
     const rows = subjects
       .map((subject) => {
-        const state = this.stateFor(published, family, acks.get(subject.employeeId) ?? [], subject, now);
+        const own = acks.get(subject.employeeId) ?? [];
+        const state = this.stateFor(published, family, own, subject, now);
+        // Where the counting acknowledgement was made (App or Web), for the manager report.
+        const acknowledgedVia = state.acknowledgedVersionId
+          ? own.find((row) => row.versionId === state.acknowledgedVersionId)?.channel ?? null
+          : null;
         return {
           employeeId: subject.employeeId,
           name: subject.name,
           branch: subject.branchName,
           jobTitle: subject.jobTitle,
           ...this.mapState(state),
+          acknowledgedVia,
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -812,7 +882,7 @@ export class PolicyAcknowledgementsService {
 
   /** Per published policy needing acknowledgement: required / acknowledged / overdue (manager branch scope). */
   async summary(user: RequestUser) {
-    const versions = await this.loadRequiredVersions();
+    const versions = await this.loadRequiredVersions(undefined, true);
     if (!versions.length) return { data: [] };
     const subjects = (await this.loadAllSubjects()).filter((subject) =>
       employeeInManagerScope(user.assignedLocationIds, subject.branchIds),
@@ -836,6 +906,7 @@ export class PolicyAcknowledgementsService {
         reference: version.document.reference,
         title: version.document.title,
         versionLabel: formatVersionLabel(version.versionMajor, version.versionMinor),
+        acknowledgementRequired: version.acknowledgementRequired,
         required: totals.required,
         acknowledged: totals.acknowledged,
         overdue: totals.overdue,
