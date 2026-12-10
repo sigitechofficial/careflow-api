@@ -7518,6 +7518,10 @@ model MedicationAdministrationEvent {
   minutesFromDue          Int?
   /// Why a scheduled dose was given outside its window (JRY-79).
   timingExceptionReason   String?                        @db.VarChar(500)
+  /// MD4: the given time is before the carer clocked in (only when MED_DOSE_TIME_RULE allows it, with a note).
+  givenBeforeClockIn      Boolean                        @default(false)
+  /// MD4 / MD5: outside its window, before clock-in, or a carer correction, and MED_TIMING_REVIEW puts it in the review queue.
+  timingNeedsReview       Boolean                        @default(false)
   isActive                Boolean                        @default(true)
   createdAt               DateTime                       @default(now())
   updatedAt               DateTime                       @updatedAt

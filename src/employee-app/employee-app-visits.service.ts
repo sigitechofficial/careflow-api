@@ -5,7 +5,8 @@ import {
   type ResolvedManualCheckInReason,
 } from './manual-check-in-reason.util';
 import { checkInLogDetail } from './check-in-display.util';
-import { OBS_ENTRY_MAX_FIELDS } from '../care-policies/care-policy.catalog';
+import { DEFAULT_MED_MAX_MINUTES_BEFORE_CLOCK_IN, OBS_ENTRY_MAX_FIELDS } from '../care-policies/care-policy.catalog';
+import { checkDoseGivenTime, doseDueAt } from '../medications/medication-dose-timing.util';
 import {
   evaluateObservationEntryMax,
   evaluateTaskConsent,
@@ -2002,6 +2003,8 @@ export class EmployeeAppVisitsService {
             label: MEDICATION_WITNESS_ABSENT_REASON_LABELS[code],
           })),
         },
+        /** MD4 / JRY-79: which dose times are accepted and the dose window, so the app can ask first. */
+        medicineSettings: await this.medicineSettingsForApp(ctx.job.serviceUserId),
       },
     };
   }
@@ -3956,6 +3959,47 @@ export class EmployeeAppVisitsService {
     return { data: response };
   }
 
+  /** MD8: the carer's login (portal account user), so their writes are not shown as "System". */
+  private async carerUserId(employeeId: string): Promise<string | null> {
+    const account = await this.prisma.employeePortalAccount
+      .findUnique({ where: { employeeId }, select: { userId: true } })
+      .catch(() => null);
+    return account?.userId ?? null;
+  }
+
+  /** MD4 / MD5: the office's dose-time and review rules for this client. */
+  private async medicineTimingPolicy(serviceUserId: string) {
+    if (!this.carePolicies) {
+      return {
+        timeRule: 'WITHIN_VISIT',
+        maxMinutesBeforeClockIn: DEFAULT_MED_MAX_MINUTES_BEFORE_CLOCK_IN,
+        review: 'REVIEW',
+      };
+    }
+    const scope = { serviceUserId };
+    return {
+      timeRule: await this.carePolicies.value<string>('MED_DOSE_TIME_RULE', scope),
+      maxMinutesBeforeClockIn: await this.carePolicies.value<number>('MED_DOSE_MAX_MINUTES_BEFORE_CLOCK_IN'),
+      review: await this.carePolicies.value<string>('MED_TIMING_REVIEW', scope),
+    };
+  }
+
+  /** What the app needs to ask before saving a dose (MD4, JRY-79). */
+  private async medicineSettingsForApp(serviceUserId: string) {
+    const policy = await this.medicineTimingPolicy(serviceUserId);
+    const mar = parseMarSettings(
+      await this.prisma.organisationGeneralSettings.findFirst({ select: MAR_SETTINGS_SELECT }),
+    );
+    return {
+      doseTimeRule: policy.timeRule,
+      maxMinutesBeforeClockIn: policy.maxMinutesBeforeClockIn,
+      requireCheckIn: mar.requireCheckIn,
+      doseWindowMode: mar.windowMode,
+      doseWindowMinutes: mar.windowMinutes,
+      timingReasonMinLength: MAR_CORRECTION_REASON_MIN_LENGTH,
+    };
+  }
+
   /** RC1 / D2: ALLOW, AT_ADDRESS or CLOCK_IN_FIRST for this visit's client and branch. */
   private async unableToStartBeforeClockIn(ctx: {
     job: { serviceUserId: string };
@@ -4480,13 +4524,30 @@ export class EmployeeAppVisitsService {
         contractError('NOT_CHECKED_IN', 'Clock in to the visit before recording medication');
       }
     }
+    // MD4: the time given (sent as deviceRecordedAt) must be real: never in the future, and not
+    // before the carer clocked in unless MED_DOSE_TIME_RULE allows it (with a note).
+    const medPolicy = await this.medicineTimingPolicy(ctx.job.serviceUserId);
+    const carerAllocation = ctx.job.allocations.find((a) => a.employeeId === employeeId);
+    const checkedInAt = checkedInAtOf(ctx.checkIn);
+    const clockInAt =
+      carerAllocation?.actualStartDateTime ??
+      ctx.primaryVisit.actualStartDateTime ??
+      (checkedInAt ? new Date(checkedInAt) : null);
+    const timeCheck = checkDoseGivenTime({
+      givenAt: recordedAt,
+      now: new Date(),
+      clockInAt,
+      rule: medPolicy.timeRule,
+      maxMinutesBeforeClockIn: medPolicy.maxMinutesBeforeClockIn,
+      note: dto.notes,
+      timeZone: ctx.timeZone,
+    });
+    if (!timeCheck.ok) contractError(timeCheck.code, timeCheck.message);
+    // MD6: the dose's own slot time on the day nearest the visit (an overnight visit keeps its
+    // 23:00 dose on the right day); PRN has no due time.
     const dueAt =
       !isPrn && schedule?.dueTime
-        ? combineOperationalDateAndHm(
-            dayKeyInTimeZone(ctx.primaryVisit.scheduledStartDateTime, ctx.timeZone),
-            formatHm(schedule.dueTime) ?? '',
-            ctx.timeZone,
-          )
+        ? doseDueAt(ctx.primaryVisit.scheduledStartDateTime, formatHm(schedule.dueTime), ctx.timeZone)
         : null;
     const minutesFromDue =
       dueAt && !Number.isNaN(dueAt.getTime())
@@ -4526,8 +4587,8 @@ export class EmployeeAppVisitsService {
         coCarers: this.coCarerWitnessOptions(employeeId, ctx),
       },
     );
-    const timeGiven =
-      dto.timeGiven?.trim() || formatHmInTimeZone(recordedAt, ctx.timeZone);
+    // MD4: one source of truth: the clock-face time is the given instant in the organisation's zone.
+    const timeGiven = formatHmInTimeZone(recordedAt, ctx.timeZone);
     const roundRow = ctx.medicationRoundCode
       ? await this.prisma.medicationAdministrationRound.findFirst({
           where: { code: ctx.medicationRoundCode, deletedAt: null, isActive: true },
@@ -4559,6 +4620,8 @@ export class EmployeeAppVisitsService {
     // different outcome is a correction that needs a reason, creates a new record and marks the
     // old one superseded (it stays on file). Serialise per visit + medicine so two saves arriving
     // together cannot both become the current record.
+    // MD8: the carer's login, so the activity log shows them rather than "System".
+    const carerUserId = await this.carerUserId(employeeId);
     const { saved: created, previous, unchanged } = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`mar-dose:${ctx.primaryVisit.id}:${med.id}`}))`;
       const previous = isPrn
@@ -4620,10 +4683,17 @@ export class EmployeeAppVisitsService {
         prnOverLimitDetail: prnOverLimit,
       };
 
+      // MD4 / MD5: outside the window, before clock-in, or a carer's correction goes to the
+      // medicines review queue when MED_TIMING_REVIEW says so.
+      const timingNeedsReview =
+        medPolicy.review === 'REVIEW' &&
+        (outsideWindowMinutes != null || timeCheck.beforeClockIn || Boolean(previous));
       const saved = await tx.medicationAdministrationEvent.create({
         data: {
           ...doseFields,
           ...overLimitFields,
+          givenBeforeClockIn: timeCheck.beforeClockIn,
+          timingNeedsReview,
           serviceUserId: ctx.job.serviceUserId,
           serviceUserMedicationId: med.id,
           // The dose's own due time (JRY-79); PRN and unscheduled doses keep the visit start.
@@ -4660,7 +4730,7 @@ export class EmployeeAppVisitsService {
       // Every MAR record is audited when it is written, with the record it replaces if any.
       await this.auditLogs.logAudit({
         tx,
-        userId: undefined,
+        userId: carerUserId ?? undefined,
         module: AuditModule.MEDICATION,
         action: AuditAction.MEDICATION_ADMINISTERED,
         recordType: 'MedicationAdministrationEvent',
@@ -4741,6 +4811,17 @@ export class EmployeeAppVisitsService {
       serverConfirmedAt: new Date().toISOString(),
       auditRecordId,
       progress: this.buildProgress(progress, medProgress),
+      /** MD4 / MD6 / JRY-79: when the dose was due and how the given time compares. */
+      timing: {
+        dueAt: dueAt?.toISOString() ?? null,
+        timeGiven: created.timeGiven,
+        minutesFromDue: created.minutesFromDue,
+        outsideWindow: outsideWindowMinutes != null,
+        timingExceptionReason: created.timingExceptionReason,
+        givenBeforeClockIn: created.givenBeforeClockIn,
+        needsReview: created.timingNeedsReview,
+      },
+      corrected: Boolean(previous),
     };
 
     await this.mergeEmployeeAppMeta(jobId, (ea) => ({

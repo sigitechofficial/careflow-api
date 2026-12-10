@@ -38,7 +38,8 @@ export type CarePolicyGroup =
   | 'INCIDENTS'
   | 'CARER_APP'
   | 'BODY_MAP'
-  | 'CARE_RECORDS';
+  | 'CARE_RECORDS'
+  | 'MEDICINES';
 
 export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   ALERTS: 'Alerts to the office',
@@ -46,6 +47,7 @@ export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   CARER_APP: 'Carer app',
   BODY_MAP: 'Body map',
   CARE_RECORDS: 'Tasks and observations',
+  MEDICINES: 'Medicines',
 };
 
 export type CarePolicyOption = { value: string; label: string };
@@ -1068,6 +1070,87 @@ const handledAlertInBell = choiceRule(
   'Choose what happens to a handled alert.',
 );
 
+/**
+ * MD4 (run 18): which given times a carer may record. A time in the future (over 5 minutes) is never
+ * accepted, and a change never overwrites the original record (record-keeping floor, not a setting).
+ */
+export const MED_DOSE_TIME_RULE_OPTIONS: CarePolicyOption[] = [
+  { value: 'WITHIN_VISIT', label: 'Between clock-in and now' },
+  {
+    value: 'EARLIER_WITH_NOTE',
+    label: 'Earlier than clock-in with a note (office reviews it)',
+  },
+];
+
+const medDoseTimeRule = choiceRule(
+  {
+    key: 'MED_DOSE_TIME_RULE',
+    group: 'MEDICINES',
+    label: 'Time a carer can give for a dose',
+    description:
+      'A dose time before the carer arrived would also hide a PRN "too soon" warning. "Earlier than clock-in" is for a dose given just before clocking in; it needs a note and goes to the medicines review queue.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 'WITHIN_VISIT',
+    decision: 'D38 (MD4)',
+    options: MED_DOSE_TIME_RULE_OPTIONS,
+  },
+  'Choose which dose times are accepted.',
+);
+
+export const DEFAULT_MED_MAX_MINUTES_BEFORE_CLOCK_IN = 120;
+
+const medDoseMaxMinutesBeforeClockIn: NumberRule = {
+  kind: 'number',
+  key: 'MED_DOSE_MAX_MINUTES_BEFORE_CLOCK_IN',
+  group: 'MEDICINES',
+  label: 'Furthest a dose time can be before clock-in',
+  description:
+    'Used only when "Earlier than clock-in with a note" is chosen above.',
+  levels: ['ORGANISATION'],
+  default: DEFAULT_MED_MAX_MINUTES_BEFORE_CLOCK_IN,
+  decision: 'D38 (MD4)',
+  unit: 'minutes',
+  min: 5,
+  max: 1440,
+  allowOff: false,
+  parse(raw) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      throw new CarePolicyValueError('Enter a number of minutes.');
+    }
+    const v = Math.floor(raw);
+    if (v < 5 || v > 1440)
+      throw new CarePolicyValueError('Minutes must be between 5 and 1440.');
+    return v;
+  },
+};
+
+/** MD5 / D15: a dose given outside due time ± the medicine's tolerance is always saved and flagged. */
+
+/**
+ * MD5 (run 18), on JRY-79: the dose window itself (off / reason / refuse) and its width are
+ * Settings › Dom Care › Medication recording (marDoseWindowMode, marDoseWindowMinutes). This only
+ * decides whether the doses that need a second look go to the medicines review queue.
+ */
+export const MED_TIMING_REVIEW_OPTIONS: CarePolicyOption[] = [
+  { value: 'REVIEW', label: 'Put them in the medicines review queue' },
+  { value: 'RECORD', label: 'Record only (the office alert still goes)' },
+];
+
+const medTimingReview = choiceRule(
+  {
+    key: 'MED_TIMING_REVIEW',
+    group: 'MEDICINES',
+    label: 'Doses outside their time, before clock-in, or corrected',
+    description:
+      'A dose given outside its window (with the carer’s reason), a dose time before the carer clocked in, and a carer’s correction of a dose already recorded. "Review" puts each in the medicines review queue until a manager signs it off.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 'REVIEW',
+    decision: 'D38 (MD4 / MD5), on JRY-78 / JRY-79',
+    options: MED_TIMING_REVIEW_OPTIONS,
+  },
+  'Choose whether these doses are reviewed.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
@@ -1094,6 +1177,9 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   alertDigest,
   alertDigestHour,
   alertOrgWideRoles,
+  medDoseTimeRule,
+  medDoseMaxMinutesBeforeClockIn,
+  medTimingReview,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

@@ -180,9 +180,10 @@ export class MedicationAdministrationService {
     }
 
     if (query.needsReview) {
-      // Missed/refused-type outcomes, plus PRN doses given over their limits.
+      // Missed/refused-type outcomes, PRN doses over their limits, and (MD4 / MD5, MED_TIMING_REVIEW)
+      // doses outside their window, before clock-in, or corrected by the carer.
       delete where.status;
-      where.OR = [{ status: { in: REVIEWABLE_STATUSES } }, { prnOverLimit: true }];
+      where.OR = [{ status: { in: REVIEWABLE_STATUSES } }, { prnOverLimit: true }, { timingNeedsReview: true }];
       where.managerReviewedAt = null;
     }
 
@@ -512,7 +513,7 @@ export class MedicationAdministrationService {
     });
     if (!existing) throw new NotFoundException('Medication administration event not found');
 
-    if (!REVIEWABLE_STATUSES.includes(existing.status) && !existing.prnOverLimit) {
+    if (!REVIEWABLE_STATUSES.includes(existing.status) && !existing.prnOverLimit && !existing.timingNeedsReview) {
       throw new BadRequestException('This administration status does not require manager review');
     }
     if (existing.managerReviewedAt) {
