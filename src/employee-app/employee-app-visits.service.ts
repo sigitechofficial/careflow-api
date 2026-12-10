@@ -3123,17 +3123,14 @@ export class EmployeeAppVisitsService {
 
   async complete(employeeId: string, jobId: string, dto: EmployeeAppVisitCompleteDto) {
     await this.assertOperationsUnlocked(employeeId, jobId);
-    // The clock-out time comes from the phone; trust it under the same rules as clock-in.
-    if (dto.actualEndDateTime) {
-      dto = {
-        ...dto,
-        actualEndDateTime: resolveDeviceEventTime(
-          dto.actualEndDateTime,
-          new Date(),
-        ).at.toISOString(),
-      };
-    }
+    // RT10 (run 30): the finish the carer sends is not clamped here. VW-02
+    // (resolveTrustedCompletionTimes, below) is the one trust rule for it: it refuses a future
+    // finish, keeps the carer's finish as CARER_REPORTED, and holds the visit for office review
+    // when it is far from when the server received it. A clamp here used to replace any finish
+    // older than 24 hours with "now", so a visit left open from an earlier day ("When did you
+    // leave?") was recorded as ending at sync time, with a false overrun.
     const ctx = await this.loadJobForEmployee(employeeId, jobId);
+    this.assertEndAfterClockIn(ctx, employeeId, dto.actualEndDateTime);
     const role = resolveCarerRole(employeeId, ctx.job.requiredCarers, ctx.job.allocations);
 
     // Support on double-up: end this carer's attendance only — visit stays open for lead.
@@ -4157,6 +4154,25 @@ export class EmployeeAppVisitsService {
     };
   }
 
+  /** RT10: a finish the carer gives must be after their clock-in (any age; VW-02 flags late ones). */
+  private assertEndAfterClockIn(
+    ctx: { job: VisitJobRow; primaryVisit: VisitJobRow['visits'][number]; timeZone: string },
+    employeeId: string,
+    actualEndDateTime: string | undefined,
+  ) {
+    if (!actualEndDateTime) return;
+    const end = new Date(actualEndDateTime);
+    if (Number.isNaN(end.getTime())) return;
+    const mine = ctx.job.allocations.find((a) => a.employeeId === employeeId);
+    const start = mine?.actualStartDateTime ?? ctx.primaryVisit.actualStartDateTime ?? null;
+    if (start && end.getTime() <= start.getTime()) {
+      contractError(
+        'END_BEFORE_CLOCK_IN',
+        `The finish time must be after you clocked in (${formatHmInTimeZone(start, ctx.timeZone)}).`,
+      );
+    }
+  }
+
   /** RT8: the arrival reason this carer gave at check-in, if any. */
   private checkInReasonOnFile(metadata: Prisma.JsonValue | undefined, employeeId: string): string | null {
     const meta = this.parseMetadata(metadata);
@@ -4180,8 +4196,16 @@ export class EmployeeAppVisitsService {
     const mine = ctx.job.allocations.find((a) => a.employeeId === employeeId);
     const start = mine?.actualStartDateTime ?? ctx.primaryVisit.actualStartDateTime ?? null;
     if (!start) contractError('NOT_CLOCKED_IN', 'Clock in to this visit first.');
-    const end = actualEndDateTime ? new Date(actualEndDateTime) : new Date();
-    if (Number.isNaN(end.getTime())) validationError('actualEndDateTime must be an ISO date-time');
+    // RT10: the same end /complete uses (VW-02): the carer's time, refused when in the future or
+    // not after clock-in, and never later than now.
+    const now = new Date();
+    const asked = actualEndDateTime ? new Date(actualEndDateTime) : now;
+    if (Number.isNaN(asked.getTime())) validationError('actualEndDateTime must be an ISO date-time');
+    if (asked.getTime() > now.getTime() + 2 * 60_000) {
+      validationError('The finish time cannot be in the future.');
+    }
+    this.assertEndAfterClockIn(ctx, employeeId, asked.toISOString());
+    const end = asked.getTime() > now.getTime() ? now : asked;
     const timing = await this.housekeeping.previewClockOutTiming(jobId, start, end, partial);
     const startReason = this.checkInReasonOnFile(ctx.job.metadata, employeeId);
     const kind = timing.durationExceptions.some((c) => c === 'EARLY_END' || c === 'ACTUAL_SHORT_VISIT')
