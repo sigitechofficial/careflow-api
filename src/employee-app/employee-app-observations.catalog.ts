@@ -223,7 +223,7 @@ function numericField(
         ? 'Enter e.g. 72'
         : unit === '%'
           ? 'Enter e.g. 96'
-          : unit === 'rpm'
+          : unit === 'rpm' || unit === 'breaths/min'
             ? 'Enter e.g. 16'
             : unit === '°C' || unit === 'C'
               ? 'Enter e.g. 36.6'
