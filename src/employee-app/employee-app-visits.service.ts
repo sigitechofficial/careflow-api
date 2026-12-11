@@ -379,7 +379,12 @@ import {
   type CoCarerPresenceRecord,
 } from './employee-app-multi-carer.util';
 import type { EmployeeAppCoCarerPresenceDto } from './dto/employee-app-co-carer-presence.dto';
-import { CARER_VISIBLE_RISK_WHERE, findCarerVisibleIa } from './employee-app-ia-source.util';
+import {
+  CARER_VISIBLE_RISK_WHERE,
+  currentCarerRisks,
+  findCarerVisibleIa,
+  onePerRiskType,
+} from './employee-app-ia-source.util';
 
 import { visitPurposeForJob } from './visit-purpose.util';
 import { isFluidType, normaliseFluidRecord } from '../service-user-observations/observation-fluid.util';
@@ -8312,7 +8317,7 @@ export class EmployeeAppVisitsService {
 
   private async loadOverviewExtras(ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>) {
     const suId = ctx.job.serviceUserId;
-    const [allergies, openRisks, flash, carePlans, ia, progress, medProgress, bodyMapHandover, medSupport, sosAlerts, iaSubmissionMeta] =
+    const [allergies, openRiskRows, flash, carePlans, ia, progress, medProgress, bodyMapHandover, medSupport, sosAlerts, iaSubmissionMeta] =
       await Promise.all([
         this.loadAllergies(suId),
         this.prisma.initialAssessmentRiskRecord.findMany({
@@ -8330,7 +8335,7 @@ export class EmployeeAppVisitsService {
               ],
             },
           },
-          select: { riskType: true, riskLevel: true, description: true },
+          select: { riskType: true, riskLevel: true, description: true, supersededBySubmissionId: true },
         }),
         this.prisma.serviceUserFlashMessage.findFirst({
           where: { serviceUserId: suId, ...activeServiceUserFlashMessageWhere() },
@@ -8367,7 +8372,9 @@ export class EmployeeAppVisitsService {
         findCarerVisibleIa(this.prisma, suId, { metadata: true }),
       ]);
 
-    const riskTags = openRisks.map((r) => ({
+    // DC1: the current risks only, and one header chip per risk type (the highest level).
+    const openRisks = currentCarerRisks(openRiskRows);
+    const riskTags = onePerRiskType(openRisks).map((r) => ({
       id: r.riskType.toLowerCase(),
       label: riskLabel(r.riskType),
       tone: 'warning' as Tone,

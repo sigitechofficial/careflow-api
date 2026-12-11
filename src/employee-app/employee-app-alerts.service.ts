@@ -19,7 +19,11 @@ import {
   type ServiceUserAlertItem,
 } from './service-user-alert-mapping.util';
 import { loadCprIaReport, resolveCprStatus } from './employee-app-cpr-status.util';
-import { CARER_VISIBLE_RISK_WHERE, withoutUnreviewedIaRows } from './employee-app-ia-source.util';
+import {
+  CARER_VISIBLE_RISK_WHERE,
+  currentCarerRisks,
+  withoutUnreviewedIaRows,
+} from './employee-app-ia-source.util';
 
 /**
  * Aggregates service-user safety alerts for the carer app into one prioritised feed.
@@ -89,7 +93,7 @@ export class EmployeeAppAlertsService {
           status: InitialAssessmentRiskStatus.OPEN,
           ...CARER_VISIBLE_RISK_WHERE,
         },
-        select: { id: true, riskType: true, riskLevel: true, description: true },
+        select: { id: true, riskType: true, riskLevel: true, description: true, supersededBySubmissionId: true },
       }),
     ]);
 
@@ -142,7 +146,8 @@ export class EmployeeAppAlertsService {
     // Active flash / office note is surfaced on the visit overview as its own
     // "Office note" card — keep it out of the Safety & alerts feed.
 
-    for (const r of risks) {
+    // DC1: not a record a newer assessment has recorded again (the current one carries it).
+    for (const r of currentCarerRisks(risks)) {
       const a = mapIaRiskToAlert({
         id: r.id,
         riskType: r.riskType,

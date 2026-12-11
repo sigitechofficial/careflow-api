@@ -40,6 +40,33 @@ export async function findCarerVisibleIa<S extends Prisma.InitialAssessmentSubmi
 }
 
 /** Risk records carers may see: from a submitted or reviewed IA only (never a draft). */
+/**
+ * DC1: the risks a carer should see now. A record that a newer assessment recorded again
+ * (supersededBySubmissionId) stays OPEN until the office decides on it, by design. While a current
+ * record of the same type exists, the carer sees only the current one. When there is no current
+ * record, the older one still shows, so a risk never disappears from the app.
+ */
+export function currentCarerRisks<T extends { riskType: string; supersededBySubmissionId: string | null }>(
+  rows: T[],
+): T[] {
+  const typesWithCurrent = new Set(rows.filter((r) => !r.supersededBySubmissionId).map((r) => r.riskType));
+  return rows.filter((r) => !r.supersededBySubmissionId || !typesWithCurrent.has(r.riskType));
+}
+
+const RISK_LEVEL_RANK: Record<string, number> = { HIGH: 3, MEDIUM: 2, LOW: 1 };
+
+/** DC1: one entry per risk type (a header chip), keeping the highest level; first-seen order. */
+export function onePerRiskType<T extends { riskType: string; riskLevel: string }>(rows: T[]): T[] {
+  const byType = new Map<string, T>();
+  for (const row of rows) {
+    const kept = byType.get(row.riskType);
+    if (!kept || (RISK_LEVEL_RANK[row.riskLevel] ?? 0) > (RISK_LEVEL_RANK[kept.riskLevel] ?? 0)) {
+      byType.set(row.riskType, row);
+    }
+  }
+  return [...byType.values()];
+}
+
 export const CARER_VISIBLE_RISK_WHERE = {
   submission: { status: { in: CARER_VISIBLE_IA_STATUSES }, deletedAt: null },
 } satisfies Prisma.InitialAssessmentRiskRecordWhereInput;
