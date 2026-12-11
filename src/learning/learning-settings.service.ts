@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { LearningFailedAttemptFeedback } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpsertLearningSettingsDto } from './dto/learning.dto';
 
@@ -18,6 +19,7 @@ export class LearningSettingsService {
     defaultCertificateValidityDays: number;
     allowCourseAccessAfterExpiry: boolean;
     allowCourseRetakeAfterPass: boolean;
+    defaultFailedAttemptFeedback: LearningFailedAttemptFeedback;
     complianceCalculationMode: string;
     taskRoleId: string | null;
     updatedAt: Date;
@@ -34,6 +36,7 @@ export class LearningSettingsService {
       defaultCertificateValidityDays: row.defaultCertificateValidityDays,
       allowCourseAccessAfterExpiry: row.allowCourseAccessAfterExpiry,
       allowCourseRetakeAfterPass: row.allowCourseRetakeAfterPass,
+      defaultFailedAttemptFeedback: row.defaultFailedAttemptFeedback,
       complianceCalculationMode: row.complianceCalculationMode,
       taskRoleId: row.taskRoleId,
       updatedAt: row.updatedAt.toISOString(),

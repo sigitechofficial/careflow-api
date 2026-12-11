@@ -13588,6 +13588,15 @@ enum LearningQuestionType {
   @@schema("learning")
 }
 
+/// LN4: after a failed quiz attempt, show the score only, which questions were wrong, or the correct answers.
+enum LearningFailedAttemptFeedback {
+  SCORE_ONLY
+  WRONG_QUESTIONS
+  CORRECT_ANSWERS
+
+  @@schema("learning")
+}
+
 enum LearningPathwayStatus {
   DRAFT
   PUBLISHED
@@ -13820,6 +13829,8 @@ model LearningCourse {
   requiresTrainingEvent       Boolean                 @default(false)
   passingScore                Int?
   maximumAttempts             Int?
+  /// LN4: what a carer sees after a failed quiz attempt; null = the organisation's setting.
+  failedAttemptFeedback       LearningFailedAttemptFeedback?
   certificateEnabled          Boolean                 @default(false)
   certificateValidityDays     Int?
   refresherFrequencyDays      Int?
@@ -14575,6 +14586,8 @@ model LearningSettings {
   defaultCertificateValidityDays            Int      @default(365)
   allowCourseAccessAfterExpiry              Boolean  @default(false)
   allowCourseRetakeAfterPass                Boolean  @default(false)
+  /// LN4: what a carer sees after a failed quiz attempt, unless the course sets its own.
+  defaultFailedAttemptFeedback              LearningFailedAttemptFeedback @default(SCORE_ONLY)
   complianceCalculationMode                 String   @default("HYBRID")
   /// Role that gets Learning tasks in My tasks (18 Nov 2026). Null = the Admin role.
   taskRoleId                                String?  @db.Uuid

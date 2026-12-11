@@ -60,6 +60,7 @@ export class LearningCoursesService {
       requiresTrainingEvent: row.requiresTrainingEvent,
       passingScore: row.passingScore,
       maximumAttempts: row.maximumAttempts,
+      failedAttemptFeedback: row.failedAttemptFeedback,
       certificateEnabled: row.certificateEnabled,
       certificateValidityDays: row.certificateValidityDays,
       refresherFrequencyDays: row.refresherFrequencyDays,
