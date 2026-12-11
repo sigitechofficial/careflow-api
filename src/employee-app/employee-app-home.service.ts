@@ -368,6 +368,8 @@ export class EmployeeAppHomeService {
           lastName: row.lastName,
         },
         visitType: row.visitTypeShort,
+        /** VC1-N: the client's address, the same text as the active visit's directions.address. */
+        address: row.address.formatted || null,
         scheduledStart: row.scheduledStart,
         scheduledEnd: row.scheduledEnd,
         scheduledStartIso: row.scheduledStartIso,
