@@ -51,7 +51,7 @@ export class EmployeeAppNotificationsController {
   @Get()
   @ApiOperation({
     summary:
-      'My notifications, newest first (meta.nextCursor, meta.unreadCount)',
+      'My notifications, newest first: { items, nextCursor, unreadCount, retentionDays }',
   })
   list(
     @CurrentUser() user: RequestUser,

@@ -120,9 +120,10 @@ export class EmployeeNotificationInboxService {
       select: ROW_SELECT,
     });
     const page = rows.slice(0, take);
+    // Contract agreed with the carer app (NT1).
     return {
-      data: page.map(toContract),
-      meta: {
+      data: {
+        items: page.map(toContract),
         nextCursor: rows.length > take ? page[page.length - 1].id : null,
         unreadCount: await this.unreadCountFor(employeeId),
         retentionDays: await this.retentionDays(),
@@ -131,7 +132,7 @@ export class EmployeeNotificationInboxService {
   }
 
   async unreadCount(employeeId: string) {
-    return { data: { unreadCount: await this.unreadCountFor(employeeId) } };
+    return { data: { count: await this.unreadCountFor(employeeId) } };
   }
 
   /** One notification; `id` is the row id or the push's notificationId. */
@@ -139,17 +140,16 @@ export class EmployeeNotificationInboxService {
     return { data: toContract(await this.findOwn(employeeId, id)) };
   }
 
+  /** Idempotent: an already-read row keeps its first readAt. Returns the row. */
   async markRead(employeeId: string, id: string) {
     const row = await this.findOwn(employeeId, id);
-    if (!row.readAt) {
-      await this.prisma.employeeNotification.update({
-        where: { id: row.id },
-        data: { readAt: new Date() },
-      });
-    }
-    return {
-      data: { id: row.id, unreadCount: await this.unreadCountFor(employeeId) },
-    };
+    if (row.readAt) return { data: toContract(row) };
+    const updated = await this.prisma.employeeNotification.update({
+      where: { id: row.id },
+      data: { readAt: new Date() },
+      select: ROW_SELECT,
+    });
+    return { data: toContract(updated) };
   }
 
   async markAllRead(employeeId: string) {
@@ -157,7 +157,7 @@ export class EmployeeNotificationInboxService {
       where: { employeeId, readAt: null },
       data: { readAt: new Date() },
     });
-    return { data: { marked: count, unreadCount: 0 } };
+    return { data: { updated: count } };
   }
 
   private async findOwn(employeeId: string, id: string): Promise<Row> {

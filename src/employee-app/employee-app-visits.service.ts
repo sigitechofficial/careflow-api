@@ -1,5 +1,5 @@
 import { MEDICATION_PROMPT_TASK_KEY } from '../care-policies/care-policy.catalog';
-import { medicationPromptOutcomeFromMar } from './medication/medication-prompt-task.util';
+import { isMarAutoCompletion, medicationPromptOutcomeFromMar } from './medication/medication-prompt-task.util';
 import { humaniseCode } from '../notifications/notification-kinds';
 import { medicineIsTimeSensitive } from '../scheduling/time-sensitive-visit.util';
 import { carerMayUpdateBodyMapRecord } from '../body-map/body-map-carer-updates.util';
@@ -1818,6 +1818,8 @@ export class EmployeeAppVisitsService {
       this.resolveProgress(ctx),
     ]);
 
+    // X22: the organisation's (or client's) Medication prompt task setting.
+    const medicationPromptMode = await this.medicationPromptTask(ctx.job.serviceUserId);
     const tasks = (raw.data.tasks as Array<Record<string, unknown>>).map((task) => {
       const name = String(task.name ?? '');
       const groupCode = String(task.groupCode ?? '');
@@ -1907,6 +1909,10 @@ export class EmployeeAppVisitsService {
         linkedTypeCode: obsLink?.linkedTypeCode ?? null,
         observationTypeCode: obsLink?.observationTypeCode ?? null,
         moduleLink,
+        /** X22: this MAR-linked task completes itself once every dose due on the visit is recorded. */
+        autoCompletesFromMar: moduleLink?.id === 'emar' && medicationPromptMode === 'AUTO_FROM_MAR',
+        /** X22: it was completed from the MAR (not saved by a carer). */
+        completedFromMar: isMarAutoCompletion(typeof task.notes === 'string' ? task.notes : null),
         /** Canonical dual-carer flag (from TaskCatalogueTask.requiresMultipleCarers). */
         twoPerson: twoPersonFlags.twoPerson,
         /** Alias for mobile copy (“Your presence needed”); same as twoPerson. */
@@ -1961,7 +1967,7 @@ export class EmployeeAppVisitsService {
         /** TK7 / TK8: reason list, what partial / declined needs, and the consent mode. */
         taskOutcomeSettings: raw.data.taskOutcomeSettings,
         /** X22: AUTO_FROM_MAR (the Medication prompt task completes from the MAR) or SEPARATE_SIGN_OFF. */
-        medicationPromptTask: await this.medicationPromptTask(ctx.job.serviceUserId),
+        medicationPromptTask: medicationPromptMode,
         requiredTasks: tasks,
         optionalTasks: [],
         tasks,
@@ -8116,6 +8122,19 @@ export class EmployeeAppVisitsService {
           completedAt: now,
           completedById: input.completedById ?? input.employeeId,
         },
+      });
+      // Same visit history as a carer's task save, credited to the same carer.
+      await this.visitTimeline.upsertEvent({
+        scheduledJobId: input.jobId,
+        eventType: 'task',
+        sourceType: 'task',
+        sourceId: match.id,
+        title: String(match.task.name ?? 'Task').trim() || 'Task',
+        detail: `${taskOutcomeTimelineDetail(fromMar.outcome)} (from the MAR)`,
+        tone: taskOutcomeTimelineTone(fromMar.outcome),
+        occurredAt: now,
+        createdByEmployeeId: input.completedById ?? input.employeeId,
+        writeIdempotencyKey: `mar-auto:${input.jobId}:${match.id}`,
       });
     }
   }

@@ -9,6 +9,16 @@ const RECORDED_STATUSES = new Set<MedicationAdministrationStatus>([
   MedicationAdministrationStatus.HELD,
 ]);
 
+/** X22: how an auto-completed task's note starts, so the app can say "Completed from the MAR". */
+export const MAR_AUTO_COMPLETION_NOTE_PREFIX = 'Completed from the MAR';
+
+export function isMarAutoCompletion(notes: string | null | undefined): boolean {
+  return (
+    typeof notes === 'string' &&
+    notes.startsWith(MAR_AUTO_COMPLETION_NOTE_PREFIX)
+  );
+}
+
 export function isRecordedDoseStatus(
   status: MedicationAdministrationStatus,
 ): boolean {
@@ -45,11 +55,11 @@ export function medicationPromptOutcomeFromMar(
   if (notGiven.length === 0) {
     return {
       outcome: 'COMPLETED',
-      notes: 'Completed from the MAR: every dose due on this visit was given.',
+      notes: `${MAR_AUTO_COMPLETION_NOTE_PREFIX}: every dose due on this visit was given.`,
     };
   }
   return {
     outcome: 'PARTIAL',
-    notes: `Completed from the MAR: ${notGiven.join('; ')} (reason on the MAR).`,
+    notes: `${MAR_AUTO_COMPLETION_NOTE_PREFIX}: ${notGiven.join('; ')} (reason on the MAR).`,
   };
 }

@@ -1551,8 +1551,8 @@ const carerNotificationRetentionDays = wholeNumberRule(
 /** X22: the visit's "Medication prompt" task when the MAR already records the round. */
 export const MEDICATION_PROMPT_TASK_KEY = 'MEDICATION_PROMPT_TASK';
 export const MEDICATION_PROMPT_TASK_OPTIONS: CarePolicyOption[] = [
-  { value: 'AUTO_FROM_MAR', label: 'Complete it from the MAR when every due dose is recorded' },
-  { value: 'SEPARATE_SIGN_OFF', label: 'The carer signs it off separately' },
+  { value: 'AUTO_FROM_MAR', label: 'Auto-complete from MAR' },
+  { value: 'SEPARATE_SIGN_OFF', label: 'Require separate sign-off' },
 ];
 
 const medicationPromptTask = choiceRule(

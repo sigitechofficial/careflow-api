@@ -146,9 +146,9 @@ describe('carer notification inbox (NT1)', () => {
     };
     expect(call.where).toEqual({ employeeId: 'e1' });
     expect(call.take).toBe(3);
-    expect(res.data.map((d) => d.id)).toEqual(['n1', 'n2']);
-    expect(res.data[0].open).toEqual({ screen: 'VISIT', id: 'j1' });
-    expect(res.meta).toEqual({
+    expect(res.data.items.map((d) => d.id)).toEqual(['n1', 'n2']);
+    expect(res.data.items[0].open).toEqual({ screen: 'VISIT', id: 'j1' });
+    expect(res.data).toMatchObject({
       nextCursor: 'n2',
       unreadCount: 2,
       retentionDays: 90,
@@ -162,8 +162,24 @@ describe('carer notification inbox (NT1)', () => {
       id: 'row',
       readAt: null,
     });
+    employeeNotification.update.mockResolvedValueOnce({
+      id: 'row',
+      pushId: id,
+      kind: 'VISIT_ASSIGN',
+      title: 't',
+      body: 'b',
+      openScreen: 'VISIT',
+      openId: 'j1',
+      readAt: new Date('2026-12-11T10:00:00Z'),
+      createdAt: new Date('2026-12-11T09:00:00Z'),
+    });
     const inbox = new EmployeeNotificationInboxService(prisma, policies(90));
-    await inbox.markRead('e1', id);
+    const read = await inbox.markRead('e1', id);
+    expect(read.data).toMatchObject({
+      id: 'row',
+      readAt: '2026-12-11T10:00:00.000Z',
+      open: { screen: 'VISIT', id: 'j1' },
+    });
     expect(employeeNotification.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { employeeId: 'e1', OR: [{ id }, { pushId: id }] },
@@ -172,6 +188,7 @@ describe('carer notification inbox (NT1)', () => {
     expect(employeeNotification.update).toHaveBeenCalledWith({
       where: { id: 'row' },
       data: { readAt: expect.any(Date) as Date },
+      select: expect.any(Object) as object,
     });
     employeeNotification.findFirst.mockResolvedValueOnce(null);
     await expect(inbox.markRead('e2', id)).rejects.toMatchObject({

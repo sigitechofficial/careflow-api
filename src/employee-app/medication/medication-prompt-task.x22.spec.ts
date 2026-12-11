@@ -1,5 +1,8 @@
 import { MedicationAdministrationStatus as S } from '@prisma/client';
-import { medicationPromptOutcomeFromMar } from './medication-prompt-task.util';
+import {
+  isMarAutoCompletion,
+  medicationPromptOutcomeFromMar,
+} from './medication-prompt-task.util';
 import {
   carePolicyRule,
   MEDICATION_PROMPT_TASK_KEY,
@@ -64,5 +67,20 @@ describe('Medication prompt task from the MAR (X22)', () => {
     expect(rule).toBeDefined();
     expect(rule?.default).toBe('AUTO_FROM_MAR');
     expect(rule?.levels).toEqual(['ORGANISATION', 'SERVICE_USER']);
+  });
+
+  it('an auto-completed task is recognisable from its note; a carer note is not', () => {
+    const auto = medicationPromptOutcomeFromMar(
+      due,
+      new Map([
+        ['a', S.REFUSED],
+        ['b', S.GIVEN],
+      ]),
+    );
+    expect(isMarAutoCompletion(auto?.notes)).toBe(true);
+    expect(isMarAutoCompletion('Abeeha gave the tablets with water')).toBe(
+      false,
+    );
+    expect(isMarAutoCompletion(null)).toBe(false);
   });
 });
