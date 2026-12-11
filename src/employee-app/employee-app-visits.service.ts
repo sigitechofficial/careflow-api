@@ -1,3 +1,5 @@
+import { MEDICATION_PROMPT_TASK_KEY } from '../care-policies/care-policy.catalog';
+import { medicationPromptOutcomeFromMar } from './medication/medication-prompt-task.util';
 import { humaniseCode } from '../notifications/notification-kinds';
 import { medicineIsTimeSensitive } from '../scheduling/time-sensitive-visit.util';
 import { carerMayUpdateBodyMapRecord } from '../body-map/body-map-carer-updates.util';
@@ -1958,6 +1960,8 @@ export class EmployeeAppVisitsService {
         windowEnd: raw.data.windowEnd,
         /** TK7 / TK8: reason list, what partial / declined needs, and the consent mode. */
         taskOutcomeSettings: raw.data.taskOutcomeSettings,
+        /** X22: AUTO_FROM_MAR (the Medication prompt task completes from the MAR) or SEPARATE_SIGN_OFF. */
+        medicationPromptTask: await this.medicationPromptTask(ctx.job.serviceUserId),
         requiredTasks: tasks,
         optionalTasks: [],
         tasks,
@@ -4394,6 +4398,12 @@ export class EmployeeAppVisitsService {
           }),
       },
     };
+  }
+
+  /** X22: MEDICATION_PROMPT_TASK for this client (default: complete it from the MAR). */
+  private async medicationPromptTask(serviceUserId: string): Promise<string> {
+    if (!this.carePolicies) return 'AUTO_FROM_MAR';
+    return this.carePolicies.value<string>(MEDICATION_PROMPT_TASK_KEY, { serviceUserId });
   }
 
   /** RT6: MED_FULLY_MET_DOSES for this client (default "every dose given"). */
@@ -7991,6 +8001,8 @@ export class EmployeeAppVisitsService {
     medicationRoundCode?: string | null;
   }) {
     if (!input.visitEnd) return;
+    // X22: the organisation (or client) may want the carer to sign the task off separately.
+    if ((await this.medicationPromptTask(input.serviceUserId)) !== 'AUTO_FROM_MAR') return;
 
     const visitDate = dayKeyInTimeZone(input.visitStart, input.timeZone);
     const { start, end } = operationalDayBounds(visitDate, input.timeZone);
@@ -8018,6 +8030,7 @@ export class EmployeeAppVisitsService {
       },
       select: {
         id: true,
+        medicationName: true,
         ...VISIT_DUE_MEDICATION_SELECT,
         schedules: {
           where: { deletedAt: null, isActive: true, dueTime: { not: null } },
@@ -8031,16 +8044,16 @@ export class EmployeeAppVisitsService {
     const dueCount = dueMeds.length;
     if (dueCount === 0) return;
 
-    // Count medicines whose dose on THIS visit is given: several records for one dose
-    // are one medicine, and another dose of the same medicine that day does not count.
+    // X22: the latest record of each medicine's dose for THIS visit (several records for one dose
+    // are one medicine; another dose of the same medicine that day does not count). Any recorded
+    // outcome answers the prompt; a dose not given makes the task Partial (RT6 / D47).
     const visitWindow = { startHm, endHm };
-    const givenCount = pickVisitDoseRecords(
+    const picked = pickVisitDoseRecords(
       await this.prisma.medicationAdministrationEvent.findMany({
         where: {
           serviceUserId: input.serviceUserId,
           deletedAt: null,
           supersededAt: null,
-          status: MedicationAdministrationStatus.GIVEN,
           OR: [
             { scheduledDateTime: { gte: start, lte: end } },
             { actualDateTime: { gte: start, lte: end } },
@@ -8048,12 +8061,16 @@ export class EmployeeAppVisitsService {
           serviceUserMedicationId: { in: dueMeds.map((m) => m.id) },
         },
         orderBy: { createdAt: 'desc' },
-        select: VISIT_DOSE_RECORD_SELECT,
+        select: { ...VISIT_DOSE_RECORD_SELECT, status: true },
       }),
       new Map(dueMeds.map((m) => [m.id, dueTimesInVisitWindow(m.schedules, visitWindow)])),
       { visitId: input.visitId, window: visitWindow, timeZone: input.timeZone },
-    ).size;
-    if (givenCount < dueCount) return;
+    );
+    const fromMar = medicationPromptOutcomeFromMar(
+      dueMeds.map((m) => ({ medicationId: m.id, name: m.medicationName })),
+      new Map([...picked].map(([id, r]) => [id, r.status])),
+    );
+    if (!fromMar) return;
 
     // Visit tasks attach by clock window, same as the medicines checked above.
     const assignments = await this.loadVisitWindowAssignments({
@@ -8092,10 +8109,10 @@ export class EmployeeAppVisitsService {
           medicationRoundCode:
             input.medicationRoundCode ?? match.medicationRoundCode ?? undefined,
           isAdHoc: false,
-          isCompleted: true,
-          recordedValue: 'COMPLETED',
-          outcome: 'COMPLETED',
-          notes: null,
+          isCompleted: fromMar.outcome === 'COMPLETED',
+          recordedValue: fromMar.outcome,
+          outcome: fromMar.outcome,
+          notes: fromMar.notes,
           completedAt: now,
           completedById: input.completedById ?? input.employeeId,
         },

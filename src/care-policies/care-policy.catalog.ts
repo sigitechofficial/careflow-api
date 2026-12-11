@@ -1526,6 +1526,28 @@ const medFullyMetDoses = choiceRule(
   'Choose what Fully met needs from the doses due on the visit.',
 );
 
+/** X22: the visit's "Medication prompt" task when the MAR already records the round. */
+export const MEDICATION_PROMPT_TASK_KEY = 'MEDICATION_PROMPT_TASK';
+export const MEDICATION_PROMPT_TASK_OPTIONS: CarePolicyOption[] = [
+  { value: 'AUTO_FROM_MAR', label: 'Complete it from the MAR when every due dose is recorded' },
+  { value: 'SEPARATE_SIGN_OFF', label: 'The carer signs it off separately' },
+];
+
+const medicationPromptTask = choiceRule(
+  {
+    key: MEDICATION_PROMPT_TASK_KEY,
+    group: 'MEDICINES',
+    label: 'Medication prompt task',
+    description:
+      'When every dose due on the visit is recorded on the MAR, the "Medication prompt" task can complete itself (Partial, with the MAR outcomes as its note, if any dose was not given), or the carer can sign it off separately.',
+    levels: ['ORGANISATION', 'SERVICE_USER'],
+    default: 'AUTO_FROM_MAR',
+    decision: 'D57 (X22)',
+    options: MEDICATION_PROMPT_TASK_OPTIONS,
+  },
+  'Choose how the Medication prompt task is completed.',
+);
+
 /** MD9 (run 24): a PRN dose inside its minimum gap or over its 24-hour maximum. */
 export const PRN_LIMIT_RULE_OPTIONS: CarePolicyOption[] = [
   { value: 'BLOCK', label: 'Block the dose' },
@@ -1613,6 +1635,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   officeCheckOutOpenVisit,
   prnLimitRule,
   medFullyMetDoses,
+  medicationPromptTask,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));
