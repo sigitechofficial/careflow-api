@@ -1178,9 +1178,9 @@ model OrganisationGeneralSettings {
   /// RP-90: a rota reset always keeps visits starting within this many hours from now (0–168).
   domRotaResetNoticeHours              Int                        @default(24)
   /// JRY-183: allow "Reset to planned" on one visit (default on; while off only the manager override resets).
-  domVisitResetEnabled     Boolean @default(true)
+  domVisitResetEnabled                 Boolean                    @default(true)
   /// JRY-183: a visit whose planned start is more than this many hours ago needs the manager override (default 72).
-  domVisitResetWindowHours Int     @default(72)
+  domVisitResetWindowHours             Int                        @default(72)
   domShowWeeklyHours                   Boolean                    @default(true)
   domShowServiceUserName               Boolean                    @default(true)
   /// When true, carers blocked by a service user still appear in schedule pickers (marked, not assignable).
@@ -1293,16 +1293,46 @@ model OrganisationGeneralSettings {
   @@schema("identity")
 }
 
-model Employee {
-  id String @id @default(uuid()) @db.Uuid
+/// RC14: the level a care-policy value is set at (most specific wins: service user → branch → organisation).
+enum CarePolicyLevel {
+  ORGANISATION
+  BRANCH
+  SERVICE_USER
 
-  isActive    Boolean   @default(true)
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  deletedAt   DateTime?
-  createdById String?   @db.Uuid
-  updatedById String?   @db.Uuid
-  deletedById String?   @db.Uuid
+  @@schema("identity")
+}
+
+/// RC14: one admin-set value of a care-policy rule at one level. The rule catalogue (keys, options,
+/// defaults, allowed levels) lives in code (care-policies/care-policy.catalog.ts); a rule with no row
+/// anywhere uses its catalogue default. Every change is also written to audit.AuditLog.
+model CarePolicySetting {
+  id          String          @id @default(uuid()) @db.Uuid
+  ruleKey     String          @db.VarChar(80)
+  level       CarePolicyLevel
+  /// "ORGANISATION" for the organisation value; the branch (Location) or service user id otherwise.
+  scopeKey    String          @db.VarChar(64)
+  value       Json
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  updatedById String?         @db.Uuid
+
+  @@unique([ruleKey, level, scopeKey])
+  @@index([level, scopeKey])
+  @@schema("identity")
+}
+
+model Employee {
+  id                     String            @id @default(uuid()) @db.Uuid
+  bodyMapRecordsRecorded BodyMapRecord[]   @relation("BodyMapRecordRecordedBy")
+  bodyMapAuditActions    BodyMapAuditLog[] @relation("BodyMapAuditActorEmployee")
+
+  isActive       Boolean                @default(true)
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+  deletedAt      DateTime?
+  createdById    String?                @db.Uuid
+  updatedById    String?                @db.Uuid
+  deletedById    String?                @db.Uuid
   /// How the record was made: by the office (ADMIN), or by the carer in the Care app (CARE_APP_SIGNUP).
   creationSource EmployeeCreationSource @default(ADMIN)
 
@@ -1330,26 +1360,26 @@ model Employee {
   liveInPreferredCarerLinks ServiceUserLiveInPreferredCarer[]  @relation("LiveInPreferredEmployee")
   liveInBlockedCarerLinks   ServiceUserLiveInBlockedCarer[]    @relation("LiveInBlockedEmployee")
 
-  medicationAdministrations          MedicationAdministrationEvent[] @relation("MedAdministeredBy")
-  medicationAdministrationsWitnessed MedicationAdministrationEvent[] @relation("MedWitnessEmployee")
-  medicationReviews                  MedicationReview[]              @relation("MedReviewedBy")
-  medicationStockRecords             MedicationStockRecord[]         @relation("MedStockRecordedBy")
-  visitActionsCompleted              VisitAction[]                   @relation("VisitActionCompletedBy")
-  visitTaskCompletions               ScheduledVisitTaskCompletion[]  @relation("VisitTaskCompletedBy")
+  medicationAdministrations          MedicationAdministrationEvent[]  @relation("MedAdministeredBy")
+  medicationAdministrationsWitnessed MedicationAdministrationEvent[]  @relation("MedWitnessEmployee")
+  medicationReviews                  MedicationReview[]               @relation("MedReviewedBy")
+  medicationStockRecords             MedicationStockRecord[]          @relation("MedStockRecordedBy")
+  visitActionsCompleted              VisitAction[]                    @relation("VisitActionCompletedBy")
+  visitTaskCompletions               ScheduledVisitTaskCompletion[]   @relation("VisitTaskCompletedBy")
   jobAllocations                     JobAllocation[]
   visitAttendanceEvents              VisitAttendanceEvent[]
   visitCareConsentsCaptured          VisitCareConsent[]
   visitPlanSlotCarerAssignments      VisitPlanSlotCarerAssignment[]
-  observationsRecorded               ServiceUserObservation[]        @relation("ObservationRecordedByEmployee")
-  observationPhotosUploaded          ServiceUserObservationPhoto[]   @relation("ObservationPhotoUploadedByEmployee")
+  observationsRecorded               ServiceUserObservation[]         @relation("ObservationRecordedByEmployee")
+  observationPhotosUploaded          ServiceUserObservationPhoto[]    @relation("ObservationPhotoUploadedByEmployee")
   scheduleRuns                       ScheduleRun[]
   portalAccount                      EmployeePortalAccount?
   hoursMonthlyReviews                EmployeeHoursMonthlyReview[]
   absenceRecords                     EmployeeAbsenceRecord[]
   hrProfile                          EmployeeHRProfile?
-  hrDirectReports                    EmployeeHRProfile[]             @relation("HrReportingManager")
-  vacanciesAsHiringManager           Vacancy[]                       @relation("VacancyHiringManager")
-  convertedCandidates                Candidate[]                     @relation("CandidateConvertedEmployee")
+  hrDirectReports                    EmployeeHRProfile[]              @relation("HrReportingManager")
+  vacanciesAsHiringManager           Vacancy[]                        @relation("VacancyHiringManager")
+  convertedCandidates                Candidate[]                      @relation("CandidateConvertedEmployee")
   deviceTokens                       EmployeeDeviceToken[]
   visitPushReceipts                  CarerVisitPushReceipt[]
   supervisionAttendances             SupervisionAttendee[]
@@ -1800,25 +1830,25 @@ model EmployeeHoursMonthlyReview {
 }
 
 model EmployeePortalAccount {
-  id                 String    @id @default(uuid()) @db.Uuid
-  employeeId         String    @unique @db.Uuid
-  email              String    @unique
-  passwordHash       String
-  isEnabled          Boolean   @default(false)
-  refreshTokenHash   String?
-  lastLoginAt        DateTime?
-  lastSeenAt         DateTime?
-  lastLoginIp        String?
-  lastLoginUserAgent String?
+  id                  String                    @id @default(uuid()) @db.Uuid
+  employeeId          String                    @unique @db.Uuid
+  email               String                    @unique
+  passwordHash        String
+  isEnabled           Boolean                   @default(false)
+  refreshTokenHash    String?
+  lastLoginAt         DateTime?
+  lastSeenAt          DateTime?
+  lastLoginIp         String?
+  lastLoginUserAgent  String?
   /// When the person chose their own password; null while their invitation link is unused.
-  passwordSetAt      DateTime?
+  passwordSetAt       DateTime?
   /// The same person's office login: one password for both (kept in step whenever either is set).
-  userId             String?   @unique @db.Uuid
+  userId              String?                   @unique @db.Uuid
   /// Office approval of a Care app sign-up. Accounts the office made are APPROVED.
-  approvalStatus     EmployeeAppApprovalStatus @default(APPROVED)
-  approvalDecidedAt  DateTime?
-  approvalDecidedById String?  @db.Uuid
-  approvalNote       String?   @db.Text
+  approvalStatus      EmployeeAppApprovalStatus @default(APPROVED)
+  approvalDecidedAt   DateTime?
+  approvalDecidedById String?                   @db.Uuid
+  approvalNote        String?                   @db.Text
 
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -3471,41 +3501,41 @@ model FundingType {
 }
 
 model Funder {
-  id                       String    @id @default(uuid()) @db.Uuid
-  name                     String
-  code                     String?   @unique
-  fundingTypeId            String?   @db.Uuid
-  contactName              String?
-  email                    String?
-  phone                    String?
-  addressLine1             String?
-  addressLine2             String?
-  town                     String?
-  county                   String?
-  country                  String?
-  postcode                 String?
-  notes                    String?
+  id                         String    @id @default(uuid()) @db.Uuid
+  name                       String
+  code                       String?   @unique
+  fundingTypeId              String?   @db.Uuid
+  contactName                String?
+  email                      String?
+  phone                      String?
+  addressLine1               String?
+  addressLine2               String?
+  town                       String?
+  county                     String?
+  country                    String?
+  postcode                   String?
+  notes                      String?
   /// QBO-style payment terms for this payer (e.g. Net 30, Due on receipt).
-  paymentTerms             String?
-  defaultChargeCardId      String?   @db.Uuid
-  defaultInvoiceTemplateId String?   @db.Uuid
+  paymentTerms               String?
+  defaultChargeCardId        String?   @db.Uuid
+  defaultInvoiceTemplateId   String?   @db.Uuid
   /// The person / family payer account made for a private client when their accepted quote was carried into billing (RP-19). One per service user.
   privateClientServiceUserId String?   @unique @db.Uuid
-  isActive                 Boolean   @default(true)
-  createdAt                DateTime  @default(now())
-  updatedAt                DateTime  @updatedAt
-  deletedAt                DateTime?
-  createdById              String?   @db.Uuid
-  updatedById              String?   @db.Uuid
-  deletedById              String?   @db.Uuid
+  isActive                   Boolean   @default(true)
+  createdAt                  DateTime  @default(now())
+  updatedAt                  DateTime  @updatedAt
+  deletedAt                  DateTime?
+  createdById                String?   @db.Uuid
+  updatedById                String?   @db.Uuid
+  deletedById                String?   @db.Uuid
 
-  privateClientServiceUser ServiceUser?       @relation("PrivateClientFunder", fields: [privateClientServiceUserId], references: [id], onDelete: SetNull)
-  fundingType            FundingType?         @relation(fields: [fundingTypeId], references: [id])
-  serviceUserFundings    ServiceUserFunding[]
-  visitChargeShares      VisitChargeShare[]
-  defaultChargeCard      ChargeCard?          @relation("FunderDefaultChargeCard", fields: [defaultChargeCardId], references: [id], onDelete: SetNull)
-  defaultInvoiceTemplate InvoiceTemplate?     @relation("FunderDefaultInvoiceTemplate", fields: [defaultInvoiceTemplateId], references: [id], onDelete: SetNull)
-  invoiceTemplates       InvoiceTemplate[]    @relation("FunderScopedInvoiceTemplate")
+  privateClientServiceUser ServiceUser?         @relation("PrivateClientFunder", fields: [privateClientServiceUserId], references: [id], onDelete: SetNull)
+  fundingType              FundingType?         @relation(fields: [fundingTypeId], references: [id])
+  serviceUserFundings      ServiceUserFunding[]
+  visitChargeShares        VisitChargeShare[]
+  defaultChargeCard        ChargeCard?          @relation("FunderDefaultChargeCard", fields: [defaultChargeCardId], references: [id], onDelete: SetNull)
+  defaultInvoiceTemplate   InvoiceTemplate?     @relation("FunderDefaultInvoiceTemplate", fields: [defaultInvoiceTemplateId], references: [id], onDelete: SetNull)
+  invoiceTemplates         InvoiceTemplate[]    @relation("FunderScopedInvoiceTemplate")
 
   @@index([fundingTypeId])
   @@index([defaultChargeCardId])
@@ -3565,19 +3595,19 @@ model ServiceUserFunding {
   updatedById              String?       @db.Uuid
   deletedById              String?       @db.Uuid
 
-  serviceUser             ServiceUser             @relation("FundingLines", fields: [serviceUserId], references: [id])
-  sourceQuotationVersion  EnquiryQuotationVersion? @relation("QuoteFundingLines", fields: [sourceQuotationVersionId], references: [id], onDelete: SetNull)
+  serviceUser             ServiceUser               @relation("FundingLines", fields: [serviceUserId], references: [id])
+  sourceQuotationVersion  EnquiryQuotationVersion?  @relation("QuoteFundingLines", fields: [sourceQuotationVersionId], references: [id], onDelete: SetNull)
   agreedCharges           ServiceUserAgreedCharge[]
   visitChargeShares       VisitChargeShare[]
-  fundingType             FundingType             @relation(fields: [fundingTypeId], references: [id])
-  funder                  Funder?                 @relation(fields: [funderId], references: [id])
-  fundingRoute            ServiceUserFundingType? @relation(fields: [fundingRouteId], references: [id])
-  approvedBy              User?                   @relation("ServiceUserFundingApprovedBy", fields: [approvedById], references: [id])
-  markedCurrentFor        ServiceUser?            @relation("FundingAsCurrent")
-  defaultChargeCard       ChargeCard?             @relation("FundingDefaultChargeCard", fields: [defaultChargeCardId], references: [id], onDelete: SetNull)
-  defaultInvoiceTemplate  InvoiceTemplate?        @relation("FundingDefaultInvoiceTemplate", fields: [defaultInvoiceTemplateId], references: [id], onDelete: SetNull)
-  invoiceTemplateProfiles InvoiceTemplate[]       @relation("FundingInvoiceTemplateScope")
-  pricedReconciliations   VisitReconciliation[]   @relation("ReconciliationPricedFunding")
+  fundingType             FundingType               @relation(fields: [fundingTypeId], references: [id])
+  funder                  Funder?                   @relation(fields: [funderId], references: [id])
+  fundingRoute            ServiceUserFundingType?   @relation(fields: [fundingRouteId], references: [id])
+  approvedBy              User?                     @relation("ServiceUserFundingApprovedBy", fields: [approvedById], references: [id])
+  markedCurrentFor        ServiceUser?              @relation("FundingAsCurrent")
+  defaultChargeCard       ChargeCard?               @relation("FundingDefaultChargeCard", fields: [defaultChargeCardId], references: [id], onDelete: SetNull)
+  defaultInvoiceTemplate  InvoiceTemplate?          @relation("FundingDefaultInvoiceTemplate", fields: [defaultInvoiceTemplateId], references: [id], onDelete: SetNull)
+  invoiceTemplateProfiles InvoiceTemplate[]         @relation("FundingInvoiceTemplateScope")
+  pricedReconciliations   VisitReconciliation[]     @relation("ReconciliationPricedFunding")
 
   @@unique([sourceQuotationVersionId, sourceQuotationPayerKey])
   @@index([serviceUserId])
@@ -3627,6 +3657,9 @@ model ServiceUser {
   dateOfBirth                  DateTime?
   /// Verified date/time of death (synced from profile ref SU_PROFILE_DATE_OF_DEATH when set).
   dateOfDeath                  DateTime?
+  /// RC15: NEWS2 SpO2 Scale 2 (target 88–92 %), only when a clinician has prescribed it
+  /// (hypercapnic respiratory failure, e.g. some COPD). Default Scale 1.
+  news2Spo2Scale2              Boolean   @default(false)
   titleId                      String?   @db.Uuid
   genderId                     String?   @db.Uuid
   maritalStatusId              String?   @db.Uuid
@@ -3701,6 +3734,7 @@ model ServiceUser {
   communicationNotes    ServiceUserCommunicationNote[]
   monitoringConfigs     ServiceUserMonitoringConfig[]
   usualParameters       ServiceUserUsualParameter[]
+  observationThresholds ObservationThreshold[]
   legalDocument         ServiceUserLegalDocument?
   dolsRecords           ServiceUserDolsRecord[]
   legalAuthorities      ServiceUserLegalAuthority[]
@@ -3974,11 +4008,18 @@ model BodyMapRecord {
   updatedById           String?             @db.Uuid
   createdAt             DateTime            @default(now())
   updatedAt             DateTime            @updatedAt
+  /// RC16 / BM6: the visit and carer the record was made on (typed; were only in observationDetails).
+  scheduledJobId        String?             @db.Uuid
+  scheduledVisitId      String?             @db.Uuid
+  recordedByEmployeeId  String?             @db.Uuid
 
   serviceUser        ServiceUser                @relation(fields: [serviceUserId], references: [id])
   createdBy          User?                      @relation("BodyMapRecordCreatedBy", fields: [createdById], references: [id])
   updatedBy          User?                      @relation("BodyMapRecordUpdatedBy", fields: [updatedById], references: [id])
   closedBy           User?                      @relation("BodyMapRecordClosedBy", fields: [closedById], references: [id])
+  scheduledJob       ScheduledJob?              @relation(fields: [scheduledJobId], references: [id], onDelete: SetNull)
+  scheduledVisit     ScheduledVisit?            @relation(fields: [scheduledVisitId], references: [id], onDelete: SetNull)
+  recordedByEmployee Employee?                  @relation("BodyMapRecordRecordedBy", fields: [recordedByEmployeeId], references: [id], onDelete: SetNull)
   markers            BodyMapMarker[]
   reviews            BodyMapReview[]
   auditLogs          BodyMapAuditLog[]
@@ -3998,6 +4039,9 @@ model BodyMapRecord {
   @@index([managerReviewRequired])
   @@index([safeguardingTriggered])
   @@index([createdAt])
+  @@index([scheduledJobId])
+  @@index([scheduledVisitId])
+  @@index([recordedByEmployeeId])
   @@schema("service_users")
 }
 
@@ -4082,6 +4126,8 @@ model BodyMapMarker {
   side             BodyMapSide?
   bodyPart         String
   specificLocation String?
+  /// RC16 / BM2: the app's anatomy region id (e.g. right-arm-lower-front). Display uses the server label.
+  regionId         String?             @db.VarChar(80)
   xCoordinate      Decimal             @db.Decimal(8, 5)
   yCoordinate      Decimal             @db.Decimal(8, 5)
   markerNumber     Int
@@ -4101,18 +4147,20 @@ model BodyMapMarker {
 }
 
 model BodyMapReview {
-  id                 String                 @id @default(uuid()) @db.Uuid
-  bodyMapRecordId    String                 @db.Uuid
-  reviewedById       String?                @db.Uuid
-  reviewedAt         DateTime               @default(now())
-  conditionStatus    BodyMapConditionStatus
-  reviewNote         String?                @db.Text
-  actionTaken        String?                @db.Text
-  escalationRequired Boolean                @default(false)
-  nextReviewAt       DateTime?
-  signature          String?
-  reviewDetails      Json?
-  createdAt          DateTime               @default(now())
+  id                   String                 @id @default(uuid()) @db.Uuid
+  bodyMapRecordId      String                 @db.Uuid
+  reviewedById         String?                @db.Uuid
+  /// BM-R5: the carer, when the update came from the carer app.
+  reviewedByEmployeeId String?                @db.Uuid
+  reviewedAt           DateTime               @default(now())
+  conditionStatus      BodyMapConditionStatus
+  reviewNote           String?                @db.Text
+  actionTaken          String?                @db.Text
+  escalationRequired   Boolean                @default(false)
+  nextReviewAt         DateTime?
+  signature            String?
+  reviewDetails        Json?
+  createdAt            DateTime               @default(now())
 
   bodyMapRecord BodyMapRecord @relation(fields: [bodyMapRecordId], references: [id], onDelete: Cascade)
   reviewedBy    User?         @relation("BodyMapReviewedBy", fields: [reviewedById], references: [id])
@@ -4127,11 +4175,14 @@ model BodyMapAuditLog {
   bodyMapRecordId String             @db.Uuid
   action          BodyMapAuditAction
   actorUserId     String?            @db.Uuid
+  /// RC16 / BM7: carer (employee) who did it; office actions use actorUserId.
+  actorEmployeeId String?            @db.Uuid
   payload         Json?
   createdAt       DateTime           @default(now())
 
   bodyMapRecord BodyMapRecord @relation(fields: [bodyMapRecordId], references: [id], onDelete: Cascade)
   actor         User?         @relation("BodyMapAuditActor", fields: [actorUserId], references: [id])
+  actorEmployee Employee?     @relation("BodyMapAuditActorEmployee", fields: [actorEmployeeId], references: [id], onDelete: SetNull)
 
   @@index([bodyMapRecordId])
   @@index([createdAt])
@@ -4925,28 +4976,28 @@ model ServiceUserCarePlanPublishedVersion {
 }
 
 model ServiceUserContact {
-  id                 String  @id @default(uuid()) @db.Uuid
-  serviceUserId      String  @db.Uuid
-  firstName          String
-  lastName           String?
-  relationshipTypeId String? @db.Uuid
-  phone              String?
-  mobile             String?
-  email              String?
-  address            String?
-  isPrimary          Boolean @default(false)
-  isEmergencyContact Boolean @default(false)
-  canReceiveUpdates  Boolean @default(false)
-  notes              String?
+  id                    String  @id @default(uuid()) @db.Uuid
+  serviceUserId         String  @db.Uuid
+  firstName             String
+  lastName              String?
+  relationshipTypeId    String? @db.Uuid
+  phone                 String?
+  mobile                String?
+  email                 String?
+  address               String?
+  isPrimary             Boolean @default(false)
+  isEmergencyContact    Boolean @default(false)
+  canReceiveUpdates     Boolean @default(false)
+  notes                 String?
   /// RP-56: a professional (referrer, social worker, GP, district nurse) rather than family or a friend.
   /// Professionals never count as the person's family / next of kin.
-  isProfessional     Boolean @default(false)
+  isProfessional        Boolean @default(false)
   /// Professional only: their organisation, role and their reference for the person.
-  organisation       String?
-  role               String?
+  organisation          String?
+  role                  String?
   professionalReference String?
   /// The enquiry this contact was carried over from (so conversion adds it once).
-  sourceEnquiryId    String? @db.Uuid
+  sourceEnquiryId       String? @db.Uuid
 
   isActive    Boolean   @default(true)
   createdAt   DateTime  @default(now())
@@ -6250,7 +6301,7 @@ model ServiceUserVisitPlan {
   sourceEnquiryQuotationId        String?   @db.Uuid
   sourceEnquiryQuotationVersionId String?   @unique @db.Uuid
   /// RP-14: the draft care package this admission starts from (from the accepted quote, or the initial assessment). A partial unique index allows one DRAFT onboarding package per person.
-  onboarding          Boolean            @default(false)
+  onboarding                      Boolean   @default(false)
 
   serviceUser        ServiceUser                  @relation(fields: [serviceUserId], references: [id])
   sourceSubmission   InitialAssessmentSubmission? @relation(fields: [sourceSubmissionId], references: [id], onDelete: SetNull)
@@ -7465,10 +7516,16 @@ model MedicationAdministrationEvent {
   /// PRN dose given inside the minimum gap or over the 24-hour maximum set on the medicine.
   prnOverLimit            Boolean                        @default(false)
   prnOverLimitDetail      String?                        @db.VarChar(300)
+  /// MD9: why a PRN dose over its limits was given (PRN_LIMIT_RULE "Allow with a reason").
+  prnOverrideReason       String?                        @db.VarChar(2000)
   /// Minutes between the dose's due time and when it was recorded given (negative = early).
   minutesFromDue          Int?
   /// Why a scheduled dose was given outside its window (JRY-79).
   timingExceptionReason   String?                        @db.VarChar(500)
+  /// MD4: the given time is before the carer clocked in (only when MED_DOSE_TIME_RULE allows it, with a note).
+  givenBeforeClockIn      Boolean                        @default(false)
+  /// MD4 / MD5: outside its window, before clock-in, or a carer correction, and MED_TIMING_REVIEW puts it in the review queue.
+  timingNeedsReview       Boolean                        @default(false)
   isActive                Boolean                        @default(true)
   createdAt               DateTime                       @default(now())
   updatedAt               DateTime                       @updatedAt
@@ -7477,18 +7534,18 @@ model MedicationAdministrationEvent {
   updatedById             String?                        @db.Uuid
   deletedById             String?                        @db.Uuid
 
-  serviceUser            ServiceUser                    @relation(fields: [serviceUserId], references: [id])
-  medication             ServiceUserMedication          @relation(fields: [serviceUserMedicationId], references: [id])
-  schedule               MedicationSchedule?            @relation(fields: [medicationScheduleId], references: [id])
-  round                  MedicationAdministrationRound? @relation(fields: [roundId], references: [id])
-  administeredBy         Employee?                      @relation("MedAdministeredBy", fields: [administeredById], references: [id])
-  witnessEmployee        Employee?                      @relation("MedWitnessEmployee", fields: [witnessEmployeeId], references: [id], onDelete: SetNull)
-  enteredBy              User?                          @relation("MedEventEnteredBy", fields: [enteredById], references: [id])
-  createdBy              User?                          @relation("MedEventCreatedBy", fields: [createdById], references: [id])
-  managerReviewedBy      User?                          @relation("MedEventManagerReviewedBy", fields: [managerReviewedById], references: [id])
-  route                  MedicationRoute?               @relation(fields: [routeId], references: [id])
-  notGivenReason         MedicationNotGivenReason?      @relation(fields: [notGivenReasonId], references: [id])
-  statusCodeRef          MedicationStatusCode?          @relation(fields: [statusCodeId], references: [id])
+  serviceUser            ServiceUser                          @relation(fields: [serviceUserId], references: [id])
+  medication             ServiceUserMedication                @relation(fields: [serviceUserMedicationId], references: [id])
+  schedule               MedicationSchedule?                  @relation(fields: [medicationScheduleId], references: [id])
+  round                  MedicationAdministrationRound?       @relation(fields: [roundId], references: [id])
+  administeredBy         Employee?                            @relation("MedAdministeredBy", fields: [administeredById], references: [id])
+  witnessEmployee        Employee?                            @relation("MedWitnessEmployee", fields: [witnessEmployeeId], references: [id], onDelete: SetNull)
+  enteredBy              User?                                @relation("MedEventEnteredBy", fields: [enteredById], references: [id])
+  createdBy              User?                                @relation("MedEventCreatedBy", fields: [createdById], references: [id])
+  managerReviewedBy      User?                                @relation("MedEventManagerReviewedBy", fields: [managerReviewedById], references: [id])
+  route                  MedicationRoute?                     @relation(fields: [routeId], references: [id])
+  notGivenReason         MedicationNotGivenReason?            @relation(fields: [notGivenReasonId], references: [id])
+  statusCodeRef          MedicationStatusCode?                @relation(fields: [statusCodeId], references: [id])
   bodyMapMedicationSites BodyMapMedicationSite[]
   supersededBy           MedicationAdministrationEvent? @relation("MarEventCorrection", fields: [supersededByEventId], references: [id], onDelete: Restrict)
   supersedes             MedicationAdministrationEvent? @relation("MarEventCorrection")
@@ -7678,23 +7735,70 @@ enum ObservationValueKind {
 }
 
 model ObservationType {
-  id        String               @id @default(uuid()) @db.Uuid
-  code      String               @unique
-  name      String
-  sortOrder Int                  @default(0)
-  valueKind ObservationValueKind
-  usesNews2 Boolean              @default(false)
-  unitLabel String?
-  isActive  Boolean              @default(true)
-  createdAt DateTime             @default(now())
-  updatedAt DateTime             @updatedAt
+  id                     String               @id @default(uuid()) @db.Uuid
+  code                   String               @unique
+  name                   String
+  sortOrder              Int                  @default(0)
+  valueKind              ObservationValueKind
+  usesNews2              Boolean              @default(false)
+  /// FL2 (D41): the carer can record this more than once in a visit (each drink, each turn).
+  allowsMultipleReadings Boolean              @default(false)
+  unitLabel              String?
+  isActive               Boolean              @default(true)
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
 
   observations      ServiceUserObservation[]
   monitoringConfigs ServiceUserMonitoringConfig[]
   usualParameters   ServiceUserUsualParameter[]
+  thresholds        ObservationThreshold[]
 
   @@index([isActive])
   @@index([sortOrder])
+  @@schema("service_users")
+}
+
+/// RC15: server-side grading of a reading. NORMAL inside the normal range, WARNING outside it,
+/// CRITICAL at or beyond a critical value.
+enum ObservationSeverity {
+  NORMAL
+  WARNING
+  CRITICAL
+
+  @@schema("service_users")
+}
+
+/// RC15 (OB1/OB8): when a reading is abnormal or critical. One row per observation type and
+/// field (e.g. BLOOD_PRESSURE systolic / diastolic). serviceUserId null = organisation default;
+/// a row with serviceUserId overrides it for that client (set by a clinician). The client's
+/// usual-parameter bands (ServiceUserUsualParameter) override the normal range.
+/// Inclusive: value <= criticalLow or >= criticalHigh is CRITICAL; outside normalLow..normalHigh is WARNING.
+model ObservationThreshold {
+  id                String   @id @default(uuid()) @db.Uuid
+  observationTypeId String   @db.Uuid
+  serviceUserId     String?  @db.Uuid
+  /// "value" for single readings; "systolic" / "diastolic" for blood pressure.
+  field             String   @default("value") @db.VarChar(32)
+  normalLow         Decimal? @db.Decimal(12, 4)
+  normalHigh        Decimal? @db.Decimal(12, 4)
+  criticalLow       Decimal? @db.Decimal(12, 4)
+  criticalHigh      Decimal? @db.Decimal(12, 4)
+  /// OB-V1: readings outside this range are not possible (device or typing error) and are refused.
+  acceptedLow       Decimal? @db.Decimal(12, 4)
+  acceptedHigh      Decimal? @db.Decimal(12, 4)
+  /// Where the default came from, e.g. "NEWS2 single-parameter scoring (RCP 2017)".
+  source            String?
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  createdById       String?  @db.Uuid
+  updatedById       String?  @db.Uuid
+
+  observationType ObservationType @relation(fields: [observationTypeId], references: [id])
+  serviceUser     ServiceUser?    @relation(fields: [serviceUserId], references: [id], onDelete: Cascade)
+
+  @@unique([observationTypeId, serviceUserId, field])
+  @@index([serviceUserId])
   @@schema("service_users")
 }
 
@@ -7743,16 +7847,22 @@ model WellbeingLevelLabel {
 }
 
 model ServiceUserObservation {
-  id                   String   @id @default(uuid()) @db.Uuid
-  serviceUserId        String   @db.Uuid
-  observationTypeId    String   @db.Uuid
+  id                   String               @id @default(uuid()) @db.Uuid
+  serviceUserId        String               @db.Uuid
+  observationTypeId    String               @db.Uuid
   recordedAt           DateTime
-  notes                String?  @db.Text
-  numericValue         Decimal? @db.Decimal(12, 4)
+  notes                String?              @db.Text
+  numericValue         Decimal?             @db.Decimal(12, 4)
   unit                 String?
   payload              Json?
-  recordedByUserId     String?  @db.Uuid
-  recordedByEmployeeId String?  @db.Uuid
+  recordedByUserId     String?              @db.Uuid
+  recordedByEmployeeId String?              @db.Uuid
+  /// RC15: decided by the server from ObservationThreshold / NEWS2 bands, never by the app.
+  severity             ObservationSeverity?
+  /// RC15: NEWS2 records only: LOW / URGENT / EMERGENCY.
+  news2Band            String?              @db.VarChar(16)
+  /// RC15: the office alert raised for this reading (EcmException or Notification id).
+  escalationAlertId    String?              @db.Uuid
 
   isActive    Boolean   @default(true)
   createdAt   DateTime  @default(now())
@@ -7762,18 +7872,37 @@ model ServiceUserObservation {
   updatedById String?   @db.Uuid
   deletedById String?   @db.Uuid
 
-  serviceUser        ServiceUser                   @relation(fields: [serviceUserId], references: [id])
-  observationType    ObservationType               @relation(fields: [observationTypeId], references: [id])
-  recordedByUser     User?                         @relation("ObservationRecordedByUser", fields: [recordedByUserId], references: [id])
-  recordedByEmployee Employee?                     @relation("ObservationRecordedByEmployee", fields: [recordedByEmployeeId], references: [id])
+  serviceUser        ServiceUser                        @relation(fields: [serviceUserId], references: [id])
+  observationType    ObservationType                    @relation(fields: [observationTypeId], references: [id])
+  recordedByUser     User?                              @relation("ObservationRecordedByUser", fields: [recordedByUserId], references: [id])
+  recordedByEmployee Employee?                          @relation("ObservationRecordedByEmployee", fields: [recordedByEmployeeId], references: [id])
   shares             ObservationRecordShare[]
   wellbeingScores    WellbeingObservationScore[]
   photos             ServiceUserObservationPhoto[]
+  corrections        ServiceUserObservationCorrection[]
 
   @@index([serviceUserId])
   @@index([observationTypeId])
   @@index([recordedAt])
   @@index([deletedAt])
+  @@schema("service_users")
+}
+
+/// FL4 (D41): every change to a reading, with what it was before. The reading keeps the time it
+/// was taken; the change time and who made it are here.
+model ServiceUserObservationCorrection {
+  id                    String   @id @default(uuid()) @db.Uuid
+  observationId         String   @db.Uuid
+  correctedAt           DateTime @default(now())
+  correctedByEmployeeId String?  @db.Uuid
+  correctedByUserId     String?  @db.Uuid
+  reason                String?  @db.Text
+  before                Json
+  after                 Json
+
+  observation ServiceUserObservation @relation(fields: [observationId], references: [id], onDelete: Cascade)
+
+  @@index([observationId, correctedAt])
   @@schema("service_users")
 }
 
@@ -7904,6 +8033,12 @@ model Notification {
   resolvedAt     DateTime?
   resolvedReason String?
   resolvedById   String?           @db.Uuid
+  /// A1 / D5: someone handled what this is about (e.g. acknowledged the alert). Shown to every
+  /// recipient as "Handled by {handledByName}"; it no longer counts as unread.
+  handledAt     DateTime?
+  handledByName String?              @db.VarChar(200)
+  /// What was done: ACKNOWLEDGED, ACTION_TAKEN, RESOLVED, MANAGER_REVIEWED or CLOSED.
+  handledAction String?              @db.VarChar(32)
   createdAt   DateTime             @default(now())
   updatedAt   DateTime             @updatedAt
 
@@ -7983,6 +8118,32 @@ enum CarerMessageAudience {
   BRANCHES
   EMPLOYEES
 
+  @@schema("notifications")
+}
+
+/// NT1: the carer's own notification inbox. One row per carer for every push sent to them
+/// (written before delivery, so a missed or undelivered push is still here). Kept for
+/// CARER_NOTIFICATION_RETENTION_DAYS (care policy).
+model EmployeeNotification {
+  id         String    @id @default(uuid()) @db.Uuid
+  employeeId String    @db.Uuid
+  /// One id per send, shared by every carer it went to; the push carries it as notificationId.
+  pushId     String?   @db.Uuid
+  /// The push type (e.g. VISIT_ASSIGN, OFFICE_MESSAGE, CARE_PLAN_UPDATED).
+  kind       String    @db.VarChar(64)
+  title      String    @db.VarChar(200)
+  body       String
+  /// What a tap opens: VISIT, MESSAGE, CARE_PLAN, LEARNING, POLICY, SURVEY, SUPERVISION, COMPLIANCE or NONE.
+  openScreen String    @db.VarChar(24)
+  openId     String?   @db.VarChar(64)
+  /// The push data as sent.
+  data       Json?
+  readAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([employeeId, createdAt(sort: Desc)])
+  @@index([employeeId, readAt])
+  @@index([employeeId, pushId])
   @@schema("notifications")
 }
 
@@ -8311,6 +8472,8 @@ enum ScheduledJobStatus {
   CANCELLED
   CALLED_OFF
   NEEDS_ATTENTION
+  /// Carer attended (or tried to) but care was not delivered (D1). Pay/billing as before.
+  NOT_DELIVERED
 
   @@schema("scheduling")
 }
@@ -8333,6 +8496,17 @@ enum ScheduledVisitStatus {
   CALLED_OFF
   PARTIALLY_COMPLETED
   NEEDS_ATTENTION
+  /// Carer attended (or tried to) but care was not delivered (D1). Pay/billing as before.
+  NOT_DELIVERED
+
+  @@schema("scheduling")
+}
+
+/// What the carer declared at clock-out (RC11 / X24).
+enum VisitDeliveryOutcome {
+  FULLY_DELIVERED
+  PARTIALLY_MET
+  NOT_MET
 
   @@schema("scheduling")
 }
@@ -8378,6 +8552,7 @@ model ScheduleRun {
 
 model ScheduledJob {
   id                       String               @id @default(uuid()) @db.Uuid
+  bodyMapRecords           BodyMapRecord[]
   scheduleBatchId          String               @db.Uuid
   scheduleAreaId           String?              @db.Uuid
   scheduleRunId            String?              @db.Uuid
@@ -8433,7 +8608,8 @@ model ScheduledJob {
   careConsents             VisitCareConsent[]
   timebankEntries          ServiceUserTimebankEntry[]
 
-  deliveryResets          VisitDeliveryReset[]
+  deliveryResets VisitDeliveryReset[]
+
   @@index([scheduleBatchId])
   @@index([scheduleAreaId])
   @@index([scheduleRunId])
@@ -8527,15 +8703,15 @@ model CarerVisitPushReceipt {
   scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
-  supersededByResetId String?   @db.Uuid
+  supersededByResetId String?             @db.Uuid
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededPushReceipts", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
   /// Unique among current rows only (partial index CarerVisitPushReceipt_employeeId_scheduledJobId_kind_key).
   @@index([employeeId, scheduledJobId, kind])
   @@index([scheduledJobId])
-  @@schema("scheduling")
   @@index([supersededByResetId])
+  @@schema("scheduling")
 }
 
 /// Durable carer-app visit activity timeline (GET details → data.log.timeline).
@@ -8568,7 +8744,7 @@ model VisitTimelineEvent {
   scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
-  supersededByResetId String?   @db.Uuid
+  supersededByResetId String?             @db.Uuid
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededTimelineEvents", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
@@ -8576,8 +8752,8 @@ model VisitTimelineEvent {
   @@index([scheduledJobId, sourceType, sourceId, eventType])
   @@index([scheduledJobId, occurredAt])
   @@index([scheduledJobId, isDraft])
-  @@schema("scheduling")
   @@index([supersededByResetId])
+  @@schema("scheduling")
 }
 
 /// Carer voice note (audio) attached to a visit log entry (visit note / handover / concern).
@@ -8614,35 +8790,48 @@ model VisitVoiceNote {
 }
 
 model ScheduledVisit {
-  id                     String               @id @default(uuid()) @db.Uuid
-  scheduledJobId         String               @db.Uuid
-  serviceUserId          String               @db.Uuid
-  visitName              String
-  scheduledStartDateTime DateTime
-  scheduledEndDateTime   DateTime?
-  actualStartDateTime    DateTime?
-  actualEndDateTime      DateTime?
-  status                 ScheduledVisitStatus @default(PLANNED)
-  requiredCarers         Int                  @default(1)
-  notes                  String?
-  medicationRequired     Boolean              @default(false)
-  checklistRequired      Boolean              @default(false)
-  photoRequired          Boolean              @default(false)
-  notesRequired          Boolean              @default(false)
-  visitPlanSlotId        String?              @db.Uuid
+  id                       String                @id @default(uuid()) @db.Uuid
+  bodyMapRecords           BodyMapRecord[]
+  scheduledJobId           String                @db.Uuid
+  serviceUserId            String                @db.Uuid
+  visitName                String
+  scheduledStartDateTime   DateTime
+  scheduledEndDateTime     DateTime?
+  actualStartDateTime      DateTime?
+  actualEndDateTime        DateTime?
+  status                   ScheduledVisitStatus  @default(PLANNED)
+  requiredCarers           Int                   @default(1)
+  notes                    String?
+  medicationRequired       Boolean               @default(false)
+  checklistRequired        Boolean               @default(false)
+  photoRequired            Boolean               @default(false)
+  notesRequired            Boolean               @default(false)
+  visitPlanSlotId          String?               @db.Uuid
   /**
    * Immutable EMONITORED visit reference VIS-[BRANCH]-YYYYMMDD-NNNN.
    * Allocated when the visit is first exposed on schedule (or on reconciliation).
    * Survives call-off / reschedule; shared with VisitReconciliation.visitRef.
    */
-  visitRef               String?              @unique
-  isActive               Boolean              @default(true)
-  createdAt              DateTime             @default(now())
-  updatedAt              DateTime             @updatedAt
-  deletedAt              DateTime?
-  createdById            String?              @db.Uuid
-  updatedById            String?              @db.Uuid
-  deletedById            String?              @db.Uuid
+  visitRef                 String?               @unique
+  /// Carer's clock-out declaration (RC11 / X24).
+  deliveryOutcome          VisitDeliveryOutcome?
+  deliveryOutcomeNotes     String?
+  /// "Before you leave" confirmations exactly as answered ({ key: boolean }).
+  leavingSafeChecks        Json?
+  /// The carer's note for each check answered "No" ({ key: note }) (X18).
+  leavingSafeCheckNotes    Json?
+  /// Set when status is NOT_DELIVERED (D1).
+  notDeliveredReasonCode   String?               @db.VarChar(64)
+  notDeliveredNotes        String?
+  notDeliveredAt           DateTime?
+  notDeliveredByEmployeeId String?               @db.Uuid
+  isActive                 Boolean               @default(true)
+  createdAt                DateTime              @default(now())
+  updatedAt                DateTime              @updatedAt
+  deletedAt                DateTime?
+  createdById              String?               @db.Uuid
+  updatedById              String?               @db.Uuid
+  deletedById              String?               @db.Uuid
 
   scheduledJob     ScheduledJob           @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
   serviceUser      ServiceUser            @relation(fields: [serviceUserId], references: [id], onDelete: Restrict)
@@ -8664,6 +8853,7 @@ model ScheduledVisit {
   @@index([scheduledStartDateTime])
   @@index([deletedAt])
   @@index([isActive])
+  @@index([deliveryOutcome])
   @@schema("scheduling")
 }
 
@@ -8890,12 +9080,16 @@ enum VisitAttendanceEventType {
   CHECK_IN
   CHECK_OUT
   EN_ROUTE
+  /// RC1 / D2: the carer reached the visit but could not start it, without clocking in.
+  ARRIVAL_ATTEMPT
 
   @@schema("scheduling")
 }
 
 enum VisitAttendanceVerificationMethod {
   MOBILE_GPS
+  /// RC2 / A2: the carer chose Manual in the app (office-authorised when checkInMethodGrantId is set).
+  MOBILE_MANUAL
   MANUAL_OFFICE
   NFC
   QR
@@ -8930,6 +9124,9 @@ model VisitAttendanceEvent {
   identityConfirmed     Boolean                           @default(false)
   notes                 String?
   createdAt             DateTime                          @default(now())
+  /// RC2 / A2: the office authorisation this check-in used (consumed in the same transaction).
+  checkInMethodGrantId  String?                           @db.Uuid
+  checkInMethodGrant    VisitCheckInMethodGrant?          @relation(fields: [checkInMethodGrantId], references: [id], onDelete: SetNull)
 
   scheduledJob   ScheduledJob    @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
   scheduledVisit ScheduledVisit? @relation(fields: [scheduledVisitId], references: [id], onDelete: SetNull)
@@ -8937,7 +9134,7 @@ model VisitAttendanceEvent {
   employee       Employee        @relation(fields: [employeeId], references: [id], onDelete: Restrict)
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
-  supersededByResetId String?   @db.Uuid
+  supersededByResetId String?             @db.Uuid
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededAttendanceEvents", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
@@ -8950,8 +9147,9 @@ model VisitAttendanceEvent {
   @@index([occurredAt])
   @@index([outsideGeofence])
   @@index([isMockLocation])
-  @@schema("scheduling")
+  @@index([checkInMethodGrantId])
   @@index([supersededByResetId])
+  @@schema("scheduling")
 }
 
 /// One carer's attendance verification on one visit job (R-16): which times are the record, where
@@ -9237,7 +9435,7 @@ model VisitCareConsent {
   capturedBy     Employee       @relation(fields: [capturedByEmployeeId], references: [id], onDelete: Restrict)
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
-  supersededByResetId String?   @db.Uuid
+  supersededByResetId String?             @db.Uuid
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededConsents", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
@@ -9252,10 +9450,10 @@ model VisitCareConsent {
   @@index([serviceUserId])
   @@index([capturedByEmployeeId])
   @@index([voidedAt])
-  @@schema("scheduling")
   /// Unique among current, not voided rows only (partial index VisitCareConsent_scheduledVisitId_key).
   @@index([scheduledVisitId])
   @@index([supersededByResetId])
+  @@schema("scheduling")
 }
 
 /**
@@ -9275,15 +9473,15 @@ model LateVisitAlertLog {
   scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
-  supersededByResetId String?   @db.Uuid
+  supersededByResetId String?             @db.Uuid
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededLateAlerts", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
   /// Unique among current rows only (partial index LateVisitAlertLog_scheduledJobId_alertKind_key).
   @@index([scheduledJobId, alertKind])
   @@index([alertedAt])
-  @@schema("scheduling")
   @@index([supersededByResetId])
+  @@schema("scheduling")
 }
 
 /**
@@ -9477,6 +9675,24 @@ enum EcmExceptionKind {
   NFC_TAG_MISMATCH
   /// Carer's answers at clock-in were worrying: welfare outcome amber/red, person not seen, or manager review asked.
   WELFARE_ON_ARRIVAL
+  /// RC15: a reading outside its warning thresholds.
+  OBSERVATION_WARNING
+  /// RC15: a reading outside its critical thresholds.
+  OBSERVATION_CRITICAL
+  /// RC15: NEWS2 urgent band (5–6, or any single parameter scoring 3).
+  NEWS2_URGENT
+  /// RC15: NEWS2 emergency band (7 or more).
+  NEWS2_EMERGENCY
+  /// RC16: body-map record with safeguarding triggered.
+  BODY_MAP_SAFEGUARDING
+  /// RC16: body-map record at high or very high risk.
+  BODY_MAP_HIGH_RISK
+  /// RC4: handover marked urgent.
+  HANDOVER_URGENT
+  /// X18: a "No" on a leaving safety check (person safe, home secure).
+  LEAVING_SAFETY_CONCERN
+  /// X18: a clock-out that sent no leaving checks (older app), when the office flags those.
+  LEAVING_CHECKS_MISSING
   OTHER
 
   @@schema("scheduling")
@@ -9499,6 +9715,25 @@ enum EcmExceptionLifecycle {
 /**
  * Operational ECM exception with accountable follow-up lifecycle (BE1.11 / GAP2 foundation).
  */
+/// RC1 / D2 (X14, A9): a step the office took after an alert, e.g. phoned the next of kin after
+/// "Unable to start: no answer". The step comes from the UNABLE_TO_START_FOLLOW_UP_ACTIONS policy; its
+/// label is kept so an old log reads the same after the list changes.
+model EcmExceptionFollowUp {
+  id              String   @id @default(uuid()) @db.Uuid
+  ecmExceptionId  String   @db.Uuid
+  actionCode      String   @db.VarChar(64)
+  actionLabel     String   @db.VarChar(120)
+  note            String?
+  occurredAt      DateTime
+  createdByUserId String   @db.Uuid
+  createdAt       DateTime @default(now())
+
+  ecmException EcmException @relation(fields: [ecmExceptionId], references: [id], onDelete: Cascade)
+
+  @@index([ecmExceptionId, occurredAt])
+  @@schema("scheduling")
+}
+
 model EcmException {
   id                    String                @id @default(uuid()) @db.Uuid
   scheduledJobId        String                @db.Uuid
@@ -9529,9 +9764,10 @@ model EcmException {
   notificationEvidence EcmNotificationEvidence[]
   visitAreaLock        VisitAreaLock?
   checkInMethodGrant   VisitCheckInMethodGrant?
+  followUps            EcmExceptionFollowUp[]
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
-  supersededByResetId String?   @db.Uuid
+  supersededByResetId String?             @db.Uuid
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededEcmExceptions", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
@@ -9540,8 +9776,8 @@ model EcmException {
   @@index([kind])
   @@index([overdue])
   @@index([createdAt])
-  @@schema("scheduling")
   @@index([supersededByResetId])
+  @@schema("scheduling")
 }
 
 enum VisitAreaLockStatus {
@@ -9575,14 +9811,14 @@ model VisitAreaLock {
   allowReason  VisitLeftAreaAllowReasonCatalog? @relation(fields: [allowReasonId], references: [id], onDelete: SetNull)
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
-  supersededByResetId String?   @db.Uuid
+  supersededByResetId String?             @db.Uuid
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededAreaLocks", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
   @@index([scheduledJobId, status])
   @@index([scheduledJobId, lockedAt])
-  @@schema("scheduling")
   @@index([supersededByResetId])
+  @@schema("scheduling")
 }
 
 enum VisitCheckInMethodGrantStatus {
@@ -9622,20 +9858,21 @@ model VisitCheckInMethodGrant {
   createdAt           DateTime                      @default(now())
   updatedAt           DateTime                      @updatedAt
 
-  scheduledJob ScheduledJob                           @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
-  ecmException EcmException?                          @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
-  officeReason VisitManualAuthorisationReasonCatalog? @relation(fields: [officeReasonId], references: [id], onDelete: SetNull)
+  scheduledJob     ScheduledJob                           @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
+  ecmException     EcmException?                          @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
+  officeReason     VisitManualAuthorisationReasonCatalog? @relation(fields: [officeReasonId], references: [id], onDelete: SetNull)
+  attendanceEvents VisitAttendanceEvent[]
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
-  supersededByResetId String?   @db.Uuid
+  supersededByResetId String?             @db.Uuid
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededCheckInGrants", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
   @@index([scheduledJobId, employeeId, operationalDay])
   @@index([scheduledJobId, status])
   @@index([employeeId, status])
-  @@schema("scheduling")
   @@index([supersededByResetId])
+  @@schema("scheduling")
 }
 
 /**
@@ -9784,38 +10021,65 @@ model EcmNotificationEvidence {
   ecmException EcmException? @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
-  supersededByResetId String?   @db.Uuid
+  supersededByResetId String?             @db.Uuid
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededNotificationEvidence", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
   @@index([scheduledJobId, attemptedAt])
   @@index([ecmExceptionId])
   @@index([outcome])
-  @@schema("scheduling")
   @@index([supersededByResetId])
+  @@schema("scheduling")
+}
+
+/// TK4: outcome of a visit task.
+enum VisitTaskOutcome {
+  COMPLETED
+  PARTIAL
+  DECLINED
+
+  @@schema("scheduling")
+}
+
+/// TK8: the carer's consent answer for a consent-flagged task.
+enum VisitTaskConsent {
+  GIVEN
+  DECLINED
+  /// "Ask again for consent-flagged tasks" was on, but the app did not ask (older app).
+  NOT_ASKED
+
+  @@schema("scheduling")
 }
 
 model ScheduledVisitTaskCompletion {
-  id                  String    @id @default(uuid()) @db.Uuid
-  scheduledJobId      String    @db.Uuid
-  assignmentId        String?   @db.Uuid
-  taskCatalogueTaskId String    @db.Uuid
+  id                  String            @id @default(uuid()) @db.Uuid
+  scheduledJobId      String            @db.Uuid
+  assignmentId        String?           @db.Uuid
+  taskCatalogueTaskId String            @db.Uuid
   medicationRoundCode String
-  isAdHoc             Boolean   @default(false)
-  isCompleted         Boolean   @default(false)
+  isAdHoc             Boolean           @default(false)
+  /// The carer (or office) addressed the task: any outcome recorded. NOT "care delivered":
+  /// use `outcome` for that (TK4).
+  isCompleted         Boolean           @default(false)
+  /// TK4: what happened. COMPLETED = delivered; PARTIAL / DECLINED = not (fully) delivered.
+  outcome             VisitTaskOutcome?
+  /// TK4/TK7: why it was partial or declined (org reason list code; "OTHER" + notes).
+  outcomeReasonCode   String?           @db.VarChar(64)
+  /// TK8: task-level consent (null = visit-level consent covered it).
+  consent             VisitTaskConsent?
   recordedValue       String?
   notes               String?
   completedAt         DateTime?
-  completedById       String?   @db.Uuid
-  createdAt           DateTime  @default(now())
-  updatedAt           DateTime  @updatedAt
+  completedById       String?           @db.Uuid
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
 
   scheduledJob ScheduledJob                    @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
   assignment   ServiceUserVisitTaskAssignment? @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
   completedBy  Employee?                       @relation("VisitTaskCompletedBy", fields: [completedById], references: [id], onDelete: SetNull)
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
-  supersededByResetId String?   @db.Uuid
+  supersededByResetId String?             @db.Uuid
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededTaskCompletions", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
@@ -9823,8 +10087,9 @@ model ScheduledVisitTaskCompletion {
   @@index([scheduledJobId, assignmentId])
   @@index([scheduledJobId])
   @@index([assignmentId])
-  @@schema("scheduling")
+  @@index([outcome])
   @@index([supersededByResetId])
+  @@schema("scheduling")
 }
 
 // Append to schema.prisma — Care Pathway module
@@ -10700,30 +10965,30 @@ model PayComponent {
 }
 
 model ChargeCard {
-  id                  String                    @id @default(uuid()) @db.Uuid
-  name                String
-  code                String                    @unique
-  assignmentLevel     ChargeCardAssignmentLevel @default(ORGANISATION_DEFAULT)
-  assignmentTargetId  String?                   @db.Uuid
-  assignmentTargetKey String?
-  assignmentLabel     String?
-  currency            String                    @default("GBP")
-  billingFrequency    BillingFrequency          @default(WEEKLY)
-  paymentTerms        String?
-  taxTreatment        String?
-  invoiceGroupingRule String?
-  defaultChargeMethod BillingChargeMethod       @default(HOURLY_PRO_RATA)
-  status              BillingCardStatus         @default(DRAFT)
-  effectiveFrom       DateTime                  @db.Date
-  effectiveTo         DateTime?                 @db.Date
-  notes               String?
+  id                       String                    @id @default(uuid()) @db.Uuid
+  name                     String
+  code                     String                    @unique
+  assignmentLevel          ChargeCardAssignmentLevel @default(ORGANISATION_DEFAULT)
+  assignmentTargetId       String?                   @db.Uuid
+  assignmentTargetKey      String?
+  assignmentLabel          String?
+  currency                 String                    @default("GBP")
+  billingFrequency         BillingFrequency          @default(WEEKLY)
+  paymentTerms             String?
+  taxTreatment             String?
+  invoiceGroupingRule      String?
+  defaultChargeMethod      BillingChargeMethod       @default(HOURLY_PRO_RATA)
+  status                   BillingCardStatus         @default(DRAFT)
+  effectiveFrom            DateTime                  @db.Date
+  effectiveTo              DateTime?                 @db.Date
+  notes                    String?
   /// Accepted quotation version whose frozen rates this service-user card was built from (RP-19). One card per version; a re-quote makes a new card.
-  sourceQuotationVersionId String?              @unique @db.Uuid
-  createdAt           DateTime                  @default(now())
-  updatedAt           DateTime                  @updatedAt
-  deletedAt           DateTime?
-  createdById         String?                   @db.Uuid
-  updatedById         String?                   @db.Uuid
+  sourceQuotationVersionId String?                   @unique @db.Uuid
+  createdAt                DateTime                  @default(now())
+  updatedAt                DateTime                  @updatedAt
+  deletedAt                DateTime?
+  createdById              String?                   @db.Uuid
+  updatedById              String?                   @db.Uuid
 
   sourceQuotationVersion EnquiryQuotationVersion? @relation("QuoteChargeCard", fields: [sourceQuotationVersionId], references: [id], onDelete: SetNull)
   rules               ChargeCardRule[]
@@ -10998,119 +11263,119 @@ model VisitReferenceSequence {
 }
 
 model VisitReconciliation {
-  id                     String                    @id @default(uuid()) @db.Uuid
-  scheduledVisitId       String                    @db.Uuid
-  scheduledJobId         String                    @db.Uuid
-  serviceUserId          String                    @db.Uuid
-  employeeId             String?                   @db.Uuid
-  jobAllocationId        String?                   @db.Uuid
-  visitRef               String
-  plannedStartDateTime   DateTime
-  plannedEndDateTime     DateTime?
-  actualStartDateTime    DateTime?
-  actualEndDateTime      DateTime?
-  approvedPayStart       DateTime?
-  approvedPayEnd         DateTime?
-  approvedBillStart      DateTime?
-  approvedBillEnd        DateTime?
-  payableMinutes         Int?
-  billableMinutes        Int?
-  payableAmount          Decimal?                  @db.Decimal(12, 2)
-  billableAmount         Decimal?                  @db.Decimal(12, 2)
-  travelMiles            Decimal?                  @db.Decimal(10, 2)
-  travelMinutes          Int?
+  id                         String                    @id @default(uuid()) @db.Uuid
+  scheduledVisitId           String                    @db.Uuid
+  scheduledJobId             String                    @db.Uuid
+  serviceUserId              String                    @db.Uuid
+  employeeId                 String?                   @db.Uuid
+  jobAllocationId            String?                   @db.Uuid
+  visitRef                   String
+  plannedStartDateTime       DateTime
+  plannedEndDateTime         DateTime?
+  actualStartDateTime        DateTime?
+  actualEndDateTime          DateTime?
+  approvedPayStart           DateTime?
+  approvedPayEnd             DateTime?
+  approvedBillStart          DateTime?
+  approvedBillEnd            DateTime?
+  payableMinutes             Int?
+  billableMinutes            Int?
+  payableAmount              Decimal?                  @db.Decimal(12, 2)
+  billableAmount             Decimal?                  @db.Decimal(12, 2)
+  travelMiles                Decimal?                  @db.Decimal(10, 2)
+  travelMinutes              Int?
   /**
    * Qualifying unpaid travel minutes (NMW hours) not paid as TRAVEL_TIME wages.
    */
-  unpaidTravelMinutes    Int?
+  unpaidTravelMinutes        Int?
   /**
    * Passenger miles for AMAP passenger supplement (driver only).
    */
-  passengerMiles         Decimal?                  @db.Decimal(10, 2)
+  passengerMiles             Decimal?                  @db.Decimal(10, 2)
   /**
    * Snapshot of pay card version used when last evaluated.
    */
-  payCardVersion         Int?
+  payCardVersion             Int?
   /**
    * Frozen copy of the calculation breakdown (calculationPreview shape) captured
    * when the visit was priced at completion. Replayed on the detail view so later
    * pay/charge card rule edits do not retro-change how a completed visit was priced.
    */
-  pricingSnapshot        Json?
+  pricingSnapshot            Json?
   /**
    * When the pricingSnapshot was captured.
    */
-  pricingSnapshotAt      DateTime?
-  currency               String                    @default("GBP")
-  status                 VisitReconciliationStatus @default(PENDING_REVIEW)
-  payCardId              String?                   @db.Uuid
-  chargeCardId           String?                   @db.Uuid
-  payCardSource          String?
-  chargeCardSource       String?
-  approvedById           String?                   @db.Uuid
-  approvedAt             DateTime?
+  pricingSnapshotAt          DateTime?
+  currency                   String                    @default("GBP")
+  status                     VisitReconciliationStatus @default(PENDING_REVIEW)
+  payCardId                  String?                   @db.Uuid
+  chargeCardId               String?                   @db.Uuid
+  payCardSource              String?
+  chargeCardSource           String?
+  approvedById               String?                   @db.Uuid
+  approvedAt                 DateTime?
   /// Who or what approved (R-18): AUTO_VERIFIED | MANAGER_APPROVED | MANAGER_OVERRIDE.
   /// Null on a row that is not approved, or was approved before this was recorded.
-  approvalSource         String?
+  approvalSource             String?
   /// The attendance evidence the approval was given for: start|finish|review flag
   /// (see approval-evidence.util). Evidence that differs later withdraws an automatic approval
   /// and sends a person's approval back for review.
-  approvedEvidence       String?
+  approvedEvidence           String?
   /// Set when new evidence undermined a person's approval, or reached a visit whose pay is
   /// settled. Cleared by the next approval or by the office verifying the times.
-  evidenceChangedReason  String?
-  evidenceChangedAt      DateTime?
-  approvalNotes          String?
+  evidenceChangedReason      String?
+  evidenceChangedAt          DateTime?
+  approvalNotes              String?
   /**
    * Minutes actual exceeded planned (null when no overrun).
    */
-  overrunMinutes         Int?
+  overrunMinutes             Int?
   /**
    * Required from carer/recorder when actual time exceeds planned.
    */
-  overrunReason          String?
+  overrunReason              String?
   /**
    * Admin decision on whether to pay the overrun minutes.
    */
-  overrunDecision        VisitOverrunDecision?
+  overrunDecision            VisitOverrunDecision?
   /**
    * Chosen when the overrun is acknowledged: price carer pay / client charge on the
    * planned slot or the actual clock times. Null = legacy rule (pay actual, charge from actual).
    */
-  overrunPayBasis        VisitOverrunTimeBasis?
-  overrunBillBasis       VisitOverrunTimeBasis?
-  lockedAt               DateTime?
-  lastEvaluatedAt        DateTime?
-  includedInPayrollRunId String?                   @db.Uuid
+  overrunPayBasis            VisitOverrunTimeBasis?
+  overrunBillBasis           VisitOverrunTimeBasis?
+  lockedAt                   DateTime?
+  lastEvaluatedAt            DateTime?
+  includedInPayrollRunId     String?                   @db.Uuid
   /// Set when a UK payroll run closes with this visit as a provisional input (approved, but never
   /// put through a visit pay run). Like includedInPayrollRunId it means "pay settled": the visit
   /// cannot be paid again and its pay snapshot is frozen.
-  paidByUkPayrollRunId   String?                   @db.Uuid
-  includedInInvoiceRunId String?                   @db.Uuid
+  paidByUkPayrollRunId       String?                   @db.Uuid
+  includedInInvoiceRunId     String?                   @db.Uuid
   /// RP-24: the approved invoice run whose charge this visit is (set in the approval transaction).
   /// While set, the charge columns and an approved-for-invoice status cannot change (application
   /// guard and database trigger); corrections go through credit notes.
-  chargeLockedByInvoiceRunId String?               @db.Uuid
-  chargeLockedAt         DateTime?
+  chargeLockedByInvoiceRunId String?                   @db.Uuid
+  chargeLockedAt             DateTime?
   /// RP-18: the client funding line in force on the visit's local day when the charge was priced
   /// (the primary one when several split it). Invoicing bills the visit by the same dated rule and
   /// raises an exception if this line is no longer in force on that day.
-  serviceUserFundingId   String?                   @db.Uuid
-  createdAt              DateTime                  @default(now())
-  updatedAt              DateTime                  @updatedAt
+  serviceUserFundingId       String?                   @db.Uuid
+  createdAt                  DateTime                  @default(now())
+  updatedAt                  DateTime                  @updatedAt
 
-  exceptions           FinanceException[]
-  payrollRunLines      PayrollRunLine[]
-  invoiceRunLines      InvoiceRunLine[]
-  invoiceRunClaim      InvoiceRunClaim?
-  chargeShares         VisitChargeShare[]
-  includedInPayrollRun PayrollRun?        @relation("ReconciliationPayrollRun", fields: [includedInPayrollRunId], references: [id], onDelete: SetNull)
-  includedInInvoiceRun InvoiceRun?        @relation("ReconciliationInvoiceRun", fields: [includedInInvoiceRunId], references: [id], onDelete: SetNull)
-  chargeLockedByInvoiceRun InvoiceRun?    @relation("ReconciliationChargeLockRun", fields: [chargeLockedByInvoiceRunId], references: [id], onDelete: SetNull)
-  serviceUserFunding   ServiceUserFunding? @relation("ReconciliationPricedFunding", fields: [serviceUserFundingId], references: [id], onDelete: SetNull)
+  exceptions               FinanceException[]
+  payrollRunLines          PayrollRunLine[]
+  invoiceRunLines          InvoiceRunLine[]
+  invoiceRunClaim          InvoiceRunClaim?
+  chargeShares             VisitChargeShare[]
+  includedInPayrollRun     PayrollRun?         @relation("ReconciliationPayrollRun", fields: [includedInPayrollRunId], references: [id], onDelete: SetNull)
+  includedInInvoiceRun     InvoiceRun?         @relation("ReconciliationInvoiceRun", fields: [includedInInvoiceRunId], references: [id], onDelete: SetNull)
+  chargeLockedByInvoiceRun InvoiceRun?         @relation("ReconciliationChargeLockRun", fields: [chargeLockedByInvoiceRunId], references: [id], onDelete: SetNull)
+  serviceUserFunding       ServiceUserFunding? @relation("ReconciliationPricedFunding", fields: [serviceUserFundingId], references: [id], onDelete: SetNull)
 
   /// JRY-183: set when "Reset to planned" superseded this row (kept as evidence; ignored for the current delivery).
-  supersededByResetId String?   @db.Uuid
+  supersededByResetId String?             @db.Uuid
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededReconciliations", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
@@ -11128,8 +11393,8 @@ model VisitReconciliation {
   @@index([includedInInvoiceRunId])
   @@index([chargeLockedByInvoiceRunId])
   @@index([serviceUserFundingId])
-  @@schema("billing")
   @@index([supersededByResetId])
+  @@schema("billing")
 }
 
 enum VisitOverrunDecision {
@@ -11531,6 +11796,28 @@ model SalariedHoursAnnualisation {
   @@schema("payroll")
 }
 
+/**
+ * PAY1 (D42): statutory minimum wage rates by band and the date they start (National Living Wage
+ * and National Minimum Wage). Edited in Settings > Minimum wage rates; the payroll minimum wage
+ * assessment and the pay card check read the row in force on the date.
+ * category: AGE_21_AND_OVER | AGE_18_TO_20 | UNDER_18 | APPRENTICE
+ */
+model MinimumWageRate {
+  id            String    @id @default(uuid()) @db.Uuid
+  category      String
+  effectiveFrom DateTime  @db.Date
+  hourlyRate    Decimal   @db.Decimal(8, 2)
+  note          String?
+  createdById   String?   @db.Uuid
+  updatedById   String?   @db.Uuid
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  @@index([category, effectiveFrom])
+  @@schema("billing")
+}
+
 model NmwPeriodAssessment {
   id                 String    @id @default(uuid()) @db.Uuid
   /// The visit pay run that made the assessment (time work). Empty for a UK payroll run.
@@ -11770,27 +12057,27 @@ model EmployeePayoutLine {
 }
 
 model InvoiceRun {
-  id               String                 @id @default(uuid()) @db.Uuid
-  periodLabel      String
-  periodStart      DateTime               @db.Date
-  periodEnd        DateTime               @db.Date
-  status           InvoiceRunStatus       @default(DRAFT)
-  serviceUserCount Int                    @default(0)
-  funderCount      Int                    @default(0)
-  netTotal         Decimal                @default(0) @db.Decimal(12, 2)
-  exceptionCount   Int                    @default(0)
-  exportStatus     BillingRunExportStatus @default(NOT_STARTED)
-  currency         String                 @default("GBP")
-  approvedAt       DateTime?
-  approvedById     String?                @db.Uuid
-  lockedAt         DateTime?
-  lockedById       String?                @db.Uuid
-  sentAt           DateTime?
-  sentById         String?                @db.Uuid
-  notes            String?
+  id                        String                 @id @default(uuid()) @db.Uuid
+  periodLabel               String
+  periodStart               DateTime               @db.Date
+  periodEnd                 DateTime               @db.Date
+  status                    InvoiceRunStatus       @default(DRAFT)
+  serviceUserCount          Int                    @default(0)
+  funderCount               Int                    @default(0)
+  netTotal                  Decimal                @default(0) @db.Decimal(12, 2)
+  exceptionCount            Int                    @default(0)
+  exportStatus              BillingRunExportStatus @default(NOT_STARTED)
+  currency                  String                 @default("GBP")
+  approvedAt                DateTime?
+  approvedById              String?                @db.Uuid
+  lockedAt                  DateTime?
+  lockedById                String?                @db.Uuid
+  sentAt                    DateTime?
+  sentById                  String?                @db.Uuid
+  notes                     String?
   /// RP-25: the calculation holding this run in CALCULATING (lease owner). Only the holder may write
   /// the result or restore the run; cleared when the calculation ends.
-  calculationToken          String?           @db.Uuid
+  calculationToken          String?                @db.Uuid
   calculationStartedAt      DateTime?
   /// RP-25: a CALCULATING run whose lease has passed is restored to calculationPreviousStatus by the
   /// recovery job (or taken over by the next Calculate), so no run stays in CALCULATING.
@@ -11805,22 +12092,22 @@ model InvoiceRun {
   /// Written by each calculation; null for a custom-span run (no cadence filter).
   cadenceExclusions         Json?
   /// Run-level QBO-style number assigned on create (kept even when the run has no lines yet).
-  invoiceNumber    String?                @unique
-  sequenceValue    Int?
-  createdAt        DateTime               @default(now())
-  updatedAt        DateTime               @updatedAt
-  createdById      String?                @db.Uuid
+  invoiceNumber             String?                @unique
+  sequenceValue             Int?
+  createdAt                 DateTime               @default(now())
+  updatedAt                 DateTime               @updatedAt
+  createdById               String?                @db.Uuid
 
-  lines                 InvoiceRunLine[]
-  documents             InvoiceDocument[]
-  auditEvents           InvoiceRunAuditEvent[]
-  lockedReconciliations VisitReconciliation[]       @relation("ReconciliationInvoiceRun")
-  chargeLockedReconciliations VisitReconciliation[] @relation("ReconciliationChargeLockRun")
-  lockedCancellations   ScheduledJobCancellation[]  @relation("CancellationInvoiceRun")
-  paymentAllocations    PaymentAllocation[]
-  timebankCharges       ServiceUserTimebankCharge[]
-  claims                InvoiceRunClaim[]
-  invoicedAgreedCharges ServiceUserAgreedCharge[]   @relation("AgreedChargeInvoiceRun")
+  lines                       InvoiceRunLine[]
+  documents                   InvoiceDocument[]
+  auditEvents                 InvoiceRunAuditEvent[]
+  lockedReconciliations       VisitReconciliation[]       @relation("ReconciliationInvoiceRun")
+  chargeLockedReconciliations VisitReconciliation[]       @relation("ReconciliationChargeLockRun")
+  lockedCancellations         ScheduledJobCancellation[]  @relation("CancellationInvoiceRun")
+  paymentAllocations          PaymentAllocation[]
+  timebankCharges             ServiceUserTimebankCharge[]
+  claims                      InvoiceRunClaim[]
+  invoicedAgreedCharges       ServiceUserAgreedCharge[]   @relation("AgreedChargeInvoiceRun")
 
   @@index([status])
   @@index([periodStart, periodEnd])
@@ -13301,6 +13588,15 @@ enum LearningQuestionType {
   @@schema("learning")
 }
 
+/// LN4: after a failed quiz attempt, show the score only, which questions were wrong, or the correct answers.
+enum LearningFailedAttemptFeedback {
+  SCORE_ONLY
+  WRONG_QUESTIONS
+  CORRECT_ANSWERS
+
+  @@schema("learning")
+}
+
 enum LearningPathwayStatus {
   DRAFT
   PUBLISHED
@@ -13533,6 +13829,8 @@ model LearningCourse {
   requiresTrainingEvent       Boolean                 @default(false)
   passingScore                Int?
   maximumAttempts             Int?
+  /// LN4: what a carer sees after a failed quiz attempt; null = the organisation's setting.
+  failedAttemptFeedback       LearningFailedAttemptFeedback?
   certificateEnabled          Boolean                 @default(false)
   certificateValidityDays     Int?
   refresherFrequencyDays      Int?
@@ -14288,6 +14586,8 @@ model LearningSettings {
   defaultCertificateValidityDays            Int      @default(365)
   allowCourseAccessAfterExpiry              Boolean  @default(false)
   allowCourseRetakeAfterPass                Boolean  @default(false)
+  /// LN4: what a carer sees after a failed quiz attempt, unless the course sets its own.
+  defaultFailedAttemptFeedback              LearningFailedAttemptFeedback @default(SCORE_ONLY)
   complianceCalculationMode                 String   @default("HYBRID")
   /// Role that gets Learning tasks in My tasks (18 Nov 2026). Null = the Admin role.
   taskRoleId                                String?  @db.Uuid
@@ -14450,8 +14750,22 @@ model Incident {
   locationDetail String? @db.VarChar(200)
 
   /// Reporter (a platform user); optionally the employee they map to.
-  reportedById       String? @db.Uuid
-  reporterEmployeeId String? @db.Uuid
+  reportedById          String? @db.Uuid
+  reporterEmployeeId    String? @db.Uuid
+  /// Who reported it: STAFF (reporterEmployeeId), SERVICE_USER (reporterServiceUserId), FAMILY,
+  /// PROFESSIONAL, PUBLIC (name and contact below) or ANONYMOUS. See INCIDENT_REPORTER_TYPES.
+  reporterType          String  @default("STAFF") @db.VarChar(24)
+  reporterServiceUserId String? @db.Uuid
+  /// Someone outside the organisation: their name, relationship or job (e.g. "Daughter", "GP"),
+  /// organisation (e.g. "Greenwich Surgery") and phone or email.
+  reporterName          String? @db.VarChar(200)
+  reporterRelationship  String? @db.VarChar(120)
+  reporterOrganisation  String? @db.VarChar(200)
+  reporterContact       String? @db.VarChar(200)
+  /// How it reached us: CARER_APP, PHONE, EMAIL, IN_PERSON, LETTER, OTHER (null on older rows).
+  reportChannel         String? @db.VarChar(16)
+  /// The person who told us asked to hear what happens next (duty of candour / courtesy).
+  reporterWantsUpdate   Boolean @default(false)
 
   /// Primary person affected — a service user OR an employee (or neither for external).
   primaryServiceUserId   String?              @db.Uuid
@@ -14566,6 +14880,7 @@ model Incident {
   @@index([ownerId])
   @@index([occurredAt])
   @@index([reportedAt])
+  @@index([reporterType])
   @@index([isArchived])
   @@index([deletedAt])
   @@schema("incidents")
@@ -17940,52 +18255,52 @@ enum EnquiryFundingType {
 }
 
 model Enquiry {
-  id                     String              @id @default(uuid()) @db.Uuid
-  referenceNumber        String              @unique
-  stage                  EnquiryStage        @default(NEW)
+  id                         String                   @id @default(uuid()) @db.Uuid
+  referenceNumber            String                   @unique
+  stage                      EnquiryStage             @default(NEW)
   /// ENQUIRY (the person or family) or REFERRAL (a professional: council, NHS, hospital, GP, social worker).
-  kind                   EnquiryKind         @default(ENQUIRY)
+  kind                       EnquiryKind              @default(ENQUIRY)
   /// Referral only: the referring organisation, the referrer's role, their reference and the date on the referral.
-  referringOrganisation  String?
-  referrerRole           String?
-  referralReference      String?
-  referralDate           DateTime?
-  firstName              String
-  lastName               String
-  dateOfBirth            DateTime?
-  contactName            String?
-  contactRelationship    String?
-  contactPhone           String?
-  contactEmail           String?
-  source                 EnquirySource       @default(OTHER)
-  sourceDetail           String?
-  enquiryType            EnquiryType?
-  urgency                EnquiryUrgency      @default(ROUTINE)
-  needs                  String?             @db.Text
+  referringOrganisation      String?
+  referrerRole               String?
+  referralReference          String?
+  referralDate               DateTime?
+  firstName                  String
+  lastName                   String
+  dateOfBirth                DateTime?
+  contactName                String?
+  contactRelationship        String?
+  contactPhone               String?
+  contactEmail               String?
+  source                     EnquirySource            @default(OTHER)
+  sourceDetail               String?
+  enquiryType                EnquiryType?
+  urgency                    EnquiryUrgency           @default(ROUTINE)
+  needs                      String?                  @db.Text
   /// Care plans the person is likely to need (CARE_PLAN CarePathwayForm ids; scalar links).
-  carePlanFormIds        String[]            @default([]) @db.Uuid
-  ownerId                String?             @db.Uuid
+  carePlanFormIds            String[]                 @default([]) @db.Uuid
+  ownerId                    String?                  @db.Uuid
   /// How the enquiry reached us (phone, email, website, …).
-  receivedVia            EnquiryReceivedVia?
+  receivedVia                EnquiryReceivedVia?
   /// When the referrer/person sent the enquiry.
-  sentAt                 DateTime?
+  sentAt                     DateTime?
   /// When the office received the enquiry (may differ from createdAt — when it was entered).
-  receivedAt             DateTime?
-  addressLine            String?
-  postcode               String?
+  receivedAt                 DateTime?
+  addressLine                String?
+  postcode                   String?
   /// Map position of the address (from Google Places); copied to the service user's address.
-  latitude               Decimal?            @db.Decimal(10, 7)
-  longitude              Decimal?            @db.Decimal(10, 7)
-  fundingType            EnquiryFundingType?
+  latitude                   Decimal?                 @db.Decimal(10, 7)
+  longitude                  Decimal?                 @db.Decimal(10, 7)
+  fundingType                EnquiryFundingType?
   /// Funding type from the shared lookup (ServiceUserFundingType) — preferred over `fundingType`.
-  fundingTypeId          String?             @db.Uuid
-  funderName             String?
-  hoursPerWeek           Float?
-  visitsPerDay           Int?
-  requestedStartDate     DateTime?
+  fundingTypeId              String?                  @db.Uuid
+  funderName                 String?
+  hoursPerWeek               Float?
+  visitsPerDay               Int?
+  requestedStartDate         DateTime?
   /// Next follow-up due and what needs doing; overdue when in the past on an open enquiry.
-  nextFollowUpAt         DateTime?
-  nextAction             String?
+  nextFollowUpAt             DateTime?
+  nextAction                 String?
   /// Branch the enquiry belongs to (scalar link to Location; drives branch scoping).
   locationId             String?             @db.Uuid
   quoteWeeklyAmount      Decimal?  @db.Decimal(12, 2)
@@ -17994,29 +18309,29 @@ model Enquiry {
   quoteNotes             String?
   assessmentAt           DateTime?
   /// Office user carrying out the assessment.
-  assessorId             String?             @db.Uuid
-  assessmentLocation     String?
+  assessorId                 String?                  @db.Uuid
+  assessmentLocation         String?
   /// RP-09: what happened at the booked assessment visit (null until recorded; cleared when the visit is rebooked).
-  assessmentOutcome      AssessmentVisitOutcome?
-  assessmentOutcomeAt    DateTime?
-  assessmentOutcomeById  String?             @db.Uuid
-  assessmentOutcomeNote  String?
-  lostReasonCode         EnquiryLostReason?
-  lostReason             String?
-  convertedServiceUserId String?             @db.Uuid
+  assessmentOutcome          AssessmentVisitOutcome?
+  assessmentOutcomeAt        DateTime?
+  assessmentOutcomeById      String?                  @db.Uuid
+  assessmentOutcomeNote      String?
+  lostReasonCode             EnquiryLostReason?
+  lostReason                 String?
+  convertedServiceUserId     String?                  @db.Uuid
   /// RP-06: the one accepted quote version (the agreement conversion and billing use). Set atomically on acceptance, superseding the previous one.
-  acceptedQuotationVersionId String?         @unique @db.Uuid
+  acceptedQuotationVersionId String?                  @unique @db.Uuid
   acceptedQuotationVersion   EnquiryQuotationVersion? @relation("EnquiryAcceptedQuote", fields: [acceptedQuotationVersionId], references: [id], onDelete: SetNull)
   conversionSideEffects      ConversionSideEffect[]
-  stageChangedAt         DateTime            @default(now())
+  stageChangedAt             DateTime                 @default(now())
   /// RP-10: a council / NHS commissioned package converted without a private quote: the commissioning
   /// confirmation (their reference, who commissioned it, the date) and who recorded it.
-  commissioningReference    String?
-  commissionedBy            String?
-  commissioningConfirmedOn  DateTime?
-  commissioningNote         String?   @db.Text
-  commissioningRecordedAt   DateTime?
-  commissioningRecordedById String?   @db.Uuid
+  commissioningReference     String?
+  commissionedBy             String?
+  commissioningConfirmedOn   DateTime?
+  commissioningNote          String?                  @db.Text
+  commissioningRecordedAt    DateTime?
+  commissioningRecordedById  String?                  @db.Uuid
 
   isActive     Boolean   @default(true)
   createdAt    DateTime  @default(now())
@@ -18030,10 +18345,10 @@ model Enquiry {
   legacyQuoteReconciledById String?   @db.Uuid
   legacyQuoteReconcileNote  String?   @db.Text
 
-  events     EnquiryEvent[]
-  quotations EnquiryQuotation[]
+  events             EnquiryEvent[]
+  quotations         EnquiryQuotation[]
   /// RP-11: the person converted from this enquiry (ServiceUser.sourceEnquiryId).
-  convertedPerson    ServiceUser?                @relation("ServiceUserSourceEnquiry")
+  convertedPerson    ServiceUser?               @relation("ServiceUserSourceEnquiry")
   conversionRequests EnquiryConversionRequest[]
 
   @@index([stage])
@@ -18311,13 +18626,13 @@ model EnquiryQuotationVersion {
   approvedById             String?   @db.Uuid
   approvalNote             String?   @db.Text
 
-  sentAt                DateTime?
-  respondedAt           DateTime?
-  acceptedAt            DateTime?
+  sentAt                  DateTime?
+  respondedAt             DateTime?
+  acceptedAt              DateTime?
   /// Signed / written agreement received (recorded by staff — not a digital signature).
-  agreementReceivedAt   DateTime?
-  agreementRecordedById String?   @db.Uuid
-  agreementNote         String?   @db.Text
+  agreementReceivedAt     DateTime?
+  agreementRecordedById   String?   @db.Uuid
+  agreementNote           String?   @db.Text
   /// Who pays the client share (the paying person or family), for invoices. Never taken from a referrer.
   clientPayerName         String?
   /// Their relationship to the person (Self, Daughter, Son, Deputy…).
@@ -18334,10 +18649,10 @@ model EnquiryQuotationVersion {
   clientPaysReasonById    String?   @db.Uuid
   clientPaysReasonAt      DateTime?
   /// Draft care package created from this version (service_users.ServiceUserVisitPlan).
-  convertedVisitPlanId  String?   @db.Uuid
-  convertedAt           DateTime?
-  convertedById         String?   @db.Uuid
-  statusChangedAt       DateTime  @default(now())
+  convertedVisitPlanId    String?   @db.Uuid
+  convertedAt             DateTime?
+  convertedById           String?   @db.Uuid
+  statusChangedAt         DateTime  @default(now())
 
   createdById String?  @db.Uuid
   updatedById String?  @db.Uuid
@@ -18675,43 +18990,43 @@ model CqcEvidenceCategory {
 
 /// A piece of evidence kept for CQC, linked to one or more quality statements.
 model CqcEvidence {
-  id             String                @id @default(uuid()) @db.Uuid
-  title          String
-  summary        String?               @db.Text
-  sourceType     CqcEvidenceSourceType
+  id               String                @id @default(uuid()) @db.Uuid
+  title            String
+  summary          String?               @db.Text
+  sourceType       CqcEvidenceSourceType
   /// The source record (e.g. the survey or survey period). Null for manual evidence.
-  sourceId       String?               @db.Uuid
+  sourceId         String?               @db.Uuid
   /// What the source was called when the evidence was made (e.g. survey title and period).
-  sourceLabel    String?
+  sourceLabel      String?
   /// Automatic evidence only: "survey:<surveyId>:<statementId>", so a re-capture updates it.
-  sourceKey      String?               @unique
+  sourceKey        String?               @unique
   /// Evidence category code of the framework (PEOPLES_EXPERIENCE, PROCESSES…).
-  categoryCode   String
-  periodStart    DateTime?
-  periodEnd      DateTime?
+  categoryCode     String
+  periodStart      DateTime?
+  periodEnd        DateTime?
   /// Branches the evidence is about. Empty = the whole organisation.
-  locationIds    String[]              @default([]) @db.Uuid
-  status         CqcEvidenceStatus     @default(CURRENT)
-  reviewDueAt    DateTime?
+  locationIds      String[]              @default([]) @db.Uuid
+  status           CqcEvidenceStatus     @default(CURRENT)
+  reviewDueAt      DateTime?
   /// Aggregated figures (survey results: counts, rate, headline percentages). Never individual answers.
-  metrics        Json?
+  metrics          Json?
   /// "You said, we did": [{ youSaid, weDid }].
-  actions        Json?
-  notes          String?               @db.Text
+  actions          Json?
+  notes            String?               @db.Text
   /// The newer evidence that replaced this one (e.g. the next period of a repeating survey).
-  supersededById String?               @db.Uuid
+  supersededById   String?               @db.Uuid
   /// The mock inspection it was added from, when added there (inspections show where each piece came from).
-  mockInspectionId String?             @db.Uuid
-  createdById    String?               @db.Uuid
-  updatedById    String?               @db.Uuid
-  archivedAt     DateTime?
-  archivedById   String?               @db.Uuid
-  createdAt      DateTime              @default(now())
-  updatedAt      DateTime              @updatedAt
+  mockInspectionId String?               @db.Uuid
+  createdById      String?               @db.Uuid
+  updatedById      String?               @db.Uuid
+  archivedAt       DateTime?
+  archivedById     String?               @db.Uuid
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
 
   statements     CqcEvidenceStatement[]
   attachments    CqcEvidenceAttachment[]
-  mockInspection CqcMockInspection?     @relation(fields: [mockInspectionId], references: [id], onDelete: SetNull)
+  mockInspection CqcMockInspection?      @relation(fields: [mockInspectionId], references: [id], onDelete: SetNull)
 
   @@index([status])
   @@index([sourceType, sourceId])
@@ -18932,26 +19247,26 @@ model CqcMockInspectionStatement {
 
 /// An improvement action from a mock inspection, usually for a statement scored 1 or 2.
 model CqcMockInspectionAction {
-  id                 String              @id @default(uuid()) @db.Uuid
-  inspectionId       String              @db.Uuid
-  statementId        String?             @db.Uuid
+  id                  String              @id @default(uuid()) @db.Uuid
+  inspectionId        String              @db.Uuid
+  statementId         String?             @db.Uuid
   /// The check of the statement the action came from (its text, as in CqcMockInspectionStatement.checks).
-  checkText          String?             @db.Text
-  title              String
-  detail             String?             @db.Text
+  checkText           String?             @db.Text
+  title               String
+  detail              String?             @db.Text
   ownerId             String?             @db.Uuid
   /// The staff members (employees) who should do it.
   assignedEmployeeIds String[]            @default([]) @db.Uuid
   dueAt               DateTime?
   status              CqcMockActionStatus @default(OPEN)
   /// When it became done: when the last assigned staff member finished, or when the office marked it done.
-  completedAt        DateTime?
+  completedAt         DateTime?
   /// Why the office marked done an action with no staff assigned to it, and who did.
-  doneNote           String?             @db.Text
-  doneById           String?             @db.Uuid
-  createdById        String?             @db.Uuid
-  createdAt          DateTime            @default(now())
-  updatedAt          DateTime            @updatedAt
+  doneNote            String?             @db.Text
+  doneById            String?             @db.Uuid
+  createdById         String?             @db.Uuid
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
 
   inspection  CqcMockInspection                   @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
   statement   CqcQualityStatement?                @relation(fields: [statementId], references: [id], onDelete: Restrict)
@@ -18965,13 +19280,13 @@ model CqcMockInspectionAction {
 
 /// One assigned staff member marking a mock CQC inspection action done on My CQC actions, with what they did.
 model CqcMockInspectionActionCompletion {
-  id          String   @id @default(uuid()) @db.Uuid
-  actionId    String   @db.Uuid
-  employeeId  String   @db.Uuid
-  note        String   @db.Text
-  completedAt DateTime @default(now())
+  id               String   @id @default(uuid()) @db.Uuid
+  actionId         String   @db.Uuid
+  employeeId       String   @db.Uuid
+  note             String   @db.Text
+  completedAt      DateTime @default(now())
   /// The office user who marked it done for the staff member (with how they know). Null when the staff member did it.
-  recordedByUserId String? @db.Uuid
+  recordedByUserId String?  @db.Uuid
 
   action CqcMockInspectionAction @relation(fields: [actionId], references: [id], onDelete: Cascade)
 
@@ -19058,39 +19373,39 @@ enum QualityAuditActionStatus {
 /// prisma/seed-data/audit-library in CareFlow's own words, are seeded on every deploy and are retired,
 /// never deleted, when they leave the library. Custom templates are made by the organisation.
 model QualityAuditTemplate {
-  id               String    @id @default(uuid()) @db.Uuid
-  code             String    @unique
-  areaId           String?   @db.Uuid
+  id                String    @id @default(uuid()) @db.Uuid
+  code              String    @unique
+  areaId            String?   @db.Uuid
   /// The organisation's own template (not from the library).
-  isCustom         Boolean   @default(false)
+  isCustom          Boolean   @default(false)
   /// CQC key question it mainly supports (SAFE, EFFECTIVE, CARING, RESPONSIVE, WELL_LED).
-  keyQuestionCode  String?
-  title            String
-  summary          String    @db.Text
+  keyQuestionCode   String?
+  title             String
+  summary           String    @db.Text
   /// Shown at the top of the audit.
-  introduction     String?   @db.Text
+  introduction      String?   @db.Text
   /// Suggested frequency: WEEKLY | MONTHLY | QUARTERLY | BIANNUAL | ANNUAL.
-  frequency        String
-  earlyDays        Int       @default(2)
-  lateDays         Int       @default(2)
+  frequency         String
+  earlyDays         Int       @default(2)
+  lateDays          Int       @default(2)
   /// When set, each audit records what was audited under this label (e.g. "Person supported").
-  auditedItemLabel String?
+  auditedItemLabel  String?
   /// Custom templates: the branches that use it (empty = every branch).
-  locationIds      String[]  @default([])
-  createdById      String?   @db.Uuid
-  estimatedMinutes Int       @default(30)
-  displayOrder     Int       @default(0)
+  locationIds       String[]  @default([])
+  createdById       String?   @db.Uuid
+  estimatedMinutes  Int       @default(30)
+  displayOrder      Int       @default(0)
   /// [{ title, standards: [{ id, text, hint? }] }]; a standard's id stays the same when its text is edited.
-  sections         Json
+  sections          Json
   /// CQC quality statement codes the audit gives evidence for.
-  cqcStatementCodes String[] @default([])
+  cqcStatementCodes String[]  @default([])
   /// [{ id, source, url }] the template was written from.
-  sources          Json
-  researchedOn     DateTime  @db.Date
-  contentHash      String
-  retiredAt        DateTime?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  sources           Json
+  researchedOn      DateTime  @db.Date
+  contentHash       String
+  retiredAt         DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   area      QualityAuditArea?      @relation(fields: [areaId], references: [id], onDelete: SetNull)
   audits    QualityAudit[]
@@ -19102,40 +19417,40 @@ model QualityAuditTemplate {
 
 /// One audit carried out from a template, for a branch or the whole organisation (locationId null).
 model QualityAudit {
-  id          String             @id @default(uuid()) @db.Uuid
-  templateId  String             @db.Uuid
+  id                String             @id @default(uuid()) @db.Uuid
+  templateId        String             @db.Uuid
   /// The template's sections when the audit was started, so later template changes do not alter it.
-  sections    Json
-  locationId  String?            @db.Uuid
+  sections          Json
+  locationId        String?            @db.Uuid
   /// The schedule that made it; null for an audit started by hand.
-  scheduleId  String?            @db.Uuid
-  title       String
+  scheduleId        String?            @db.Uuid
+  title             String
   /// When it is due (scheduled audits), and the days early / late it may be done (copied from the schedule).
-  dueDate     DateTime?          @db.Date
-  earlyDays   Int?
-  lateDays    Int?
+  dueDate           DateTime?          @db.Date
+  earlyDays         Int?
+  lateDays          Int?
   /// When it was carried out; null while due.
-  auditDate   DateTime?          @db.Date
+  auditDate         DateTime?          @db.Date
   /// The person carrying out the audit (a user).
-  auditorId   String?            @db.Uuid
+  auditorId         String?            @db.Uuid
   /// The person accountable for it (a user).
-  accountableUserId String?      @db.Uuid
+  accountableUserId String?            @db.Uuid
   /// What was audited, under the template's label (e.g. "Person supported: Jane Smith").
   auditedItemLabel  String?
   auditedItemValue  String?
-  status      QualityAuditStatus @default(IN_PROGRESS)
+  status            QualityAuditStatus @default(IN_PROGRESS)
   /// Overall comments from the auditor.
-  summary     String?            @db.Text
-  startedAt   DateTime?          @default(now())
-  missedAt    DateTime?
-  completedAt DateTime?
-  cancelledAt DateTime?
+  summary           String?            @db.Text
+  startedAt         DateTime?          @default(now())
+  missedAt          DateTime?
+  completedAt       DateTime?
+  cancelledAt       DateTime?
   /// The score, frozen when the audit is completed.
-  result      Json?
-  createdById String?            @db.Uuid
-  updatedById String?            @db.Uuid
-  createdAt   DateTime           @default(now())
-  updatedAt   DateTime           @updatedAt
+  result            Json?
+  createdById       String?            @db.Uuid
+  updatedById       String?            @db.Uuid
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
 
   template QualityAuditTemplate  @relation(fields: [templateId], references: [id], onDelete: Restrict)
   schedule QualityAuditSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)

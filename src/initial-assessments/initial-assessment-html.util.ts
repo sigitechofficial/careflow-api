@@ -1,4 +1,5 @@
 import type { InitialAssessmentPdfData } from './initial-assessment-pdf-data.util';
+import { dayKeyInTimeZone, formatHmInTimeZone } from '../common/utils/operational-day.util';
 
 function escapeHtml(value: string | null | undefined): string {
   if (!value) return '';
@@ -9,24 +10,23 @@ function escapeHtml(value: string | null | undefined): string {
     .replace(/"/g, '&quot;');
 }
 
-function formatIsoDateTime(iso: string | null | undefined): string {
+function formatIsoDateTime(iso: string | null | undefined, timeZone: string): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return escapeHtml(iso);
-  return d.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+  return d.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone });
 }
 
 const COVER_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
-function formatCoverDateTime(iso: string | null | undefined): string {
+/** `9/Dec/26 20:00` in the organisation's zone (RC17). */
+function formatCoverDateTime(iso: string | null | undefined, timeZone: string): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
-  const day = d.getDate();
-  const mon = COVER_MONTHS[d.getMonth()];
-  const yr = String(d.getFullYear()).slice(-2);
-  const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-  return `${day}/${mon}/${yr} ${time}`;
+  const [yr, mo, dd] = dayKeyInTimeZone(d, timeZone).split('-');
+  const mon = COVER_MONTHS[Number(mo) - 1];
+  return `${Number(dd)}/${mon}/${yr.slice(-2)} ${formatHmInTimeZone(d, timeZone)}`;
 }
 
 function serviceUserInitials(name: string): string {
@@ -88,13 +88,13 @@ function buildCoverPageHtml(data: InitialAssessmentPdfData): string {
   const statusLabel = data.status.replace(/_/g, ' ');
 
   const lastUpdatedLine = data.submittedAt
-    ? `Submitted by ${data.submittedBy ?? '—'} at ${formatCoverDateTime(data.submittedAt)}`
+    ? `Submitted by ${data.submittedBy ?? '—'} at ${formatCoverDateTime(data.submittedAt, data.timeZone)}`
     : 'Not yet submitted';
   const reviewedLine =
     data.reviewedAt && data.reviewedBy
-      ? ` · Reviewed by ${data.reviewedBy} at ${formatCoverDateTime(data.reviewedAt)}`
+      ? ` · Reviewed by ${data.reviewedBy} at ${formatCoverDateTime(data.reviewedAt, data.timeZone)}`
       : data.reviewedAt
-        ? ` · Reviewed at ${formatCoverDateTime(data.reviewedAt)}`
+        ? ` · Reviewed at ${formatCoverDateTime(data.reviewedAt, data.timeZone)}`
         : '';
 
   const documentTitle = `${data.templateName} — Initial Assessment`;
@@ -121,7 +121,7 @@ function buildCoverPageHtml(data: InitialAssessmentPdfData): string {
         ${coverFieldRow('Service user ID', fileId)}
         ${coverFieldRow('Date of birth', data.dateOfBirth ?? '—')}
         ${coverFieldRow('Printed by', data.generatedBy ?? '—')}
-        ${coverFieldRow('Printed date', formatCoverDateTime(data.generatedAt))}
+        ${coverFieldRow('Printed date', formatCoverDateTime(data.generatedAt, data.timeZone))}
       </div>
       <div class="cover-avatar" aria-hidden="true">${escapeHtml(suInitials)}</div>
     </div>
@@ -643,9 +643,9 @@ export function buildInitialAssessmentHtml(data: InitialAssessmentPdfData): stri
     ${card(
       'Record summary',
       `<table class="meta">
-        ${metaRow('Submitted', formatIsoDateTime(data.submittedAt), data.submittedBy ?? undefined)}
-        ${metaRow('Reviewed', formatIsoDateTime(data.reviewedAt), data.reviewedBy ?? undefined)}
-        ${metaRow('Generated', formatIsoDateTime(data.generatedAt), data.generatedBy ?? undefined)}
+        ${metaRow('Submitted', formatIsoDateTime(data.submittedAt, data.timeZone), data.submittedBy ?? undefined)}
+        ${metaRow('Reviewed', formatIsoDateTime(data.reviewedAt, data.timeZone), data.reviewedBy ?? undefined)}
+        ${metaRow('Generated', formatIsoDateTime(data.generatedAt, data.timeZone), data.generatedBy ?? undefined)}
         ${metaRow('Submission ID', data.submissionId)}
       </table>`,
     )}
@@ -679,7 +679,7 @@ export function buildInitialAssessmentHtml(data: InitialAssessmentPdfData): stri
         <p class="footer-org">${escapeHtml(companyLegal)}</p>
         <p class="footer-powered">Powered by ${escapeHtml(productName)} · Care management platform</p>
       </div>
-      <p class="footer-meta">Exported ${escapeHtml(formatIsoDateTime(data.generatedAt))}${data.generatedBy ? ` · ${escapeHtml(data.generatedBy)}` : ''}</p>
+      <p class="footer-meta">Exported ${escapeHtml(formatIsoDateTime(data.generatedAt, data.timeZone))}${data.generatedBy ? ` · ${escapeHtml(data.generatedBy)}` : ''}</p>
       <p class="footer-confidential">Confidential — for authorised care and regulatory use only</p>
     </footer>
   </div>

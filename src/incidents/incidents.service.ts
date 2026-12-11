@@ -168,6 +168,12 @@ import {
   incidentOccurredAtRange,
 } from './incident-workflow.util';
 import { SYSTEM_ROLE, isSuperAdmin } from '../common/auth/system-roles';
+import {
+  normaliseReporter,
+  reporterSummary,
+  type IncidentReportChannel,
+  type IncidentReporterType,
+} from './incident-reporter.util';
 
 
 /** Carer-app `incidentType` labels (API_CONTRACTS.md, API-18) → register category / subtype keys. */
@@ -323,17 +329,21 @@ const HISTORY_KIND_BY_RECORD_TYPE: Record<string, string> = {
 };
 
 /**
- * Service users on a carer-app incident: the affected one, plus — outside a visit — the client the
- * carer chose under "Client involved" (a visit report is already linked to its client by the visit).
+ * Service users on a carer-app incident: the affected one, plus the visit's client (on a visit) or the
+ * client the carer chose under "Client involved" (outside a visit).
+ * IN5 (run 25): a visit report used to leave its client out, on the idea that the visit links it. But the
+ * client's incident list, analytics, candour and access checks all read involvedServiceUserIds, so the
+ * incident belonged to nobody.
  */
-function carerAppInvolvedServiceUserIds(params: {
+export function carerAppInvolvedServiceUserIds(params: {
   primaryServiceUserId?: string | null;
   scheduledJobId: string | null;
   visitServiceUserId?: string | null;
 }): string[] {
-  const chosenClient = params.scheduledJobId ? null : (params.visitServiceUserId ?? null);
   return [
-    ...new Set([params.primaryServiceUserId, chosenClient].filter((v): v is string => !!v)),
+    ...new Set(
+      [params.primaryServiceUserId, params.visitServiceUserId].filter((v): v is string => !!v),
+    ),
   ];
 }
 
@@ -668,11 +678,21 @@ export class IncidentsService {
       );
     }
 
+    // Who reported it: staff, the service user, family, a professional, the public or anonymous.
+    const reporter = normaliseReporter(dto);
+
     await this.validateReferences(dto);
     const { details: categoryDetails, categoryKey } =
       await this.resolveOfficeCategoryDetails(dto);
 
     const scope = this.orgScope.fromRequestUser(user);
+    if (reporter.reporterServiceUserId) {
+      const exists = await this.prisma.serviceUser.count({
+        where: { id: reporter.reporterServiceUserId, deletedAt: null },
+      });
+      if (!exists) throw new BadRequestException('Linked service user does not exist');
+      await this.orgScope.assertServiceUserInScope(scope, reporter.reporterServiceUserId);
+    }
     if (dto.locationId) {
       this.orgScope.assertLocationAccess(scope, dto.locationId);
     }
@@ -722,8 +742,9 @@ export class IncidentsService {
               locationDetail:
                 dto.locationKey === 'OTHER' ? dto.locationDetail?.trim() || null : null,
               reportedById: user.id,
-              // The reporter is always the carer; the office user is only the recorder.
-              reporterEmployeeId: dto.reporterEmployeeId,
+              // The reporter (staff, service user, family, professional, public or anonymous);
+              // the office user is only the recorder (createdById).
+              ...reporter,
               scheduledJobId: dto.scheduledJobId ?? null,
               categoryDetails: categoryDetails
                 ? (categoryDetails as Prisma.InputJsonObject)
@@ -870,6 +891,8 @@ export class IncidentsService {
               // the actual reporter.
               reportedById: null,
               reporterEmployeeId: params.employeeId,
+              reporterType: 'STAFF',
+              reportChannel: 'CARER_APP',
               primaryServiceUserId: params.primaryServiceUserId ?? null,
               primaryEmployeeId: params.primaryEmployeeId ?? null,
               involvedServiceUserIds: carerAppInvolvedServiceUserIds(params),
@@ -1617,6 +1640,7 @@ export class IncidentsService {
       ...(query.status ? { status: query.status } : {}),
       ...(query.severity ? { severity: query.severity } : {}),
       ...(query.reporterEmployeeId ? { reporterEmployeeId: query.reporterEmployeeId } : {}),
+      ...(query.reporterType ? { reporterType: query.reporterType } : {}),
       ...(query.categoryId ? { categoryId: query.categoryId } : {}),
       ...(query.subtypeId ? { subtypeId: query.subtypeId } : {}),
       ...(query.serviceUserId
@@ -4264,6 +4288,8 @@ export class IncidentsService {
           candourOverdue: 0,
           byStatus: {},
           bySeverity: {},
+          byReporterType: {},
+          reporterWantsUpdate: 0,
         },
       };
     }
@@ -4294,7 +4320,7 @@ export class IncidentsService {
     const monthStartDay = `${operationalTodayIso(new Date(), timeZone).slice(0, 8)}01`;
     const startOfMonth = incidentOccurredAtRange(monthStartDay, undefined, timeZone)!.gte!;
 
-    const [byStatus, bySeverity, open, closedThisMonth, total, overdueActions, openHighOrCritical] =
+    const [byStatus, bySeverity, byReporterType, reporterWantsUpdate, open, closedThisMonth, total, overdueActions, openHighOrCritical] =
       await Promise.all([
         this.prisma.incident.groupBy({
           by: ['status'],
@@ -4305,6 +4331,15 @@ export class IncidentsService {
           by: ['severity'],
           where: base,
           _count: true,
+        }),
+        this.prisma.incident.groupBy({
+          by: ['reporterType'],
+          where: base,
+          _count: true,
+        }),
+        // Open incidents where whoever told us asked to hear what happens next.
+        this.prisma.incident.count({
+          where: { ...base, status: { in: OPEN_INCIDENT_STATUSES }, reporterWantsUpdate: true },
         }),
         this.prisma.incident.count({
           where: { ...base, status: { in: OPEN_INCIDENT_STATUSES } },
@@ -4364,6 +4399,9 @@ export class IncidentsService {
         monthStart: monthStartDay,
         byStatus: statusCounts,
         bySeverity: severityCounts,
+        /** How many were reported by staff, service users, family, professionals, the public or anonymously. */
+        byReporterType: Object.fromEntries(byReporterType.map((r) => [r.reporterType, r._count])) as Record<string, number>,
+        reporterWantsUpdate,
       },
     };
   }
@@ -5738,6 +5776,14 @@ export class IncidentsService {
       scheduledJobId: incident.scheduledJobId,
       reportedById: incident.reportedById,
       reporterEmployeeId: incident.reporterEmployeeId,
+      reporterType: incident.reporterType as IncidentReporterType,
+      reporterServiceUserId: incident.reporterServiceUserId,
+      reporterName: incident.reporterName,
+      reporterRelationship: incident.reporterRelationship,
+      reporterOrganisation: incident.reporterOrganisation,
+      reporterContact: incident.reporterContact,
+      reportChannel: incident.reportChannel as IncidentReportChannel | null,
+      reporterWantsUpdate: incident.reporterWantsUpdate,
       ownerId: incident.ownerId,
       description: incident.description,
       contextBefore: incident.contextBefore,
@@ -5978,13 +6024,22 @@ export class IncidentsService {
   }
 
   /**
-   * Who reported (the carer, `reporterEmployeeId`) and who recorded it (the office user,
+   * Who reported (staff, the service user, family, a professional, the public or anonymous) and who
+   * recorded it (the office user,
    * `createdById`; null for carer-app reports).
    */
   private async withReportedBy<
     T extends {
       createdById: string | null;
       reporterEmployeeId: string | null;
+      reporterType?: string | null;
+      reporterServiceUserId?: string | null;
+      reporterName?: string | null;
+      reporterRelationship?: string | null;
+      reporterOrganisation?: string | null;
+      reporterContact?: string | null;
+      reportChannel?: string | null;
+      reporterWantsUpdate?: boolean | null;
     },
   >(
     items: T[],
@@ -5996,11 +6051,41 @@ export class IncidentsService {
           source: 'OFFICE' | 'CARER_APP' | null;
           roles: string[];
           recordedByName: string | null;
+          /** STAFF, SERVICE_USER, FAMILY, PROFESSIONAL, PUBLIC or ANONYMOUS. */
+          type: IncidentReporterType;
+          /** One line, e.g. "Family or representative: Sarah Jones (Daughter)". */
+          summary: string;
+          relationship: string | null;
+          organisation: string | null;
+          contact: string | null;
+          channel: IncidentReportChannel | null;
+          wantsUpdate: boolean;
+          serviceUserId: string | null;
         };
       }
     >
   > {
-    // Incidents are always reported by a carer (reporterEmployeeId). When the office keys it in,
+    const reporterServiceUserIds = [
+      ...new Set(
+        items
+          .filter((i) => i.reporterType === 'SERVICE_USER')
+          .map((i) => i.reporterServiceUserId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const reporterServiceUsers = reporterServiceUserIds.length
+      ? await this.prisma.serviceUser.findMany({
+          where: { id: { in: reporterServiceUserIds } },
+          select: { id: true, firstName: true, lastName: true, preferredName: true },
+        })
+      : [];
+    const serviceUserNameById = new Map(
+      reporterServiceUsers.map((s) => [
+        s.id,
+        [s.preferredName || s.firstName, s.lastName].filter(Boolean).join(' ').trim(),
+      ]),
+    );
+    // A staff reporter is reporterEmployeeId. When the office keys any report in,
     // the logged-in creator (createdById) is who recorded it — never the legacy reportedById.
     const userIds = [
       ...new Set(
@@ -6060,11 +6145,22 @@ export class IncidentsService {
       const carerName = item.reporterEmployeeId
         ? (employeeNameById.get(item.reporterEmployeeId) ?? null)
         : null;
+      const type = (item.reporterType ?? 'STAFF') as IncidentReporterType;
+      const name =
+        type === 'STAFF'
+          ? // Older office rows may have no staff reporter — fall back to the office user.
+            (carerName ?? office?.name ?? null)
+          : type === 'SERVICE_USER'
+            ? (item.reporterServiceUserId
+                ? (serviceUserNameById.get(item.reporterServiceUserId) ?? null)
+                : null)
+            : type === 'ANONYMOUS'
+              ? null
+              : (item.reporterName ?? null);
       return {
         ...item,
         reportedBy: {
-          // Older office rows may have no carer — fall back to the office user.
-          name: carerName ?? office?.name ?? null,
+          name,
           source: item.createdById
             ? ('OFFICE' as const)
             : item.reporterEmployeeId
@@ -6072,6 +6168,19 @@ export class IncidentsService {
               : null,
           roles: office?.roles ?? [],
           recordedByName: office?.name ?? null,
+          type,
+          summary: reporterSummary({
+            type,
+            name,
+            relationship: item.reporterRelationship ?? null,
+            organisation: item.reporterOrganisation ?? null,
+          }),
+          relationship: item.reporterRelationship ?? null,
+          organisation: item.reporterOrganisation ?? null,
+          contact: item.reporterContact ?? null,
+          channel: (item.reportChannel ?? null) as IncidentReportChannel | null,
+          wantsUpdate: Boolean(item.reporterWantsUpdate),
+          serviceUserId: item.reporterServiceUserId ?? null,
         },
       };
     });

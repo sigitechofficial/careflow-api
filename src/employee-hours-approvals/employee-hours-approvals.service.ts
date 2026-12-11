@@ -2938,7 +2938,7 @@ export class EmployeeHoursApprovalsService {
             scheduledJob: {
               deletedAt: null,
               scheduledStartDateTime: { gt: now },
-              status: { notIn: ['IN_PROGRESS', 'COMPLETED'] },
+              status: { notIn: ['IN_PROGRESS', 'COMPLETED', 'NOT_DELIVERED'] },
               metadata: { path: ['visitPlanId'], equals: visitPlanId },
             },
           },

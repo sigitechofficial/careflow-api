@@ -232,6 +232,37 @@ describe('CqcMockInspectionService: branch scope', () => {
   });
 });
 
+describe('CqcMockInspectionService: actions summary for Home', () => {
+  it('counts only open actions on inspections the user may see and that are not cancelled', async () => {
+    const { service, prisma } = setup();
+    prisma.cqcMockInspectionAction.findMany = jest.fn().mockResolvedValue([
+      { dueAt: new Date('2000-01-01T12:00:00Z') },
+      { dueAt: null },
+    ]);
+    const res = await service.actionsSummary(BRANCH_A);
+    expect(res.data).toMatchObject({ open: 2, overdue: 1, noDueDate: 1 });
+    const where = prisma.cqcMockInspectionAction.findMany.mock.calls[0][0].where;
+    expect(where.status).toBe('OPEN');
+    expect(where.inspection.AND).toEqual([
+      service.visibleWhere({ locationIds: BRANCH_A.assignedLocationIds } as any),
+      { status: { not: 'CANCELLED' } },
+    ]);
+  });
+
+  it('narrows to one branch, refusing a branch the user does not have', async () => {
+    const { service, prisma } = setup();
+    prisma.cqcMockInspectionAction.findMany = jest.fn().mockResolvedValue([]);
+    await expect(service.actionsSummary(BRANCH_A, 'loc-b')).rejects.toThrow(
+      NotFoundException,
+    );
+    await service.actionsSummary(BRANCH_A, 'loc-a');
+    const where = prisma.cqcMockInspectionAction.findMany.mock.calls[0][0].where;
+    expect(where.inspection.AND[2]).toEqual({
+      OR: [{ locationId: 'loc-a' }, { locationId: null }],
+    });
+  });
+});
+
 describe('CqcMockInspectionService: create', () => {
   it('starts an inspection with every statement of the active framework and its evidence', async () => {
     const { service, prisma, evidence, audit } = setup();

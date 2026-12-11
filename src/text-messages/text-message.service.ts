@@ -1,10 +1,18 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
-import { resolveTextMessageMode, type TextMessageMode, type TextMessageProvider } from './text-message.provider';
+import {
+  resolveTextMessageMode,
+  type TextMessageMode,
+  type TextMessageProvider,
+} from './text-message.provider';
 import { maskMobile, normaliseUkMobile } from './uk-mobile.util';
-import { classifyTextReply, type TextReplyHandler } from './text-message-replies.util';
+import {
+  classifyTextReply,
+  type TextReplyHandler,
+} from './text-message-replies.util';
 import { MessageDeliveryService } from '../message-delivery/message-delivery.service';
+import { realOutboundMessagesAllowed } from '../config/outbound-messages.util';
 
 /** Injection token for a real provider (none until the organisation chooses one; log mode otherwise). */
 export const TEXT_MESSAGE_PROVIDER = Symbol('TEXT_MESSAGE_PROVIDER');
@@ -18,14 +26,19 @@ export class LogTextMessageProvider implements TextMessageProvider {
   readonly supportsReplies = false;
   private readonly logger = new Logger('TextMessage');
   async send(input: { to: string; body: string }) {
-    this.logger.log(`[TEXT log] to=${maskMobile(input.to)} length=${input.body.length}`);
+    this.logger.log(
+      `[TEXT log] to=${maskMobile(input.to)} length=${input.body.length}`,
+    );
     return { messageId: `log-${randomUUID()}` };
   }
 }
 
 export type TextSendResult =
   | { sent: true; messageId: string }
-  | { sent: false; reason: 'OFF' | 'HELD' | 'INVALID_NUMBER' | 'TOO_LONG' | 'FAILED' };
+  | {
+      sent: false;
+      reason: 'OFF' | 'HELD' | 'INVALID_NUMBER' | 'TOO_LONG' | 'FAILED';
+    };
 
 /**
  * Text messages (survey invitations and reminders). TEXT_MESSAGE_MODE: "log" (default) or "off".
@@ -51,13 +64,37 @@ export class TextMessageService {
     @Optional() @Inject(TEXT_MESSAGE_PROVIDER) provider?: TextMessageProvider,
     @Optional() private readonly delivery?: MessageDeliveryService,
   ) {
-    const mode = resolveTextMessageMode(config.get<string>('TEXT_MESSAGE_MODE'));
+    const requested = resolveTextMessageMode(
+      config.get<string>('TEXT_MESSAGE_MODE'),
+    );
+    // D33: outside production, texts only go to the log unless real sending is allowed on purpose.
+    const blocked =
+      requested === 'live' &&
+      !realOutboundMessagesAllowed({
+        NODE_ENV: config.get<string>('NODE_ENV'),
+        ALLOW_REAL_OUTBOUND_MESSAGES: config.get<string>(
+          'ALLOW_REAL_OUTBOUND_MESSAGES',
+        ),
+      });
+    if (blocked) {
+      this.logger.warn(
+        'TEXT_MESSAGE_MODE=live ignored: real texts are blocked on this server (outside production, or ALLOW_REAL_OUTBOUND_MESSAGES=false)',
+      );
+    }
+    const mode = blocked ? 'log' : requested;
     if (mode === 'live' && !provider) {
-      this.logger.warn('TEXT_MESSAGE_MODE is live but no text message provider is set up, so texts are written to the log only');
+      this.logger.warn(
+        'TEXT_MESSAGE_MODE is live but no text message provider is set up, so texts are written to the log only',
+      );
     }
     this.mode = mode === 'live' && !provider ? 'log' : mode;
-    this.provider = this.mode === 'live' && provider ? provider : new LogTextMessageProvider();
-    const replyUrl = (config.get<string>('TEXT_MESSAGE_REPLY_URL') ?? '').trim();
+    this.provider =
+      this.mode === 'live' && provider
+        ? provider
+        : new LogTextMessageProvider();
+    const replyUrl = (
+      config.get<string>('TEXT_MESSAGE_REPLY_URL') ?? ''
+    ).trim();
     this.replyUrl = /^https:\/\/[^\s]+$/i.test(replyUrl) ? replyUrl : null;
   }
 
@@ -68,7 +105,11 @@ export class TextMessageService {
 
   /** Replies can be received (a provider that handles them is in use). */
   receivesReplies(): boolean {
-    return this.supportsReplies() && Boolean(this.provider.inbound) && Boolean(this.replyUrl);
+    return (
+      this.supportsReplies() &&
+      Boolean(this.provider.inbound) &&
+      Boolean(this.replyUrl)
+    );
   }
 
   /**
@@ -80,8 +121,20 @@ export class TextMessageService {
     headers: Record<string, string | string[] | undefined>;
     rawBody: Buffer | undefined;
     body: unknown;
-  }): Promise<{ accepted: boolean; stops: number; starts: number; ignored: number; changed: number }> {
-    const none = { accepted: false, stops: 0, starts: 0, ignored: 0, changed: 0 };
+  }): Promise<{
+    accepted: boolean;
+    stops: number;
+    starts: number;
+    ignored: number;
+    changed: number;
+  }> {
+    const none = {
+      accepted: false,
+      stops: 0,
+      starts: 0,
+      ignored: 0,
+      changed: 0,
+    };
     const inbound = this.provider.inbound;
     if (!this.receivesReplies() || !inbound || !this.replyUrl) return none;
     const request = { ...incoming, url: this.replyUrl };
@@ -92,7 +145,9 @@ export class TextMessageService {
       verified = false;
     }
     if (!verified) {
-      this.logger.warn('Text replies refused: the request was not signed by the text message provider');
+      this.logger.warn(
+        'Text replies refused: the request was not signed by the text message provider',
+      );
       return none;
     }
     const result = { ...none, accepted: true };
@@ -115,7 +170,9 @@ export class TextMessageService {
         try {
           result.changed += await handler({ kind, from });
         } catch (err) {
-          this.logger.warn(`A ${kind.toLowerCase()} reply from ${maskMobile(from)} was not applied (${err instanceof Error ? err.name : 'error'})`);
+          this.logger.warn(
+            `A ${kind.toLowerCase()} reply from ${maskMobile(from)} was not applied (${err instanceof Error ? err.name : 'error'})`,
+          );
         }
       }
     }
@@ -141,24 +198,52 @@ export class TextMessageService {
    * `kind` names the type of text (message-kinds.ts) for Administration › Message delivery, which can switch it off
    * or limit texts to listed numbers ("HELD"). Each outcome is written to the delivery log (number masked).
    */
-  async send(input: { to: string; body: string; kind?: string }): Promise<TextSendResult> {
+  async send(input: {
+    to: string;
+    body: string;
+    kind?: string;
+  }): Promise<TextSendResult> {
     if (!this.isEnabled()) return { sent: false, reason: 'OFF' };
     const to = normaliseUkMobile(input.to);
     if (!to) return { sent: false, reason: 'INVALID_NUMBER' };
-    if (input.body.length > MAX_TEXT_MESSAGE_LENGTH) return { sent: false, reason: 'TOO_LONG' };
-    const decision = this.delivery ? await this.delivery.decide('TEXT', input.kind, [to]) : null;
+    if (input.body.length > MAX_TEXT_MESSAGE_LENGTH)
+      return { sent: false, reason: 'TOO_LONG' };
+    const decision = this.delivery
+      ? await this.delivery.decide('TEXT', input.kind, [to])
+      : null;
     if (decision && !decision.allowed.length) {
-      await this.delivery!.record('TEXT', decision.kind, this.delivery!.heldRows(decision));
+      await this.delivery!.record(
+        'TEXT',
+        decision.kind,
+        this.delivery!.heldRows(decision),
+      );
       return { sent: false, reason: 'HELD' };
     }
     const kind = decision?.kind ?? input.kind ?? 'other';
     try {
       const { messageId } = await this.provider.send({ to, body: input.body });
-      await this.delivery?.record('TEXT', kind, [{ recipient: to, outcome: 'SENT', reason: this.provider.name === 'log' ? 'Written to the log only (no text provider)' : null }]);
+      await this.delivery?.record('TEXT', kind, [
+        {
+          recipient: to,
+          outcome: 'SENT',
+          reason:
+            this.provider.name === 'log'
+              ? 'Written to the log only (no text provider)'
+              : null,
+        },
+      ]);
       return { sent: true, messageId };
     } catch (err) {
-      this.logger.warn(`Text to ${maskMobile(to)} failed (${err instanceof Error ? err.name : 'error'})`);
-      await this.delivery?.record('TEXT', kind, [{ recipient: to, outcome: 'FAILED', reason: err instanceof Error ? err.name : 'error' }]);
+      this.logger.warn(
+        `Text to ${maskMobile(to)} failed (${err instanceof Error ? err.name : 'error'})`,
+      );
+      await this.delivery?.record('TEXT', kind, [
+        {
+          recipient: to,
+          outcome: 'FAILED',
+          reason: err instanceof Error ? err.name : 'error',
+        },
+      ]);
       return { sent: false, reason: 'FAILED' };
     }
   }

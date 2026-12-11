@@ -566,8 +566,10 @@ export class CqcSurveyEvidenceService {
 
       // The survey's reporting threshold, never below CQC's own minimum.
       const threshold = Math.max(CQC_MIN_REPORTING_RESPONSES, await surveyThreshold(this.prisma, survey));
+      const timeZone = await this.timeZone();
       for (const statement of plan.statements) {
         const metrics = buildSurveyMetrics({
+          timeZone,
           answersDeletedBefore: survey.answersDeletedBefore,
           threshold,
           survey,
@@ -581,7 +583,7 @@ export class CqcSurveyEvidenceService {
           questionIds: plan.questionIdsByStatement ? (plan.questionIdsByStatement.get(statement.id) ?? new Set()) : null,
           now,
         });
-        const summary = surveyMetricsSummary(metrics);
+        const summary = surveyMetricsSummary(metrics, timeZone);
         const sourceKey = surveySourceKey(survey.id, statement.id);
         const existing = await this.prisma.cqcEvidence.findUnique({ where: { sourceKey } });
         if (existing?.status === CqcEvidenceStatus.ARCHIVED) {
@@ -596,7 +598,7 @@ export class CqcSurveyEvidenceService {
           result.kept = (result.kept ?? 0) + 1;
         } else if (existing) {
           const previous = readMetrics(existing.metrics);
-          const autoSummary = previous ? surveyMetricsSummary(previous) : null;
+          const autoSummary = previous ? surveyMetricsSummary(previous, timeZone) : null;
           await this.prisma.cqcEvidence.update({
             where: { id: existing.id },
             data: {

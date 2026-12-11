@@ -14,6 +14,8 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { yearInTimeZone } from '../common/utils/uk-date-label.util';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
@@ -60,11 +62,10 @@ export const LOST_REASON_LABELS: Record<EnquiryLostReason, string> = {
   OTHER: 'Other',
 };
 
-const LONDON_DATE_TIME: Intl.DateTimeFormatOptions = {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-  timeZone: 'Europe/London',
-};
+/** Date and time in the organisation's zone (RC17). */
+function orgDateTime(timeZone: string): Intl.DateTimeFormatOptions {
+  return { dateStyle: 'medium', timeStyle: 'short', timeZone };
+}
 
 function mapEvent(row: EventRow) {
   return {
@@ -640,7 +641,8 @@ export class CrmService {
     if (!locationId) throw new BadRequestException('Choose the branch that received this enquiry');
 
     return this.prisma.$transaction(async tx => {
-      const year = new Date().getFullYear();
+      // Reference numbers run per organisation year, not the server's (RC17).
+      const year = yearInTimeZone(new Date(), await loadOperationalTimeZone(this.prisma));
       const seq = await tx.enquiryNumberSequence.upsert({
         where: { year },
         create: { year, lastValue: 1 },
@@ -720,6 +722,7 @@ export class CrmService {
   }
 
   async update(actor: RequestUser, id: string, dto: UpdateEnquiryDto, meta?: RequestAuditMeta) {
+    const crmTimeZone = await loadOperationalTimeZone(this.prisma);
     const userId = actor.id;
     const dates = {
       dateOfBirth: this.parseDate(dto.dateOfBirth),
@@ -795,7 +798,7 @@ export class CrmService {
           due
             ? {
                 action: 'Follow-up scheduled',
-                note: [action, `due ${due.toLocaleString('en-GB', LONDON_DATE_TIME)}`].filter(Boolean).join(' · '),
+                note: [action, `due ${due.toLocaleString('en-GB', orgDateTime(crmTimeZone))}`].filter(Boolean).join(' · '),
                 userId,
               }
             : { action: 'Follow-up cleared', userId },
@@ -812,7 +815,7 @@ export class CrmService {
             ? {
                 action: 'Assessment booked',
                 note: [
-                  at.toLocaleString('en-GB', LONDON_DATE_TIME),
+                  at.toLocaleString('en-GB', orgDateTime(crmTimeZone)),
                   assessor ? `with ${assessor}` : null,
                   where ? `at ${where}` : null,
                 ].filter(Boolean).join(' · '),
@@ -903,6 +906,7 @@ export class CrmService {
    * initial assessment's status.
    */
   async recordAssessmentOutcome(actor: RequestUser, id: string, dto: { outcome: 'ATTENDED' | 'NO_SHOW'; note?: string | null }, meta?: RequestAuditMeta) {
+    const crmTimeZone = await loadOperationalTimeZone(this.prisma);
     return this.prisma.$transaction(async tx => {
       const before = await this.lockInScope(actor, id, tx);
       if (!before.assessmentAt) throw new ConflictException('No assessment visit is booked on this enquiry');
@@ -924,7 +928,7 @@ export class CrmService {
           events: {
             create: {
               action: dto.outcome === 'ATTENDED' ? 'Assessment visit attended' : 'Assessment visit did not happen',
-              note: [before.assessmentAt.toLocaleString('en-GB', LONDON_DATE_TIME), note, dto.outcome === 'NO_SHOW' ? 'Book the visit again' : null]
+              note: [before.assessmentAt.toLocaleString('en-GB', orgDateTime(crmTimeZone)), note, dto.outcome === 'NO_SHOW' ? 'Book the visit again' : null]
                 .filter(Boolean)
                 .join(' · '),
               userId: actor.id,

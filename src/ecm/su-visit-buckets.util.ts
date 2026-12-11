@@ -13,6 +13,8 @@ export type SuVisitBucketKey = (typeof SU_VISIT_BUCKET_KEYS)[number];
 
 const DONE: ScheduledJobStatus[] = [ScheduledJobStatus.COMPLETED, ScheduledJobStatus.PARTIALLY_COMPLETED];
 const NOT_UPCOMING: ScheduledJobStatus[] = [
+  // Not delivered is over but not "completed": it shows under Past (D1).
+  ScheduledJobStatus.NOT_DELIVERED,
   ...DONE,
   ScheduledJobStatus.IN_PROGRESS,
   ScheduledJobStatus.CANCELLED,

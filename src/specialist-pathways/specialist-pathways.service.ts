@@ -14,6 +14,8 @@ import {
   SpecialistPathwayType,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { yearInTimeZone } from '../common/utils/uk-date-label.util';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
@@ -423,7 +425,8 @@ export class SpecialistPathwaysService {
     const reviewDueDate = this.parseDate(dto.reviewDueDate, 'reviewDueDate');
 
     return this.prisma.$transaction(async tx => {
-      const year = new Date().getFullYear();
+      // Reference numbers run per organisation year, not the server's (RC17).
+      const year = yearInTimeZone(new Date(), await loadOperationalTimeZone(this.prisma));
       const count = await tx.specialistPathwayCase.count({ where: { pathwayType: dto.pathwayType } });
       const ref = `${REF_PREFIX[dto.pathwayType]}-${year}${String(count + 1).padStart(3, '0')}`;
 

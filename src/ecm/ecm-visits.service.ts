@@ -1,3 +1,4 @@
+import { buildAttendanceTrust, type AttendanceTrust } from './attendance-trust.util';
 import { isSyncedLate } from '../employee-app/employee-app-device-time.util';
 import {
   BadRequestException,
@@ -238,7 +239,9 @@ type DashboardBucket =
   | 'leftVisitArea'
   | 'completed'
   | 'completedOnTime'
-  | 'completedLate';
+  | 'completedLate'
+  /** Closed as NOT_DELIVERED (D1): over, but not completed care and not outstanding. */
+  | 'notDelivered';
 
 const COMPLETED_LIFECYCLES: ReadonlySet<EcmLifecycleStatus> = new Set([
   EcmLifecycleStatus.COMPLETED,
@@ -322,6 +325,8 @@ export type EcmLiveDashboardSummary = {
   inProgress: number;
   potentialMissed: number;
   confirmedMissed: number;
+  /** Closed as care not delivered (D1); not in completed, on-time % or outstanding. */
+  notDelivered: number;
   missingCheckout: number;
   /** Past planned start, no check-in, not confirmed missed. */
   missingCheckIn: number;
@@ -613,6 +618,7 @@ export class EcmVisitsService {
       veryLateArrival: 0,
       potentialMissed: 0,
       confirmedMissed: 0,
+      notDelivered: 0,
       missingCheckout: 0,
       outsideGeofence: 0,
       manualAttendance: 0,
@@ -666,6 +672,7 @@ export class EcmVisitsService {
       veryLateArrival: 0,
       potentialMissed: 0,
       confirmedMissed: 0,
+      notDelivered: 0,
       missingCheckout: 0,
       outsideGeofence: 0,
       manualAttendance: 0,
@@ -803,6 +810,11 @@ export class EcmVisitsService {
   ): boolean {
     const evalCompleted = this.isCompletedEvaluation(ev);
 
+    // Not delivered (D1) may have no check-in or check-out at all (unable to start before
+    // clock-in): it is stale only until the evaluation records it as closed.
+    if (jobStatus === ScheduledJobStatus.NOT_DELIVERED) {
+      return ev.lifecycleStatus !== EcmLifecycleStatus.COMPLETED_WITH_EXCEPTION;
+    }
     if (
       jobStatus === ScheduledJobStatus.COMPLETED &&
       (!ev.actualCheckOutAt || !evalCompleted)
@@ -1102,7 +1114,7 @@ export class EcmVisitsService {
 
     const visitOperationalDay = formatScheduleDate(ev.localVisitDate);
     const buckets = this.classifyBuckets(
-      ev,
+      { ...ev, scheduledJob: { status: job.status } },
       ctx.now,
       ctx.soonMs,
       ctx.dueWindowMs,
@@ -1331,6 +1343,7 @@ export class EcmVisitsService {
       })(),
     ]);
     const shaped = this.shapeDetail(job, evaluation, timingSummary, {
+      attendanceTrust: await this.attendanceTrustForDetail(job.id, evaluation.confidence),
       visitRef: visitId ? visitRefs.get(visitId) ?? null : null,
     });
     return this.withVisitDetailGrants(
@@ -1477,7 +1490,11 @@ export class EcmVisitsService {
       requiredCarers: number;
     },
     timingSummary: string,
-    opts?: { visitRef?: string | null },
+    opts?: {
+      visitRef?: string | null;
+      /** RC2 / A8: built by the caller (needs the database). */
+      attendanceTrust?: AttendanceTrust | null;
+    },
   ) {
     const su = job.serviceUser;
     const serviceUserName =
@@ -1540,6 +1557,9 @@ export class EcmVisitsService {
           lifecycleStatus: evaluation.lifecycleStatus,
           criticality: evaluation.criticality,
           confidence: evaluation.confidence,
+          // RC2 / A8: the confidence in words ("Location not trusted: mock location detected"),
+          // with how the visit was clocked in and whether the office authorised it.
+          attendanceTrust: opts?.attendanceTrust ?? null,
           missedClassification: evaluation.missedClassification,
           operationalExceptionCodes: this.detailExceptionCodes(
             evaluation.operationalExceptionCodes,
@@ -1669,10 +1689,15 @@ export class EcmVisitsService {
     let inProgress = 0;
     let potentialMissed = 0;
     let confirmedMissed = 0;
+    let notDelivered = 0;
     let missingCheckout = 0;
     let missingCheckIn = 0;
 
     for (const row of rows) {
+      if (row.buckets.includes('notDelivered')) {
+        notDelivered += 1;
+        continue;
+      }
       const hasIn = Boolean(row.actualCheckInAt);
       const isCompleted = row.buckets.includes('completed');
       const isConfirmedMissed = row.buckets.includes('confirmedMissed');
@@ -1714,6 +1739,7 @@ export class EcmVisitsService {
       inProgress,
       potentialMissed,
       confirmedMissed,
+      notDelivered,
       missingCheckout,
       missingCheckIn,
     };
@@ -1729,6 +1755,7 @@ export class EcmVisitsService {
       lifecycleStatus: EcmLifecycleStatus;
       missedClassification: EcmMissedClassification;
       operationalExceptionCodes: string[];
+      scheduledJob?: { status?: string | null } | null;
     },
     now: Date,
     soonMs: number,
@@ -1737,6 +1764,11 @@ export class EcmVisitsService {
     includeUrgencyTiles = true,
   ): DashboardBucket[] {
     const buckets: DashboardBucket[] = [];
+    // D1: not delivered is over; it is neither completed care nor an open visit.
+    if (ev.scheduledJob?.status === ScheduledJobStatus.NOT_DELIVERED) {
+      buckets.push('notDelivered');
+      return buckets;
+    }
     const start = ev.plannedStartDateTime.getTime();
     const hasIn = Boolean(ev.actualCheckInAt);
     const hasOut = Boolean(ev.actualCheckOutAt);
@@ -1885,6 +1917,15 @@ export class EcmVisitsService {
       ? row.buckets
       : [...row.buckets, 'leftVisitArea'];
     return { ...row, operationalExceptionCodes: codes, buckets };
+  }
+
+  /** RC2 / A8: trust summary of the first check-in, read with the evaluated confidence. */
+  private async attendanceTrustForDetail(jobId: string, confidence: string | null) {
+    const method = (await loadCheckInMethodsByJobIds(this.prisma, [jobId])).get(jobId);
+    if (!method?.trustInput) {
+      return buildAttendanceTrust({ confidence });
+    }
+    return buildAttendanceTrust({ ...method.trustInput, confidence });
   }
 
   private detailExceptionCodes(

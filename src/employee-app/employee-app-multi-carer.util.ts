@@ -173,6 +173,7 @@ export function mapTwoPersonTaskFlags(requiresMultipleCarers: boolean): {
 const VISIT_CLOSED_FOR_DOUBLE_UP = new Set([
   'COMPLETED',
   'PARTIALLY_COMPLETED',
+  'NOT_DELIVERED',
   'CANCELLED',
   'CALLED_OFF',
   'MISSED',

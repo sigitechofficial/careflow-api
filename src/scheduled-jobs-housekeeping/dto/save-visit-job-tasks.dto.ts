@@ -57,6 +57,14 @@ export class SaveVisitJobTaskItemDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  @ApiPropertyOptional({
+    enum: ['GIVEN', 'DECLINED', 'NOT_ASKED'],
+    description: 'TK8: consent for a consent-flagged task, when asked per task',
+  })
+  @IsOptional()
+  @IsIn(['GIVEN', 'DECLINED', 'NOT_ASKED'])
+  consent?: 'GIVEN' | 'DECLINED' | 'NOT_ASKED';
 }
 
 export class SaveVisitJobTasksDto {

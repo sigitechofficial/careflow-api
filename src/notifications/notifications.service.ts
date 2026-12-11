@@ -128,6 +128,9 @@ type NotificationRow = {
   subjectId: string | null;
   resolvedAt: Date | null;
   resolvedReason: string | null;
+  handledAt: Date | null;
+  handledByName: string | null;
+  handledAction: string | null;
 };
 
 /** SURVEY_RESPONSE_SUBMITTED -> survey.response_submitted (the caller's event type as a kind). */
@@ -140,6 +143,15 @@ export function kindFromEventType(eventType: string): string {
 /** Expired notifications are neither listed nor counted. */
 function notExpired(): Prisma.NotificationWhereInput {
   return { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] };
+}
+
+/** A1 / D5: "Handled by …" on a notification, when what it is about was handled. */
+function handledFields(n: { handledAt: Date | null; handledByName: string | null; handledAction: string | null }) {
+  return {
+    handledAt: n.handledAt?.toISOString() ?? null,
+    handledByName: n.handledByName ?? null,
+    handledAction: n.handledAction ?? null,
+  };
 }
 
 @Injectable()
@@ -286,6 +298,7 @@ export class NotificationsService {
       subjectId: n.subjectId,
       resolvedAt: n.resolvedAt?.toISOString() ?? null,
       resolvedReason: n.resolvedReason,
+      ...handledFields(n),
     };
   }
 
@@ -544,6 +557,8 @@ export class NotificationsService {
       notification: {
         ...notExpired(),
         ...(!includeResolved ? { resolvedAt: null } : {}),
+        // A1 / D5: handled by someone = no longer unread.
+        ...(query.unreadOnly ? { handledAt: null } : {}),
         ...(query.type ? { type: query.type } : {}),
         ...(query.module ? { module: query.module } : {}),
         ...(query.severity ? { severity: query.severity } : {}),
@@ -577,16 +592,82 @@ export class NotificationsService {
     };
   }
 
-  /** Unread = not read, not dismissed, not resolved and not expired: alerts that still need someone. */
+  /** Unread = not read, not dismissed, not resolved, not handled by someone (D5) and not expired: alerts that still need someone. */
   async getUnreadCount(userId: string) {
     return this.prisma.notificationRecipient.count({
       where: {
         userId,
         readAt: null,
         dismissedAt: null,
-        notification: { resolvedAt: null, ...notExpired() },
+        notification: { resolvedAt: null, handledAt: null, ...notExpired() },
       },
     });
+  }
+
+  /**
+   * A1 / D5: what these notifications are about was handled (e.g. an ECM alert acknowledged or
+   * resolved). Every recipient keeps the item, greyed, as "Handled by {name} · {time}", without
+   * action buttons; it stops counting as unread. The latest handling is shown.
+   */
+  async markHandledForRecords(
+    recordType: string,
+    recordIds: string[],
+    handled: { action: string; byName: string; at: Date },
+    /** HANDLED_ALERT_IN_BELL = REMOVE_FOR_OTHERS: dismiss it for everyone but the person who handled it. */
+    opts: { removeForOthers?: boolean; actorUserId?: string | null } = {},
+  ): Promise<number> {
+    if (!recordIds.length) return 0;
+    const notes = await this.prisma.notification.findMany({
+      where: { recordType, recordId: { in: recordIds } },
+      select: { id: true, recipients: { select: { userId: true } } },
+    });
+    if (!notes.length) return 0;
+    await this.prisma.notification.updateMany({
+      where: { id: { in: notes.map((n) => n.id) } },
+      data: {
+        handledAt: handled.at,
+        handledByName: handled.byName.slice(0, 200),
+        handledAction: handled.action.slice(0, 32),
+      },
+    });
+    const payload = {
+      handledAt: handled.at.toISOString(),
+      handledByName: handled.byName,
+      handledAction: handled.action,
+    };
+    const users = new Set<string>();
+    for (const n of notes) {
+      for (const r of n.recipients) {
+        this.gateway.emitNotificationHandled(r.userId, { id: n.id, ...payload });
+        users.add(r.userId);
+      }
+    }
+    if (opts.removeForOthers) {
+      const others = await this.prisma.notificationRecipient.findMany({
+        where: {
+          dismissedAt: null,
+          notificationId: { in: notes.map((n) => n.id) },
+          ...(opts.actorUserId ? { userId: { not: opts.actorUserId } } : {}),
+        },
+        select: { id: true, userId: true, notificationId: true },
+      });
+      if (others.length) {
+        await this.prisma.notificationRecipient.updateMany({
+          where: { id: { in: others.map((r) => r.id) } },
+          data: { dismissedAt: handled.at },
+        });
+        for (const r of others) {
+          this.gateway.emitNotificationDismissed(r.userId, {
+            id: r.notificationId,
+            dismissedAt: handled.at.toISOString(),
+          });
+        }
+      }
+    }
+    for (const userId of users) {
+      this.gateway.emitUnreadCount(userId, await this.getUnreadCount(userId));
+    }
+    return notes.length;
   }
 
   async getMyNotificationById(userId: string, notificationId: string) {

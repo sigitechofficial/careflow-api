@@ -11,8 +11,14 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import {
+  DEFAULT_CHARGE_SHORT_VISIT_TOLERANCE,
+  DEFAULT_PAY_SHORT_VISIT_TOLERANCE,
+} from '../care-policies/care-policy.catalog';
 import {
   AllocationStatus,
   ApprovalKind,
@@ -105,6 +111,8 @@ import {
   minutesBetween,
   isInvertedDateWindow,
   isDurationShortfallWithinTolerance,
+  shortVisitToleranceMinutes,
+  type ShortVisitTolerance,
   isLegacyMismatchedBillWindow,
   resolveDefaultApprovedWindows,
   calculateMileageAmount,
@@ -119,7 +127,6 @@ import {
 import { mileageJourneysInTaxYear } from './mileage-ledger.store';
 import { decidedTravelForVisit } from './travel-interval.util';
 import { priceVisitTravelPay } from './visit-travel-pay';
-import { resolveVisitDeliveryToleranceMinutes } from '../scheduling/visit-delivery-assessment.util';
 import {
   formatTimeHhMmSs,
   formatTimeHhMmSsOrZero,
@@ -160,6 +167,8 @@ const ACTIVE_ALLOCATION: AllocationStatus[] = [
 const COMPLETED_VISIT_STATUSES: ScheduledVisitStatus[] = [
   ScheduledVisitStatus.COMPLETED,
   ScheduledVisitStatus.PARTIALLY_COMPLETED,
+  // Billed as before D1 (it was saved as COMPLETED).
+  ScheduledVisitStatus.NOT_DELIVERED,
 ];
 
 /**
@@ -409,6 +418,7 @@ export class VisitReconciliationsService implements OnModuleInit {
     private readonly payItems: PayItemsService,
     private readonly drivingTravel: DrivingTravelService,
     private readonly approvals: ApprovalsService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
 
   /** RP-37: registers this service's approval handler with the maker / checker mechanism. */
@@ -497,34 +507,39 @@ export class VisitReconciliationsService implements OnModuleInit {
     return out;
   }
 
-  /** Same hierarchy as punctuality: time-critical slot → late alert → global → 15. */
+  /**
+   * PAY2 (D42): short-visit tolerance for carer pay and client charge, from the care policies
+   * PAY_SHORT_VISIT_TOLERANCE_MINUTES / _PERCENT and CHARGE_SHORT_VISIT_TOLERANCE_MINUTES / _PERCENT
+   * (organisation or client). No longer the punctuality tolerance (late-alert minutes), which is
+   * about arriving on time, not about how much of the visit was delivered.
+   */
   private async resolveDurationToleranceMinutes(
     db: DbClient,
     scheduledVisitId: string,
-  ): Promise<number> {
-    const [org, visit] = await Promise.all([
-      db.organisationGeneralSettings.findFirst({
-        select: {
-          domLateVisitAlertMinutes: true,
-          domGlobalToleranceMinutes: true,
-        },
-      }),
-      db.scheduledVisit.findUnique({
-        where: { id: scheduledVisitId },
-        select: {
-          visitPlanSlot: {
-            select: { timeCritical: true, timeToleranceMinutes: true },
-          },
-        },
-      }),
-    ]);
-
-    return resolveVisitDeliveryToleranceMinutes({
-      timeCritical: visit?.visitPlanSlot?.timeCritical,
-      timeToleranceMinutes: visit?.visitPlanSlot?.timeToleranceMinutes,
-      orgLateAlertMinutes: org?.domLateVisitAlertMinutes,
-      orgGlobalToleranceMinutes: org?.domGlobalToleranceMinutes,
+  ): Promise<ShortVisitTolerance> {
+    const visit = await db.scheduledVisit.findUnique({
+      where: { id: scheduledVisitId },
+      select: { scheduledStartDateTime: true, scheduledEndDateTime: true, serviceUserId: true },
     });
+    const planned =
+      visit?.scheduledStartDateTime && visit.scheduledEndDateTime
+        ? minutesBetween(visit.scheduledStartDateTime, visit.scheduledEndDateTime)
+        : 30;
+    const scope = { serviceUserId: visit?.serviceUserId ?? null };
+    const value = (key: string, fallback: number | null) =>
+      this.carePolicies
+        ? this.carePolicies.value<number | null>(key, scope)
+        : Promise.resolve(fallback);
+    const [payMin, payPct, chargeMin, chargePct] = await Promise.all([
+      value('PAY_SHORT_VISIT_TOLERANCE_MINUTES', DEFAULT_PAY_SHORT_VISIT_TOLERANCE.minutes),
+      value('PAY_SHORT_VISIT_TOLERANCE_PERCENT', DEFAULT_PAY_SHORT_VISIT_TOLERANCE.percent),
+      value('CHARGE_SHORT_VISIT_TOLERANCE_MINUTES', DEFAULT_CHARGE_SHORT_VISIT_TOLERANCE.minutes),
+      value('CHARGE_SHORT_VISIT_TOLERANCE_PERCENT', DEFAULT_CHARGE_SHORT_VISIT_TOLERANCE.percent),
+    ]);
+    return {
+      pay: shortVisitToleranceMinutes(planned, payMin, payPct),
+      charge: shortVisitToleranceMinutes(planned, chargeMin, chargePct),
+    };
   }
 
   async ensureForCompletedJob(
@@ -1845,7 +1860,7 @@ export class VisitReconciliationsService implements OnModuleInit {
       overrunMinutes: number | null;
     },
   ): Promise<{ rule: 'DURATION_TOLERANCE' | 'OVERRUN_DECISION' | 'PAY_RULE'; reason: string }> {
-    const tolerance = await this.resolveDurationToleranceMinutes(db, row.scheduledVisitId);
+    const tolerance = (await this.resolveDurationToleranceMinutes(db, row.scheduledVisitId)).pay;
     const within = isDurationShortfallWithinTolerance({
       plannedStartDateTime: row.plannedStartDateTime,
       plannedEndDateTime: row.plannedEndDateTime ?? new Date(row.plannedStartDateTime.getTime() + 30 * 60_000),
@@ -4264,13 +4279,16 @@ export class VisitReconciliationsService implements OnModuleInit {
     const plannedEndForTol =
       row.plannedEndDateTime ??
       new Date(row.plannedStartDateTime.getTime() + 30 * 60_000);
-    const withinDurationTolerance = isDurationShortfallWithinTolerance({
-      plannedStartDateTime: row.plannedStartDateTime,
-      plannedEndDateTime: plannedEndForTol,
-      actualStartDateTime: row.actualStartDateTime,
-      actualEndDateTime: row.actualEndDateTime,
-      durationToleranceMinutes,
-    });
+    const withinDurationTolerance = [durationToleranceMinutes.pay, durationToleranceMinutes.charge].some(
+      (minutes) =>
+        isDurationShortfallWithinTolerance({
+          plannedStartDateTime: row.plannedStartDateTime,
+          plannedEndDateTime: plannedEndForTol,
+          actualStartDateTime: row.actualStartDateTime,
+          actualEndDateTime: row.actualEndDateTime,
+          durationToleranceMinutes: minutes,
+        }),
+    );
 
     // Legacy bug: client charge used booked start → actual end (late inflate or early clip)
     // while carer pay correctly used actual. Re-snap those rows.

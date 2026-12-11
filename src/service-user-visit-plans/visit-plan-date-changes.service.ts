@@ -104,6 +104,7 @@ import {
   visitsNeedApproval,
 } from '../employee-hours-approvals/carer-weekly-hours.service';
 import { trackHoursRequest } from '../common/request-context/super-admin-context';
+import { loadCarerOccupiedWindows } from '../job-allocations/carer-occupied-windows.util';
 
 const datePlanInclude = {
   slots: {
@@ -994,22 +995,12 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
       }
 
       if (employeeIds.length) {
-        const busy = await this.prisma.jobAllocation.findMany({
-          where: {
-            employeeId: { in: employeeIds },
-            deletedAt: null,
-            isActive: true,
-            status: { in: ACTIVE_ALLOCATION_ENUMS },
-            scheduledJob: {
-              ...excludeJob,
-              deletedAt: null,
-              isActive: true,
-              status: { notIn: NOT_OCCUPYING_JOB_STATUSES },
-              scheduledStartDateTime: { lt: end },
-              scheduledEndDateTime: { gt: start },
-            },
-          },
-          select: { employeeId: true },
+        // Same occupancy rules as allocation (finished: actual times; cancelled/missed: free).
+        const busy = await loadCarerOccupiedWindows(this.prisma, {
+          employeeIds,
+          from: start,
+          to: end,
+          excludeScheduledJobId: options.excludeJobId,
         });
         if (busy.length) {
           const clash = [...new Set(busy.map((b) => b.employeeId))];

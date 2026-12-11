@@ -1,5 +1,14 @@
-/** UK care-app date labels. Calendar parts are UTC (same as employee-app schedule). */
-import { combineOperationalDateAndHm, formatHmInTimeZone } from './operational-day.util';
+/**
+ * UK care-app date labels.
+ * - `formatUk*(date)`: calendar values (schedule days, dates of birth) stored as UTC midnight.
+ * - `formatUk*InZone(instant, timeZone)`: real instants (visit start, recorded at, exported at),
+ *   shown in the organisation's zone, never the server's (RC17).
+ */
+import {
+  combineOperationalDateAndHm,
+  dayKeyInTimeZone,
+  formatHmInTimeZone,
+} from './operational-day.util';
 
 export const UK_MONTHS = [
   'Jan',
@@ -78,6 +87,27 @@ export function formatUkDateRangeLabel(from: Date | string, to: Date | string): 
 /** `2 Sep 2026, 14:30` */
 export function formatUkDateTimeLabel(date: Date, hm: string): string {
   return `${formatUkDateLabel(date)}, ${hm}`;
+}
+
+/** `2 Sep 2026`: the instant's calendar day in `timeZone`. */
+export function formatUkDateInZone(instant: Date, timeZone: string): string {
+  return formatUkDateLabelFromYmd(dayKeyInTimeZone(instant, timeZone)) ?? '';
+}
+
+/** `2 Sep 2026, 14:30`: the instant's day and clock face in `timeZone`. */
+export function formatUkDateTimeInZone(instant: Date, timeZone: string): string {
+  return `${formatUkDateInZone(instant, timeZone)}, ${formatHmInTimeZone(instant, timeZone)}`;
+}
+
+/** `2 Sep`: day and short month of the instant in `timeZone`. */
+export function formatUkDayMonthInZone(instant: Date, timeZone: string): string {
+  const label = formatUkDateInZone(instant, timeZone);
+  return label.split(' ').slice(0, 2).join(' ');
+}
+
+/** Calendar year of the instant in `timeZone` (e.g. for yearly reference numbers). */
+export function yearInTimeZone(instant: Date, timeZone: string): number {
+  return Number(dayKeyInTimeZone(instant, timeZone).slice(0, 4));
 }
 
 function parseUtcYmd(ymd: string): Date | null {

@@ -23,6 +23,32 @@ function clampInt(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
+/** The organisation's Settings › Alerts values; the defaults when they can't be read. */
+export async function loadOrganisationAlertsSettings(db: {
+  organisationGeneralSettings: {
+    findFirst(args: {
+      select: Record<string, true>;
+    }): Promise<Parameters<typeof parseOrganisationAlertsSettings>[0] | null>;
+  };
+}): Promise<OrganisationAlertsSettings> {
+  try {
+    const row = await db.organisationGeneralSettings.findFirst({
+      select: {
+        alertActionsOverdueEnabled: true,
+        alertActionsOverdueMinutes: true,
+        alertRequiredCheckNotTicked: true,
+        alertRequiredMedicationNotGiven: true,
+        alertScheduleJobsBeforeHours: true,
+        alertBeepOnNewAlert: true,
+        alertFluidAlertsEnabled: true,
+      },
+    });
+    return parseOrganisationAlertsSettings(row ?? {});
+  } catch {
+    return DEFAULT_ALERTS_SETTINGS;
+  }
+}
+
 export function parseOrganisationAlertsSettings(
   row: Partial<{
     alertActionsOverdueEnabled: boolean;
@@ -36,23 +62,28 @@ export function parseOrganisationAlertsSettings(
 ): OrganisationAlertsSettings {
   return {
     actionsOverdueEnabled:
-      row.alertActionsOverdueEnabled ?? DEFAULT_ALERTS_SETTINGS.actionsOverdueEnabled,
+      row.alertActionsOverdueEnabled ??
+      DEFAULT_ALERTS_SETTINGS.actionsOverdueEnabled,
     actionsOverdueMinutes: clampInt(
-      row.alertActionsOverdueMinutes ?? DEFAULT_ALERTS_SETTINGS.actionsOverdueMinutes,
+      row.alertActionsOverdueMinutes ??
+        DEFAULT_ALERTS_SETTINGS.actionsOverdueMinutes,
       1,
       1440,
     ),
     requiredCheckNotTicked:
-      row.alertRequiredCheckNotTicked ?? DEFAULT_ALERTS_SETTINGS.requiredCheckNotTicked,
+      row.alertRequiredCheckNotTicked ??
+      DEFAULT_ALERTS_SETTINGS.requiredCheckNotTicked,
     requiredMedicationNotGiven:
       row.alertRequiredMedicationNotGiven ??
       DEFAULT_ALERTS_SETTINGS.requiredMedicationNotGiven,
     scheduleJobsBeforeHours: clampInt(
-      row.alertScheduleJobsBeforeHours ?? DEFAULT_ALERTS_SETTINGS.scheduleJobsBeforeHours,
+      row.alertScheduleJobsBeforeHours ??
+        DEFAULT_ALERTS_SETTINGS.scheduleJobsBeforeHours,
       1,
       168,
     ),
-    beepOnNewAlert: row.alertBeepOnNewAlert ?? DEFAULT_ALERTS_SETTINGS.beepOnNewAlert,
+    beepOnNewAlert:
+      row.alertBeepOnNewAlert ?? DEFAULT_ALERTS_SETTINGS.beepOnNewAlert,
     fluidAlertsEnabled:
       row.alertFluidAlertsEnabled ?? DEFAULT_ALERTS_SETTINGS.fluidAlertsEnabled,
   };

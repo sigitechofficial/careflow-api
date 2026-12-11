@@ -1,4 +1,8 @@
 import { registerAs } from '@nestjs/config';
+import {
+  isLocalMailSink,
+  realOutboundMessagesAllowed,
+} from './outbound-messages.util';
 
 /**
  * Outbound email.
@@ -45,10 +49,20 @@ export const mailConfig = registerAs('mail', () => {
     ''
   ).trim();
   const host = (process.env.SMTP_HOST ?? '').trim();
-  const mode = resolveMailMode(process.env);
+  const requestedMode = resolveMailMode(process.env);
+  // D33: outside production, email only goes to the log unless real sending is allowed on purpose.
+  // SMTP to a mail catcher on this machine (Mailpit) is local, so it is allowed.
+  const localSink = requestedMode === 'smtp' && isLocalMailSink(host);
+  const realSendingBlocked =
+    requestedMode !== 'log' &&
+    !localSink &&
+    !realOutboundMessagesAllowed(process.env);
+  const mode: MailMode = realSendingBlocked ? 'log' : requestedMode;
 
   return {
     mode,
+    requestedMode,
+    realSendingBlocked,
     apiUrl,
     apiToken: apiToken || undefined,
     host,

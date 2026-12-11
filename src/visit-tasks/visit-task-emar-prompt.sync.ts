@@ -264,3 +264,23 @@ export function isEmarMedicationPromptTask(input: {
   }
   return false;
 }
+
+/**
+ * MP1: run after a medicine, its schedule or its status changes, so the round's "Medication prompt"
+ * task exists (or goes) at once for every reader: carer Tasks, home counts, timelines, the portal.
+ * Never fails the medicine change itself; reading a visit's tasks reconciles again.
+ */
+export async function reconcileEmarPromptsAfterMedicationChange(
+  prisma: PrismaService,
+  serviceUserId: string,
+  actorUserId: string | null | undefined,
+  logger: { warn(message: string): void },
+): Promise<void> {
+  try {
+    await syncEmarMedicationPromptsForServiceUser(prisma, serviceUserId, actorUserId ?? null);
+  } catch (err) {
+    logger.warn(
+      `Medication prompt sync for client ${serviceUserId} failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}

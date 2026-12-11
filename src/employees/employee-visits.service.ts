@@ -1,3 +1,4 @@
+import { VisitTimingThresholdsService, type VisitTimingThresholds } from '../scheduling/visit-timing-thresholds.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { AllocationStatus, ScheduledJobStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -34,7 +35,14 @@ export class EmployeeVisitsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
+    private readonly visitTimingThresholds: VisitTimingThresholdsService,
   ) {}
+
+  /** D53: the thresholds visits are judged by (the same as the clock-out gate). */
+  private visitTiming(): Promise<VisitTimingThresholds> {
+    return this.visitTimingThresholds.current();
+  }
+
 
   async getVisitsForMonth(employeeId: string, month: string) {
     const timeZone = await this.orgSettings.getOperationalTimezone();
@@ -67,6 +75,7 @@ export class EmployeeVisitsService {
       organisationTimezone?: string;
     },
   ) {
+    const timing = await this.visitTiming();
     const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId, deletedAt: null },
       select: { id: true },
@@ -155,7 +164,7 @@ export class EmployeeVisitsService {
     }
 
     const visits = allocations.map((allocation) => {
-      const baseJob = mapTimelineJob(allocation.scheduledJob);
+      const baseJob = mapTimelineJob(allocation.scheduledJob, timing);
       const resolved = resolveAllocationWindow(allocation, allocation.scheduledJob);
       const scheduledStartDateTime = resolved.start.toISOString();
       const scheduledEndDateTime = resolved.end.toISOString();
@@ -174,6 +183,7 @@ export class EmployeeVisitsService {
         visits: baseJob.visits,
         orgLateAlertMinutes,
         orgGlobalToleranceMinutes,
+        durationTolerances: timing?.durationTolerances,
         now,
       });
 
@@ -316,7 +326,15 @@ function classifyEmployeeVisit(
   const status = (job.status ?? '').toUpperCase();
   if (status === 'COMPLETED' || status === 'PARTIALLY_COMPLETED') return 'completed';
   if (status === 'IN_PROGRESS') return 'ongoing';
-  if (status === 'MISSED' || status === 'CANCELLED' || status === 'CALLED_OFF') return 'other';
+  // Not delivered (D1) is over but is not completed care.
+  if (
+    status === 'MISSED' ||
+    status === 'NOT_DELIVERED' ||
+    status === 'CANCELLED' ||
+    status === 'CALLED_OFF'
+  ) {
+    return 'other';
+  }
 
   const start = new Date(job.scheduledStartDateTime);
   if (Number.isNaN(start.getTime())) return 'other';

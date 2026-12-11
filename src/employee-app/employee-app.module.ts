@@ -1,3 +1,6 @@
+import { EmployeeAppNotificationsController } from './employee-app-notifications.controller';
+import { EmployeeEmergencyContactsModule } from '../employee-emergency-contacts/employee-emergency-contacts.module';
+import { ObservationEscalationModule } from '../service-user-observations/observation-escalation.module';
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -43,6 +46,8 @@ import { EmployeeDocumentsModule } from '../employee-documents/employee-document
 import { EmployeeComplianceModule } from '../employee-compliance/employee-compliance.module';
 import { PoliciesModule } from '../policies/policies.module';
 import { EmployeeAppPoliciesController } from './employee-app-policies.controller';
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
+import { CareAlertsModule } from '../care-alerts/care-alerts.module';
 
 @Module({
   imports: [
@@ -51,7 +56,10 @@ import { EmployeeAppPoliciesController } from './employee-app-policies.controlle
     AuditLogsModule,
     BillingModule,
     ServiceUserObservationsModule,
+    ObservationEscalationModule,
     OrganisationGeneralSettingsModule,
+    CarePoliciesModule,
+    CareAlertsModule,
     ScheduledJobsHousekeepingModule,
     BodyMapModule,
     VisitAttendanceModule,
@@ -59,6 +67,7 @@ import { EmployeeAppPoliciesController } from './employee-app-policies.controlle
     NotificationsModule,
     IncidentsModule,
     EmployeeComplianceModule,
+    EmployeeEmergencyContactsModule,
     PoliciesModule,
     EmployeeDocumentsModule,
     JwtModule.registerAsync({
@@ -72,6 +81,7 @@ import { EmployeeAppPoliciesController } from './employee-app-policies.controlle
     }),
   ],
   controllers: [
+    EmployeeAppNotificationsController,
     EmployeeAppDocumentsController,
     EmployeeAppAuthController,
     EmployeeAppHomeController,

@@ -34,6 +34,7 @@ export const EMPTY_TIME_SENSITIVE_FLAG: TimeSensitiveVisitFlag = {
 const VISIT_ENDED = new Set([
   'COMPLETED',
   'PARTIALLY_COMPLETED',
+  'NOT_DELIVERED',
   'MISSED',
   'CANCELLED',
   'CALLED_OFF',
@@ -44,6 +45,7 @@ const VISIT_STARTED = new Set([
   'IN_PROGRESS',
   'COMPLETED',
   'PARTIALLY_COMPLETED',
+  'NOT_DELIVERED',
   'MISSED',
 ])
 

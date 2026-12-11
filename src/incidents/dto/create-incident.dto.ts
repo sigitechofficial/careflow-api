@@ -22,6 +22,12 @@ import {
   INCIDENT_LOCATION_KEYS,
   OFFICE_WHO_INFORMED_KEYS,
 } from '../incident-workflow.util';
+import {
+  INCIDENT_REPORT_CHANNELS,
+  INCIDENT_REPORTER_TYPES,
+  type IncidentReportChannel,
+  type IncidentReporterType,
+} from '../incident-reporter.util';
 
 export class CreateIncidentDto {
   @ApiProperty({ description: 'Incident category id (IncidentCategory)' })
@@ -123,12 +129,59 @@ export class CreateIncidentDto {
   @MaxLength(200)
   primaryPersonName?: string;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
+    enum: INCIDENT_REPORTER_TYPES,
+    default: 'STAFF',
     description:
-      'Carer who reported the incident. Incidents are always reported by a carer; the office only records them.',
+      'Who reported it. STAFF needs reporterEmployeeId; SERVICE_USER needs reporterServiceUserId; FAMILY and PROFESSIONAL need reporterName; PUBLIC and ANONYMOUS need nothing.',
   })
+  @IsOptional()
+  @IsIn(INCIDENT_REPORTER_TYPES)
+  reporterType?: IncidentReporterType;
+
+  @ApiPropertyOptional({ description: 'Staff member who reported it (any employee, not only carers). Required when reporterType is STAFF.' })
+  @IsOptional()
   @IsUUID()
-  reporterEmployeeId!: string;
+  reporterEmployeeId?: string;
+
+  @ApiPropertyOptional({ description: 'Service user who reported it. Required when reporterType is SERVICE_USER.' })
+  @IsOptional()
+  @IsUUID()
+  reporterServiceUserId?: string;
+
+  @ApiPropertyOptional({ description: 'Name of someone outside the organisation who reported it' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  reporterName?: string;
+
+  @ApiPropertyOptional({ description: 'Their relationship (e.g. Daughter) or job (e.g. GP, district nurse)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  reporterRelationship?: string;
+
+  @ApiPropertyOptional({ description: 'A professional’s organisation, e.g. Greenwich Surgery' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  reporterOrganisation?: string;
+
+  @ApiPropertyOptional({ description: 'Their phone number or email' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  reporterContact?: string;
+
+  @ApiPropertyOptional({ enum: INCIDENT_REPORT_CHANNELS.filter((c) => c !== 'CARER_APP'), description: 'How it reached us' })
+  @IsOptional()
+  @IsIn(INCIDENT_REPORT_CHANNELS.filter((c) => c !== 'CARER_APP'))
+  reportChannel?: IncidentReportChannel;
+
+  @ApiPropertyOptional({ description: 'The person who reported it asked to hear what happens next' })
+  @IsOptional()
+  @IsBoolean()
+  reporterWantsUpdate?: boolean;
 
   @ApiPropertyOptional({
     description:

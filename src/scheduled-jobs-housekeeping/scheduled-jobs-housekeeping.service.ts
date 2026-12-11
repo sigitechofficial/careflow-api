@@ -1,5 +1,18 @@
+import { VisitTimingThresholdsService, type VisitTimingThresholds } from '../scheduling/visit-timing-thresholds.service';
 import { existsSync } from 'fs';
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import {
+  DEFAULT_TASK_OUTCOME_REASONS,
+  type TaskOutcomeReason,
+} from '../care-policies/care-policy.catalog';
+import { taskOutcomeReasonLabel } from '../employee-app/care-record-rules.policy';
 import { chargeFrozenMessage } from '../billing/invoice-lock-messages.util';
 import {
   AllocationStatus,
@@ -45,7 +58,12 @@ import {
 } from './visit-cancellation-policy.util';
 import { mapTimelineJob, timelineJobInclude, timelineVisitSelect } from '../scheduling/schedule-timeline.mapper';
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
-import { assessVisitDeliveryFromJobLike } from '../scheduling/visit-delivery-assessment.util';
+import {
+  assessVisitDeliveryFromJobLike,
+  resolveVisitDeliveryToleranceMinutes,
+  timingReasonMessage,
+  timingReasonSide,
+} from '../scheduling/visit-delivery-assessment.util';
 import {
   isAcceptedVisitTimingExceptionReason,
   VISIT_TIMING_EXCEPTION_REASONS,
@@ -109,6 +127,8 @@ import {
 import {
   encodeVisitTaskOutcomeFields,
   inferVisitTaskOutcome,
+  taskConsentColumn,
+  taskOutcomeColumns,
   isVisitTaskOutcomeSentinel,
   normalizeVisitTaskOutcomeCode,
   stripVisitTaskOutcomeNotes,
@@ -152,6 +172,7 @@ const TERMINAL_JOB_STATUSES: PrismaJobStatus[] = [
   PrismaJobStatus.IN_PROGRESS,
   PrismaJobStatus.COMPLETED,
   PrismaJobStatus.PARTIALLY_COMPLETED,
+  PrismaJobStatus.NOT_DELIVERED,
   PrismaJobStatus.MISSED,
   PrismaJobStatus.CANCELLED,
   PrismaJobStatus.CALLED_OFF,
@@ -184,6 +205,33 @@ const housekeepingInclude = {
 
 type HousekeepingJobRow = Prisma.ScheduledJobGetPayload<{ include: typeof housekeepingInclude }>;
 
+/**
+ * LS1-N: write the timing reason to the job metadata. A notes-only answer (no office reason list
+ * for that side) is a real answer, so its notes are kept. Both fields are cleared only when neither
+ * was given (on completing or reopening). Returns whether the metadata changed.
+ */
+export function applyTimingReasonToMetadata(
+  patch: Record<string, unknown>,
+  input: { code: string | null; notes: string | null; clearWhenEmpty: boolean },
+): boolean {
+  if (input.code || input.notes) {
+    if (input.code) patch.timingExceptionReasonCode = input.code;
+    else delete patch.timingExceptionReasonCode;
+    if (input.notes) patch.timingExceptionNotes = input.notes;
+    else delete patch.timingExceptionNotes;
+    return true;
+  }
+  if (!input.clearWhenEmpty) return false;
+  let changed = false;
+  for (const key of ['timingExceptionReasonCode', 'timingExceptionNotes']) {
+    if (key in patch) {
+      delete patch[key];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 @Injectable()
 export class ScheduledJobsHousekeepingService {
   constructor(
@@ -201,7 +249,21 @@ export class ScheduledJobsHousekeepingService {
     private readonly visitReset: VisitDeliveryResetService,
     private readonly taskReset: VisitTaskResetService,
     private readonly consentVoid: VisitConsentVoidService,
+    private readonly visitTimingThresholds: VisitTimingThresholdsService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
+
+  /** TK7 / TK8: the office's reason list and task rules (defaults if care policies are absent). */
+  async taskOutcomePolicyFor(serviceUserId: string): Promise<{
+    reasons: TaskOutcomeReason[];
+    requires: string;
+    consentMode: string;
+  }> {
+    if (!this.carePolicies) {
+      return { reasons: DEFAULT_TASK_OUTCOME_REASONS, requires: 'REASON_OR_NOTE', consentMode: 'VISIT_LEVEL' };
+    }
+    return this.carePolicies.taskOutcomePolicy(serviceUserId);
+  }
 
   /** Staff JWT actors get branch scope checks; employee-app may pass a userId string. */
   private async assertJobForStaffActor(
@@ -626,8 +688,8 @@ export class ScheduledJobsHousekeepingService {
     return where;
   }
 
-  private mapDayJob(row: HousekeepingJobRow) {
-    const timeline = mapTimelineJob(row);
+  private mapDayJob(row: HousekeepingJobRow, timing?: VisitTimingThresholds) {
+    const timeline = mapTimelineJob(row, timing);
     const visits = row.visits.map((v) => ({
       id: v.id,
       visitName: v.visitName,
@@ -639,23 +701,8 @@ export class ScheduledJobsHousekeepingService {
     }));
     const actualStart = visits.find((v) => v.actualStartDateTime)?.actualStartDateTime ?? null;
     const actualEnd = [...visits].reverse().find((v) => v.actualEndDateTime)?.actualEndDateTime ?? null;
-    const meta = this.parseJobMetadata(row.metadata);
-    const careNotDeliveredReasonCode =
-      typeof meta.careNotDeliveredReasonCode === 'string'
-        ? meta.careNotDeliveredReasonCode
-        : null;
-    const careNotDelivered =
-      meta.careNotDelivered === true || Boolean(careNotDeliveredReasonCode)
-        ? {
-            reasonCode: careNotDeliveredReasonCode,
-            reasonLabel:
-              typeof meta.careNotDeliveredReasonLabel === 'string'
-                ? meta.careNotDeliveredReasonLabel
-                : visitCareNotDeliveredReasonLabel(careNotDeliveredReasonCode),
-            notes:
-              typeof meta.careNotDeliveredNotes === 'string' ? meta.careNotDeliveredNotes : null,
-          }
-        : null;
+    // Status + typed visit columns first, pre-D1 metadata as fallback (resolveCareNotDelivered).
+    const careNotDelivered = timeline.careNotDelivered;
 
     return {
       ...timeline,
@@ -691,6 +738,7 @@ export class ScheduledJobsHousekeepingService {
   }
 
   async jobsNotStarted(user: RequestUser, query: HousekeepingQueryDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTimingThresholds.current();
     const userId = user.id;
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
@@ -754,12 +802,13 @@ export class ScheduledJobsHousekeepingService {
     });
 
     return {
-      data: rows.map((r) => this.mapDayJob(r)),
+      data: rows.map((r) => this.mapDayJob(r, timing)),
       meta: buildPaginationMeta({ page, limit, total }),
     };
   }
 
   async jobsNeedingAttention(user: RequestUser, query: HousekeepingQueryDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTimingThresholds.current();
     const userId = user.id;
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
@@ -821,7 +870,7 @@ export class ScheduledJobsHousekeepingService {
 
     return {
       data: rows.map((r) => ({
-        ...this.mapDayJob(r),
+        ...this.mapDayJob(r, timing),
         attentionReasons: this.buildAttentionReasons(r),
       })),
       meta: buildPaginationMeta({ page, limit, total }),
@@ -853,6 +902,7 @@ export class ScheduledJobsHousekeepingService {
   }
 
   async dayJobs(user: RequestUser, query: HousekeepingQueryDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTimingThresholds.current();
     if (!query.date) throw new BadRequestException('date is required for day jobs');
     const userId = user.id;
     const page = query.page ?? 1;
@@ -893,7 +943,7 @@ export class ScheduledJobsHousekeepingService {
     });
 
     return {
-      data: { date, jobs: rows.map((r) => this.mapDayJob(r)) },
+      data: { date, jobs: rows.map((r) => this.mapDayJob(r, timing)) },
       meta: buildPaginationMeta({ page, limit, total }),
     };
   }
@@ -1023,12 +1073,106 @@ export class ScheduledJobsHousekeepingService {
     return map;
   }
 
+  /**
+   * RT8 (run 28): how a clock-out at these times is judged: timing and duration against the ECM
+   * thresholds. Completion refuses without a reason when requiresExceptionReason is true, and the
+   * carer app asks the same question first (previewClockOutTiming), so both use one rule.
+   */
+  private async completionTimingAssessment(
+    existing: HousekeepingJobRow,
+    storedVisitStatus: PrismaVisitStatus,
+    actualStart: Date,
+    actualEnd: Date,
+  ) {
+    const slot = existing.visits?.[0]?.visitPlanSlot;
+    // RT8 / D53: judged by the shared thresholds (organisation late tolerance, short and long visit).
+    const thresholds = await this.visitTimingThresholds.current();
+    return assessVisitDeliveryFromJobLike({
+      ...thresholds,
+      status: storedVisitStatus,
+      requiredCarers: existing.requiredCarers,
+      allocatedCarers: existing.allocations?.filter((a) =>
+        ACTIVE_ALLOCATION.includes(a.status),
+      ).length,
+      scheduledStartDateTime: existing.scheduledStartDateTime.toISOString(),
+      scheduledEndDateTime:
+        existing.scheduledEndDateTime?.toISOString() ??
+        existing.visits?.[0]?.scheduledEndDateTime?.toISOString() ??
+        null,
+      actualStartDateTime: actualStart.toISOString(),
+      actualEndDateTime: actualEnd.toISOString(),
+      visitPlan: slot
+        ? {
+            slotId: slot.id,
+            timeCritical: slot.timeCritical,
+            timeToleranceMinutes: slot.timeToleranceMinutes,
+          }
+        : null,
+      visits: existing.visits?.map((v) => ({
+        status: storedVisitStatus,
+        visitPlanSlotId: v.visitPlanSlotId,
+        scheduledStartDateTime: v.scheduledStartDateTime.toISOString(),
+        scheduledEndDateTime: v.scheduledEndDateTime?.toISOString() ?? null,
+        actualStartDateTime: actualStart.toISOString(),
+        actualEndDateTime: actualEnd.toISOString(),
+      })),
+    });
+  }
+
+  /** RT8: minutes a start may be early or late before it needs a reason (the assessment's rule). */
+  async startToleranceMinutes(
+    slot?: { timeCritical?: boolean | null; timeToleranceMinutes?: number | null } | null,
+  ): Promise<number> {
+    const t = await this.visitTimingThresholds.current();
+    return resolveVisitDeliveryToleranceMinutes({
+      timeCritical: slot?.timeCritical,
+      timeToleranceMinutes: slot?.timeToleranceMinutes,
+      orgLateAlertMinutes: t.orgLateAlertMinutes,
+      orgGlobalToleranceMinutes: t.orgGlobalToleranceMinutes,
+    });
+  }
+
+  /** RT8: the carer app's check before clock-out: does this end time need a timing reason? */
+  async previewClockOutTiming(jobId: string, actualStart: Date, actualEnd: Date, partial = false) {
+    const existing = await this.prisma.scheduledJob.findFirst({
+      where: { id: jobId, deletedAt: null, isActive: true },
+      include: housekeepingInclude,
+    });
+    if (!existing) throw new NotFoundException('Scheduled job not found');
+    const assessment = await this.completionTimingAssessment(
+      existing,
+      partial ? PrismaVisitStatus.PARTIALLY_COMPLETED : PrismaVisitStatus.COMPLETED,
+      actualStart,
+      actualEnd,
+    );
+    return {
+      requiresReason: assessment.requiresExceptionReason,
+      timingStatus: assessment.timingStatus,
+      timingLabel: assessment.timingLabel,
+      durationExceptions: assessment.durationExceptions,
+      flags: assessment.flags,
+      plannedDurationMinutes: assessment.plannedDurationMinutes,
+      actualDurationMinutes: assessment.actualDurationMinutes,
+      startVarianceMinutes: assessment.startVarianceMinutes,
+      endVarianceMinutes: assessment.endVarianceMinutes,
+      lateStartToleranceMinutes: assessment.toleranceMinutes,
+      durationTolerances: assessment.durationTolerances,
+      reasons: VISIT_TIMING_EXCEPTION_REASONS,
+    };
+  }
+
   async completeJob(
     actor: RequestUser | string,
     id: string,
     dto: CompleteJobDto,
     meta?: RequestAuditMeta,
+    /**
+     * LS1-D: the carer app has already checked the end reason against the office's end-reason
+     * catalogue. When that catalogue is empty the answer is notes only (no code).
+     */
+    options?: { timingReasonNotesOnly?: boolean },
   ) {
+    const timing = await this.visitTimingThresholds.current();
     const userId = this.actorUserId(actor);
     await this.assertJobForStaffActor(actor, id);
     const existing = await this.prisma.scheduledJob.findFirst({
@@ -1045,14 +1189,21 @@ export class ScheduledJobsHousekeepingService {
       throw new BadRequestException(`Cannot complete job in status ${existing.status}`);
     }
 
-    const visitStatus = (dto.status ?? ScheduledVisitStatus.COMPLETED) as PrismaVisitStatus;
+    // D1: NOT_DELIVERED is a completion where care did not happen. It is processed like a
+    // completion (attendance, times, pay) and stored as NOT_DELIVERED once a reason is known.
+    const requestedNotDelivered = dto.status === ScheduledVisitStatus.NOT_DELIVERED;
+    const visitStatus = (
+      requestedNotDelivered ? ScheduledVisitStatus.COMPLETED : (dto.status ?? ScheduledVisitStatus.COMPLETED)
+    ) as PrismaVisitStatus;
     const completing =
       visitStatus === ScheduledVisitStatus.COMPLETED ||
       visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED;
     const markingStarted = visitStatus === ScheduledVisitStatus.STARTED;
     const markingMissed = visitStatus === ScheduledVisitStatus.MISSED;
     const reopeningFromCompleted =
-      existing.status === PrismaJobStatus.COMPLETED && !completing;
+      (existing.status === PrismaJobStatus.COMPLETED ||
+        existing.status === PrismaJobStatus.NOT_DELIVERED) &&
+      !completing;
 
     if (completing && (!dto.actualStartDateTime || !dto.actualEndDateTime)) {
       if (!dto.carerActuals?.length) {
@@ -1080,7 +1231,7 @@ export class ScheduledJobsHousekeepingService {
     let careNotDelivered = false;
     let careNotDeliveredReasonCode: string | null = null;
     let careNotDeliveredNotes: string | null = null;
-    if (completing && dto.careNotDelivered === true) {
+    if (completing && (dto.careNotDelivered === true || requestedNotDelivered)) {
       careNotDelivered = true;
       const code = dto.careNotDeliveredReasonCode?.trim() ?? '';
       if (!isVisitCareNotDeliveredReasonCode(code)) {
@@ -1112,6 +1263,11 @@ export class ScheduledJobsHousekeepingService {
         );
       }
     }
+
+    // What is stored: care not delivered is its own status (D1), never COMPLETED + a flag.
+    const storedVisitStatus: PrismaVisitStatus =
+      completing && careNotDelivered ? PrismaVisitStatus.NOT_DELIVERED : visitStatus;
+    const deliveryOutcomeNotes = dto.deliveryOutcomeNotes?.trim() || null;
 
     let actualStart = dto.actualStartDateTime ? new Date(dto.actualStartDateTime) : undefined;
     // Started must never persist checkout — strip any client-sent draft/planned ends.
@@ -1201,53 +1357,36 @@ export class ScheduledJobsHousekeepingService {
           ? new Date(plannedStart.getTime() + existing.estimatedDurationMinutes * 60_000)
           : null);
 
-      const slot = existing.visits?.[0]?.visitPlanSlot;
-      const deliveryAssessment = assessVisitDeliveryFromJobLike({
-        status: visitStatus,
-        requiredCarers: existing.requiredCarers,
-        allocatedCarers: existing.allocations?.filter((a) =>
-          ACTIVE_ALLOCATION.includes(a.status),
-        ).length,
-        scheduledStartDateTime: existing.scheduledStartDateTime.toISOString(),
-        scheduledEndDateTime:
-          existing.scheduledEndDateTime?.toISOString() ??
-          existing.visits?.[0]?.scheduledEndDateTime?.toISOString() ??
-          null,
-        actualStartDateTime: actualStart.toISOString(),
-        actualEndDateTime: actualEnd.toISOString(),
-        visitPlan: slot
-          ? {
-              slotId: slot.id,
-              timeCritical: slot.timeCritical,
-              timeToleranceMinutes: slot.timeToleranceMinutes,
-            }
-          : null,
-        visits: existing.visits?.map((v) => ({
-          status: visitStatus,
-          visitPlanSlotId: v.visitPlanSlotId,
-          scheduledStartDateTime: v.scheduledStartDateTime.toISOString(),
-          scheduledEndDateTime: v.scheduledEndDateTime?.toISOString() ?? null,
-          actualStartDateTime: actualStart.toISOString(),
-          actualEndDateTime: actualEnd.toISOString(),
-        })),
-      });
+      const deliveryAssessment = await this.completionTimingAssessment(
+        existing,
+        storedVisitStatus,
+        actualStart,
+        actualEnd,
+      );
 
       if (deliveryAssessment.requiresExceptionReason && !careNotDelivered) {
         const code = dto.timingExceptionReasonCode?.trim() ?? '';
-        if (!isAcceptedVisitTimingExceptionReason(code)) {
-          throw new BadRequestException(
-            `A structured timing exception reason is required for ${deliveryAssessment.timingLabel}${
-              deliveryAssessment.durationExceptions.length
-                ? ` / ${deliveryAssessment.durationExceptions.join(', ')}`
-                : ''
-            }.`,
-          );
+        const notesOnly = Boolean(options?.timingReasonNotesOnly) && !code && Boolean(dto.timingExceptionNotes?.trim());
+        if (!notesOnly && !isAcceptedVisitTimingExceptionReason(code)) {
+          // RT8: a code and the side, so the app can reopen the right reason section.
+          throw new BadRequestException({
+            code: 'TIMING_REASON_REQUIRED',
+            message: timingReasonMessage(deliveryAssessment),
+            ...timingReasonSide(deliveryAssessment),
+            timingStatus: deliveryAssessment.timingStatus,
+            durationExceptions: deliveryAssessment.durationExceptions,
+          });
         }
-        timingExceptionReasonCode = code;
+        timingExceptionReasonCode = code || null;
         timingExceptionNotes = dto.timingExceptionNotes?.trim() || null;
         const reasonMeta = VISIT_TIMING_EXCEPTION_REASONS.find((r) => r.code === code);
         if (reasonMeta?.requiresNotes && !timingExceptionNotes) {
-          throw new BadRequestException('Notes are required when the timing exception reason is Other.');
+          // Coded like the other timing refusals, so the app can reopen the right section.
+          throw new BadRequestException({
+            code: 'TIMING_NOTES_REQUIRED',
+            message: 'Add a note to explain the visit timing when the reason is “Other”.',
+            ...timingReasonSide(deliveryAssessment),
+          });
         }
       }
 
@@ -1261,21 +1400,29 @@ export class ScheduledJobsHousekeepingService {
           Math.round((actualEnd.getTime() - actualStart.getTime()) / 60_000),
         );
         if (actualMinutes > plannedMinutes && !careNotDelivered) {
-          // Prefer explicit overrunReason; otherwise accept structured timing exception
-          // (mobile apps should not need two near-duplicate reason fields).
+          // RT9 (run 29): whether an overrun needs a reason is the RT8 rule (deliveryAssessment, the
+          // ECM long-visit tolerance), not "any minute over". A reason the carer gave is kept as the
+          // overrun reason even within tolerance. Prefer explicit overrunReason, then the structured
+          // reason (stored above, or sent when no reason was required), then its notes.
+          const sentCode = (timingExceptionReasonCode ?? dto.timingExceptionReasonCode)?.trim() ?? '';
           const fromDto = dto.overrunReason?.trim() ?? '';
-          const fromTimingNotes = timingExceptionNotes?.trim() ?? '';
-          const fromTimingCode = timingExceptionReasonCode
-            ? VISIT_TIMING_EXCEPTION_REASONS.find((r) => r.code === timingExceptionReasonCode)
-                ?.label ?? timingExceptionReasonCode
+          const fromTimingNotes = (timingExceptionNotes ?? dto.timingExceptionNotes)?.trim() ?? '';
+          const fromTimingCode = sentCode
+            ? (VISIT_TIMING_EXCEPTION_REASONS.find((r) => r.code === sentCode)?.label ?? sentCode)
             : '';
-          const resolved = fromDto || fromTimingNotes || fromTimingCode;
-          if (!resolved) {
-            throw new BadRequestException(
-              `Actual time (${actualMinutes} min) exceeds planned (${plannedMinutes} min). Provide overrunReason or timingExceptionReasonCode for the ${actualMinutes - plannedMinutes} min overrun.`,
-            );
+          const resolved = fromDto || fromTimingCode || fromTimingNotes;
+          if (!resolved && deliveryAssessment.durationExceptions.includes('OVERRUN')) {
+            // Normally refused by the timing gate above; kept so an overrun can never close unexplained.
+            throw new BadRequestException({
+              code: 'TIMING_REASON_REQUIRED',
+              message: timingReasonMessage(deliveryAssessment),
+              part: 'END',
+              side: 'late',
+              timingStatus: deliveryAssessment.timingStatus,
+              durationExceptions: deliveryAssessment.durationExceptions,
+            });
           }
-          overrunReason = resolved;
+          overrunReason = resolved || null;
         }
       }
     }
@@ -1312,7 +1459,44 @@ export class ScheduledJobsHousekeepingService {
       await tx.scheduledVisit.updateMany({
         where: { scheduledJobId: id, deletedAt: null, isActive: true },
         data: {
-          status: visitStatus,
+          status: storedVisitStatus,
+          // Typed delivery record (D1 / RC11). A completion rewrites it; re-opening clears it.
+          ...(completing && careNotDelivered
+            ? {
+                notDeliveredReasonCode: careNotDeliveredReasonCode,
+                notDeliveredNotes: careNotDeliveredNotes,
+                notDeliveredAt: actualEnd ?? new Date(),
+                notDeliveredByEmployeeId: dto.notDeliveredByEmployeeId ?? null,
+              }
+            : completing || reopeningFromCompleted || markingStarted
+              ? {
+                  notDeliveredReasonCode: null,
+                  notDeliveredNotes: null,
+                  notDeliveredAt: null,
+                  notDeliveredByEmployeeId: null,
+                }
+              : {}),
+          ...(completing && dto.deliveryOutcome !== undefined
+            ? { deliveryOutcome: dto.deliveryOutcome, deliveryOutcomeNotes }
+            : reopeningFromCompleted || markingStarted
+              ? { deliveryOutcome: null, deliveryOutcomeNotes: null }
+              : {}),
+          // The leaving checks are stored whenever they were answered, with or without an outcome (X18).
+          ...(completing &&
+          (dto.deliveryOutcome !== undefined || dto.leavingSafeChecks !== undefined)
+            ? {
+                leavingSafeChecks:
+                  dto.leavingSafeChecks != null
+                    ? (dto.leavingSafeChecks as Prisma.InputJsonValue)
+                    : Prisma.DbNull,
+                leavingSafeCheckNotes:
+                  dto.leavingSafeCheckNotes && Object.keys(dto.leavingSafeCheckNotes).length
+                    ? (dto.leavingSafeCheckNotes as Prisma.InputJsonValue)
+                    : Prisma.DbNull,
+              }
+            : reopeningFromCompleted || markingStarted
+              ? { leavingSafeChecks: Prisma.DbNull, leavingSafeCheckNotes: Prisma.DbNull }
+              : {}),
           ...(actualStart
             ? { actualStartDateTime: actualStart }
             : reopeningFromCompleted
@@ -1413,20 +1597,14 @@ export class ScheduledJobsHousekeepingService {
         metadataChanged = true;
       }
 
-      if (timingExceptionReasonCode) {
-        metadataPatch.timingExceptionReasonCode = timingExceptionReasonCode;
-        if (timingExceptionNotes) metadataPatch.timingExceptionNotes = timingExceptionNotes;
-        else delete metadataPatch.timingExceptionNotes;
+      if (
+        applyTimingReasonToMetadata(metadataPatch, {
+          code: timingExceptionReasonCode,
+          notes: timingExceptionNotes,
+          clearWhenEmpty: completing || reopeningFromCompleted,
+        })
+      ) {
         metadataChanged = true;
-      } else if (completing || reopeningFromCompleted) {
-        if ('timingExceptionReasonCode' in metadataPatch) {
-          delete metadataPatch.timingExceptionReasonCode;
-          metadataChanged = true;
-        }
-        if ('timingExceptionNotes' in metadataPatch) {
-          delete metadataPatch.timingExceptionNotes;
-          metadataChanged = true;
-        }
       }
 
       if (markingMissed && missedReasonCode) {
@@ -1499,7 +1677,8 @@ export class ScheduledJobsHousekeepingService {
         oldValues: auditSnapshot({ status: existing.status }),
         newValues: auditSnapshot({
           status: updated.status,
-          visitStatus,
+          visitStatus: storedVisitStatus,
+          deliveryOutcome: dto.deliveryOutcome ?? null,
           actualStartDateTime: actualStart?.toISOString() ?? null,
           actualEndDateTime: actualEnd?.toISOString() ?? null,
           missedReasonCode,
@@ -1512,7 +1691,7 @@ export class ScheduledJobsHousekeepingService {
 
       return {
         message: completing ? 'Scheduled job completed' : 'Visit outcome saved',
-        data: this.mapDayJob(updated),
+        data: this.mapDayJob(updated, timing),
       };
     });
 
@@ -1571,6 +1750,7 @@ export class ScheduledJobsHousekeepingService {
       const outcomeLabel: Record<string, string> = {
         COMPLETED: 'completed',
         PARTIALLY_COMPLETED: 'partly completed',
+        NOT_DELIVERED: 'care not delivered',
         MISSED: 'missed',
         STARTED: 'started',
         PLANNED: 'planned again',
@@ -1580,10 +1760,10 @@ export class ScheduledJobsHousekeepingService {
         scheduledVisitId: visitId,
         eventType: completing || markingMissed ? 'clock_out' : 'clock_in',
         sourceType: 'complete',
-        sourceId: `office_outcome:${String(visitStatus)}`,
-        title: `Visit marked ${outcomeLabel[visitStatus] ?? String(visitStatus).toLowerCase()}`,
+        sourceId: `office_outcome:${String(storedVisitStatus)}`,
+        title: `Visit marked ${outcomeLabel[storedVisitStatus] ?? String(storedVisitStatus).toLowerCase()}`,
         detail: 'Recorded from the visit window.',
-        tone: markingMissed ? 'danger' : 'success',
+        tone: markingMissed || careNotDelivered ? 'danger' : 'success',
         occurredAt: new Date(),
         actorKind: 'office',
         createdByUserId: userId,
@@ -1665,6 +1845,7 @@ export class ScheduledJobsHousekeepingService {
   }
 
   async cancelJob(user: RequestUser, id: string, dto: CancelJobDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTimingThresholds.current();
     const userId = user.id;
     await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), id);
     const existing = await this.prisma.scheduledJob.findFirst({
@@ -1689,6 +1870,7 @@ export class ScheduledJobsHousekeepingService {
     }
     if (
       existing.status === PrismaJobStatus.COMPLETED ||
+      existing.status === PrismaJobStatus.NOT_DELIVERED ||
       existing.status === PrismaJobStatus.CANCELLED ||
       existing.status === PrismaJobStatus.CALLED_OFF
     ) {
@@ -1857,7 +2039,7 @@ export class ScheduledJobsHousekeepingService {
 
       return {
         message: dto.outcome === 'CALLED_OFF' ? 'Visit called off' : 'Scheduled job cancelled',
-        data: { ...this.mapDayJob(updated), cancellationId: cancellation.id },
+        data: { ...this.mapDayJob(updated, timing), cancellationId: cancellation.id },
       };
     });
 
@@ -2008,6 +2190,7 @@ export class ScheduledJobsHousekeepingService {
   }
 
   async reinstateJob(user: RequestUser, id: string, dto: ReinstateJobDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTimingThresholds.current();
     const userId = user.id;
     await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), id);
     const existing = await this.prisma.scheduledJob.findFirst({
@@ -2142,7 +2325,7 @@ export class ScheduledJobsHousekeepingService {
 
       return {
         message: 'Visit reinstated on rota',
-        data: this.mapDayJob(updated),
+        data: this.mapDayJob(updated, timing),
       };
     });
 
@@ -2165,6 +2348,7 @@ export class ScheduledJobsHousekeepingService {
     dto: ResetJobDeliveryDto,
     meta?: RequestAuditMeta,
   ) {
+    const timing = await this.visitTimingThresholds.current();
     await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(user), id);
     const outcome = await this.visitReset.reset(user, id, dto, meta);
     await this.ecmEvaluation.evaluateJobSafe(id);
@@ -2175,7 +2359,7 @@ export class ScheduledJobsHousekeepingService {
     if (!updated) throw new NotFoundException('Scheduled job not found');
     return {
       message: outcome.override ? 'Visit reset to planned by override' : 'Visit reset to planned',
-      data: { ...this.mapDayJob(updated), reset: outcome },
+      data: { ...this.mapDayJob(updated, timing), reset: outcome },
     };
   }
 
@@ -2296,6 +2480,14 @@ export class ScheduledJobsHousekeepingService {
     });
     if (!job) throw new NotFoundException('Scheduled job not found');
 
+    // MP1: reconcile the round's Medication prompt BEFORE placement, so a prompt added for a new
+    // round is placed on this visit the first time (carers see it even if the planner was never opened).
+    await syncEmarMedicationPromptsForServiceUser(
+      this.prisma,
+      job.serviceUserId,
+      userId || null,
+    );
+
     const medicationRoundCode = resolveJobMedicationRoundCode(job.visits);
     const { window: taskWindow, placementById } = await this.resolveJobTaskPlacement(job);
 
@@ -2305,13 +2497,6 @@ export class ScheduledJobsHousekeepingService {
           select: { name: true, code: true, windowStart: true, windowEnd: true },
         })
       : null;
-
-    // Ensure carers see Medication prompt even if planner was never opened.
-    await syncEmarMedicationPromptsForServiceUser(
-      this.prisma,
-      job.serviceUserId,
-      userId || null,
-    );
 
     const [allAssignments, completions] = await Promise.all([
       this.prisma.serviceUserVisitTaskAssignment.findMany({
@@ -2444,10 +2629,13 @@ export class ScheduledJobsHousekeepingService {
         isExtra: false,
         isCompleted: completion?.isCompleted ?? false,
         outcome: inferVisitTaskOutcome({
+          outcome: completion?.outcome ?? null,
           isCompleted: completion?.isCompleted ?? false,
           recordedValue: completion?.recordedValue ?? null,
           notes: completion?.notes ?? null,
         }),
+        outcomeReasonCode: completion?.outcomeReasonCode ?? null,
+        consent: completion?.consent ?? null,
         recordedValue: completion?.recordedValue ?? null,
         notes: stripVisitTaskOutcomeNotes(completion?.notes) ?? null,
         completedAt: completion?.completedAt?.toISOString() ?? null,
@@ -2504,10 +2692,13 @@ export class ScheduledJobsHousekeepingService {
           isExtra: true,
           isCompleted: completion.isCompleted,
           outcome: inferVisitTaskOutcome({
+            outcome: completion.outcome,
             isCompleted: completion.isCompleted,
             recordedValue: completion.recordedValue ?? null,
             notes: completion.notes ?? null,
           }),
+          outcomeReasonCode: completion.outcomeReasonCode ?? null,
+          consent: completion.consent ?? null,
           recordedValue: completion.recordedValue ?? null,
           notes: stripVisitTaskOutcomeNotes(completion.notes) ?? null,
           completedAt: completion.completedAt?.toISOString() ?? null,
@@ -2517,16 +2708,26 @@ export class ScheduledJobsHousekeepingService {
       })
       .filter((row): row is NonNullable<typeof row> => row != null);
 
+    const outcomePolicy = await this.taskOutcomePolicyFor(job.serviceUserId);
     return {
       data: {
         medicationRoundCode,
+        /** TK7 / TK8: what a partial or declined task needs, and how consent is asked. */
+        taskOutcomeSettings: {
+          reasons: outcomePolicy.reasons.filter((r) => r.active),
+          requires: outcomePolicy.requires,
+          consentMode: outcomePolicy.consentMode,
+        },
         /** Cancelled / called-off visit: its tasks are listed as not done, not moved elsewhere. */
         visitCancelled: isCancelledJobStatus(job.status),
         roundLabel: round?.name ?? medicationRoundCode,
         // Tasks are picked by the visit's own clock window (same as medicines).
         windowStart: taskWindow?.startHm ?? round?.windowStart ?? null,
         windowEnd: taskWindow?.endHm ?? round?.windowEnd ?? null,
-        tasks: [...plannedTasks, ...extraTasks],
+        tasks: [...plannedTasks, ...extraTasks].map((t) => ({
+          ...t,
+          outcomeReasonLabel: taskOutcomeReasonLabel(t.outcomeReasonCode, outcomePolicy.reasons),
+        })),
       },
     };
   }
@@ -2549,6 +2750,18 @@ export class ScheduledJobsHousekeepingService {
 
     const medicationRoundCode = resolveJobMedicationRoundCode(job.visits);
 
+    // TK7: a reason given must be one on the office's list (retired ones too, for late syncs).
+    if (dto.tasks.some((t) => t.outcomeReasonCode?.trim())) {
+      const { reasons } = await this.taskOutcomePolicyFor(job.serviceUserId);
+      for (const t of dto.tasks) {
+        const code = t.outcomeReasonCode?.trim().toUpperCase();
+        if (code && !reasons.some((r) => r.code === code)) {
+          throw new BadRequestException(`The reason "${t.outcomeReasonCode}" is not on the office's list.`);
+        }
+        if (code) t.outcomeReasonCode = code;
+      }
+    }
+
     const plannedItems = dto.tasks.filter((task) => !task.isExtra && task.assignmentId);
     const extraItems = dto.tasks.filter((task) => task.isExtra && task.taskCatalogueTaskId);
 
@@ -2563,6 +2776,8 @@ export class ScheduledJobsHousekeepingService {
       }
     }
 
+    // MP1: same reconcile as reading the tasks, so placement below knows every current prompt.
+    await syncEmarMedicationPromptsForServiceUser(this.prisma, job.serviceUserId, this.actorUserId(actor) || null);
     const assignmentIds = plannedItems.map((task) => task.assignmentId!);
     const assignments =
       assignmentIds.length > 0
@@ -2630,6 +2845,8 @@ export class ScheduledJobsHousekeepingService {
       recordedValue?: string | null;
       notes?: string | null;
       outcomeCode: ReturnType<typeof normalizeVisitTaskOutcomeCode>;
+      outcomeReasonCode: string | null;
+      consent?: 'GIVEN' | 'DECLINED' | 'NOT_ASKED';
     };
 
     const normalizedTasks: NormalizedTaskItem[] = dto.tasks.map((item) => {
@@ -2660,6 +2877,8 @@ export class ScheduledJobsHousekeepingService {
           recordedValue: encoded.recordedValue,
           notes: encoded.notes,
           outcomeCode,
+          outcomeReasonCode: item.outcomeReasonCode?.trim() || null,
+          consent: item.consent,
         };
       }
 
@@ -2679,6 +2898,8 @@ export class ScheduledJobsHousekeepingService {
               }) ?? 'COMPLETED',
             ) ?? 'COMPLETED')
           : null,
+        outcomeReasonCode: item.outcomeReasonCode?.trim() || null,
+        consent: item.consent,
       };
     });
 
@@ -2771,12 +2992,16 @@ export class ScheduledJobsHousekeepingService {
             recordedValue: item.recordedValue?.trim() ?? null,
             notes: item.notes?.trim() ?? null,
             completedAt: item.isCompleted ? now : null,
+            ...taskOutcomeColumns(item),
+            ...taskConsentColumn(item),
           },
           update: {
             isCompleted: item.isCompleted,
             recordedValue: item.isCompleted ? item.recordedValue?.trim() ?? null : null,
             notes: item.isCompleted ? item.notes?.trim() ?? null : null,
             completedAt: item.isCompleted ? now : null,
+            ...taskOutcomeColumns(item),
+            ...taskConsentColumn(item),
           },
         });
       }
@@ -2800,6 +3025,8 @@ export class ScheduledJobsHousekeepingService {
               recordedValue: item.isCompleted ? item.recordedValue?.trim() ?? null : null,
               notes: item.isCompleted ? item.notes?.trim() ?? null : null,
               completedAt: item.isCompleted ? now : null,
+              ...taskOutcomeColumns(item),
+            ...taskConsentColumn(item),
             },
           });
         } else if (item.isCompleted) {
@@ -2814,6 +3041,8 @@ export class ScheduledJobsHousekeepingService {
               recordedValue: item.recordedValue?.trim() ?? null,
               notes: item.notes?.trim() ?? null,
               completedAt: now,
+              ...taskOutcomeColumns(item),
+            ...taskConsentColumn(item),
             },
           });
         }

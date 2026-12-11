@@ -50,7 +50,7 @@ describe('resolveTrustedCompletionTimes (VW-02)', () => {
     });
     expect(t.end).toEqual(at('10:00'));
     expect(t.needsReview).toBe(true);
-    expect(t.reviewReasons[0]).toMatch(/240 minutes before the server received/);
+    expect(t.reviewReasons[0]).toMatch(/4 hours before the server received/);
   });
 
   it('uses a reported start only when there was no check-in, and flags it', () => {

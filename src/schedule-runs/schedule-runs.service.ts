@@ -1,3 +1,4 @@
+import { VisitTimingThresholdsService, type VisitTimingThresholds } from '../scheduling/visit-timing-thresholds.service';
 import {
   BadRequestException,
   Injectable,
@@ -43,6 +44,7 @@ const ACTIVE_ALLOCATION: AllocationStatus[] = [
 
 const SYNC_SKIP_JOB_STATUSES = new Set<ScheduledJobStatus>([
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.CANCELLED,
   ScheduledJobStatus.CALLED_OFF,
 ]);
@@ -78,9 +80,17 @@ export class ScheduleRunsService {
     private readonly audit: AuditLogsService,
     private readonly allocations: JobAllocationsService,
     private readonly orgScope: OrgScopeService,
+    private readonly visitTimingThresholds: VisitTimingThresholdsService,
   ) {}
 
+  /** D53: the thresholds visits are judged by (the same as the clock-out gate). */
+  private visitTiming(): Promise<VisitTimingThresholds> {
+    return this.visitTimingThresholds.current();
+  }
+
+
   async list(query: ScheduleRunQueryDto, actor?: RequestUser) {
+    const timing = await this.visitTiming();
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
     const skip = (page - 1) * limit;
@@ -119,12 +129,13 @@ export class ScheduleRunsService {
       this.prisma.scheduleRun.findMany({ where, orderBy, skip, take: limit, include }),
     ]);
     return {
-      data: rows.map((r) => this.mapRun(r, query.includeJobs)),
+      data: rows.map((r) => this.mapRun(r, query.includeJobs, timing)),
       meta: buildPaginationMeta({ page, limit, total }),
     };
   }
 
   async getById(id: string, includeJobs = false, actor?: RequestUser) {
+    const timing = await this.visitTiming();
     if (actor) {
       await this.orgScope.assertScheduleRunInScope(this.orgScope.fromRequestUser(actor), id);
     }
@@ -133,10 +144,11 @@ export class ScheduleRunsService {
       include: includeJobs ? runIncludeWithJobs : runInclude,
     });
     if (!row) throw new NotFoundException('Schedule run not found');
-    return { data: this.mapRun(row, includeJobs) };
+    return { data: this.mapRun(row, includeJobs, timing) };
   }
 
   async create(userId: string, dto: CreateScheduleRunDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const scheduleBatchId = await this.resolveScheduleBatchId(dto.scheduleBatchId, dto.runDate);
     await ensureScheduleArea(this.prisma, dto.scheduleAreaId);
     if (dto.employeeId) await ensureActiveEmployee(this.prisma, dto.employeeId);
@@ -179,11 +191,12 @@ export class ScheduleRunsService {
         where: { id: created.id },
         include: runIncludeWithJobs,
       });
-      return { message: 'Schedule run created', data: this.mapRun(refreshed, true) };
+      return { message: 'Schedule run created', data: this.mapRun(refreshed, true, timing) };
     });
   }
 
   async update(userId: string, id: string, dto: UpdateScheduleRunDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const existing = await this.prisma.scheduleRun.findFirst({
       where: { id, deletedAt: null },
       include: runInclude,
@@ -224,11 +237,12 @@ export class ScheduleRunsService {
         ipAddress: meta?.ipAddress,
         userAgent: meta?.userAgent,
       });
-      return { message: 'Schedule run updated', data: this.mapRun(updated, true) };
+      return { message: 'Schedule run updated', data: this.mapRun(updated, true, timing) };
     });
   }
 
   async remove(userId: string, id: string, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const existing = await this.prisma.scheduleRun.findFirst({
       where: { id, deletedAt: null },
       include: runInclude,
@@ -256,7 +270,7 @@ export class ScheduleRunsService {
         ipAddress: meta?.ipAddress,
         userAgent: meta?.userAgent,
       });
-      return { message: 'Schedule run deleted', data: this.mapRun(deleted, false) };
+      return { message: 'Schedule run deleted', data: this.mapRun(deleted, false, timing) };
     });
   }
 
@@ -304,6 +318,7 @@ export class ScheduleRunsService {
   }
 
   async cancel(userId: string, id: string, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const existing = await this.requireActiveRun(id);
     return this.prisma.$transaction(async (tx) => {
       await tx.scheduledJob.updateMany({
@@ -328,7 +343,7 @@ export class ScheduleRunsService {
         ipAddress: meta?.ipAddress,
         userAgent: meta?.userAgent,
       });
-      return { message: 'Schedule run cancelled', data: this.mapRun(updated, true) };
+      return { message: 'Schedule run cancelled', data: this.mapRun(updated, true, timing) };
     });
   }
 
@@ -549,7 +564,7 @@ export class ScheduleRunsService {
     }
   }
 
-  private mapRun(row: RunRow | RunRowWithJobs, includeJobs = false) {
+  private mapRun(row: RunRow | RunRowWithJobs, includeJobs = false, timing?: VisitTimingThresholds) {
     const withJobs = includeJobs && 'jobs' in row && Array.isArray(row.jobs);
     return {
       id: row.id,
@@ -582,7 +597,7 @@ export class ScheduleRunsService {
         : null,
       jobs: withJobs
         ? row.jobs.map((job) => ({
-            ...mapTimelineJob(job),
+            ...mapTimelineJob(job, timing),
             runSequence: job.runSequence,
           }))
         : undefined,

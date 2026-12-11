@@ -1,4 +1,6 @@
 import type { MarChartCell } from './medication-charts.service';
+import { dayKeyInTimeZone } from '../common/utils/operational-day.util';
+import { formatUkDateTimeInZone } from '../common/utils/uk-date-label.util';
 import {
   PACK_ROW_UNSCHEDULED_KEY,
   resolvePackRowDueTime,
@@ -36,8 +38,11 @@ export type MarExportContext = {
   reportMonthLabel: string;
   periodStart: string;
   periodEnd: string;
+  /** Org-zone `2 Sep 2026, 14:30` (RC17). */
   generatedAt: string;
   generatedBy: string | null;
+  /** Organisation IANA zone: "today" on the chart and every printed instant use it. */
+  timeZone: string;
   medicationCount: number;
   administrationRowCount: number;
   monthStats: MarExportMonthStats;
@@ -409,14 +414,15 @@ export function exportLegendItems(
   return items;
 }
 
-export function exportChartTodayDay(month: string): number | null {
-  const now = new Date();
-  const [yStr, mStr] = month.split('-');
-  const y = Number(yStr);
-  const m = Number(mStr);
-  if (!y || !m) return null;
-  if (now.getFullYear() !== y || now.getMonth() + 1 !== m) return null;
-  return now.getDate();
+/** Today's column on the chart: the organisation's day, not the server's (RC17). */
+export function exportChartTodayDay(
+  month: string,
+  timeZone: string,
+  now: Date = new Date(),
+): number | null {
+  const today = dayKeyInTimeZone(now, timeZone);
+  if (today.slice(0, 7) !== month.slice(0, 7)) return null;
+  return Number(today.slice(8, 10));
 }
 
 function exportCellCodeFromChartCell(cell: MarChartCell | undefined): string | null {
@@ -730,19 +736,15 @@ export function compartmentSummaryExportCode(
   }
 }
 
+/** A calendar date (e.g. date of birth, stored as UTC midnight) as `dd/mm/yyyy`. */
 export function formatUkDate(iso: string | null | undefined): string | null {
   if (!iso) return null;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString('en-GB');
+  return d.toLocaleDateString('en-GB', { timeZone: 'UTC' });
 }
 
-export function formatUkDateTime(d: Date = new Date()): string {
-  return d.toLocaleString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+/** An instant (default now) as `2 Sep 2026, 14:30` in the organisation's zone. */
+export function formatUkDateTime(timeZone: string, d: Date = new Date()): string {
+  return formatUkDateTimeInZone(d, timeZone);
 }

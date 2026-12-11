@@ -1,3 +1,4 @@
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import {
@@ -20,7 +21,7 @@ import {
   getOperationalTimeZone,
 } from '../common/utils/operational-day.util';
 import { VisitAlertsService, VISIT_SUBJECT } from '../notifications/visit-alerts.service';
-import { lateStartBody, visitAlertHref, visitAlertTitle, visitWhen } from '../notifications/visit-alert-text.util';
+import { lateStartBody, noCarerBody, visitAlertHref, visitAlertTitle, visitWhen } from '../notifications/visit-alert-text.util';
 import { VISIT_LATE_START_KIND } from '../notifications/notification-kinds';
 import { JobHandler } from '../jobs/job-handler.registry';
 import { JobRunner, runCronTick } from '../jobs/job-runner.service';
@@ -28,6 +29,7 @@ import { jobSkipped, jobSuccess, type JobOutcome } from '../jobs/job-run.types';
 
 const CLOSED_JOB: ScheduledJobStatus[] = [
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.CANCELLED,
   ScheduledJobStatus.CALLED_OFF,
   ScheduledJobStatus.MISSED,
@@ -37,6 +39,7 @@ const CLOSED_JOB: ScheduledJobStatus[] = [
 const STARTED_VISIT: ScheduledVisitStatus[] = [
   ScheduledVisitStatus.STARTED,
   ScheduledVisitStatus.COMPLETED,
+  ScheduledVisitStatus.NOT_DELIVERED,
   ScheduledVisitStatus.PARTIALLY_COMPLETED,
   ScheduledVisitStatus.MISSED,
   ScheduledVisitStatus.CANCELLED,
@@ -57,6 +60,7 @@ export class LateVisitAlertJob {
     @Optional() private readonly carerPush?: CarerVisitPushHook,
     @Optional() private readonly jobRunner?: JobRunner,
     @Optional() private readonly visitAlerts?: VisitAlertsService,
+    @Optional() private readonly carePolicy?: CarePolicyService,
   ) {}
 
   @Cron('*/5 * * * *', { timeZone: 'UTC' })
@@ -86,7 +90,10 @@ export class LateVisitAlertJob {
     }
     const timeZone = getOperationalTimeZone(settings.timezone);
 
-    const thresholdMinutes = Math.max(1, settings.domLateVisitAlertMinutes ?? 15);
+    const thresholdMinutes = Math.max(
+      1,
+      settings.domLateVisitAlertMinutes ?? 15,
+    );
     const cutoff = new Date(Date.now() - thresholdMinutes * 60_000);
 
     const candidates = await this.prisma.scheduledJob.findMany({
@@ -105,7 +112,10 @@ export class LateVisitAlertJob {
         },
         lateVisitAlerts: {
           // A late alert sent for a delivery that was reset (JRY-183) does not stop one for the new delivery.
-          none: { alertKind: LateVisitAlertKind.LATE_START, supersededByResetId: null },
+          none: {
+            alertKind: LateVisitAlertKind.LATE_START,
+            supersededByResetId: null,
+          },
         },
       },
       take: 100,
@@ -152,6 +162,9 @@ export class LateVisitAlertJob {
     }
 
     const display = this.visitAlerts ? await this.visitAlerts.display() : null;
+    // A6: the branch's office team; company-wide roles only when ALERT_ORG_WIDE_ROLES is ALL.
+    const orgWideAll =
+      (await this.carePolicy?.value<string>('ALERT_ORG_WIDE_ROLES').catch(() => 'URGENT_ONLY')) === 'ALL';
     let alerted = 0;
     for (const job of candidates) {
       const plannedStarts = job.allocations.length
@@ -164,21 +177,33 @@ export class LateVisitAlertJob {
               }).start,
           )
         : [job.scheduledStartDateTime];
-      const effectiveStart = new Date(Math.min(...plannedStarts.map((d) => d.getTime())));
+      const effectiveStart = new Date(
+        Math.min(...plannedStarts.map((d) => d.getTime())),
+      );
       if (effectiveStart.getTime() > cutoff.getTime()) continue;
 
       const visit = this.visitAlerts ? await this.visitAlerts.loadVisit(job.id) : null;
       const alertAt = new Date(effectiveStart.getTime() + thresholdMinutes * 60_000);
-      const title = visit ? visitAlertTitle('Late visit not started', visit) : 'Late visit not started';
+      // OB-V5 (run 20): with nobody on the visit it isn't a carer running late; say so.
+      const noCarer = job.allocations.length === 0;
+      const headline = noCarer ? 'Visit has no carer' : 'Late visit not started';
+      const title = visit ? visitAlertTitle(headline, visit) : headline;
       const message =
         visit && display
-          ? lateStartBody({ ...visit, plannedStart: effectiveStart }, display, alertAt)
-          : `No check-in by ${formatHmInTimeZone(alertAt, timeZone)}.`;
+          ? noCarer
+            ? noCarerBody({ ...visit, plannedStart: effectiveStart }, display)
+            : lateStartBody({ ...visit, plannedStart: effectiveStart }, display, alertAt)
+          : noCarer
+            ? `No carer is allocated. It was due to start at ${formatHmInTimeZone(effectiveStart, timeZone)}. Allocate a carer or cancel the visit.`
+            : `No check-in by ${formatHmInTimeZone(alertAt, timeZone)}.`;
 
       let recipientCount = 0;
       if (settings.domLateVisitAlertNotification && this.notifications && this.visitAlerts && visit && display) {
         try {
-          const recipients = await this.visitAlerts.officeRecipients({ locationId: visit.locationId });
+          const recipients = await this.visitAlerts.officeRecipients({
+            locationId: visit.locationId,
+            excludeCompanyWide: !orgWideAll,
+          });
           const sent = await this.notifications.notifyUsers({
             recipientUserIds: recipients,
             type: NotificationType.SCHEDULE_UNALLOCATED_VISIT,
@@ -196,6 +221,7 @@ export class LateVisitAlertJob {
               kind: 'LATE_START',
               scheduledJobId: job.id,
               href: visitAlertHref(visit, display),
+              noCarer,
               thresholdMinutes,
               scheduledStart: effectiveStart.toISOString(),
             },
@@ -213,7 +239,9 @@ export class LateVisitAlertJob {
             });
           }
         } catch (err) {
-          this.logger.warn(`Failed to notify for late job ${job.id}: ${String(err)}`);
+          this.logger.warn(
+            `Failed to notify for late job ${job.id}: ${String(err)}`,
+          );
         }
       }
 
@@ -256,7 +284,9 @@ export class LateVisitAlertJob {
         ) {
           continue;
         }
-        this.logger.error(`Failed to log late alert for ${job.id}: ${String(err)}`);
+        this.logger.error(
+          `Failed to log late alert for ${job.id}: ${String(err)}`,
+        );
       }
     }
 

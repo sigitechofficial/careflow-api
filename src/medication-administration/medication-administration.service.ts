@@ -1,3 +1,4 @@
+import { medicineIsTimeSensitive } from '../scheduling/time-sensitive-visit.util';
 import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import {
   MedicationAdministrationStatus,
@@ -180,9 +181,10 @@ export class MedicationAdministrationService {
     }
 
     if (query.needsReview) {
-      // Missed/refused-type outcomes, plus PRN doses given over their limits.
+      // Missed/refused-type outcomes, PRN doses over their limits, and (MD4 / MD5, MED_TIMING_REVIEW)
+      // doses outside their window, before clock-in, or corrected by the carer.
       delete where.status;
-      where.OR = [{ status: { in: REVIEWABLE_STATUSES } }, { prnOverLimit: true }];
+      where.OR = [{ status: { in: REVIEWABLE_STATUSES } }, { prnOverLimit: true }, { timingNeedsReview: true }];
       where.managerReviewedAt = null;
     }
 
@@ -234,7 +236,7 @@ export class MedicationAdministrationService {
     await assertServiceUserExists(this.prisma, serviceUserId);
     const med = await this.prisma.serviceUserMedication.findFirst({
       where: { id: dto.serviceUserMedicationId, serviceUserId, deletedAt: null },
-      include: { route: true },
+      include: { route: true, medicationPack: { select: { adminRules: true } } },
     });
     if (!med) throw new BadRequestException('Medication does not belong to this service user');
 
@@ -349,7 +351,7 @@ export class MedicationAdministrationService {
       occurredAt: created.actualDateTime ?? created.scheduledDateTime ?? created.createdAt,
       actorUserId: userId,
       isPrn: created.isPrn,
-      timeCritical: Boolean(med.timeCritical),
+      timeCritical: medicineIsTimeSensitive({ timeCritical: med.timeCritical, adminRules: med.medicationPack?.adminRules }),
       metadata: { medicationId: med.id },
     });
 
@@ -512,7 +514,7 @@ export class MedicationAdministrationService {
     });
     if (!existing) throw new NotFoundException('Medication administration event not found');
 
-    if (!REVIEWABLE_STATUSES.includes(existing.status) && !existing.prnOverLimit) {
+    if (!REVIEWABLE_STATUSES.includes(existing.status) && !existing.prnOverLimit && !existing.timingNeedsReview) {
       throw new BadRequestException('This administration status does not require manager review');
     }
     if (existing.managerReviewedAt) {

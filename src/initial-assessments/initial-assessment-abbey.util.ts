@@ -1,3 +1,4 @@
+import { formatUkDateLabelFromYmd } from '../common/utils/uk-date-label.util';
 /**
  * Abbey Pain Scale scoring — mirrors care-admin pain-assessment-scoring.ts (keep in sync).
  *
@@ -118,11 +119,9 @@ export function formatPainAssessmentHistorySummary(
   }
   const completed = pain.abbey?.dateCompleted?.trim();
   if (completed && parts.length > 0) {
-    const day = completed.slice(0, 10);
-    const d = new Date(`${day}T00:00:00`);
-    if (!Number.isNaN(d.getTime())) {
-      parts.push(d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }));
-    }
+    // A calendar day: labelled as written, independent of the server's zone (RC17).
+    const label = formatUkDateLabelFromYmd(completed.slice(0, 10));
+    if (label) parts.push(label);
   }
   if (parts.length === 0) return null;
   return parts.join(' · ');

@@ -3,6 +3,8 @@ import { ModuleRef } from '@nestjs/core';
 import { EmployeeHoursApprovalsService } from '../employee-hours-approvals/employee-hours-approvals.service';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { createScheduledJobWithVisits } from '../scheduled-jobs/scheduled-job-visit.factory';
 import { CreateSpecialVisitDto } from './dto/special-visit.dto';
 import {
   CarerWeeklyHoursService,
@@ -59,6 +61,7 @@ export class SpecialVisitsService {
     private readonly prisma: PrismaService,
     private readonly weeklyHours: VisitPlanWeeklyHoursService,
     private readonly carerHours: CarerWeeklyHoursService,
+    private readonly audit: AuditLogsService,
     @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
 
@@ -157,7 +160,11 @@ export class SpecialVisitsService {
     const scheduleBatchId = await this.batchForDate(start);
 
     const job = await this.prisma.$transaction(async (tx) => {
-      const createdJob = await tx.scheduledJob.create({
+      // Job and visit row together: without the visit the carer app can't open it (W1).
+      const {
+        job: createdJob,
+        visits: [primaryVisit],
+      } = await createScheduledJobWithVisits(tx, {
         data: {
           scheduleBatchId,
           serviceUserId: dto.serviceUserId,
@@ -170,7 +177,9 @@ export class SpecialVisitsService {
           status: waitForManager ? 'UNALLOCATED' : 'ALLOCATED',
           notes: dto.notes?.trim() || null,
           metadata: { special: true },
+          createdById: userId,
         },
+        auditContext: { audit: this.audit, userId, source: 'special_visit' },
       });
       if (fromTimebank) {
         await this.weeklyHours.reserveTimebank(tx, [
@@ -189,6 +198,7 @@ export class SpecialVisitsService {
         await tx.jobAllocation.create({
           data: {
             scheduledJobId: createdJob.id,
+            scheduledVisitId: primaryVisit?.id ?? null,
             employeeId: dto.employeeId,
             // Over the weekly hours with "request confirmation": on the visit, to be confirmed.
             status: carerMessage ? 'PENDING_CONFIRMATION' : 'CONFIRMED',

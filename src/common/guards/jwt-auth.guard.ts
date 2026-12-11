@@ -33,6 +33,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         method: String(req.method ?? 'GET'),
         routePath: String(req.route?.path ?? ''),
         params: (req.params ?? {}) as Record<string, string | undefined>,
+        query: (req.query ?? {}) as Record<string, unknown>,
         serviceUserIds: user.inspectorAccess?.serviceUserIds ?? [],
       });
       if (!decision.allowed) {

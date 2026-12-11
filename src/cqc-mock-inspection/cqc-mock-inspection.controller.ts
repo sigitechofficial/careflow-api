@@ -211,6 +211,21 @@ export class CqcMockInspectionController {
     return this.inspections.templates();
   }
 
+  @Get('actions-summary')
+  @Permissions('cqc_mock_inspection.read')
+  @ApiOperation({
+    summary:
+      'Open improvement actions (not on cancelled inspections): how many are overdue, due in the next 14 days or undated (branch-scoped, for Home)',
+  })
+  @ApiQuery({ name: 'locationId', required: false })
+  actionsSummary(
+    @CurrentUser() user: RequestUser,
+    @Query('locationId', new ParseUUIDPipe({ optional: true }))
+    locationId?: string,
+  ) {
+    return this.inspections.actionsSummary(user, locationId);
+  }
+
   @Get(':id')
   @Permissions('cqc_mock_inspection.read')
   @ApiOperation({

@@ -23,6 +23,7 @@ import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
+import { summariseMockActions } from './cqc-mock-action-summary.util';
 import { surveysWithoutResultsAccess } from '../surveys/survey-access';
 import { CqcEvidenceService } from '../cqc-evidence/cqc-evidence.service';
 import { CqcFrameworkService } from '../cqc-evidence/cqc-framework.service';
@@ -567,6 +568,30 @@ export class CqcMockInspectionService {
   }
 
   // ─── List / detail ────────────────────────────────────────────────────────
+
+  /**
+   * Home: open improvement actions the user may see, on inspections that are not cancelled
+   * (the same set the evidence pack lists as still open), counted as overdue / due soon / undated.
+   */
+  async actionsSummary(user: RequestUser, locationId?: string) {
+    const scope = this.orgScope.fromRequestUser(user);
+    const inspection: Prisma.CqcMockInspectionWhereInput[] = [
+      this.visibleWhere(scope),
+      { status: { not: CqcMockInspectionStatus.CANCELLED } },
+    ];
+    if (locationId) {
+      this.orgScope.assertLocationAccess(scope, locationId);
+      inspection.push({ OR: [{ locationId }, { locationId: null }] });
+    }
+    const open = await this.prisma.cqcMockInspectionAction.findMany({
+      where: {
+        status: CqcMockActionStatus.OPEN,
+        inspection: { AND: inspection },
+      },
+      select: { dueAt: true },
+    });
+    return { data: summariseMockActions(open) };
+  }
 
   async list(user: RequestUser, query: ListCqcMockInspectionsQueryDto) {
     const scope = this.orgScope.fromRequestUser(user);

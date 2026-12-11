@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client';
+import { MedicationAdministrationStatus, type Prisma } from '@prisma/client';
 import { formatHmInTimeZone } from '../../common/utils/operational-day.util';
 import {
   dueTimeFallsInHmWindow,
@@ -39,6 +39,14 @@ export function visitDoseRecordWhere(input: {
     ],
   };
 }
+
+/**
+ * RT6 (run 27): a record that gives a visit dose an outcome (given, refused, held, not given, missed).
+ * Pending and cancelled records do not. The MAR list and the clock-out check both use this.
+ */
+export const VISIT_DOSE_HAS_OUTCOME: Prisma.MedicationAdministrationEventWhereInput = {
+  status: { notIn: [MedicationAdministrationStatus.PENDING, MedicationAdministrationStatus.CANCELLED] },
+};
 
 /** Columns needed to decide which visit dose a saved record belongs to. */
 export const VISIT_DOSE_RECORD_SELECT = {

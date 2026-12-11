@@ -37,6 +37,8 @@ export type SyncObservationFromCompletedVisitTaskInput = {
   recordedByEmployeeId?: string | null;
   /** Admin office path */
   recordedByUserId?: string | null;
+  /** TK3: kept on the observation payload (e.g. an entry over the office's maximum). */
+  payloadExtra?: Record<string, unknown> | null;
 };
 
 /**
@@ -113,6 +115,7 @@ export async function syncObservationFromCompletedVisitTask(
     scheduledJobId: input.jobId,
     scheduledVisitId: input.visitId,
     source: 'visit_task',
+    ...(input.payloadExtra ?? {}),
   };
   if (input.recordedByEmployeeId) {
     payloadBase.recordedByEmployeeId = input.recordedByEmployeeId;
@@ -148,6 +151,7 @@ export async function syncObservationFromCompletedVisitTask(
           scheduledJobId: existingPayload.scheduledJobId ?? input.jobId,
           scheduledVisitId: existingPayload.scheduledVisitId ?? input.visitId,
           source: existingPayload.source ?? 'visit_task',
+          ...(input.payloadExtra ?? {}),
         } as Prisma.InputJsonValue,
       },
     });

@@ -1,3 +1,4 @@
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import {
   AllocationStatus,
@@ -12,11 +13,13 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EcmAuditService } from './ecm-audit.service';
-import { slaTargetsForCriticality } from './ecm-sla.util';
-import { isUrgentOfficeAlertKind } from './ecm-urgent-alert.util';
+import { resolveSlaTargets } from './ecm-sla.util';
+import { isUrgentOfficeAlertKind, isUrgentOfficeDialogKind } from './ecm-urgent-alert.util';
 import { VisitAlertsService, VISIT_SUBJECT, OFFICE_ALERT_ROLE_KEYS } from '../notifications/visit-alerts.service';
-import { ecmAlertBody, ecmAlertTitle, visitAlertHref } from '../notifications/visit-alert-text.util';
-import { ecmKindLabel, ecmNotificationKind } from '../notifications/notification-kinds';
+import { ecmAlertBody, ecmAlertTitle, visitAlertHref, visitAlertTitle } from '../notifications/visit-alert-text.util';
+import { ECM_KIND_LABEL, ecmKindLabel, ecmNotificationKind } from '../notifications/notification-kinds';
+import { OfficeAlertDeliveryService } from './office-alert-delivery.service';
+import { officeAlertTier } from './office-alert-tier.util';
 
 /** Built-in office roles alerted about ECM exceptions (by system key). Shared with late-visit alerts. */
 export { OFFICE_ALERT_ROLE_KEYS };
@@ -54,10 +57,12 @@ type AlertExceptionRow = {
   context: Prisma.JsonValue | null;
   scheduledJob: {
     jobName: string;
+    serviceUserId?: string | null;
     serviceUser: {
       firstName: string | null;
       lastName: string | null;
       preferredName: string | null;
+      locationId?: string | null;
     };
     allocations?: {
       employeeId: string;
@@ -93,7 +98,21 @@ export class EcmAlertService {
     private readonly audit: EcmAuditService,
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() private readonly visitAlerts?: VisitAlertsService,
+    /** A10 / D19: response targets from the organisation's alert settings. */
+    @Optional() private readonly slaSource?: CarePolicyService,
+    /** A6 / A12: email and on-call texts (D6). */
+    @Optional() private readonly delivery?: OfficeAlertDeliveryService,
   ) {}
+
+  /** A care policy value; its catalogue default when settings aren't available. */
+  private async policy<T>(key: string, scope: { serviceUserId?: string | null }, fallback: T): Promise<T> {
+    if (!this.slaSource) return fallback;
+    try {
+      return await this.slaSource.value<T>(key, scope);
+    } catch {
+      return fallback;
+    }
+  }
 
   async applySlaAndAlert(params: {
     exceptionId: string;
@@ -101,6 +120,11 @@ export class EcmAlertService {
     notify?: boolean;
     /** Only these office users get the alert (test alerts: the person who asked for them). Default: the managers. */
     recipientUserIds?: string[];
+    /**
+     * Routing decided by policy (care alerts, RC4). When given it overrides the kind-based
+     * defaults: `urgent` rings the office, `dialog` opens the interruptive popup.
+     */
+    route?: { urgent: boolean; dialog: boolean };
   }) {
     const row = await this.prisma.ecmException.findUnique({
       where: { id: params.exceptionId },
@@ -145,7 +169,9 @@ export class EcmAlertService {
     });
     if (!row) return null;
 
-    const sla = slaTargetsForCriticality(params.criticality);
+    const sla = await resolveSlaTargets(this.slaSource, params.criticality, {
+      scheduledJobId: row.scheduledJobId,
+    });
     const now = new Date();
     const escalationDeadlineAt =
       sla.escalationMinutes > 0
@@ -159,9 +185,11 @@ export class EcmAlertService {
           row.lifecycle === EcmExceptionLifecycle.DETECTED
             ? EcmExceptionLifecycle.ALERT_GENERATED
             : row.lifecycle,
-        responseTargetMinutes: row.responseTargetMinutes ?? sla.responseTargetMinutes,
+        responseTargetMinutes:
+          row.responseTargetMinutes ?? sla.responseTargetMinutes,
         escalationDeadlineAt: row.escalationDeadlineAt ?? escalationDeadlineAt,
-        overdue: escalationDeadlineAt.getTime() < Date.now() && !row.acknowledgedAt,
+        overdue:
+          escalationDeadlineAt.getTime() < Date.now() && !row.acknowledgedAt,
       },
     });
 
@@ -178,11 +206,17 @@ export class EcmAlertService {
       },
     });
 
+    let recipientCount = 0;
     if (params.notify !== false) {
-      await this.routeChannels(updated.id, row, params.recipientUserIds);
+      recipientCount = await this.routeChannels(
+        updated.id,
+        row,
+        params.recipientUserIds,
+        params.route,
+      );
     }
 
-    return updated;
+    return Object.assign(updated, { notifiedRecipientCount: recipientCount });
   }
 
   /**
@@ -212,7 +246,9 @@ export class EcmAlertService {
             EcmExceptionLifecycle.ACTION_TAKEN,
           ],
         },
+        // A10: the response clock stops at the first acknowledgement or action.
         acknowledgedAt: null,
+        firstActionAt: null,
         escalationDeadlineAt: { lt: now },
         overdue: false,
       },
@@ -227,7 +263,13 @@ export class EcmAlertService {
     return open.length;
   }
 
-  private async routeChannels(exceptionId: string, row: AlertExceptionRow, onlyTo?: string[]) {
+  /** Routes the alert; returns how many office users were notified in-app. */
+  private async routeChannels(
+    exceptionId: string,
+    row: AlertExceptionRow,
+    onlyTo?: string[],
+    route?: { urgent: boolean; dialog: boolean },
+  ): Promise<number> {
     const settings = await this.prisma.organisationGeneralSettings.findFirst({
       select: {
         domLateVisitAlertEmail: true,
@@ -237,7 +279,8 @@ export class EcmAlertService {
     });
 
     const isCarerSos = row.kind === 'CARER_SOS';
-    const urgent = isUrgentOfficeAlertKind(row.kind);
+    const urgent = route?.urgent ?? isUrgentOfficeAlertKind(row.kind);
+    const dialog = route?.dialog ?? isUrgentOfficeDialogKind(row.kind);
     const channels: EcmAlertChannels = {
       notification: urgent || Boolean(settings?.domLateVisitAlertNotification),
       email: Boolean(settings?.domLateVisitAlertEmail),
@@ -245,7 +288,9 @@ export class EcmAlertService {
     };
 
     const context =
-      row.context && typeof row.context === 'object' && !Array.isArray(row.context)
+      row.context &&
+      typeof row.context === 'object' &&
+      !Array.isArray(row.context)
         ? (row.context as Record<string, unknown>)
         : {};
     const contextString = (key: string) =>
@@ -255,12 +300,11 @@ export class EcmAlertService {
     const visit = this.visitAlerts ? await this.visitAlerts.loadVisit(row.scheduledJobId) : null;
     if (!visit || !this.visitAlerts) {
       this.logger.warn(`ECM alert skipped for ${exceptionId}: visit ${row.scheduledJobId} not found`);
-      return;
+      return 0;
     }
     const display = await this.visitAlerts.display();
     // An office user who recorded the attendance themselves is not alerted about it.
     const recorder = OFFICE_CAUSED_KINDS.has(row.kind) ? await this.manualAttendanceRecorder(row.scheduledJobId) : null;
-    const title = ecmAlertTitle(row.kind, visit, isTest && !row.title.startsWith('[TEST]'));
     const message = ecmAlertBody({
       kind: row.kind,
       visit,
@@ -274,16 +318,44 @@ export class EcmAlertService {
       detail: row.detail,
       recordedByName: recorder?.name ?? null,
     });
+    // RC4: care alerts (critical reading, body map, handover…) have no fixed kind label; their exception
+    // title already leads with what happened ("Critical reading: SpO2 88 %"), so it is the title.
+    // A3: a reason the carer gave goes in the title ("Unable to start visit: Client not home — Joan"),
+    // so a cut-off bell preview still shows it.
+    const testTitle = isTest && !row.title.startsWith('[TEST]');
+    const reasonLabel = contextString('reasonLabel');
+    const title = !ECM_KIND_LABEL[row.kind]
+      ? visitAlertTitle(row.title, visit, testTitle)
+      : reasonLabel
+        ? visitAlertTitle(`${ecmKindLabel(row.kind)}: ${reasonLabel}`, visit, testTitle)
+        : ecmAlertTitle(row.kind, visit, testTitle);
+
+    // D6: urgent alerts follow their own settings; operational ones the Late visit alert switches.
+    const tier = officeAlertTier(row.kind, context, route?.urgent);
+    const policyScope = { serviceUserId: row.scheduledJob.serviceUserId };
+    if (tier === 'URGENT') {
+      channels.email = (await this.policy('URGENT_ALERT_EMAIL', policyScope, 'SEND')) === 'SEND';
+      channels.text = (await this.policy('URGENT_ALERT_TEXT', policyScope, 'ON_CALL')) === 'ON_CALL';
+    }
+    const includeOrgWide =
+      urgent ||
+      tier === 'URGENT' ||
+      (await this.policy('ALERT_ORG_WIDE_ROLES', {}, 'URGENT_ONLY')) === 'ALL';
+    const locationId = row.scheduledJob.serviceUser.locationId ?? null;
+    // Office users for the client's branch, not everyone (A6); admins per ALERT_ORG_WIDE_ROLES.
+    const recipients =
+      onlyTo ??
+      (channels.notification || channels.email
+        ? await this.visitAlerts.officeRecipients({
+            locationId,
+            excludeUserIds: [recorder?.userId],
+            excludeCompanyWide: !includeOrgWide,
+          })
+        : []);
 
     let recipientCount = 0;
     if (channels.notification && this.notifications) {
       try {
-        const recipients =
-          onlyTo ??
-          (await this.visitAlerts.officeRecipients({
-            locationId: visit.locationId,
-            excludeUserIds: [recorder?.userId],
-          }));
         if (recipients.length) {
           const sent = await this.notifications.notifyUsers({
             recipientUserIds: recipients,
@@ -293,7 +365,8 @@ export class EcmAlertService {
             title,
             message,
             module: isCarerSos ? NotificationModule.SECURITY : NotificationModule.SCHEDULING,
-            severity: ecmAlertSeverity(row.kind),
+            // An urgent kind (routing policy) is always critical in the bell.
+            severity: urgent ? NotificationSeverity.CRITICAL : ecmAlertSeverity(row.kind),
             recordType: 'EcmException',
             recordId: exceptionId,
             kind: ecmNotificationKind(row.kind),
@@ -303,6 +376,10 @@ export class EcmAlertService {
               kind: row.kind,
               scheduledJobId: row.scheduledJobId,
               href: visitAlertHref(visit, display),
+              // The admin rings / opens the popup from these flags, so routing policy
+              // lives on the server only (it used to keep its own kind lists).
+              urgent,
+              dialog,
               ...(isTest ? { test: true } : {}),
             },
           });
@@ -326,18 +403,30 @@ export class EcmAlertService {
           );
         }
       } catch (err) {
-        this.logger.warn(`ECM notify failed for ${exceptionId}: ${String(err)}`);
+        this.logger.warn(
+          `ECM notify failed for ${exceptionId}: ${String(err)}`,
+        );
       }
     }
 
     if (onlyTo) {
       // Test alerts never go out by email or text.
-      this.logger.log(`ECM test alert routed exception=${exceptionId} recipients=${recipientCount}`);
-      return;
+      this.logger.log(
+        `ECM test alert routed exception=${exceptionId} recipients=${recipientCount}`,
+      );
+      return recipientCount;
     }
+    // A6: the on-call manager is texted about urgent alerts (setting URGENT_ALERT_TEXT); email and the
+    // texts office users chose in their preferences go out with the bell alert above.
+    const outside: Record<string, unknown> = {};
+    if (channels.text && tier === 'URGENT' && this.delivery) {
+      outside.text = await this.delivery.textOnCall(locationId, `CareFlow urgent: ${title}. ${message}`.slice(0, 450));
+    }
+
     this.logger.log(
-      `ECM alert routed exception=${exceptionId} channels=${JSON.stringify(channels)} recipients=${recipientCount}`,
+      `ECM alert routed exception=${exceptionId} tier=${tier} channels=${JSON.stringify(channels)} recipients=${recipientCount} outside=${JSON.stringify(outside)}`,
     );
+    return recipientCount;
   }
 
   /** The office user who recorded the latest manual check-in/out on this visit (from the event approvedBy note). */
@@ -366,7 +455,10 @@ export class EcmAlertService {
     row: AlertExceptionRow,
     context: Record<string, unknown>,
   ): Promise<string | null> {
-    if (typeof context.employeeName === 'string' && context.employeeName.trim()) {
+    if (
+      typeof context.employeeName === 'string' &&
+      context.employeeName.trim()
+    ) {
       return context.employeeName.trim();
     }
     const directId =
@@ -396,7 +488,9 @@ export class EcmAlertService {
     const byId = new Map(
       details.map((d) => [d.employeeId, `${d.firstName} ${d.lastName}`.trim()]),
     );
-    const names = employeeIds.map((id) => byId.get(id)).filter(Boolean) as string[];
+    const names = employeeIds
+      .map((id) => byId.get(id))
+      .filter(Boolean) as string[];
     return names.length ? names.join(' & ') : null;
   }
 }

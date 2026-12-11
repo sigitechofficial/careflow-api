@@ -79,7 +79,7 @@ export function rotaResetKeptReasons(
   else if (start <= now.getTime() + noticeHours * 3_600_000) reasons.push('WITHIN_NOTICE_WINDOW');
 
   const visitStatuses = new Set(job.visits.map((v) => v.status));
-  if (job.status === 'COMPLETED' || job.status === 'PARTIALLY_COMPLETED' || visitStatuses.has('COMPLETED') || visitStatuses.has('PARTIALLY_COMPLETED')) {
+  if (job.status === 'COMPLETED' || job.status === 'PARTIALLY_COMPLETED' || job.status === 'NOT_DELIVERED' || visitStatuses.has('COMPLETED') || visitStatuses.has('PARTIALLY_COMPLETED') || visitStatuses.has('NOT_DELIVERED')) {
     reasons.push('COMPLETED');
   }
   if (

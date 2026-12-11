@@ -1,3 +1,4 @@
+import { loadMinimumWageRates, minimumWageRateOn } from '../billing/minimum-wage-rates.util';
 import { LeaveService } from './leave.service';
 import { leaveTakenInAdvanceValue } from './leave.util';
 import { legacyPensionConflict } from './uk-deduction-elections.util';
@@ -44,7 +45,6 @@ import {
   assertFinancialResetEnvironment,
 } from '../billing/financial-controls.util';
 import { isClaimConflict } from '../billing/payroll-claim.util';
-import { nmwHourlyRate } from '../billing/pay-compliance.util';
 import {
   NMW_BLOCKING_ISSUES,
   NMW_ISSUE_MESSAGES,
@@ -1975,6 +1975,8 @@ export class PayrollRunsService {
         excessHours: 0,
         note: NMW_ISSUE_MESSAGES[issue],
       });
+      // PAY1 (D42): the dated rates in Settings > Minimum wage rates, not rates fixed in code.
+      const minimumWageRates = await loadMinimumWageRates(this.prisma);
       for (const [employeeId, parts] of salaryPartsPaid) {
         const runEmployee = runEmployeeByEmployeeId.get(employeeId)!;
         const fact = facts.find((f) => f.employeeId === employeeId);
@@ -1985,7 +1987,7 @@ export class PayrollRunsService {
           apprenticeshipStartDate:
             profiles.find((p) => p.employeeId === employeeId)?.apprenticeshipStartDate ?? null,
         });
-        const requiredHourly = nmwHourlyRate(decision.category, periodStart);
+        const requiredHourly = minimumWageRateOn(minimumWageRates, decision.category, periodStart);
         // Salary of other periods and reimbursements are not pay of this period.
         const own = draftLines.filter(
           (l) =>

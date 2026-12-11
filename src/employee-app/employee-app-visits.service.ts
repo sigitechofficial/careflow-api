@@ -1,3 +1,37 @@
+import { MEDICATION_PROMPT_TASK_KEY } from '../care-policies/care-policy.catalog';
+import { isMarAutoCompletion, medicationPromptOutcomeFromMar } from './medication/medication-prompt-task.util';
+import { humaniseCode } from '../notifications/notification-kinds';
+import { medicineIsTimeSensitive } from '../scheduling/time-sensitive-visit.util';
+import { carerMayUpdateBodyMapRecord } from '../body-map/body-map-carer-updates.util';
+import { VISIT_CARE_NOT_DELIVERED_REASON_CODES } from '../scheduling/visit-care-not-delivered-reason.util';
+import { consentTimelineEvent } from './visit-timeline-events.util';
+import {
+  resolveManualCheckInReason,
+  type ResolvedManualCheckInReason,
+} from './manual-check-in-reason.util';
+import { checkInLogDetail } from './check-in-display.util';
+import {
+  DEFAULT_MED_MAX_MINUTES_BEFORE_CLOCK_IN,
+  DEFAULT_PRN_REASON_MIN_LENGTH,
+  OBS_ENTRY_MAX_FIELDS,
+  VISIT_FINISH_REVIEW_GAP_KEY,
+} from '../care-policies/care-policy.catalog';
+import { checkDoseGivenTime, doseDueAt } from '../medications/medication-dose-timing.util';
+import {
+  evaluateObservationEntryMax,
+  evaluateTaskConsent,
+  evaluateTaskOutcomeReason,
+  normalizeTaskConsent,
+  observationEntryMaxMessage,
+} from './care-record-rules.policy';
+import { ObservationEscalationService } from '../service-user-observations/observation-escalation.service';
+import {
+  canLinkIncidentToVisit,
+  incidentLookbackRefusal,
+  resolveIncidentVisitLookback,
+  type IncidentVisitLookback,
+} from './incident-visit-lookback.policy';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { carerPhotoConsent } from '../service-user-privacy/service-user-privacy.util';
 import {
   BadRequestException,
@@ -6,6 +40,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
@@ -40,6 +75,7 @@ import {
   syncMedicationVisitOutcomesFromStatusCodes,
 } from '../lookups/visit-outcome-medication.util';
 import { ScheduledJobsHousekeepingService } from '../scheduled-jobs-housekeeping/scheduled-jobs-housekeeping.service';
+import { timingReasonSide, timingReasonSides } from '../scheduling/visit-delivery-assessment.util';
 import { SaveVisitJobTasksDto } from '../scheduled-jobs-housekeeping/dto/save-visit-job-tasks.dto';
 import { BodyMapService } from '../body-map/body-map.service';
 import { bodyMapDiagramCatalogForMobile } from '../body-map/body-map-diagram-catalog.util';
@@ -67,6 +103,8 @@ import { isAuthorisedManualGrantActive } from '../ecm/visit-check-in-method-gran
 import { EmployeeAppSosService } from './employee-app-sos.service';
 import { MedicationNotificationHook } from '../medications/medication-notification.hook';
 import {
+  PRN_OVERRIDE_REASON_MIN_LENGTH,
+  assertPrnLimitAllowed,
   evaluatePrnLimits,
   prnLimitLabels,
   prnLimitsFromMedication,
@@ -125,8 +163,11 @@ import { loadVisitTaskPlacement } from '../visit-tasks/visit-task-window.util';
 import { formatUkDateLabel, parseCarerDateTimeInZone } from '../common/utils/uk-date-label.util';
 import { deriveJobStatusFromVisits } from '../scheduling/scheduling-job-status.util';
 import { loadVisitRefsByScheduledVisitIds } from '../scheduling/visit-ref-lookup.util';
+import { resolveCareNotDelivered } from '../scheduling/visit-care-not-delivered-reason.util';
+import { isClosedAfterAttendanceStatus } from '../scheduling/visit-status-groups.util';
 import { VisitReconciliationsService } from '../billing/visit-reconciliations.service';
 import {
+  DEFAULT_TIME_TRUST_TOLERANCE_MINUTES,
   FutureVisitTimeError,
   resolveTrustedCompletionTimes,
   type StoredAttendanceTimeTrust,
@@ -145,7 +186,6 @@ import {
   resolveEnabledCheckInMethods,
 } from './employee-app-check-in-methods.util';
 import {
-  nfcCheckInTimelineDetail,
   nfcTagHash,
   toAttendanceVerificationMethod,
 } from './employee-app-nfc-check-in.util';
@@ -153,6 +193,18 @@ import { formatNfcTagUid, normalizeNfcTagUid } from '../service-user-nfc-tags/nf
 import type { EmployeeAppNfcTagMismatchDto } from './dto/employee-app-nfc-tag-mismatch.dto';
 import type { EmployeeAppCheckInMethodRequestDto } from './dto/employee-app-check-in-method-request.dto';
 import type { EmployeeAppVisitCompleteDto } from './dto/employee-app-visit-complete.dto';
+import { CareAlertService } from '../care-alerts/care-alert.service';
+import { loadOrganisationAlertsSettings } from '../organisation-general-settings/alerts-settings.util';
+import {
+  DEFAULT_LEAVING_CHECK_REQUIREMENT,
+  DEFAULT_MISSING_LEAVING_CHECKS_POLICY,
+  LEAVING_CHECK_ITEMS,
+  evaluateLeavingChecks,
+  type LeavingCheckConcern,
+  type LeavingCheckKey,
+  type LeavingCheckRequirements,
+  type MissingLeavingChecksPolicy,
+} from './leaving-checks.policy';
 import type {
   EmployeeAppHandoverAcknowledgeDto,
   EmployeeAppIdentityDto,
@@ -186,6 +238,7 @@ import {
 } from './employee-app-geofence.util';
 import { resolveDeviceEventTime } from './employee-app-device-time.util';
 import {
+  VISIT_DOSE_HAS_OUTCOME,
   VISIT_DOSE_RECORD_SELECT,
   dueTimesInVisitWindow,
   pickVisitDoseRecords,
@@ -200,7 +253,7 @@ import {
 } from '../medications/mar-record.util';
 import {
   MAR_SETTINGS_SELECT,
-  marDoseOutsideWindow,
+  marDoseWindowForMedicine,
   parseMarSettings,
 } from '../organisation-general-settings/mar-settings.util';
 import { recordDoseUsed, reverseDoseUsed, stockBalance } from '../medications/medication-stock-ledger.util';
@@ -246,10 +299,13 @@ import {
 } from './employee-app-observations.catalog';
 import {
   contractError,
+  deliveryOutcomeFromContract,
+  leavingSafeChecksRecord,
   mapMarOutcomeCode,
   mapVisitOutcomeToStatus,
   newAuditRecordId,
   parseMedicationAdministrationKey,
+  parsePrnDoseKey,
   statusToContractLabel,
   validationError,
   assertMarCarerAdministrationFields,
@@ -288,7 +344,6 @@ import {
   VISIT_NOTE_TIMELINE_SOURCE_ID,
 } from './visit-timeline.types';
 import {
-  checkInTimelineDetail,
   concernTimelineTone,
   handoverTimelineTone,
   medicationOutcomeLabel,
@@ -324,9 +379,16 @@ import {
   type CoCarerPresenceRecord,
 } from './employee-app-multi-carer.util';
 import type { EmployeeAppCoCarerPresenceDto } from './dto/employee-app-co-carer-presence.dto';
-import { CARER_VISIBLE_RISK_WHERE, findCarerVisibleIa } from './employee-app-ia-source.util';
+import {
+  CARER_VISIBLE_RISK_WHERE,
+  currentCarerRisks,
+  findCarerVisibleIa,
+  onePerRiskType,
+} from './employee-app-ia-source.util';
 
 import { visitPurposeForJob } from './visit-purpose.util';
+import { isFluidType, normaliseFluidRecord } from '../service-user-observations/observation-fluid.util';
+import { observationSnapshot } from '../service-user-observations/observation-correction.util';
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
   AllocationStatus.ALLOCATED,
@@ -422,7 +484,18 @@ type VisitJobRow = Prisma.ScheduledJobGetPayload<{
         actualEndDateTime: true;
         medicationRequired: true;
         notes: true;
-        visitPlanSlot: { select: { slotCode: true; medicationRoundCode: true; nightDuty: true } };
+        deliveryOutcome: true;
+        notDeliveredReasonCode: true;
+        notDeliveredNotes: true;
+        visitPlanSlot: {
+          select: {
+            slotCode: true;
+            medicationRoundCode: true;
+            nightDuty: true;
+            timeCritical: true;
+            timeToleranceMinutes: true;
+          };
+        };
       };
     };
     allocations: {
@@ -449,6 +522,20 @@ type VisitJobRow = Prisma.ScheduledJobGetPayload<{
   };
 }>;
 
+/** The clock-in time kept in the visit metadata, when it is a time. */
+function checkedInAtOf(checkIn: Record<string, unknown> | null | undefined): string | Date | null {
+  const at = checkIn?.checkedInAt;
+  return typeof at === 'string' || at instanceof Date ? at : null;
+}
+
+/** LS1-D: the clock-out end reason after checking it against the office catalogue. */
+type ClockOutEndReasonChecked = {
+  endReasonNeeded: boolean;
+  code: string | null;
+  notes: string | null;
+  notesOnly: boolean;
+};
+
 @Injectable()
 export class EmployeeAppVisitsService {
   private readonly logger = new Logger(EmployeeAppVisitsService.name);
@@ -471,7 +558,17 @@ export class EmployeeAppVisitsService {
     private readonly incidents: IncidentsService,
     private readonly medNotifications: MedicationNotificationHook,
     private readonly auditLogs: AuditLogsService,
+    private readonly obsEscalation: ObservationEscalationService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
+    @Optional() private readonly careAlerts?: CareAlertService,
   ) {}
+
+  /** INCIDENT_VISIT_LOOKBACK as the office set it (RC14); the D21 default without the service. */
+  private incidentLookbackPolicy(): Promise<IncidentVisitLookback> {
+    return this.carePolicies
+      ? this.carePolicies.incidentVisitLookback()
+      : Promise.resolve(resolveIncidentVisitLookback());
+  }
 
   /**
    * Shared (multi-carer) visit: only the LEAD writes tasks, MAR, body map and identity.
@@ -630,6 +727,7 @@ export class EmployeeAppVisitsService {
     const myAllocation = ctx.job.allocations.find((a) => a.employeeId === employeeId);
     const visitClosed =
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF;
@@ -688,6 +786,7 @@ export class EmployeeAppVisitsService {
           status: {
             notIn: [
               ScheduledJobStatus.COMPLETED,
+              ScheduledJobStatus.NOT_DELIVERED,
               ScheduledJobStatus.PARTIALLY_COMPLETED,
               ScheduledJobStatus.MISSED,
               ScheduledJobStatus.CANCELLED,
@@ -768,7 +867,11 @@ export class EmployeeAppVisitsService {
         clockInSettings: {
           enabledMethods,
           maxLocationAccuracyMeters: 50,
-          timingGraceMinutes: 15,
+          // RT8: the visit's real start tolerance (time-critical slot, organisation late alert, global),
+          // the same value clock-out and the office judge a late or early start by.
+          timingGraceMinutes: await this.housekeeping.startToleranceMinutes(
+            ctx.primaryVisit.visitPlanSlot,
+          ),
           allowManualOverride:
             Boolean(checkInFlags.domCheckInManualEnabled) || manualFromGrant,
           allowedRadiusMeters: geofenceSettings.allowedRadiusMeters,
@@ -780,9 +883,16 @@ export class EmployeeAppVisitsService {
             : [],
           checkInMethodRequest: latestGrant,
           checkInMethodRequests: methodGrants,
+          // RC2 / U10: the office catalogue is the only Manual reason list. With an authorised
+          // request the app shows its reason (officeReasonLabel) and asks only for a note (X1).
+          manualReasons: await this.manualCheckInReasonsForApp(),
           ...(await this.getClockInArrivalReasons()),
         },
-        clockOutSettings: await this.getClockOutEndReasons(),
+        clockOutSettings: {
+          ...(await this.getClockOutEndReasons()),
+          // X18: which leaving checks to ask and how (the office's care policies for this client).
+          leavingChecks: await this.leavingChecksForApp(ctx.job.serviceUserId),
+        },
         visitOutcomes: await this.getVisitOutcomesCatalog(),
         officeContact,
         emergencyProtocols,
@@ -916,7 +1026,11 @@ export class EmployeeAppVisitsService {
         officeContact: workspace.data.officeContact,
         emergencyProtocols: workspace.data.emergencyProtocols,
         incidentCatalog: workspace.data.incidentCatalog,
-        unableToStart: this.buildUnableToStartPayload(ctx, employeeId),
+        unableToStart: this.buildUnableToStartPayload(
+          ctx,
+          employeeId,
+          await this.unableToStartBeforeClockIn(ctx),
+        ),
         welfareOutcomes,
         careConsent,
       },
@@ -1086,8 +1200,11 @@ export class EmployeeAppVisitsService {
     };
   }
 
-  /** When a catalogue has rows, early/late check-in must pick one of those labels. */
-  private async assertCheckInArrivalReason(dto: EmployeeAppVisitCheckInDto) {
+  /**
+   * When a catalogue has rows, early/late check-in must pick one of those labels.
+   * LS1-D: returns the code to store: an office arrival reason, or null (notes only, or on time).
+   */
+  private async assertCheckInArrivalReason(dto: EmployeeAppVisitCheckInDto): Promise<string | null> {
     const status = dto.timingStatus?.trim().toLowerCase();
     const kind =
       status === 'early'
@@ -1095,8 +1212,17 @@ export class EmployeeAppVisitsService {
         : status === 'late'
           ? VisitClockInArrivalKind.LATE
           : null;
-    if (!kind) return;
+    if (!kind) return null;
+    return this.assertArrivalReasonForKind(kind, dto.timingExceptionReasonCode, dto.timingExceptionNotes);
+  }
 
+  /** The arrival-reason rule for one direction (clock-in, or clock-out when it was not given then: LS1). */
+  private async assertArrivalReasonForKind(
+    kind: VisitClockInArrivalKind,
+    reasonCode: string | null | undefined,
+    reasonNotes: string | null | undefined,
+  ): Promise<string | null> {
+    const dto = { timingExceptionReasonCode: reasonCode ?? undefined, timingExceptionNotes: reasonNotes ?? undefined };
     const rows = await this.prisma.visitClockInArrivalReasonCatalog.findMany({
       where: { isActive: true, kind },
       select: { label: true, requiresNotes: true },
@@ -1110,7 +1236,8 @@ export class EmployeeAppVisitsService {
             : 'Write why you arrived late',
         );
       }
-      return;
+      // LS1-D: no office list for this side, so the answer is notes only; a code sent is not stored.
+      return null;
     }
 
     const chosen = dto.timingExceptionReasonCode?.trim();
@@ -1129,33 +1256,47 @@ export class EmployeeAppVisitsService {
     if (match.requiresNotes && !dto.timingExceptionNotes?.trim()) {
       contractError('TIMING_NOTES_REQUIRED', `Add notes for “${match.label}”`);
     }
+    return match.label;
   }
 
   /** Clock-out picker is end-only. Arrival reasons were already captured at check-in. */
+  /**
+   * RT8: when the shared assessment says the end needs a reason (an early end or short visit, or an
+   * overrun), the carer picks one from the office's clock-out catalogue for that direction. A reason
+   * needed only for the start (late or early arrival) is the check-in reason, which completion uses.
+   * LS1-D: returns the end reason to store. A code is kept only when it is one of the office's end
+   * reasons; with no list for that side the answer is notes only and a code sent is dropped (an older
+   * app sent the note as the code).
+   */
   private async assertClockOutEndReason(
     dto: EmployeeAppVisitCompleteDto,
-    plannedEnd: Date | null | undefined,
-    actualEnd: Date,
-    graceMinutes: number,
-  ) {
-    if (!plannedEnd) return;
-    const graceMs = Math.max(0, graceMinutes) * 60_000;
-    const planned = plannedEnd.getTime();
-    const actual = actualEnd.getTime();
-    const kind =
-      actual < planned - graceMs
+    timing: { requiresReason: boolean; durationExceptions: string[] } | null,
+  ): Promise<ClockOutEndReasonChecked> {
+    const sentCode = dto.timingExceptionReasonCode?.trim() || null;
+    const sentNotes = dto.timingExceptionNotes?.trim() || null;
+    const kind = !timing
+      ? null
+      : timing.durationExceptions.some((c) => c === 'EARLY_END' || c === 'ACTUAL_SHORT_VISIT')
         ? VisitClockInArrivalKind.EARLY
-        : actual > planned + graceMs
+        : timing.durationExceptions.includes('OVERRUN')
           ? VisitClockInArrivalKind.LATE
           : null;
-    if (!kind) return;
+    if (!timing?.requiresReason || !kind) {
+      // No end reason needed: a reason the carer gave anyway is kept only if it is an office end reason.
+      if (!sentCode) return { endReasonNeeded: false, code: null, notes: sentNotes, notesOnly: false };
+      const known = await this.prisma.visitClockOutEndReasonCatalog.findFirst({
+        where: { isActive: true, label: sentCode, ...(kind ? { kind } : {}) },
+        select: { label: true },
+      });
+      return { endReasonNeeded: false, code: known?.label ?? null, notes: sentNotes, notesOnly: false };
+    }
 
     const rows = await this.prisma.visitClockOutEndReasonCatalog.findMany({
       where: { isActive: true, kind },
       select: { label: true, requiresNotes: true },
     });
     if (rows.length === 0) {
-      if (!dto.timingExceptionNotes?.trim()) {
+      if (!sentNotes) {
         contractError(
           'TIMING_NOTES_REQUIRED',
           kind === VisitClockInArrivalKind.EARLY
@@ -1163,7 +1304,7 @@ export class EmployeeAppVisitsService {
             : 'Write why you clocked out late',
         );
       }
-      return;
+      return { endReasonNeeded: true, code: null, notes: sentNotes, notesOnly: true };
     }
 
     const chosen = dto.timingExceptionReasonCode?.trim();
@@ -1179,9 +1320,10 @@ export class EmployeeAppVisitsService {
     if (!match) {
       contractError('INVALID_TIMING_REASON', 'Clock-out reason is not in the office catalogue');
     }
-    if (match.requiresNotes && !dto.timingExceptionNotes?.trim()) {
+    if (match.requiresNotes && !sentNotes) {
       contractError('TIMING_NOTES_REQUIRED', `Add notes for “${match.label}”`);
     }
+    return { endReasonNeeded: true, code: match.label, notes: sentNotes, notesOnly: false };
   }
 
   private mapCareConsent(row: {
@@ -1242,6 +1384,7 @@ export class EmployeeAppVisitsService {
 
     if (
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF
@@ -1268,26 +1411,44 @@ export class EmployeeAppVisitsService {
     const reason = dto.status === 'DECLINED' ? dto.reason!.trim() : dto.reason?.trim() || null;
 
     // One consent per visit among the CURRENT delivery (partial unique index); a superseded one is kept.
-    const current = await this.prisma.visitCareConsent.findFirst({
-      where: { scheduledVisitId: visit.id, supersededByResetId: null, voidedAt: null },
-      select: { id: true },
+    const timeZone = await this.visitTimeline.timeZone();
+    // RC12 (X20): the consent and its visit-log entry are saved together.
+    const row = await this.prisma.$transaction(async (tx) => {
+      const current = await tx.visitCareConsent.findFirst({
+        where: { scheduledVisitId: visit.id, supersededByResetId: null, voidedAt: null },
+        select: { id: true },
+      });
+      const saved = current
+        ? await tx.visitCareConsent.update({
+            where: { id: current.id },
+            data: { capturedByEmployeeId: employeeId, status, reason, deviceRecordedAt },
+          })
+        : await tx.visitCareConsent.create({
+            data: {
+              scheduledVisitId: visit.id,
+              scheduledJobId: jobId,
+              serviceUserId: ctx.job.serviceUserId,
+              capturedByEmployeeId: employeeId,
+              status,
+              reason,
+              deviceRecordedAt,
+            },
+          });
+      await this.visitTimeline.record(
+        consentTimelineEvent({
+          scheduledJobId: jobId,
+          scheduledVisitId: visit.id,
+          consentId: saved.id,
+          employeeId,
+          granted: status === VisitCareConsentStatus.GRANTED,
+          reason,
+          occurredAt: deviceRecordedAt,
+        }),
+        tx,
+        timeZone,
+      );
+      return saved;
     });
-    const row = current
-      ? await this.prisma.visitCareConsent.update({
-          where: { id: current.id },
-          data: { capturedByEmployeeId: employeeId, status, reason, deviceRecordedAt },
-        })
-      : await this.prisma.visitCareConsent.create({
-          data: {
-            scheduledVisitId: visit.id,
-            scheduledJobId: jobId,
-            serviceUserId: ctx.job.serviceUserId,
-            capturedByEmployeeId: employeeId,
-            status,
-            reason,
-            deviceRecordedAt,
-          },
-        });
 
     const data = this.mapCareConsent(row);
     await this.mergeEmployeeAppMeta(jobId, (ea) => ({
@@ -1311,8 +1472,10 @@ export class EmployeeAppVisitsService {
     const visit = ctx.primaryVisit;
     const completed =
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       ctx.job.status === ScheduledJobStatus.COMPLETED ||
+      ctx.job.status === ScheduledJobStatus.NOT_DELIVERED ||
       ctx.job.status === ScheduledJobStatus.PARTIALLY_COMPLETED;
     if (completed) {
       throw new BadRequestException('Visit is already completed');
@@ -1363,6 +1526,7 @@ export class EmployeeAppVisitsService {
 
     if (
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF
@@ -1372,9 +1536,10 @@ export class EmployeeAppVisitsService {
 
     // Single-carer: visit-level already-checked-in (unchanged).
     // Double-up: each carer clocks in independently via allocation actualStart.
-    await this.assertCheckInArrivalReason(dto);
+    const arrivalReasonCode = await this.assertCheckInArrivalReason(dto);
     await this.assertCheckInMethodEnabled(dto.method, jobId, employeeId);
-    this.assertManualCheckInReason(dto);
+    // RC2 / U10 / X1: one reason catalogue; with an office authorisation the reason is the office's.
+    const manualReason = await this.resolveManualReasonForCheckIn(dto, jobId, employeeId);
 
     const alreadyCheckedIn = multi
       ? Boolean(myAllocation?.actualStartDateTime)
@@ -1432,10 +1597,16 @@ export class EmployeeAppVisitsService {
       identityConfirmed: dto.identityConfirmed ?? false,
       method: checkInMethod,
       timingStatus: dto.timingStatus ?? null,
-      timingExceptionReasonCode: dto.timingExceptionReasonCode ?? null,
+      timingExceptionReasonCode: arrivalReasonCode,
       timingExceptionNotes: dto.timingExceptionNotes ?? null,
-      manualOverrideReasonCode: dto.manualOverrideReasonCode ?? null,
+      manualOverrideReasonCode: manualReason?.code ?? dto.manualOverrideReasonCode ?? null,
+      manualOverrideReasonLabel: manualReason?.label ?? null,
+      carerReasonCode: manualReason?.carerReasonCode ?? null,
       manualOverrideNotes: dto.manualOverrideNotes ?? null,
+      checkInMethodGrantId: manualReason?.checkInMethodGrantId ?? null,
+      authorisedByName: manualReason?.authorisedByName ?? null,
+      authorisedAt: manualReason?.authorisedAt ?? null,
+      officeNote: manualReason?.officeNote ?? null,
       welfareOutcomeId: dto.welfareOutcomeId ?? null,
       personSeen: dto.personSeen ?? null,
       accessViaKeySafe: dto.accessViaKeySafe ?? null,
@@ -1448,7 +1619,15 @@ export class EmployeeAppVisitsService {
       nfcTagLabel: nfcTag?.label ?? null,
     };
 
+    // RC2 / A2: the visit, the attendance event and the office authorisation are written together,
+    // so a check-in can never be recorded without the authorisation it used (or the other way round).
+    const grantId = manualReason?.checkInMethodGrantId ?? null;
     await this.prisma.$transaction(async (tx) => {
+      if (grantId && !(await this.checkInMethodGrants.claimForCheckIn(tx, grantId, now))) {
+        validationError(
+          'The office authorisation for Manual check-in has expired or was already used. Ask the office again.',
+        );
+      }
       await tx.scheduledVisit.update({
         where: { id: visit.id },
         data: {
@@ -1504,29 +1683,33 @@ export class EmployeeAppVisitsService {
           metadata: { ...previousMeta, employeeApp } as Prisma.InputJsonValue,
         },
       });
+
+      await this.attendance.recordEvent(
+        {
+          scheduledJobId: jobId,
+          scheduledVisitId: visit.id,
+          jobAllocationId: ctx.allocationId,
+          employeeId,
+          eventType: VisitAttendanceEventType.CHECK_IN,
+          verificationMethod: toAttendanceVerificationMethod(checkInMethod),
+          occurredAt: checkInAt,
+          deviceCapturedAt: new Date(deviceRecordedAt),
+          clientEventId: idempotencyKey ?? undefined,
+          latitude: dto.latitude,
+          longitude: dto.longitude,
+          accuracyMeters: dto.accuracyMeters,
+          isMockLocation: dto.isMockedLocation ?? dto.isMockLocation ?? false,
+          outsideGeofence: !geofence.withinArea,
+          outsideGeofenceReason: dto.outsideGeofenceReason,
+          distanceMeters: geofence.distanceMeters,
+          identityConfirmed: dto.identityConfirmed ?? false,
+          checkInMethodGrantId: grantId,
+        },
+        tx,
+      );
     });
 
-    await this.attendance.recordEvent({
-      scheduledJobId: jobId,
-      scheduledVisitId: visit.id,
-      jobAllocationId: ctx.allocationId,
-      employeeId,
-      eventType: VisitAttendanceEventType.CHECK_IN,
-      verificationMethod: toAttendanceVerificationMethod(checkInMethod),
-      occurredAt: checkInAt,
-      deviceCapturedAt: new Date(deviceRecordedAt),
-      clientEventId: idempotencyKey ?? undefined,
-      latitude: dto.latitude,
-      longitude: dto.longitude,
-      accuracyMeters: dto.accuracyMeters,
-      isMockLocation: dto.isMockedLocation ?? dto.isMockLocation ?? false,
-      outsideGeofence: !geofence.withinArea,
-      outsideGeofenceReason: dto.outsideGeofenceReason,
-      distanceMeters: geofence.distanceMeters,
-      identityConfirmed: dto.identityConfirmed ?? false,
-    });
-
-    await this.checkInMethodGrants.consumeOnSuccessfulCheckIn(jobId, employeeId);
+    await this.checkInMethodGrants.consumeOnSuccessfulCheckIn(jobId, employeeId, grantId);
 
     if (nfcTag) {
       await this.prisma.serviceUserNfcTag.update({
@@ -1556,7 +1739,19 @@ export class EmployeeAppVisitsService {
       sourceType: 'check_in',
       sourceId: `check_in:${employeeId}`,
       title: 'Clocked in',
-      detail: nfcTag ? nfcCheckInTimelineDetail(nfcTag.label) : checkInTimelineDetail(dto.method),
+      // U1: one trust summary (method, office authorisation, mock location, visit area).
+      detail: checkInLogDetail({
+        method: checkInMethod,
+        isMockLocation: checkInPayload.isMockLocation,
+        outsideGeofence: checkInPayload.outsideGeofence,
+        distanceMeters: geofence.distanceMeters,
+        nfcTagLabel: nfcTag?.label ?? null,
+        manualReasonLabel: checkInPayload.manualOverrideReasonLabel,
+        authorisedByName: checkInPayload.authorisedByName,
+        officeAuthorised: Boolean(checkInPayload.checkInMethodGrantId),
+        manualNotes: checkInPayload.manualOverrideNotes,
+        outsideGeofenceReason: checkInPayload.outsideGeofenceReason,
+      }),
       tone: 'primary',
       occurredAt,
       createdByEmployeeId: employeeId,
@@ -1628,6 +1823,8 @@ export class EmployeeAppVisitsService {
       this.resolveProgress(ctx),
     ]);
 
+    // X22: the organisation's (or client's) Medication prompt task setting.
+    const medicationPromptMode = await this.medicationPromptTask(ctx.job.serviceUserId);
     const tasks = (raw.data.tasks as Array<Record<string, unknown>>).map((task) => {
       const name = String(task.name ?? '');
       const groupCode = String(task.groupCode ?? '');
@@ -1651,11 +1848,13 @@ export class EmployeeAppVisitsService {
       const priority = String(task.priority ?? 'routine');
       // COMPLETED / PARTIAL / DECLINED all count as addressed for progress.
       const isCompleted = isVisitTaskAddressed({
+        outcome: typeof task.outcome === 'string' ? task.outcome : null,
         isCompleted: Boolean(task.isCompleted),
         recordedValue: task.recordedValue != null ? String(task.recordedValue) : null,
         notes: task.notes != null ? String(task.notes) : null,
       });
       const outcome = inferVisitTaskOutcome({
+        outcome: typeof task.outcome === 'string' ? task.outcome : null,
         isCompleted: Boolean(task.isCompleted),
         recordedValue: task.recordedValue != null ? String(task.recordedValue) : null,
         notes: task.notes != null ? String(task.notes) : null,
@@ -1688,6 +1887,12 @@ export class EmployeeAppVisitsService {
         done: isCompleted,
         isCompleted,
         outcome,
+        // TK7: the office's reason (code + its name) for a partial or declined task.
+        outcomeReasonCode: task.outcomeReasonCode ?? null,
+        outcomeReasonLabel: task.outcomeReasonLabel ?? null,
+        // TK8: the task is consent-flagged in the library; consent is the answer kept on it.
+        consentRequired: Boolean(task.consentRequired),
+        consent: task.consent ?? null,
         completedAt,
         completedLabel: completedAt
           ? `Completed · ${formatHmInTimeZone(new Date(completedAt), ctx.timeZone)}`
@@ -1709,6 +1914,10 @@ export class EmployeeAppVisitsService {
         linkedTypeCode: obsLink?.linkedTypeCode ?? null,
         observationTypeCode: obsLink?.observationTypeCode ?? null,
         moduleLink,
+        /** X22: this MAR-linked task completes itself once every dose due on the visit is recorded. */
+        autoCompletesFromMar: moduleLink?.id === 'emar' && medicationPromptMode === 'AUTO_FROM_MAR',
+        /** X22: it was completed from the MAR (not saved by a carer). */
+        completedFromMar: isMarAutoCompletion(typeof task.notes === 'string' ? task.notes : null),
         /** Canonical dual-carer flag (from TaskCatalogueTask.requiresMultipleCarers). */
         twoPerson: twoPersonFlags.twoPerson,
         /** Alias for mobile copy (“Your presence needed”); same as twoPerson. */
@@ -1760,6 +1969,10 @@ export class EmployeeAppVisitsService {
         roundLabel: raw.data.roundLabel,
         windowStart: raw.data.windowStart,
         windowEnd: raw.data.windowEnd,
+        /** TK7 / TK8: reason list, what partial / declined needs, and the consent mode. */
+        taskOutcomeSettings: raw.data.taskOutcomeSettings,
+        /** X22: AUTO_FROM_MAR (the Medication prompt task completes from the MAR) or SEPARATE_SIGN_OFF. */
+        medicationPromptTask: medicationPromptMode,
         requiredTasks: tasks,
         optionalTasks: [],
         tasks,
@@ -1789,8 +2002,53 @@ export class EmployeeAppVisitsService {
       employeeId,
       (dto.tasks ?? []).filter((t) => t.isCompleted && !alreadyDone(t)),
     );
+    await this.logBulkTaskOutcomes(jobId, employeeId, dto, alreadyDone);
 
     return this.getTasks(employeeId, jobId);
+  }
+
+  /**
+   * RC12 (X20): the bulk task save wrote no visit-log entry. Each task this save completed, or gave a
+   * Partial / Declined outcome, gets the same entry as a single task save (keyed per task, so saving
+   * again updates it rather than adding another).
+   */
+  private async logBulkTaskOutcomes(
+    jobId: string,
+    employeeId: string,
+    dto: SaveVisitJobTasksDto,
+    alreadyDone: (t: { assignmentId?: string | null; taskCatalogueTaskId?: string | null }) => boolean,
+  ) {
+    const changed = (dto.tasks ?? [])
+      .map((t) => ({
+        task: t,
+        outcome: t.outcome?.trim() || (t.isCompleted && !alreadyDone(t) ? 'COMPLETED' : null),
+      }))
+      .filter((c): c is { task: (typeof dto.tasks)[number]; outcome: string } => Boolean(c.outcome));
+    if (!changed.length) return;
+    const raw = await this.housekeeping.getVisitJobTasks('', jobId);
+    const names = new Map<string, string>();
+    for (const t of (raw.data.tasks as Array<Record<string, unknown>>) ?? []) {
+      const id = t.assignmentId ?? t.taskCatalogueTaskId;
+      const key = typeof id === 'string' ? id : '';
+      const name = typeof t.name === 'string' && t.name.trim() ? t.name.trim() : 'Task';
+      if (key) names.set(key, name);
+    }
+    const at = new Date();
+    for (const { task, outcome } of changed) {
+      const sourceId = task.assignmentId ?? task.taskCatalogueTaskId;
+      if (!sourceId) continue;
+      await this.visitTimeline.upsertEvent({
+        scheduledJobId: jobId,
+        eventType: 'task',
+        sourceType: 'task',
+        sourceId,
+        title: names.get(sourceId) ?? 'Task',
+        detail: taskOutcomeTimelineDetail(outcome),
+        tone: taskOutcomeTimelineTone(outcome),
+        occurredAt: at,
+        createdByEmployeeId: employeeId,
+      });
+    }
   }
 
   async getMedication(employeeId: string, jobId: string) {
@@ -1824,6 +2082,8 @@ export class EmployeeAppVisitsService {
             label: MEDICATION_WITNESS_ABSENT_REASON_LABELS[code],
           })),
         },
+        /** MD4 / JRY-79: which dose times are accepted and the dose window, so the app can ask first. */
+        medicineSettings: await this.medicineSettingsForApp(ctx.job.serviceUserId),
       },
     };
   }
@@ -1874,7 +2134,24 @@ export class EmployeeAppVisitsService {
         progress: this.buildProgress(progress, medProgress),
         ...payload,
         recordedThisVisit,
+        /** TK3: per-entry maximums; above one, ask "are you sure?" and send confirmedOutOfRange. */
+        entryMaxSettings: await this.entryMaxSettingsForApp(ctx.job.serviceUserId),
       },
+    };
+  }
+
+  private async entryMaxSettingsForApp(serviceUserId: string) {
+    const policy = await this.observationEntryMaxPolicyFor(serviceUserId);
+    return {
+      unconfirmed: policy.unconfirmed,
+      fields: OBS_ENTRY_MAX_FIELDS.map((f) => ({
+        observationTypeCode: f.observationTypeCode,
+        definitionId: mobileTypeCode(f.observationTypeCode),
+        payloadPath: f.payloadPath,
+        label: f.label,
+        unit: f.unit,
+        max: policy.limits[f.ruleKey] ?? null,
+      })).filter((f) => f.max != null),
     };
   }
 
@@ -1928,6 +2205,25 @@ export class EmployeeAppVisitsService {
     });
     if (!type) throw new BadRequestException('Invalid observation type');
     validateObservationCreate(type.code, type.valueKind, dto);
+    let legacyPayload: Record<string, unknown> =
+      dto.payload && typeof dto.payload === 'object' && !Array.isArray(dto.payload)
+        ? dto.payload
+        : {};
+    let legacyNumeric = dto.numericValue ?? null;
+    if (isFluidType(type.code)) {
+      // FL1: one fluid contract whatever shape the caller sent.
+      ({ payload: legacyPayload, numericValue: legacyNumeric } = normaliseFluidRecord(
+        legacyPayload,
+        legacyNumeric,
+      ));
+    }
+    const legacyEntryMark = await this.checkObservationEntryMax({
+      serviceUserId: ctx.job.serviceUserId,
+      observationTypeCode: type.code,
+      payload: legacyPayload,
+      numericValue: legacyNumeric,
+      confirmed: legacyPayload.confirmedOutOfRange === true,
+    });
     const wellbeingScores =
       dto.wellbeingScores?.map((s) => ({
         dimensionCode: s.dimensionCode,
@@ -1949,6 +2245,17 @@ export class EmployeeAppVisitsService {
     if (shareCodes.length > 0 && shareTargets.length !== shareCodes.length) {
       throw new BadRequestException('One or more share targets are invalid');
     }
+    // OB-V1: a reading that isn't possible is refused, not stored.
+    if (legacyPayload.outcome !== 'unable') {
+      await this.obsEscalation.assertReadingPossible({
+        observationTypeId: type.id,
+        typeCode: type.code,
+        serviceUserId: ctx.job.serviceUserId,
+        unit: dto.unit ?? type.unitLabel,
+        numericValue: legacyNumeric,
+        payload: legacyPayload,
+      });
+    }
 
     const row = await this.prisma.serviceUserObservation.create({
       data: {
@@ -1956,10 +2263,11 @@ export class EmployeeAppVisitsService {
         observationTypeId: type.id,
         recordedAt,
         notes: dto.notes?.trim() ?? null,
-        numericValue: dto.numericValue ?? null,
+        numericValue: legacyNumeric,
         unit: dto.unit?.trim() ?? type.unitLabel ?? null,
         payload: {
-          ...(dto.payload ?? {}),
+          ...legacyPayload,
+          ...(legacyEntryMark ?? {}),
           scheduledJobId: jobId,
           scheduledVisitId: ctx.primaryVisit.id,
         } as Prisma.InputJsonValue,
@@ -1975,15 +2283,35 @@ export class EmployeeAppVisitsService {
     });
     await this.persistWellbeingScores(row.id, wellbeingScores);
 
+    const escalation = await this.obsEscalation.gradeAndEscalate({
+      observationId: row.id,
+      observationTypeId: type.id,
+      typeCode: type.code,
+      typeName: type.name,
+      serviceUserId: ctx.job.serviceUserId,
+      numericValue: legacyNumeric,
+      unit: row.unit,
+      payload: legacyPayload,
+      recorded: true,
+      scheduledJobId: jobId,
+      employeeId,
+    });
+
     return {
       data: {
         id: row.id,
+        severity: escalation.severity,
+        escalation,
         observationTypeCode: row.observationType.code,
         observationTypeName: row.observationType.name,
         recordedAt: row.recordedAt.toISOString(),
         valueLabel: formatVisitObservationValue(row),
         statusLabel: inferVisitObservationStatus(row.observationType.code, row.numericValue, row.payload),
-        tone: 'success' as Tone,
+        tone: (escalation.severity === 'CRITICAL'
+          ? 'danger'
+          : escalation.severity === 'WARNING'
+            ? 'warning'
+            : 'success') as Tone,
       },
     };
   }
@@ -2014,6 +2342,8 @@ export class EmployeeAppVisitsService {
           title: 'INCIDENTS',
           reportLabel: 'Report an incident',
           description: 'Falls, medication errors, safeguarding concerns.',
+          // IN1: a new report can still be linked here (open, or finished within the window).
+          canReport: this.incidentLinkAllowed(ctx, await this.incidentLookbackPolicy()),
           items: storedIncidents.map((inc) => {
             const bodyMapRaw =
               inc.bodyMap && typeof inc.bodyMap === 'object' && !Array.isArray(inc.bodyMap)
@@ -2093,7 +2423,12 @@ export class EmployeeAppVisitsService {
       this.getObservations(employeeId, jobId),
     ]);
 
-    const enrichedRecords = bodyMapList.records.map(enrichBodyMapRecordForMobile);
+    const updateRule = await this.carerBodyMapUpdateRule(serviceUserId);
+    const enrichedRecords = bodyMapList.records.map((r) => ({
+      ...enrichBodyMapRecordForMobile(r),
+      /** BM-R1: the carer can add a better / same / worse update (setting BODY_MAP_CARER_UPDATES). */
+      carerCanUpdate: r.status !== 'CLOSED' && carerMayUpdateBodyMapRecord(r.recordType, updateRule),
+    }));
     const recordsThisVisit = enrichedRecords.filter((r) => r.scheduledJobId === jobId);
     const chartMaxNumber = enrichedRecords.reduce(
       (max, r) => Math.max(max, r.canvasDisplayNumber ?? 0),
@@ -2141,6 +2476,18 @@ export class EmployeeAppVisitsService {
         wizard: {
           ...employeeAppBodyMapWizardCatalog(),
           eligibleMedications,
+          /** BM-R2: open concerns to choose from for "Review existing concern" (send existingRecordId). */
+          existingConcerns: base.data.records
+            .filter((r) => r.carerCanUpdate)
+            .map((r) => ({
+              recordId: r.id,
+              recordType: r.recordType,
+              subType: r.subType ?? null,
+              label: r.title ?? r.recordType,
+              firstNoticedAt: r.firstNoticedAt ?? null,
+              recordedByName: r.recordedByName ?? r.createdByName ?? null,
+              lastUpdatedAt: r.reviews?.[0]?.reviewedAt ?? null,
+            })),
         },
       },
     };
@@ -2163,12 +2510,42 @@ export class EmployeeAppVisitsService {
 
     const visitClosed =
       ctx.primaryVisit.status === ScheduledVisitStatus.COMPLETED ||
+      ctx.primaryVisit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.CANCELLED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.CALLED_OFF ||
       ctx.primaryVisit.status === ScheduledVisitStatus.MISSED;
     if (visitClosed) {
       contractError('VISIT_COMPLETED', 'Visit is already closed');
+    }
+
+    // BM-R2: "Review existing concern" with a chosen record is an update on that record.
+    if (dto.existingRecordId) {
+      const { record: existing } = await this.assertBodyMapRecordOnVisit(
+        employeeId,
+        jobId,
+        dto.existingRecordId,
+      );
+      await this.assertCarerMayUpdateBodyMap(existing, ctx.job.serviceUserId);
+      const reviewed = await this.bodyMap.addReview(
+        await this.carerUserId(employeeId),
+        existing.id,
+        {
+          conditionStatus: dto.existingConditionStatus ?? 'UNCHANGED',
+          reviewNote: dto.observation?.description?.trim(),
+          actionTaken: dto.action?.actionSummary?.trim(),
+          nextReviewAt: dto.action?.nextReviewAt,
+        },
+        employeeId,
+      );
+      return this.finalizeBodyMapRecordWrite({
+        employeeId,
+        jobId,
+        visitId: ctx.primaryVisit.id,
+        idempotencyKey: dto.idempotencyKey,
+        deviceRecordedAt: dto.deviceRecordedAt,
+        record: reviewed,
+      });
     }
 
     const createDto = mapWizardSubmitToCreateDto(
@@ -2178,10 +2555,21 @@ export class EmployeeAppVisitsService {
       employeeId,
       dto,
     );
+    // BM-R2: an older app's "Review existing concern" can't say which; keep it new but name the
+    // likely matches so the office can link them, instead of silently adding a duplicate.
+    if (/review existing/i.test(dto.type?.purpose ?? '')) {
+      const matches = await this.bodyMap.likelySameConcern(ctx.job.serviceUserId, createDto);
+      createDto.observationDetails = {
+        ...(createDto.observationDetails ?? {}),
+        reviewOfExistingConcern: { linked: false, possibleSameAs: matches },
+      };
+    }
 
     let record;
     try {
-      record = await this.bodyMap.createRecord(undefined, createDto);
+      record = await this.bodyMap.createRecord(await this.carerUserId(employeeId), createDto, {
+        actorEmployeeId: employeeId,
+      });
     } catch (e) {
       if (e instanceof BadRequestException) {
         const msg =
@@ -2231,7 +2619,9 @@ export class EmployeeAppVisitsService {
     visitId: string;
     idempotencyKey: string;
     deviceRecordedAt: string;
-    record: Awaited<ReturnType<BodyMapService['createRecord']>>;
+    record:
+      | Awaited<ReturnType<BodyMapService['createRecord']>>
+      | Awaited<ReturnType<BodyMapService['addReview']>>;
   }) {
     const { employeeId, jobId, visitId, idempotencyKey, deviceRecordedAt, record } = input;
     const now = new Date().toISOString();
@@ -2242,6 +2632,8 @@ export class EmployeeAppVisitsService {
       serverConfirmedAt: now,
       auditRecordId,
       record,
+      // BM5: what the carer is asked next for a safeguarding entry (office setting).
+      incidentPrompt: await this.bodyMapIncidentPrompt(record),
     };
 
     await this.mergeEmployeeAppMeta(jobId, (ea) => ({
@@ -2255,7 +2647,7 @@ export class EmployeeAppVisitsService {
     const marker = record.markers?.[0];
     const title = record.title ?? record.recordType ?? 'Body map';
     const detailParts = [
-      marker?.bodyPart,
+      marker?.locationDisplay ?? marker?.bodyPart,
       record.riskLevel ? `Risk: ${record.riskLevel}` : null,
       record.description,
     ].filter(Boolean);
@@ -2277,6 +2669,89 @@ export class EmployeeAppVisitsService {
     return { data: response };
   }
 
+/**
+   * BM5: after a safeguarding body-map entry, offer (or require) an incident report, per
+   * Care policies › "Incident report for a safeguarding body-map entry". Null when not asked.
+   */
+  private async bodyMapIncidentPrompt(record: {
+    id: string;
+    safeguardingTriggered: boolean;
+    links?: Array<{ linkedModule: string }>;
+  }): Promise<{ mode: 'OFFER' | 'REQUIRE_BEFORE_CLOCK_OUT'; bodyMapRecordId: string; message: string } | null> {
+    if (!record.safeguardingTriggered) return null;
+    if (record.links?.some((l) => l.linkedModule === 'INCIDENT')) return null;
+    const mode = this.carePolicies ? await this.carePolicies.bodyMapSafeguardingIncident() : 'OFFER';
+    if (mode !== 'OFFER' && mode !== 'REQUIRE_BEFORE_CLOCK_OUT') return null;
+    return {
+      mode,
+      bodyMapRecordId: record.id,
+      message:
+        mode === 'OFFER'
+          ? 'This may be a safeguarding concern. Do you want to report an incident now?'
+          : 'This may be a safeguarding concern. Report an incident before you clock out.',
+    };
+  }
+
+  /** BM5: link a carer-app incident to the body-map entry it was reported from. */
+  private async linkBodyMapRecordToIncident(
+    bodyMapRecordId: string | undefined,
+    incidentId: string,
+    serviceUserId: string,
+  ): Promise<void> {
+    if (!bodyMapRecordId) return;
+    const record = await this.prisma.bodyMapRecord.findFirst({
+      where: { id: bodyMapRecordId, serviceUserId },
+      select: { id: true, links: { where: { linkedModule: 'INCIDENT', linkedRecordId: incidentId } } },
+    });
+    if (!record || record.links.length) return;
+    await this.prisma.bodyMapLink.create({
+      data: {
+        bodyMapRecordId,
+        linkedModule: 'INCIDENT',
+        linkedRecordId: incidentId,
+        label: 'Incident reported from the body map',
+      },
+    });
+  }
+
+  /**
+   * BM5: under "Require an incident report before clock-out", a safeguarding body-map entry made
+   * on this visit must have a linked incident before the visit can be closed.
+   */
+  private async assertBodyMapIncidentsReported(
+    ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
+    status: LocalVisitStatus,
+  ): Promise<void> {
+    if (!isClosedAfterAttendanceStatus(status) || !this.carePolicies) return;
+    if ((await this.carePolicies.bodyMapSafeguardingIncident()) !== 'REQUIRE_BEFORE_CLOCK_OUT') return;
+    const unreported = await this.prisma.bodyMapRecord.findMany({
+      where: {
+        scheduledJobId: ctx.job.id,
+        safeguardingTriggered: true,
+        links: { none: { linkedModule: 'INCIDENT' } },
+      },
+      select: { id: true, title: true, recordType: true, createdAt: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (unreported.length > 0) {
+      // Which entries still need an incident, so the app can open the report from the right one.
+      throw new BadRequestException({
+        code: 'BODY_MAP_INCIDENT_REQUIRED',
+        message:
+          unreported.length === 1
+            ? 'A body-map entry on this visit may be a safeguarding concern. Report an incident from it before you clock out.'
+            : `${unreported.length} body-map entries on this visit may be safeguarding concerns. Report an incident from each before you clock out.`,
+        bodyMapRecordId: unreported[0].id,
+        bodyMapRecords: unreported.map((r) => ({
+          id: r.id,
+          title: r.title,
+          recordType: r.recordType,
+          createdAt: r.createdAt.toISOString(),
+        })),
+      });
+    }
+  }
+
   async createBodyMapRecord(
     employeeId: string,
     jobId: string,
@@ -2294,6 +2769,7 @@ export class EmployeeAppVisitsService {
 
     const visitClosed =
       ctx.primaryVisit.status === ScheduledVisitStatus.COMPLETED ||
+      ctx.primaryVisit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.CANCELLED ||
       ctx.primaryVisit.status === ScheduledVisitStatus.CALLED_OFF ||
@@ -2327,7 +2803,9 @@ export class EmployeeAppVisitsService {
 
     let record;
     try {
-      record = await this.bodyMap.createRecord(undefined, createDto);
+      record = await this.bodyMap.createRecord(await this.carerUserId(employeeId), createDto, {
+        actorEmployeeId: employeeId,
+      });
     } catch (e) {
       if (e instanceof BadRequestException) {
         const msg =
@@ -2349,6 +2827,28 @@ export class EmployeeAppVisitsService {
     });
   }
 
+  /** BM-R1: the office's BODY_MAP_CARER_UPDATES setting for this client. */
+  private async carerBodyMapUpdateRule(serviceUserId: string): Promise<string> {
+    return this.carePolicies
+      ? this.carePolicies.value<string>('BODY_MAP_CARER_UPDATES', { serviceUserId })
+      : 'ALL';
+  }
+
+  private async assertCarerMayUpdateBodyMap(
+    record: { recordType: string; status: string },
+    serviceUserId: string,
+  ) {
+    if (record.status === 'CLOSED') {
+      contractError('BODY_MAP_RECORD_CLOSED', 'This record is closed. Add a new observation instead.');
+    }
+    if (!carerMayUpdateBodyMapRecord(record.recordType, await this.carerBodyMapUpdateRule(serviceUserId))) {
+      contractError(
+        'BODY_MAP_UPDATE_NOT_ALLOWED',
+        'The office records updates for this kind of entry. Tell the office what you see.',
+      );
+    }
+  }
+
   private async assertBodyMapRecordOnVisit(
     employeeId: string,
     jobId: string,
@@ -2368,12 +2868,13 @@ export class EmployeeAppVisitsService {
     recordId: string,
     dto: CreateBodyMapReviewDto,
   ) {
-    const { ctx } = await this.assertBodyMapRecordOnVisit(employeeId, jobId, recordId);
+    const { ctx, record } = await this.assertBodyMapRecordOnVisit(employeeId, jobId, recordId);
     this.assertLeadMayWriteCareRecord(employeeId, ctx);
     if (!this.isEmployeeCheckedInForVisit(employeeId, ctx)) {
       contractError('NOT_CHECKED_IN', 'Clock in before updating a body map record');
     }
-    return { data: await this.bodyMap.addReview(undefined, recordId, dto) };
+    await this.assertCarerMayUpdateBodyMap(record, ctx.job.serviceUserId);
+    return { data: await this.bodyMap.addReview(await this.carerUserId(employeeId), recordId, dto, employeeId) };
   }
 
   async uploadBodyMapPhoto(
@@ -2390,7 +2891,14 @@ export class EmployeeAppVisitsService {
       contractError('NOT_CHECKED_IN', 'Clock in before adding a body map photo');
     }
     return {
-      data: await this.bodyMap.uploadPhoto(undefined, recordId, file, consentStatus, caption),
+      data: await this.bodyMap.uploadPhoto(
+        await this.carerUserId(employeeId),
+        recordId,
+        file,
+        consentStatus,
+        caption,
+        employeeId,
+      ),
     };
   }
 
@@ -2540,6 +3048,44 @@ export class EmployeeAppVisitsService {
     return normalizeCheckInMethod(typeof raw === 'string' ? raw : null);
   }
 
+  /**
+   * IN1: a finished visit can still take an incident within the INCIDENT_VISIT_LOOKBACK window.
+   * An entry already on this visit (a draft saved during it, or a report being corrected) is
+   * never refused.
+   */
+  private async assertIncidentLinkable(
+    ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
+    incidentId: string,
+  ) {
+    const existing = Array.isArray(ctx.employeeAppMeta.incidents)
+      ? (ctx.employeeAppMeta.incidents as unknown[]).some(
+          (i) => !!i && typeof i === 'object' && String((i as Record<string, unknown>).id) === incidentId,
+        )
+      : false;
+    if (existing) return;
+    const policy = await this.incidentLookbackPolicy();
+    if (!this.incidentLinkAllowed(ctx, policy)) {
+      throw new ForbiddenException({
+        code: 'INCIDENT_VISIT_OUTSIDE_LOOKBACK',
+        message: incidentLookbackRefusal(policy),
+      });
+    }
+  }
+
+  /** INCIDENT_VISIT_LOOKBACK for this visit (open visits always pass). */
+  private incidentLinkAllowed(
+    ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
+    policy: IncidentVisitLookback,
+  ): boolean {
+    const plannedStart = ctx.primaryVisit.scheduledStartDateTime ?? ctx.job.scheduledStartDateTime;
+    return canLinkIncidentToVisit({
+      jobStatus: ctx.job.status,
+      visitDayYmd: dayKeyInTimeZone(plannedStart, ctx.timeZone),
+      todayYmd: dayKeyInTimeZone(new Date(), ctx.timeZone),
+      policy,
+    });
+  }
+
   private async assertOperationsUnlocked(employeeId: string, jobId: string) {
     const job = await this.prisma.scheduledJob.findFirst({
       where: { id: jobId, deletedAt: null },
@@ -2610,9 +3156,18 @@ export class EmployeeAppVisitsService {
       jobAllocationId?: string | null;
       idempotencyKey?: string | null;
       kind?: 'COMPLETION' | 'LATE_CLOCK_OUT';
-      resolve: (office: StoredAttendanceTimeTrust['office']) => TrustedCompletionTimes;
+      resolve: (
+        office: StoredAttendanceTimeTrust['office'],
+        toleranceMinutes: number,
+      ) => TrustedCompletionTimes;
     },
   ): Promise<TrustedCompletionTimes> {
+    // VW-02 / RT10: Settings › Care policies › "Hold a clock-out for review when its finish is
+    // older than (minutes)". Off: never held for that.
+    const gap = this.carePolicies
+      ? await this.carePolicies.value<number | null>(VISIT_FINISH_REVIEW_GAP_KEY)
+      : DEFAULT_TIME_TRUST_TOLERANCE_MINUTES;
+    const toleranceMinutes = gap == null ? Number.POSITIVE_INFINITY : gap;
     try {
       const { times } = await recordAttendanceCompletion(this.prisma, {
         scheduledJobId: jobId,
@@ -2620,7 +3175,7 @@ export class EmployeeAppVisitsService {
         jobAllocationId: input.jobAllocationId,
         clientEventId: input.idempotencyKey?.trim() ? `complete:${input.idempotencyKey.trim()}` : null,
         kind: input.kind,
-        resolve: input.resolve,
+        resolve: (office) => input.resolve(office, toleranceMinutes),
       });
       return times;
     } catch (err) {
@@ -2631,17 +3186,14 @@ export class EmployeeAppVisitsService {
 
   async complete(employeeId: string, jobId: string, dto: EmployeeAppVisitCompleteDto) {
     await this.assertOperationsUnlocked(employeeId, jobId);
-    // The clock-out time comes from the phone; trust it under the same rules as clock-in.
-    if (dto.actualEndDateTime) {
-      dto = {
-        ...dto,
-        actualEndDateTime: resolveDeviceEventTime(
-          dto.actualEndDateTime,
-          new Date(),
-        ).at.toISOString(),
-      };
-    }
+    // RT10 (run 30): the finish the carer sends is not clamped here. VW-02
+    // (resolveTrustedCompletionTimes, below) is the one trust rule for it: it refuses a future
+    // finish, keeps the carer's finish as CARER_REPORTED, and holds the visit for office review
+    // when it is far from when the server received it. A clamp here used to replace any finish
+    // older than 24 hours with "now", so a visit left open from an earlier day ("When did you
+    // leave?") was recorded as ending at sync time, with a false overrun.
     const ctx = await this.loadJobForEmployee(employeeId, jobId);
+    this.assertEndAfterClockIn(ctx, employeeId, dto.actualEndDateTime);
     const role = resolveCarerRole(employeeId, ctx.job.requiredCarers, ctx.job.allocations);
 
     // Support on double-up: end this carer's attendance only — visit stays open for lead.
@@ -2655,15 +3207,17 @@ export class EmployeeAppVisitsService {
     );
     if (!isEmployeeAppCompletionStatus(status)) {
       throw new BadRequestException(
-        `Carer app cannot set status ${status}. Allowed: COMPLETED, PARTIALLY_COMPLETED, MISSED, NEEDS_ATTENTION. Use office schedule-jobs for cancel/call-off.`,
+        `Carer app cannot set status ${status}. Allowed: COMPLETED, PARTIALLY_COMPLETED, NOT_DELIVERED, MISSED, NEEDS_ATTENTION. Use office schedule-jobs for cancel/call-off.`,
       );
     }
 
-    // Idempotent: already completed + client asks COMPLETED → 200, not 400.
+    // Idempotent: a retry of the same closing outcome (completed, partly met, not delivered)
+    // → 200 with the recorded result, not a second completion.
     const visitAlreadyCompleted =
-      ctx.primaryVisit.status === ScheduledVisitStatus.COMPLETED ||
-      ctx.job.status === ScheduledJobStatus.COMPLETED;
-    if (status === LocalVisitStatus.COMPLETED && visitAlreadyCompleted) {
+      isClosedAfterAttendanceStatus(status) &&
+      (String(ctx.primaryVisit.status) === String(status) ||
+        String(ctx.job.status) === String(status));
+    if (visitAlreadyCompleted) {
       await this.visitTimeline.upsertEvent({
         scheduledJobId: jobId,
         scheduledVisitId: ctx.primaryVisit.id,
@@ -2673,12 +3227,15 @@ export class EmployeeAppVisitsService {
         title: 'Clocked out',
         detail: 'Visit complete',
         tone: 'success',
-        occurredAt: parseOccurredAt(dto.deviceRecordedAt, new Date()),
+        // A replay keeps the recorded clock-out time, not the time the retry arrived (OF3).
+        occurredAt:
+          ctx.primaryVisit.actualEndDateTime ??
+          parseOccurredAt(dto.actualEndDateTime ?? dto.deviceRecordedAt, new Date()),
         createdByEmployeeId: employeeId,
         writeIdempotencyKey: dto.idempotencyKey,
       });
       return this.buildCompleteResponse(employeeId, jobId, ctx, {
-        status: LocalVisitStatus.COMPLETED,
+        status,
         message: 'Visit already completed',
         actualStartDateTime: dto.actualStartDateTime,
         actualEndDateTime: dto.actualEndDateTime,
@@ -2695,9 +3252,16 @@ export class EmployeeAppVisitsService {
       await this.assertFullDeliveryGates(ctx, dto);
     }
 
+    // X18: the leaving checks, as the office's care policies ask for them (D27).
+    const leaving = await this.assertLeavingChecks(ctx, status, dto);
+    // BM5: a required incident report for a safeguarding body-map entry.
+    await this.assertBodyMapIncidentsReported(ctx, status);
+
     const outcome = EMPLOYEE_APP_COMPLETION_OUTCOMES.find((o) => o.status === status)!;
     const notes = dto.handoverNote?.trim() || dto.notes?.trim() || undefined;
-    if (outcome.requiresNotes && !notes) {
+    // X24: the clock-out sheet's "what was not delivered" note answers the notes requirement.
+    const outcomeNotes = dto.visitOutcomeNotes?.trim() || undefined;
+    if (outcome.requiresNotes && !outcomeNotes && !notes) {
       throw new BadRequestException(`Notes are required when status is ${status}`);
     }
 
@@ -2709,8 +3273,9 @@ export class EmployeeAppVisitsService {
     const times = await this.resolveAndRecordCompletionTimes(jobId, employeeId, {
       jobAllocationId: myAllocation?.id,
       idempotencyKey: dto.idempotencyKey,
-      resolve: (office) =>
+      resolve: (office, toleranceMinutes) =>
         resolveTrustedCompletionTimes({
+          toleranceMinutes,
           serverNow,
           serverCheckInAt:
             myAllocation?.actualStartDateTime ?? ctx.primaryVisit.actualStartDateTime ?? null,
@@ -2725,9 +3290,19 @@ export class EmployeeAppVisitsService {
     const startIso = times.start?.toISOString();
 
     const endDate = new Date(endIso);
-    const plannedEnd =
-      ctx.job.scheduledEndDateTime ?? ctx.primaryVisit.scheduledEndDateTime ?? null;
-    await this.assertClockOutEndReason(dto, plannedEnd, endDate, 15);
+    // RT8 (run 28): one rule with completion and the office. Whether this clock-out needs a reason
+    // comes from the shared assessment (ECM thresholds), not a fixed 15 minutes here.
+    const clockOutTiming =
+      times.start && status !== LocalVisitStatus.NOT_DELIVERED
+        ? await this.housekeeping.previewClockOutTiming(
+            jobId,
+            times.start,
+            endDate,
+            status === LocalVisitStatus.PARTIALLY_COMPLETED,
+          )
+        : null;
+    const endReason = await this.assertClockOutEndReason(dto, clockOutTiming);
+    const arrivalAtClockOut = await this.arrivalReasonAtClockOut(ctx.job.metadata, employeeId, dto, clockOutTiming);
 
     const previousMetaForTiming = this.parseMetadata(ctx.job.metadata);
     const eaMeta =
@@ -2754,18 +3329,45 @@ export class EmployeeAppVisitsService {
         ? myCheckIn.timingExceptionNotes.trim()
         : '';
 
+    // LS1-D: an end reason (when the end needs one) is the checked one, never the arrival reason;
+    // otherwise the arrival reason explains a start-only exception. Every code here has been checked
+    // against the office's catalogues, so an answer with no code is a notes-only answer.
+    const timingReason = endReason.endReasonNeeded
+      ? { code: endReason.code, notes: endReason.notes }
+      : {
+          code: endReason.code || checkInReason || arrivalAtClockOut?.code || null,
+          notes: endReason.notes || checkInNotes || arrivalAtClockOut?.notes || null,
+        };
     const result = await this.housekeeping.completeJob('', jobId, {
       status,
       notes,
+      // The carer's declaration, stored on typed visit columns (RC11 / X24).
+      deliveryOutcome: deliveryOutcomeFromContract(dto.visitOutcome),
+      deliveryOutcomeNotes: outcomeNotes,
+      leavingSafeChecks: leavingSafeChecksRecord(dto.leavingSafeChecks),
+      ...(leaving && Object.keys(leaving.notes).length
+        ? { leavingSafeCheckNotes: leaving.notes }
+        : {}),
+      // "Not met" closes as care not delivered (D1); the carer's note is the reason detail.
+      ...(status === LocalVisitStatus.NOT_DELIVERED
+        ? {
+            careNotDeliveredReasonCode: 'OTHER',
+            careNotDeliveredNotes: outcomeNotes ?? notes,
+            notDeliveredByEmployeeId: employeeId,
+          }
+        : {}),
       deliveredCarePlanFormIds: dto.deliveredCarePlanFormIds,
       deliveredCarePlanDetails: dto.deliveredCarePlanDetails,
       extraCareNotes: dto.extraCareNotes,
       actualStartDateTime: startIso,
       actualEndDateTime: endIso,
       overrunReason: dto.overrunReason,
-      timingExceptionReasonCode: dto.timingExceptionReasonCode?.trim() || checkInReason || undefined,
-      timingExceptionNotes: dto.timingExceptionNotes?.trim() || checkInNotes || undefined,
-    });
+      timingExceptionReasonCode: timingReason.code ?? undefined,
+      timingExceptionNotes: timingReason.notes ?? undefined,
+    }, undefined, { timingReasonNotesOnly: !timingReason.code && Boolean(timingReason.notes) });
+    if (arrivalAtClockOut) {
+      await this.storeArrivalReasonGivenAtClockOut(jobId, employeeId, arrivalAtClockOut);
+    }
 
     // Lead allocation clock-out only — do not force support allocation end if still on site.
     if (myAllocation?.id) {
@@ -2811,6 +3413,8 @@ export class EmployeeAppVisitsService {
         status,
         visitOutcome: dto.visitOutcome ?? null,
         leavingSafeChecks: dto.leavingSafeChecks ?? null,
+        leavingSafeCheckNotes: leaving?.notes ?? null,
+        leavingChecksMissing: leaving?.flagMissing ?? false,
         outsideGeofence: !geofence.withinArea,
         role: role ?? 'lead',
       },
@@ -2853,13 +3457,15 @@ export class EmployeeAppVisitsService {
       title: 'Clocked out',
       detail: 'Visit complete',
       tone: 'success',
-      occurredAt: parseOccurredAt(dto.deviceRecordedAt, now),
+      // When the carer clocked out (device time, trusted-time checked), not when it synced (OF3).
+      occurredAt: endDate,
       createdByEmployeeId: employeeId,
       writeIdempotencyKey: dto.idempotencyKey,
     });
 
-    await this.logMockLocationAtClockOut(jobId, ctx.primaryVisit.id, employeeId, dto.isMockedLocation ?? dto.isMockLocation ?? false, parseOccurredAt(dto.deviceRecordedAt, now));
+    await this.logMockLocationAtClockOut(jobId, ctx.primaryVisit.id, employeeId, dto.isMockedLocation ?? dto.isMockLocation ?? false, endDate);
     await this.recordClockOutHandover(employeeId, jobId, ctx, dto);
+    const leavingChecks = await this.raiseLeavingCheckAlerts(employeeId, jobId, ctx, leaving);
 
     await this.ecmEvaluation.evaluateJobSafe(jobId);
 
@@ -2872,13 +3478,126 @@ export class EmployeeAppVisitsService {
       serviceUserId: ctx.job.serviceUserId,
     });
 
-    return this.buildCompleteResponse(employeeId, jobId, ctx, {
+    const response = await this.buildCompleteResponse(employeeId, jobId, ctx, {
       status,
       message: result.message,
       actualStartDateTime: dto.actualStartDateTime,
       actualEndDateTime: dto.actualEndDateTime,
       job: result.data,
     });
+    return leavingChecks ? { ...response, leavingChecks } : response;
+  }
+
+  /** X18: the leaving-check rules for a client (defaults when the policy service is absent). */
+  private async leavingCheckPolicyFor(serviceUserId: string): Promise<{
+    requirements: LeavingCheckRequirements;
+    missingPolicy: MissingLeavingChecksPolicy;
+  }> {
+    if (this.carePolicies) return this.carePolicies.leavingCheckPolicy({ serviceUserId });
+    return {
+      requirements: Object.fromEntries(
+        LEAVING_CHECK_ITEMS.map((i) => [i.key, DEFAULT_LEAVING_CHECK_REQUIREMENT]),
+      ) as LeavingCheckRequirements,
+      missingPolicy: DEFAULT_MISSING_LEAVING_CHECKS_POLICY,
+    };
+  }
+
+  /** What the app shows at clock-out: each check that is asked, and how. Never pre-ticked (X23). */
+  private async leavingChecksForApp(serviceUserId: string) {
+    const { requirements } = await this.leavingCheckPolicyFor(serviceUserId);
+    return LEAVING_CHECK_ITEMS.filter((i) => requirements[i.key] !== 'OFF').map((i) => ({
+      key: i.key,
+      label: i.label,
+      requirement: requirements[i.key],
+      required: requirements[i.key] !== 'OPTIONAL',
+      noAllowed: requirements[i.key] !== 'REQUIRED',
+      noNeedsNote: requirements[i.key] !== 'OPTIONAL',
+    }));
+  }
+
+  /**
+   * X18 / D13: refuse a clock-out whose leaving checks the office's policy doesn't accept.
+   * Only for visits the carer attended and is leaving (completed, partly met, not delivered).
+   */
+  private async assertLeavingChecks(
+    ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
+    status: LocalVisitStatus,
+    dto: EmployeeAppVisitCompleteDto,
+  ): Promise<{
+    concerns: LeavingCheckConcern[];
+    flagMissing: boolean;
+    notes: Partial<Record<LeavingCheckKey, string>>;
+  } | null> {
+    if (!isClosedAfterAttendanceStatus(status)) return null;
+    const policy = await this.leavingCheckPolicyFor(ctx.job.serviceUserId);
+    const verdict = evaluateLeavingChecks({
+      requirements: policy.requirements,
+      // Sent but empty still counts as sent (every check unanswered), not as an older app.
+      checks:
+        dto.leavingSafeChecks == null
+          ? undefined
+          : (leavingSafeChecksRecord(dto.leavingSafeChecks) ?? {}),
+      notes: dto.leavingSafeCheckNotes ? { ...dto.leavingSafeCheckNotes } : undefined,
+      missingPolicy: policy.missingPolicy,
+      careNotDelivered: status === LocalVisitStatus.NOT_DELIVERED,
+    });
+    if (!verdict.ok) {
+      throw new BadRequestException({ code: verdict.code, message: verdict.message });
+    }
+    return verdict;
+  }
+
+  /**
+   * X18: a "No" on a safety check reaches the office (LEAVING_SAFETY_CONCERN, urgent by default);
+   * a clock-out without checks is flagged when the office asks for that and its
+   * "Required check not ticked" alert is on (S1). The carer is told whether the office knows.
+   */
+  private async raiseLeavingCheckAlerts(
+    employeeId: string,
+    jobId: string,
+    ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
+    leaving: { concerns: LeavingCheckConcern[]; flagMissing: boolean } | null,
+  ): Promise<{ concerns: string[]; officeAlerted: boolean; escalationMessage: string | null } | null> {
+    if (!leaving || !this.careAlerts) return null;
+    const base = {
+      serviceUserId: ctx.job.serviceUserId,
+      scheduledJobId: jobId,
+      sourceType: 'ScheduledVisit',
+      sourceId: ctx.primaryVisit.id,
+      employeeId,
+    };
+    if (leaving.concerns.length) {
+      const labels = leaving.concerns.map((c) => c.label);
+      const alert = await this.careAlerts.raise({
+        ...base,
+        kind: 'LEAVING_SAFETY_CONCERN',
+        title: `Leaving check answered No: ${labels.join(', ')}`,
+        detail: leaving.concerns
+          .map((c) => `${c.label}: ${c.note || 'no note given'}`)
+          .join('\n'),
+        context: { concerns: leaving.concerns },
+      });
+      return {
+        concerns: labels,
+        officeAlerted: alert.officeAlerted,
+        escalationMessage: alert.officeAlerted
+          ? 'The office has been told.'
+          : 'The office could not be told automatically. Call the office now.',
+      };
+    }
+    if (leaving.flagMissing) {
+      const alerts = await loadOrganisationAlertsSettings(this.prisma);
+      if (alerts.requiredCheckNotTicked) {
+        await this.careAlerts.raise({
+          ...base,
+          kind: 'LEAVING_CHECKS_MISSING',
+          title: 'Clocked out without leaving checks',
+          detail:
+            'The app sent no leaving checks (older app version). Check with the carer that the person was safe and the home secure.',
+        });
+      }
+    }
+    return null;
   }
 
   /**
@@ -2897,6 +3616,7 @@ export class EmployeeAppVisitsService {
 
     if (
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF ||
@@ -2949,8 +3669,9 @@ export class EmployeeAppVisitsService {
     const supportTimes = await this.resolveAndRecordCompletionTimes(jobId, employeeId, {
       jobAllocationId: myAllocation?.id,
       idempotencyKey: dto.idempotencyKey,
-      resolve: (office) =>
+      resolve: (office, toleranceMinutes) =>
         resolveTrustedCompletionTimes({
+          toleranceMinutes,
           serverNow: now,
           serverCheckInAt: myAllocation?.actualStartDateTime ?? visit.actualStartDateTime ?? null,
           reportedStart: dto.actualStartDateTime,
@@ -3035,11 +3756,12 @@ export class EmployeeAppVisitsService {
       title: 'Support clocked out',
       detail: 'Support carer left — visit remains open for lead',
       tone: 'primary',
-      occurredAt: parseOccurredAt(dto.deviceRecordedAt, endAt),
+      // Same clock-out time as the allocation (OF3).
+      occurredAt: endAt,
       createdByEmployeeId: employeeId,
       writeIdempotencyKey: dto.idempotencyKey,
     });
-    await this.logMockLocationAtClockOut(jobId, visit.id, employeeId, dto.isMockedLocation ?? dto.isMockLocation ?? false, parseOccurredAt(dto.deviceRecordedAt, endAt));
+    await this.logMockLocationAtClockOut(jobId, visit.id, employeeId, dto.isMockedLocation ?? dto.isMockLocation ?? false, endAt);
 
     await this.ecmEvaluation.evaluateJobSafe(jobId);
 
@@ -3073,8 +3795,9 @@ export class EmployeeAppVisitsService {
       jobAllocationId: allocation.allocationId,
       idempotencyKey: dto.idempotencyKey,
       kind: 'LATE_CLOCK_OUT',
-      resolve: (office) =>
+      resolve: (office, toleranceMinutes) =>
         resolveTrustedCompletionTimes({
+          toleranceMinutes,
           serverNow: now,
           serverCheckInAt: allocation.actualStartDateTime,
           reportedEnd: dto.actualEndDateTime,
@@ -3190,6 +3913,7 @@ export class EmployeeAppVisitsService {
     const incomplete = twoPerson.filter(
       (t) =>
         !isVisitTaskAddressed({
+          outcome: typeof t.outcome === 'string' ? t.outcome : null,
           isCompleted: Boolean(t.isCompleted),
           recordedValue: t.recordedValue != null ? String(t.recordedValue) : null,
           notes: t.notes != null ? String(t.notes) : null,
@@ -3283,15 +4007,30 @@ export class EmployeeAppVisitsService {
       : Boolean(visit.actualStartDateTime) ||
         visit.status === ScheduledVisitStatus.STARTED ||
         Boolean(ctx.checkIn);
-    if (!isCheckedIn) {
+    // RC1 / D2: before clock-in it is an arrival attempt, as the office allows (never a fake clock-in).
+    const beforeClockIn = isCheckedIn ? null : await this.unableToStartBeforeClockIn(ctx);
+    if (beforeClockIn === 'CLOCK_IN_FIRST') {
       contractError(
         'NOT_CHECKED_IN',
-        'Clock in before reporting unable to start visit',
+        'Your office asks you to clock in before reporting unable to start visit',
+      );
+    }
+    let arrivalGeofence: { withinArea: boolean; distanceMeters: number | null } | null = null;
+    if (!isCheckedIn && dto.latitude != null && dto.longitude != null) {
+      arrivalGeofence = await this.evaluateGeofence(ctx, dto.latitude, dto.longitude);
+    }
+    if (beforeClockIn === 'AT_ADDRESS' && !arrivalGeofence?.withinArea) {
+      contractError(
+        'NOT_AT_ADDRESS',
+        arrivalGeofence
+          ? 'You are not at the address. Your office asks you to report unable to start from the address, or to clock in first.'
+          : 'Turn on location so the app can show you are at the address, or clock in first.',
       );
     }
 
     const visitClosed =
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF ||
@@ -3307,7 +4046,7 @@ export class EmployeeAppVisitsService {
 
     if (!isEmployeeAppUnableToStartReasonCode(dto.reasonCode)) {
       validationError(
-        'reasonCode must be one of: CLIENT_NOT_HOME, CLIENT_IN_HOSPITAL, CLIENT_DECEASED, CLIENT_REFUSED, UNSAFE_SITUATION, OTHER',
+        `reasonCode must be one of: ${VISIT_CARE_NOT_DELIVERED_REASON_CODES.join(', ')}`,
       );
     }
     if (!dto.notes?.trim()) {
@@ -3319,19 +4058,26 @@ export class EmployeeAppVisitsService {
 
     const now = new Date();
     const attemptedAt = parseOccurredAt(dto.attemptedAt, now);
-    const actualStart =
-      myAllocation?.actualStartDateTime ??
-      visit.actualStartDateTime ??
-      (ctx.checkIn?.checkedInAt ? new Date(String(ctx.checkIn.checkedInAt)) : attemptedAt);
-    const actualEnd =
-      attemptedAt.getTime() > actualStart.getTime() ? attemptedAt : now;
+    // Before clock-in the carer was there only at the attempt: start and end are that moment, so no
+    // care time is recorded (pay and billing rules are unchanged, D1).
+    const actualStart = isCheckedIn
+      ? (myAllocation?.actualStartDateTime ??
+        visit.actualStartDateTime ??
+        parseOccurredAt(checkedInAtOf(ctx.checkIn), attemptedAt))
+      : attemptedAt;
+    const actualEnd = !isCheckedIn
+      ? attemptedAt
+      : attemptedAt.getTime() > actualStart.getTime()
+        ? attemptedAt
+        : now;
     const notes = dto.notes.trim();
     const reasonLabel =
       employeeAppUnableToStartReasonLabel(dto.reasonCode) ?? dto.reasonCode;
 
-    // Carer attended (checked in) but care was not delivered — keep COMPLETED + careNotDelivered.
+    // Carer attended (checked in) but care was not delivered: stored as NOT_DELIVERED (D1).
     await this.housekeeping.completeJob('', jobId, {
-      status: LocalVisitStatus.COMPLETED,
+      status: LocalVisitStatus.NOT_DELIVERED,
+      notDeliveredByEmployeeId: employeeId,
       notes: `[Unable to start: ${dto.reasonCode}] ${notes}`.trim(),
       actualStartDateTime: actualStart.toISOString(),
       actualEndDateTime: actualEnd.toISOString(),
@@ -3339,6 +4085,45 @@ export class EmployeeAppVisitsService {
       careNotDeliveredReasonCode: dto.reasonCode,
       careNotDeliveredNotes: notes,
     });
+
+    if (!isCheckedIn) {
+      await this.attendance.recordEvent({
+        scheduledJobId: jobId,
+        scheduledVisitId: visit.id,
+        jobAllocationId: myAllocation?.id ?? null,
+        employeeId,
+        eventType: VisitAttendanceEventType.ARRIVAL_ATTEMPT,
+        verificationMethod:
+          dto.latitude != null && dto.longitude != null
+            ? VisitAttendanceVerificationMethod.MOBILE_GPS
+            : VisitAttendanceVerificationMethod.MOBILE_MANUAL,
+        occurredAt: attemptedAt,
+        deviceCapturedAt: attemptedAt,
+        clientEventId: dto.idempotencyKey,
+        latitude: dto.latitude ?? null,
+        longitude: dto.longitude ?? null,
+        accuracyMeters: dto.accuracyMeters ?? null,
+        outsideGeofence: arrivalGeofence ? !arrivalGeofence.withinArea : false,
+        distanceMeters: arrivalGeofence?.distanceMeters ?? null,
+        notes: `UNABLE_TO_START:${dto.reasonCode}`,
+      });
+    }
+
+    // OB2's rule: the carer is told the office knows only when the alert was raised.
+    let officeNotified = false;
+    try {
+      const alert = await this.ecmExceptions.raiseUnableToStart({
+        scheduledJobId: jobId,
+        employeeId,
+        reasonCode: dto.reasonCode,
+        reasonLabel,
+        notes,
+        beforeClockIn: !isCheckedIn,
+      });
+      officeNotified = Boolean(alert?.id);
+    } catch (err) {
+      this.logger.error(`Unable-to-start alert for visit ${jobId} failed: ${String(err)}`);
+    }
 
     const auditRecordId = newAuditRecordId();
     const refreshed = await this.loadJobForEmployee(employeeId, jobId).catch(() => ctx);
@@ -3350,7 +4135,8 @@ export class EmployeeAppVisitsService {
       reasonCode: dto.reasonCode,
       notes,
       visitStatus: refreshed.primaryVisit.status,
-      officeNotified: true,
+      checkedIn: isCheckedIn,
+      officeNotified,
     };
 
     await this.mergeEmployeeAppMeta(jobId, (ea) => ({
@@ -3363,9 +4149,9 @@ export class EmployeeAppVisitsService {
         employeeId,
         recordedAt: now.toISOString(),
         auditRecordId,
-        officeNotified: true,
-        // Checked in earlier; report closes the visit as attended / care not delivered.
-        isCheckedIn: true,
+        officeNotified,
+        // RC1: false when reported before clock-in (an arrival attempt).
+        isCheckedIn,
       },
       checkOut: {
         ...(typeof ea.checkOut === 'object' && ea.checkOut
@@ -3374,7 +4160,7 @@ export class EmployeeAppVisitsService {
         completedAt: actualEnd.toISOString(),
         deviceRecordedAt: attemptedAt.toISOString(),
         employeeId,
-        status: LocalVisitStatus.COMPLETED,
+        status: LocalVisitStatus.NOT_DELIVERED,
         careNotDelivered: true,
         unableToStart: true,
       },
@@ -3401,20 +4187,277 @@ export class EmployeeAppVisitsService {
       writeIdempotencyKey: dto.idempotencyKey,
     });
 
-    try {
-      await this.ecmExceptions.raiseUnableToStart({
-        scheduledJobId: jobId,
-        employeeId,
-        reasonCode: dto.reasonCode,
-        reasonLabel,
-        notes,
-      });
-    } catch {
-      // Visit is already closed; office alert is best-effort.
-    }
-
-    await this.ecmEvaluation.evaluateJobSafe(jobId);
+    // completeJob already evaluated the visit once (RC1: no second evaluation).
     return { data: response };
+  }
+
+  /** OB-V4: OBS_GLUCOSE_TIMING (default required): before food, after food, fasting or random. */
+  private async assertGlucoseTiming(
+    serviceUserId: string,
+    typeCode: string,
+    payload: Record<string, unknown>,
+  ) {
+    if (typeCode.toUpperCase() !== 'BLOOD_SUGAR') return;
+    const rule = this.carePolicies
+      ? await this.carePolicies.value<string>('OBS_GLUCOSE_TIMING', { serviceUserId })
+      : 'REQUIRED';
+    if (rule !== 'REQUIRED') return;
+    const timing = typeof payload.timing === 'string' ? payload.timing.trim() : '';
+    if (!timing) {
+      validationError('Choose the timing: before food, after food, fasting or random.');
+    }
+  }
+
+  /** MD8: the carer's login (portal account user), so their writes are not shown as "System". */
+  private async carerUserId(employeeId: string): Promise<string | null> {
+    const account = await this.prisma.employeePortalAccount
+      .findUnique({ where: { employeeId }, select: { userId: true } })
+      .catch(() => null);
+    return account?.userId ?? null;
+  }
+
+  /** MD4 / MD5: the office's dose-time and review rules for this client. */
+  private async medicineTimingPolicy(serviceUserId: string) {
+    if (!this.carePolicies) {
+      return {
+        timeRule: 'WITHIN_VISIT',
+        maxMinutesBeforeClockIn: DEFAULT_MED_MAX_MINUTES_BEFORE_CLOCK_IN,
+        review: 'REVIEW',
+      };
+    }
+    const scope = { serviceUserId };
+    return {
+      timeRule: await this.carePolicies.value<string>('MED_DOSE_TIME_RULE', scope),
+      maxMinutesBeforeClockIn: await this.carePolicies.value<number>('MED_DOSE_MAX_MINUTES_BEFORE_CLOCK_IN'),
+      review: await this.carePolicies.value<string>('MED_TIMING_REVIEW', scope),
+    };
+  }
+
+  /**
+   * LS1 (run 31): when the start needs a reason (late or early arrival) and this carer gave none at
+   * clock-in, the clock-out must carry one (arrivalReasonCode), checked against the same office
+   * catalogue as clock-in. Returns it to store, or null when nothing is needed.
+   */
+  private async arrivalReasonAtClockOut(
+    metadata: Prisma.JsonValue | undefined,
+    employeeId: string,
+    dto: EmployeeAppVisitCompleteDto,
+    timing: { durationExceptions: string[]; timingStatus: string; requiresReason: boolean } | null,
+  ): Promise<{ code: string | null; notes: string | null; side: 'early' | 'late' } | null> {
+    if (!timing?.requiresReason) return null;
+    const start = timingReasonSides(timing as Parameters<typeof timingReasonSides>[0]).find((r) => r.part === 'START');
+    if (!start || this.checkInReasonOnFile(metadata, employeeId)) return null;
+    const code = dto.arrivalReasonCode?.trim() || null;
+    const notes = dto.arrivalReasonNotes?.trim() || null;
+    if (!code && !notes) {
+      throw new ConflictException({
+        code: 'TIMING_REASON_REQUIRED',
+        message:
+          start.side === 'late'
+            ? 'You arrived late and no reason was given at clock-in. Choose a reason for the late arrival.'
+            : 'You arrived early and no reason was given at clock-in. Choose a reason for the early arrival.',
+        part: 'START',
+        side: start.side,
+      });
+    }
+    const accepted = await this.assertArrivalReasonForKind(
+      start.side === 'late' ? VisitClockInArrivalKind.LATE : VisitClockInArrivalKind.EARLY,
+      code,
+      notes,
+    );
+    return { code: accepted, notes, side: start.side };
+  }
+
+  /** LS1: the arrival reason given at clock-out is stored where clock-in keeps it (ECM reads it there). */
+  private async storeArrivalReasonGivenAtClockOut(
+    jobId: string,
+    employeeId: string,
+    reason: { code: string | null; notes: string | null; side: 'early' | 'late' },
+  ) {
+    const job = await this.prisma.scheduledJob.findUnique({ where: { id: jobId }, select: { metadata: true } });
+    const meta = this.parseMetadata(job?.metadata);
+    const ea = typeof meta.employeeApp === 'object' && meta.employeeApp ? (meta.employeeApp as Record<string, unknown>) : {};
+    const checkIns = typeof ea.checkIns === 'object' && ea.checkIns ? (ea.checkIns as Record<string, unknown>) : {};
+    const mine = typeof checkIns[employeeId] === 'object' && checkIns[employeeId] ? (checkIns[employeeId] as Record<string, unknown>) : {};
+    const nextMine = {
+      ...mine,
+      timingStatus: mine.timingStatus ?? reason.side,
+      timingExceptionReasonCode: reason.code,
+      timingExceptionNotes: reason.notes,
+      reasonGivenAtClockOut: true,
+    };
+    await this.prisma.scheduledJob.update({
+      where: { id: jobId },
+      data: {
+        metadata: {
+          ...meta,
+          employeeApp: { ...ea, checkIns: { ...checkIns, [employeeId]: nextMine } },
+        } as Prisma.InputJsonValue,
+      },
+    });
+  }
+
+  /** RT10: a finish the carer gives must be after their clock-in (any age; VW-02 flags late ones). */
+  private assertEndAfterClockIn(
+    ctx: { job: VisitJobRow; primaryVisit: VisitJobRow['visits'][number]; timeZone: string },
+    employeeId: string,
+    actualEndDateTime: string | undefined,
+  ) {
+    if (!actualEndDateTime) return;
+    const end = new Date(actualEndDateTime);
+    if (Number.isNaN(end.getTime())) return;
+    const mine = ctx.job.allocations.find((a) => a.employeeId === employeeId);
+    const start = mine?.actualStartDateTime ?? ctx.primaryVisit.actualStartDateTime ?? null;
+    if (start && end.getTime() <= start.getTime()) {
+      contractError(
+        'END_BEFORE_CLOCK_IN',
+        `The finish time must be after you clocked in (${formatHmInTimeZone(start, ctx.timeZone)}).`,
+      );
+    }
+  }
+
+  /** RT8: the arrival reason this carer gave at check-in, if any. */
+  private checkInReasonOnFile(metadata: Prisma.JsonValue | undefined, employeeId: string): string | null {
+    const meta = this.parseMetadata(metadata);
+    const ea = typeof meta.employeeApp === 'object' && meta.employeeApp ? (meta.employeeApp as Record<string, unknown>) : {};
+    const checkIns = typeof ea.checkIns === 'object' && ea.checkIns ? (ea.checkIns as Record<string, unknown>) : {};
+    const mine =
+      (typeof checkIns[employeeId] === 'object' && checkIns[employeeId]
+        ? (checkIns[employeeId] as Record<string, unknown>)
+        : null) ??
+      (typeof ea.checkIn === 'object' && ea.checkIn ? (ea.checkIn as Record<string, unknown>) : null);
+    const code = typeof mine?.timingExceptionReasonCode === 'string' ? mine.timingExceptionReasonCode.trim() : '';
+    // LS1-D: with no office list the arrival reason is notes only (no code); that is still a reason.
+    const notes = typeof mine?.timingExceptionNotes === 'string' ? mine.timingExceptionNotes.trim() : '';
+    return code || notes || null;
+  }
+
+  /**
+   * RT8 (run 28): the app's check before clock-out. Same rule as the clock-out itself: whether this end
+   * time needs a reason, why, and the reasons to offer (the office's catalogue for that direction).
+   */
+  async clockOutTimingCheck(employeeId: string, jobId: string, actualEndDateTime?: string, partial = false) {
+    const ctx = await this.loadJobForEmployee(employeeId, jobId);
+    const mine = ctx.job.allocations.find((a) => a.employeeId === employeeId);
+    const start = mine?.actualStartDateTime ?? ctx.primaryVisit.actualStartDateTime ?? null;
+    if (!start) contractError('NOT_CLOCKED_IN', 'Clock in to this visit first.');
+    // RT10: the same end /complete uses (VW-02): the carer's time, refused when in the future or
+    // not after clock-in, and never later than now.
+    const now = new Date();
+    const asked = actualEndDateTime ? new Date(actualEndDateTime) : now;
+    if (Number.isNaN(asked.getTime())) validationError('actualEndDateTime must be an ISO date-time');
+    if (asked.getTime() > now.getTime() + 2 * 60_000) {
+      validationError('The finish time cannot be in the future.');
+    }
+    this.assertEndAfterClockIn(ctx, employeeId, asked.toISOString());
+    const end = asked.getTime() > now.getTime() ? now : asked;
+    const timing = await this.housekeeping.previewClockOutTiming(jobId, start, end, partial);
+    const startReason = this.checkInReasonOnFile(ctx.job.metadata, employeeId);
+    const kind = timing.durationExceptions.some((c) => c === 'EARLY_END' || c === 'ACTUAL_SHORT_VISIT')
+      ? VisitClockInArrivalKind.EARLY
+      : timing.durationExceptions.includes('OVERRUN')
+        ? VisitClockInArrivalKind.LATE
+        : null;
+    const catalogue = kind
+      ? await this.prisma.visitClockOutEndReasonCatalog.findMany({
+          where: { isActive: true, kind },
+          select: { label: true, requiresNotes: true },
+        })
+      : [];
+    const arrivalCatalogues = await this.getClockInArrivalReasons();
+    return {
+      data: {
+        ...timing,
+        actualStartDateTime: start.toISOString(),
+        actualEndDateTime: end.toISOString(),
+        // EARLY / LATE: the reason is for the end; null with requiresReason: the check-in reason covers it.
+        endReasonKind: kind,
+        endReasons: catalogue,
+        notesRequiredWithoutCatalogue: Boolean(kind) && catalogue.length === 0,
+        // RT8: the side and part the reason is for, and whether the check-in reason already covers a
+        // start-only exception (if not, the carer is asked for one at clock-out).
+        reasonFor: timingReasonSide(timing),
+        // LS1: every part that needs a reason (end first). A START entry with no checkInReasonOnFile
+        // means: ask why they arrived late/early and send it as arrivalReasonCode.
+        reasonsFor: timing.requiresReason ? timingReasonSides(timing) : [],
+        checkInReasonOnFile: startReason,
+        arrivalReasonNeeded: timing.requiresReason && !startReason && timingReasonSides(timing).some((r) => r.part === 'START'),
+        ...arrivalCatalogues,
+        // LS1: one entry per section the carer must answer now, with its reasons and the field to
+        // send it in. A START already explained at clock-in is left out.
+        reasonsNeeded: (timing.requiresReason ? timingReasonSides(timing) : [])
+          .filter((r) => r.part === 'END' || !startReason)
+          .map((r) => {
+            const list =
+              r.part === 'END'
+                ? catalogue
+                : r.side === 'late'
+                  ? arrivalCatalogues.lateArrivalReasons
+                  : arrivalCatalogues.earlyArrivalReasons;
+            const reasons = list.map((x) => ({ code: x.label, label: x.label, requiresNotes: x.requiresNotes }));
+            return {
+              part: r.part,
+              side: r.side,
+              kind: r.side === 'late' ? VisitClockInArrivalKind.LATE : VisitClockInArrivalKind.EARLY,
+              sendAs:
+                r.part === 'END'
+                  ? { code: 'timingExceptionReasonCode', notes: 'timingExceptionNotes' }
+                  : { code: 'arrivalReasonCode', notes: 'arrivalReasonNotes' },
+              reasons,
+              notesRequiredWithoutCatalogue: reasons.length === 0,
+            };
+          }),
+      },
+    };
+  }
+
+  /** X22: MEDICATION_PROMPT_TASK for this client (default: complete it from the MAR). */
+  private async medicationPromptTask(serviceUserId: string): Promise<string> {
+    if (!this.carePolicies) return 'AUTO_FROM_MAR';
+    return this.carePolicies.value<string>(MEDICATION_PROMPT_TASK_KEY, { serviceUserId });
+  }
+
+  /** RT6: MED_FULLY_MET_DOSES for this client (default "every dose given"). */
+  private async medFullyMetDoses(serviceUserId: string): Promise<string> {
+    if (!this.carePolicies) return 'GIVEN';
+    return this.carePolicies.value<string>('MED_FULLY_MET_DOSES', { serviceUserId });
+  }
+
+  /** MD9: PRN_LIMIT_RULE for this client (default "Block"). */
+  private async prnLimitRule(serviceUserId: string): Promise<string> {
+    if (!this.carePolicies) return 'BLOCK';
+    return this.carePolicies.value<string>('PRN_LIMIT_RULE', { serviceUserId });
+  }
+
+  /** What the app needs to ask before saving a dose (MD4, JRY-79). */
+  private async medicineSettingsForApp(serviceUserId: string) {
+    const policy = await this.medicineTimingPolicy(serviceUserId);
+    const mar = parseMarSettings(
+      await this.prisma.organisationGeneralSettings.findFirst({ select: MAR_SETTINGS_SELECT }),
+    );
+    return {
+      doseTimeRule: policy.timeRule,
+      maxMinutesBeforeClockIn: policy.maxMinutesBeforeClockIn,
+      requireCheckIn: mar.requireCheckIn,
+      doseWindowMode: mar.windowMode,
+      doseWindowMinutes: mar.windowMinutes,
+      timingReasonMinLength: MAR_CORRECTION_REASON_MIN_LENGTH,
+      // MD9: "BLOCK" or "ALLOW_WITH_REASON" for a PRN dose too soon or over the daily maximum.
+      prnLimitRule: await this.prnLimitRule(serviceUserId),
+      prnOverrideReasonMinLength: PRN_OVERRIDE_REASON_MIN_LENGTH,
+      // RT6: "GIVEN" or "RECORDED": what Fully met needs from the doses due on the visit.
+      fullyMetDoses: await this.medFullyMetDoses(serviceUserId),
+    };
+  }
+
+  /** RC1 / D2: ALLOW, AT_ADDRESS or CLOCK_IN_FIRST for this visit's client and branch. */
+  private async unableToStartBeforeClockIn(ctx: {
+    job: { serviceUserId: string };
+  }): Promise<string> {
+    if (!this.carePolicies) return 'ALLOW';
+    return this.carePolicies.value<string>('UNABLE_TO_START_BEFORE_CLOCK_IN', {
+      serviceUserId: ctx.job.serviceUserId,
+    });
   }
 
   /**
@@ -3445,6 +4488,7 @@ export class EmployeeAppVisitsService {
     const visit = ctx.primaryVisit;
     if (
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF ||
@@ -3546,7 +4590,8 @@ export class EmployeeAppVisitsService {
 
   private buildUnableToStartPayload(
     ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
-    employeeId?: string,
+    employeeId: string | undefined,
+    beforeClockIn: string,
   ) {
     const visit = ctx.primaryVisit;
     const myAllocation = employeeId
@@ -3562,6 +4607,7 @@ export class EmployeeAppVisitsService {
         Boolean(ctx.checkIn);
     const visitClosed =
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF ||
@@ -3570,6 +4616,7 @@ export class EmployeeAppVisitsService {
       isCheckedIn,
       visitClosed,
       existing: this.resolveUnableToStartSummary(ctx),
+      beforeClockIn,
     });
     // Support carers never report unable-to-start on double-up.
     if (
@@ -3604,21 +4651,21 @@ export class EmployeeAppVisitsService {
       };
     }
 
-    const jobMeta = this.parseMetadata(ctx.job.metadata);
-    if (jobMeta.careNotDelivered === true && typeof jobMeta.careNotDeliveredReasonCode === 'string') {
-      const code = jobMeta.careNotDeliveredReasonCode;
+    // Status + typed visit columns first, pre-D1 metadata as fallback.
+    const notDelivered = resolveCareNotDelivered({
+      jobStatus: ctx.job.status,
+      visitStatus: ctx.primaryVisit.status,
+      notDeliveredReasonCode: ctx.primaryVisit.notDeliveredReasonCode,
+      notDeliveredNotes: ctx.primaryVisit.notDeliveredNotes,
+      metadata: ctx.job.metadata,
+    });
+    if (notDelivered?.reasonCode) {
+      const code = notDelivered.reasonCode;
       return {
         reasonCode: code,
         reasonLabel:
-          (typeof jobMeta.careNotDeliveredReasonLabel === 'string'
-            ? jobMeta.careNotDeliveredReasonLabel
-            : null) ||
-          employeeAppUnableToStartReasonLabel(code) ||
-          code,
-        notes:
-          typeof jobMeta.careNotDeliveredNotes === 'string'
-            ? jobMeta.careNotDeliveredNotes
-            : null,
+          employeeAppUnableToStartReasonLabel(code) || notDelivered.reasonLabel || code,
+        notes: notDelivered.notes,
         recordedAt:
           ctx.primaryVisit.actualEndDateTime?.toISOString() ?? new Date().toISOString(),
       };
@@ -3633,14 +4680,23 @@ export class EmployeeAppVisitsService {
     dto: EmployeeAppSaveTaskDto,
   ) {
     await this.assertOperationsUnlocked(employeeId, jobId);
-    this.assertLeadMayWriteCareRecord(employeeId, await this.loadJobForEmployee(employeeId, jobId));
+    const saveCtx = await this.loadJobForEmployee(employeeId, jobId);
+    this.assertLeadMayWriteCareRecord(employeeId, saveCtx);
     const outcome = dto.outcome.toUpperCase();
     if (!['COMPLETED', 'PARTIAL', 'DECLINED'].includes(outcome)) {
       validationError('outcome must be COMPLETED, PARTIAL, or DECLINED');
     }
-    if ((outcome === 'PARTIAL' || outcome === 'DECLINED') && !dto.notes?.trim() && !dto.outcomeReasonCode) {
-      validationError('notes or outcomeReasonCode required for PARTIAL/DECLINED');
-    }
+    // TK7: what a partial or declined task needs, as the office set it (D22).
+    const outcomePolicy = await this.housekeeping.taskOutcomePolicyFor(saveCtx.job.serviceUserId);
+    const reasonCheck = evaluateTaskOutcomeReason({
+      outcome,
+      reasonCode: dto.outcomeReasonCode,
+      notes: dto.notes,
+      reasons: outcomePolicy.reasons,
+      requires: outcomePolicy.requires,
+    });
+    if (reasonCheck.error) validationError(reasonCheck.error);
+    const outcomeReasonCode = reasonCheck.reasonCode ?? undefined;
 
     const replay = await this.findIdempotentReplay(jobId, dto.idempotencyKey);
     if (replay) return { data: replay };
@@ -3660,7 +4716,7 @@ export class EmployeeAppVisitsService {
     const isAddressed = outcome === 'COMPLETED' || outcome === 'PARTIAL' || outcome === 'DECLINED';
     const notesParts = [
       outcome !== 'COMPLETED' ? `Outcome: ${outcome}` : null,
-      dto.outcomeReasonCode ? `Reason: ${dto.outcomeReasonCode}` : null,
+      outcomeReasonCode ? `Reason: ${outcomeReasonCode}` : null,
       dto.notes?.trim() || null,
       dto.checklist?.length
         ? `Checklist: ${dto.checklist.map((c) => `${c.label ?? c.itemId}=${c.checked}`).join(', ')}`
@@ -3690,6 +4746,34 @@ export class EmployeeAppVisitsService {
       validationError('recordedValue (or notes with the reading) is required for this task');
     }
 
+    // TK8: task-level consent, when the office asks for it on consent-flagged tasks.
+    const consentCheck = evaluateTaskConsent({
+      consentMode: outcomePolicy.consentMode,
+      consentRequired: Boolean(match.consentRequired),
+      outcome,
+      consent: normalizeTaskConsent(dto.consent),
+    });
+    if (consentCheck.error) validationError(consentCheck.error);
+
+    // TK3: a reading for an Obs-linked task (e.g. fluids) above the office's per-entry maximum.
+    let entryMaxMark: Record<string, unknown> | null = null;
+    if (isFullyCompleted) {
+      const obsLink = resolveTaskObsLink({
+        name: typeof match.name === 'string' ? match.name : '',
+        groupCode: typeof match.groupCode === 'string' ? match.groupCode : null,
+        flagsJson: match.flagsJson,
+      });
+      if (obsLink) {
+        entryMaxMark = await this.checkObservationEntryMax({
+          serviceUserId: saveCtx.job.serviceUserId,
+          observationTypeCode: obsLink.observationTypeCode,
+          payload: {},
+          numericValue: parseObservationNumeric(recordedValue),
+          confirmed: dto.confirmedOutOfRange === true,
+        });
+      }
+    }
+
     await this.housekeeping.saveVisitJobTasks(
       '',
       jobId,
@@ -3704,6 +4788,8 @@ export class EmployeeAppVisitsService {
             isCompleted: isAddressed,
             notes: notesParts.join(' · ') || undefined,
             recordedValue,
+            outcomeReasonCode,
+            consent: consentCheck.consent ?? undefined,
           },
         ],
       },
@@ -3732,6 +4818,7 @@ export class EmployeeAppVisitsService {
         groupCode: match.groupCode != null ? String(match.groupCode) : null,
         recordedValue: recordedValue ?? null,
         notes: notesParts.join(' · ') || null,
+        payloadExtra: entryMaxMark,
       });
     }
 
@@ -3807,9 +4894,15 @@ export class EmployeeAppVisitsService {
           select: { id: true, dueTime: true },
           take: 5,
         },
+        // The pack's admin rules can make a medicine time-critical (same rule as the MAR row).
+        medicationPack: { select: { adminRules: true } },
       },
     });
     if (!med) throw new NotFoundException('Medication not found for this visit');
+    const medTimeCritical = medicineIsTimeSensitive({
+      timeCritical: med.timeCritical,
+      adminRules: med.medicationPack?.adminRules,
+    });
 
     const allergies = await this.loadAllergies(ctx.job.serviceUserId);
     // JRY-134: by drug class, not by text (a penicillin allergy flags Amoxicillin).
@@ -3863,8 +4956,22 @@ export class EmployeeAppVisitsService {
       reasonCode: dto.reasonCode,
       catalogReasonRequiresNotes,
     });
-    const isPrn = doseKey === 'prn' || med.medicationKind === MedicationKind.PRN;
-    const doseHm = doseKey && doseKey !== 'dose' ? formatHm(doseKey) : null;
+    const prnTarget = parsePrnDoseKey(doseKey);
+    const isPrn = prnTarget != null || med.medicationKind === MedicationKind.PRN;
+    const doseHm = doseKey && doseKey !== 'dose' && !prnTarget ? formatHm(doseKey) : null;
+    // MD2: a PRN dose given needs a real reason (office sets the minimum length).
+    if (isPrn && mapped.status === MedicationAdministrationStatus.GIVEN) {
+      const minLength = this.carePolicies
+        ? await this.carePolicies.value<number>('PRN_REASON_MIN_LENGTH')
+        : DEFAULT_PRN_REASON_MIN_LENGTH;
+      const prnReason = dto.prnIndication?.trim() ?? '';
+      if (prnReason.length < minLength) {
+        contractError(
+          'PRN_REASON_TOO_SHORT',
+          `Say why the PRN dose was needed (at least ${minLength} characters).`,
+        );
+      }
+    }
     const schedule =
       !isPrn && doseHm
         ? med.schedules.find((s) => formatHm(s.dueTime) === doseHm) ?? med.schedules[0]
@@ -3887,13 +4994,31 @@ export class EmployeeAppVisitsService {
         contractError('NOT_CHECKED_IN', 'Clock in to the visit before recording medication');
       }
     }
+    // MD4: the time given (sent as deviceRecordedAt) must be real: never in the future, and not
+    // before the carer clocked in unless MED_DOSE_TIME_RULE allows it (with a note).
+    const medPolicy = await this.medicineTimingPolicy(ctx.job.serviceUserId);
+    const prnLimitRule = isPrn ? await this.prnLimitRule(ctx.job.serviceUserId) : 'BLOCK';
+    const carerAllocation = ctx.job.allocations.find((a) => a.employeeId === employeeId);
+    const checkedInAt = checkedInAtOf(ctx.checkIn);
+    const clockInAt =
+      carerAllocation?.actualStartDateTime ??
+      ctx.primaryVisit.actualStartDateTime ??
+      (checkedInAt ? new Date(checkedInAt) : null);
+    const timeCheck = checkDoseGivenTime({
+      givenAt: recordedAt,
+      now: new Date(),
+      clockInAt,
+      rule: medPolicy.timeRule,
+      maxMinutesBeforeClockIn: medPolicy.maxMinutesBeforeClockIn,
+      note: dto.notes,
+      timeZone: ctx.timeZone,
+    });
+    if (!timeCheck.ok) contractError(timeCheck.code, timeCheck.message);
+    // MD6: the dose's own slot time on the day nearest the visit (an overnight visit keeps its
+    // 23:00 dose on the right day); PRN has no due time.
     const dueAt =
       !isPrn && schedule?.dueTime
-        ? combineOperationalDateAndHm(
-            dayKeyInTimeZone(ctx.primaryVisit.scheduledStartDateTime, ctx.timeZone),
-            formatHm(schedule.dueTime) ?? '',
-            ctx.timeZone,
-          )
+        ? doseDueAt(ctx.primaryVisit.scheduledStartDateTime, formatHm(schedule.dueTime), ctx.timeZone)
         : null;
     const minutesFromDue =
       dueAt && !Number.isNaN(dueAt.getTime())
@@ -3902,12 +5027,7 @@ export class EmployeeAppVisitsService {
     let timingExceptionReason: string | null = null;
     let outsideWindowMinutes: number | null = null;
     if (minutesFromDue != null && mapped.status === MedicationAdministrationStatus.GIVEN) {
-      const window = marDoseOutsideWindow({
-        minutesFromDue,
-        timeCritical: Boolean(med.timeCritical),
-        medicineToleranceMinutes: med.timeToleranceMinutes,
-        settings: marSettings,
-      });
+      const window = marDoseWindowForMedicine(med, minutesFromDue, marSettings);
       if (window.outside && marSettings.windowMode !== 'OFF') {
         const when = `${Math.abs(minutesFromDue)} min ${minutesFromDue < 0 ? 'early' : 'late'} (window ±${window.toleranceMinutes} min)`;
         if (marSettings.windowMode === 'BLOCK') {
@@ -3933,8 +5053,8 @@ export class EmployeeAppVisitsService {
         coCarers: this.coCarerWitnessOptions(employeeId, ctx),
       },
     );
-    const timeGiven =
-      dto.timeGiven?.trim() || formatHmInTimeZone(recordedAt, ctx.timeZone);
+    // MD4: one source of truth: the clock-face time is the given instant in the organisation's zone.
+    const timeGiven = formatHmInTimeZone(recordedAt, ctx.timeZone);
     const roundRow = ctx.medicationRoundCode
       ? await this.prisma.medicationAdministrationRound.findFirst({
           where: { code: ctx.medicationRoundCode, deletedAt: null, isActive: true },
@@ -3966,20 +5086,31 @@ export class EmployeeAppVisitsService {
     // different outcome is a correction that needs a reason, creates a new record and marks the
     // old one superseded (it stays on file). Serialise per visit + medicine so two saves arriving
     // together cannot both become the current record.
+    // MD8: the carer's login, so the activity log shows them rather than "System".
+    const carerUserId = await this.carerUserId(employeeId);
     const { saved: created, previous, unchanged } = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`mar-dose:${ctx.primaryVisit.id}:${med.id}`}))`;
-      const previous = isPrn
-        ? null
-        : await tx.medicationAdministrationEvent.findFirst({
-            where: visitDoseRecordWhere({
-              serviceUserId: ctx.job.serviceUserId,
-              visitId: ctx.primaryVisit.id,
-              medicationId: med.id,
-              isPrn,
-              schedule,
-            }),
-            orderBy: { createdAt: 'desc' },
-          });
+      // MD3 on JRY-78: every PRN dose given is its own record ("prn", "prn:new"); "prn:<recordId>"
+      // corrects that dose: a new record, with a reason, that supersedes it.
+      const previous =
+        isPrn && prnTarget?.kind !== 'record'
+          ? null
+          : await tx.medicationAdministrationEvent.findFirst({
+              where: {
+                ...visitDoseRecordWhere({
+                  serviceUserId: ctx.job.serviceUserId,
+                  visitId: ctx.primaryVisit.id,
+                  medicationId: med.id,
+                  isPrn,
+                  schedule,
+                }),
+                ...(prnTarget?.kind === 'record' ? { id: prnTarget.recordId } : {}),
+              },
+              orderBy: { createdAt: 'desc' },
+            });
+      if (prnTarget?.kind === 'record' && !previous) {
+        throw new NotFoundException('That PRN dose is not recorded on this visit');
+      }
       if (previous && sameRecordedDose(previous, doseFields)) {
         return { saved: previous, previous: null, unchanged: true };
       }
@@ -3995,12 +5126,15 @@ export class EmployeeAppVisitsService {
       // A PRN dose given inside the minimum gap or over the 24-hour maximum is still
       // saved; it is marked so the office is told and can review it.
       let prnOverLimit: string | null = null;
+      let prnOverrideReason: string | null = null;
       if (isPrn && mapped.status === MedicationAdministrationStatus.GIVEN) {
         const limits = prnLimitsFromMedication(med);
-        // Every current PRN dose of this medicine in the 24 hours before this one, on any visit.
+        // Every current PRN dose of this medicine in the 24 hours before this one, on any visit
+        // (not the dose this one corrects, MD3).
         const others = await tx.medicationAdministrationEvent.findMany({
           where: {
             ...CURRENT_MAR_EVENT,
+            ...(previous ? { id: { not: previous.id } } : {}),
             serviceUserId: ctx.job.serviceUserId,
             serviceUserMedicationId: med.id,
             isPrn: true,
@@ -4012,25 +5146,41 @@ export class EmployeeAppVisitsService {
           },
           select: { actualDateTime: true },
         });
-        prnOverLimit = prnOverLimitDetail({
+        const evaluation = evaluatePrnLimits({
           limits,
-          evaluation: evaluatePrnLimits({
-            limits,
-            givenAt: others.map((e) => e.actualDateTime as Date),
-            at: recordedAt,
-          }),
+          givenAt: others.map((e) => e.actualDateTime as Date),
           at: recordedAt,
         });
+        prnOverLimit = prnOverLimitDetail({ limits, evaluation, at: recordedAt });
+        // MD9: PRN_LIMIT_RULE decides whether a dose over the limits is refused or allowed with a reason.
+        if (prnOverLimit != null) {
+          prnOverrideReason = assertPrnLimitAllowed({
+            rule: prnLimitRule,
+            evaluation,
+            detail: prnOverLimit,
+            medicationName: med.medicationName,
+            overrideReason: dto.prnOverrideReason,
+            timeZone: ctx.timeZone,
+          });
+        }
       }
       const overLimitFields = {
         prnOverLimit: prnOverLimit != null,
         prnOverLimitDetail: prnOverLimit,
+        prnOverrideReason,
       };
 
+      // MD4 / MD5: outside the window, before clock-in, or a carer's correction goes to the
+      // medicines review queue when MED_TIMING_REVIEW says so.
+      const timingNeedsReview =
+        medPolicy.review === 'REVIEW' &&
+        (outsideWindowMinutes != null || timeCheck.beforeClockIn || Boolean(previous));
       const saved = await tx.medicationAdministrationEvent.create({
         data: {
           ...doseFields,
           ...overLimitFields,
+          givenBeforeClockIn: timeCheck.beforeClockIn,
+          timingNeedsReview,
           serviceUserId: ctx.job.serviceUserId,
           serviceUserMedicationId: med.id,
           // The dose's own due time (JRY-79); PRN and unscheduled doses keep the visit start.
@@ -4067,7 +5217,7 @@ export class EmployeeAppVisitsService {
       // Every MAR record is audited when it is written, with the record it replaces if any.
       await this.auditLogs.logAudit({
         tx,
-        userId: undefined,
+        userId: carerUserId ?? undefined,
         module: AuditModule.MEDICATION,
         action: AuditAction.MEDICATION_ADMINISTERED,
         recordType: 'MedicationAdministrationEvent',
@@ -4100,11 +5250,15 @@ export class EmployeeAppVisitsService {
         medicationName: med.medicationName,
         status: mapped.status,
         controlled: Boolean(med.isControlledMedication),
-        prnOverLimitDetail: created.prnOverLimitDetail,
+        // MD9: an allowed override carries the carer's reason to the office.
+        prnOverLimitDetail:
+          created.prnOverLimitDetail && created.prnOverrideReason
+            ? `${created.prnOverLimitDetail}. Reason given: ${created.prnOverrideReason}`
+            : created.prnOverLimitDetail,
         occurredAt: recordedAt,
         actorEmployeeId: employeeId,
         isPrn,
-        timeCritical: Boolean(med.timeCritical),
+        timeCritical: medTimeCritical,
         outsideWindowMinutes,
         timingExceptionReason,
         metadata: { medicationId: med.id, scheduledJobId: jobId },
@@ -4148,6 +5302,17 @@ export class EmployeeAppVisitsService {
       serverConfirmedAt: new Date().toISOString(),
       auditRecordId,
       progress: this.buildProgress(progress, medProgress),
+      /** MD4 / MD6 / JRY-79: when the dose was due and how the given time compares. */
+      timing: {
+        dueAt: dueAt?.toISOString() ?? null,
+        timeGiven: created.timeGiven,
+        minutesFromDue: created.minutesFromDue,
+        outsideWindow: outsideWindowMinutes != null,
+        timingExceptionReason: created.timingExceptionReason,
+        givenBeforeClockIn: created.givenBeforeClockIn,
+        needsReview: created.timingNeedsReview,
+      },
+      corrected: Boolean(previous),
     };
 
     await this.mergeEmployeeAppMeta(jobId, (ea) => ({
@@ -4220,7 +5385,7 @@ export class EmployeeAppVisitsService {
     if (Number.isNaN(recordedAt.getTime())) {
       validationError('deviceRecordedAt must be a valid ISO date-time');
     }
-    const payloadRecord =
+    let payloadRecord =
       dto.payload && typeof dto.payload === 'object' && !Array.isArray(dto.payload)
         ? (dto.payload as Record<string, unknown>)
         : {};
@@ -4232,6 +5397,10 @@ export class EmployeeAppVisitsService {
     if (type.code === 'NEWS2' && numericValue == null) {
       numericValue = calculateNews2Score(payloadRecord);
     }
+    if (isFluidType(type.code) && dto.outcome === 'recorded') {
+      // FL1: the app's single amount becomes fluidInMl (the contract the office chart reads).
+      ({ payload: payloadRecord, numericValue } = normaliseFluidRecord(payloadRecord, numericValue));
+    }
     if (dto.outcome === 'recorded' && shouldValidateEmployeeObservationPayload(type.code)) {
       validateObservationCreate(type.code, type.valueKind, {
         payload: payloadRecord,
@@ -4241,8 +5410,35 @@ export class EmployeeAppVisitsService {
       } as CreateServiceUserObservationDto);
     }
 
+    if (dto.outcome === 'recorded') {
+      // OB-V1: a reading that isn't possible is refused, not stored.
+      await this.obsEscalation.assertReadingPossible({
+        observationTypeId: type.id,
+        typeCode: type.code,
+        serviceUserId: ctx.job.serviceUserId,
+        unit: dto.unit?.trim() || type.unitLabel,
+        numericValue: numericValue ?? null,
+        value: dto.value,
+        secondaryValue: dto.secondaryValue,
+        payload: payloadRecord,
+      });
+      // OB-V4: blood sugar timing, when the office requires it.
+      await this.assertGlucoseTiming(ctx.job.serviceUserId, type.code, payloadRecord);
+    }
+
     const unableReasonCode = dto.unableReasonCode?.trim() || null;
     const carerNotes = dto.notes?.trim() || null;
+    // TK3: per-entry maximum ("are you sure?"), as the office set it.
+    const entryMark =
+      dto.outcome === 'recorded'
+        ? await this.checkObservationEntryMax({
+            serviceUserId: ctx.job.serviceUserId,
+            observationTypeCode: type.code,
+            payload: payloadRecord,
+            numericValue,
+            confirmed: dto.confirmedOutOfRange === true,
+          })
+        : null;
 
     const row = await this.prisma.serviceUserObservation.create({
       data: {
@@ -4253,25 +5449,44 @@ export class EmployeeAppVisitsService {
         numericValue,
         unit: dto.unit?.trim() ?? type.unitLabel ?? null,
         payload: {
-          ...(dto.payload ?? {}),
+          ...payloadRecord,
           definitionId: dto.definitionId ?? mobileTypeCode(type.code),
           outcome: dto.outcome,
           value: dto.value ?? numericValue ?? null,
           secondaryValue: dto.secondaryValue ?? null,
           unableReasonCode: dto.outcome === 'unable' ? unableReasonCode : null,
-          abnormal: dto.abnormal ?? false,
-          critical: dto.critical ?? false,
+          // What the app thought (kept for audit). The server grades the reading itself
+          // (RC15) and writes abnormal / critical below; the app flags never escalate.
+          appAbnormal: dto.abnormal ?? false,
+          appCritical: dto.critical ?? false,
           emergencyProtocolOpened: dto.emergencyProtocolOpened ?? false,
           escalationAction: dto.escalationAction ?? null,
           deviceRecordedAt: recordedAt.toISOString(),
           scheduledJobId: jobId,
           scheduledVisitId: ctx.primaryVisit.id,
           recordedByEmployeeId: employeeId,
+          ...(entryMark ?? {}),
         } as Prisma.InputJsonValue,
         recordedByEmployeeId: employeeId,
       },
     });
     await this.persistWellbeingScores(row.id, wellbeingScores);
+
+    const escalation = await this.obsEscalation.gradeAndEscalate({
+      observationId: row.id,
+      observationTypeId: type.id,
+      typeCode: type.code,
+      typeName: type.name,
+      serviceUserId: ctx.job.serviceUserId,
+      numericValue: numericValue ?? null,
+      value: dto.value,
+      secondaryValue: dto.secondaryValue,
+      unit: row.unit,
+      payload: payloadRecord,
+      recorded: dto.outcome === 'recorded',
+      scheduledJobId: jobId,
+      employeeId,
+    });
 
     // A reading completes the matching visit task only when the lead takes it —
     // tasks are the lead's on a shared visit; a support reading stays a reading.
@@ -4305,8 +5520,11 @@ export class EmployeeAppVisitsService {
       outcome: dto.outcome,
       serverConfirmedAt: new Date().toISOString(),
       auditRecordId,
-      abnormal: dto.abnormal ?? false,
-      critical: dto.critical ?? false,
+      // Server grading (RC15), not the flags the app sent.
+      abnormal: escalation.severity !== 'NORMAL',
+      critical: escalation.severity === 'CRITICAL',
+      severity: escalation.severity,
+      escalation,
     };
 
     if (dto.idempotencyKey) {
@@ -4327,8 +5545,8 @@ export class EmployeeAppVisitsService {
       value: dto.value,
       outcome: dto.outcome,
       unableReasonCode: dto.unableReasonCode,
-      abnormal: dto.abnormal,
-      critical: dto.critical,
+      abnormal: response.abnormal,
+      critical: response.critical,
     });
     await this.visitTimeline.upsertEvent({
       scheduledJobId: jobId,
@@ -4339,8 +5557,8 @@ export class EmployeeAppVisitsService {
       title: type.name,
       detail: valueSummary,
       tone: observationTimelineTone({
-        abnormal: dto.abnormal,
-        critical: dto.critical,
+        abnormal: response.abnormal,
+        critical: response.critical,
       }),
       occurredAt: parseOccurredAt(dto.deviceRecordedAt ?? dto.recordedAt, new Date()),
       createdByEmployeeId: employeeId,
@@ -4395,27 +5613,77 @@ export class EmployeeAppVisitsService {
       ...prevPayload,
       ...incomingPayload,
     });
-    let numericValue =
-      dto.numericValue ??
-      (typeof dto.value === 'number'
-        ? dto.value
-        : typeof dto.value === 'string' && !Number.isNaN(Number(dto.value))
-          ? Number(dto.value)
-          : undefined);
+    // FL4: "20099999 ml" is a number too; before, only a bare number updated numericValue, so the
+    // stored number stayed at the first reading while the text changed.
+    let numericValue: number | undefined =
+      dto.numericValue ?? parseObservationNumeric(dto.value) ?? undefined;
+    const merged: Record<string, unknown> = { ...prevPayload, ...incomingPayload };
+    if (
+      isFluidType(existing.observationType.code) &&
+      (dto.outcome ?? prevPayload.outcome) === 'recorded'
+    ) {
+      // FL1: a new single amount replaces the old in/out unless the caller sent in/out itself.
+      if (
+        numericValue !== undefined &&
+        !('fluidInMl' in incomingPayload) &&
+        !('fluidOutMl' in incomingPayload)
+      ) {
+        delete merged.fluidInMl;
+        delete merged.fluidOutMl;
+      }
+      const fluid = normaliseFluidRecord(
+        merged,
+        numericValue ?? (existing.numericValue != null ? Number(existing.numericValue) : null),
+      );
+      Object.assign(merged, fluid.payload);
+      if (fluid.numericValue != null) numericValue = fluid.numericValue;
+    }
     if (existing.observationType.code === 'NEWS2' && numericValue == null) {
-      numericValue = calculateNews2Score({ ...prevPayload, ...incomingPayload }) ?? undefined;
+      numericValue = calculateNews2Score(merged) ?? undefined;
     }
     if (
       (dto.outcome ?? prevPayload.outcome) === 'recorded' &&
       shouldValidateEmployeeObservationPayload(existing.observationType.code)
     ) {
       validateObservationCreate(existing.observationType.code, existing.observationType.valueKind, {
-        payload: { ...prevPayload, ...incomingPayload },
+        payload: merged,
         wellbeingScores,
         numericValue: numericValue ?? (existing.numericValue != null ? Number(existing.numericValue) : undefined),
         notes: dto.notes ?? existing.notes ?? undefined,
       } as CreateServiceUserObservationDto);
     }
+
+    if ((dto.outcome ?? prevPayload.outcome) === 'recorded') {
+      // OB-V1 / OB-V4: the corrected reading is checked the same way as a new one.
+      await this.obsEscalation.assertReadingPossible({
+        observationTypeId: existing.observationTypeId,
+        typeCode: existing.observationType.code,
+        serviceUserId: ctx.job.serviceUserId,
+        unit: dto.unit ?? existing.unit,
+        numericValue:
+          numericValue ?? (existing.numericValue != null ? Number(existing.numericValue) : null),
+        value: dto.value ?? prevPayload.value,
+        secondaryValue: dto.secondaryValue ?? prevPayload.secondaryValue,
+        payload: merged,
+      });
+      await this.assertGlucoseTiming(ctx.job.serviceUserId, existing.observationType.code, {
+        ...prevPayload,
+        ...incomingPayload,
+      });
+    }
+
+    // TK3: the corrected reading against the per-entry maximum (only when the reading changes).
+    const updateEntryMark =
+      dto.payload !== undefined || numericValue !== undefined
+        ? await this.checkObservationEntryMax({
+            serviceUserId: ctx.job.serviceUserId,
+            observationTypeCode: existing.observationType.code,
+            payload: merged,
+            numericValue:
+              numericValue ?? (existing.numericValue != null ? Number(existing.numericValue) : null),
+            confirmed: dto.confirmedOutOfRange === true,
+          }).then((mark) => mark ?? { entryAboveMax: null, confirmedOutOfRange: null })
+        : null;
 
     const updated = await this.prisma.serviceUserObservation.update({
       where: { id: observationId },
@@ -4423,12 +5691,11 @@ export class EmployeeAppVisitsService {
         notes: dto.notes !== undefined ? dto.notes?.trim() || null : existing.notes,
         numericValue: numericValue !== undefined ? numericValue : existing.numericValue,
         unit: dto.unit !== undefined ? dto.unit : existing.unit,
-        recordedAt: dto.deviceRecordedAt
-          ? new Date(dto.deviceRecordedAt)
-          : existing.recordedAt,
+        // FL4: a correction never moves the time the reading was taken (it is in the history).
+        recordedAt: existing.recordedAt,
         payload: {
-          ...prevPayload,
-          ...(dto.payload ?? {}),
+          ...merged,
+          ...(updateEntryMark ?? {}),
           definitionId: dto.definitionId ?? prevPayload.definitionId ?? null,
           outcome: dto.outcome ?? prevPayload.outcome ?? null,
           value: dto.value ?? prevPayload.value ?? null,
@@ -4437,13 +5704,13 @@ export class EmployeeAppVisitsService {
             dto.unableReasonCode !== undefined
               ? dto.unableReasonCode
               : prevPayload.unableReasonCode ?? null,
-          abnormal: dto.abnormal ?? prevPayload.abnormal ?? false,
-          critical: dto.critical ?? prevPayload.critical ?? false,
+          appAbnormal: dto.abnormal ?? prevPayload.appAbnormal ?? false,
+          appCritical: dto.critical ?? prevPayload.appCritical ?? false,
           escalationAction:
             dto.escalationAction !== undefined
               ? dto.escalationAction
               : prevPayload.escalationAction ?? null,
-          deviceRecordedAt: dto.deviceRecordedAt ?? prevPayload.deviceRecordedAt ?? null,
+          deviceRecordedAt: prevPayload.deviceRecordedAt ?? dto.deviceRecordedAt ?? null,
           correctionReason: dto.correctionReason ?? null,
           correctedByEmployeeId: employeeId,
           correctedAt: new Date().toISOString(),
@@ -4451,6 +5718,33 @@ export class EmployeeAppVisitsService {
       },
     });
     await this.persistWellbeingScores(updated.id, wellbeingScores);
+    // FL4: what the reading was before, who changed it and when.
+    await this.prisma.serviceUserObservationCorrection.create({
+      data: {
+        observationId: updated.id,
+        correctedByEmployeeId: employeeId,
+        reason: dto.correctionReason?.trim() || null,
+        before: observationSnapshot(existing),
+        after: observationSnapshot(updated),
+      },
+    });
+
+    // A corrected reading is graded again; a new or worse alert is raised if needed (RC15).
+    const escalation = await this.obsEscalation.gradeAndEscalate({
+      observationId: updated.id,
+      observationTypeId: existing.observationTypeId,
+      typeCode: existing.observationType.code,
+      typeName: existing.observationType.name,
+      serviceUserId: ctx.job.serviceUserId,
+      numericValue: updated.numericValue != null ? Number(updated.numericValue) : null,
+      value: dto.value ?? prevPayload.value,
+      secondaryValue: dto.secondaryValue ?? prevPayload.secondaryValue,
+      unit: updated.unit,
+      payload: merged,
+      recorded: (dto.outcome ?? prevPayload.outcome) === 'recorded',
+      scheduledJobId: jobId,
+      employeeId,
+    });
 
     const auditRecordId = newAuditRecordId();
     const response = {
@@ -4459,8 +5753,10 @@ export class EmployeeAppVisitsService {
       outcome: dto.outcome ?? String(prevPayload.outcome ?? 'recorded'),
       serverConfirmedAt: new Date().toISOString(),
       auditRecordId,
-      abnormal: Boolean(dto.abnormal ?? prevPayload.abnormal),
-      critical: Boolean(dto.critical ?? prevPayload.critical),
+      abnormal: escalation.severity !== 'NORMAL',
+      critical: escalation.severity === 'CRITICAL',
+      severity: escalation.severity,
+      escalation,
     };
 
     if (dto.idempotencyKey) {
@@ -4473,10 +5769,7 @@ export class EmployeeAppVisitsService {
       }));
     }
 
-    const mergedPayload = {
-      ...prevPayload,
-      ...(dto.payload ?? {}),
-    };
+    const mergedPayload = merged;
     const updateValueSummary = observationTimelineDetail({
       typeCode: existing.observationType.code,
       numericValue:
@@ -4494,8 +5787,8 @@ export class EmployeeAppVisitsService {
         (typeof prevPayload.unableReasonCode === 'string'
           ? prevPayload.unableReasonCode
           : null),
-      abnormal: Boolean(dto.abnormal ?? prevPayload.abnormal),
-      critical: Boolean(dto.critical ?? prevPayload.critical),
+      abnormal: response.abnormal,
+      critical: response.critical,
     });
     await this.visitTimeline.upsertEvent({
       scheduledJobId: jobId,
@@ -4506,8 +5799,8 @@ export class EmployeeAppVisitsService {
       title: existing.observationType.name,
       detail: updateValueSummary,
       tone: observationTimelineTone({
-        abnormal: Boolean(dto.abnormal ?? prevPayload.abnormal),
-        critical: Boolean(dto.critical ?? prevPayload.critical),
+        abnormal: response.abnormal,
+        critical: response.critical,
       }),
       occurredAt: parseOccurredAt(dto.deviceRecordedAt, existing.recordedAt),
       createdByEmployeeId: employeeId,
@@ -5146,6 +6439,7 @@ export class EmployeeAppVisitsService {
     if (replay) return { data: replay };
 
     const incidentId = dto.clientEntryId ?? randomUUID();
+    await this.assertIncidentLinkable(ctx, incidentId);
     const now = new Date().toISOString();
     // Same clientEntryId already submitted from this visit = the carer edited their report.
     // (Newer app builds send a new idempotency key per save, so it is not a replay.)
@@ -5201,6 +6495,7 @@ export class EmployeeAppVisitsService {
     if (params) {
       try {
         const created = await this.incidents.createFromCarerApp(params);
+        await this.linkBodyMapRecordToIncident(dto.bodyMapRecordId, created.id, ctx.job.serviceUserId);
         this.logger.log(
           `Carer-app incident ${incidentId} mirrored to register as ${created.referenceNumber}`,
         );
@@ -5394,7 +6689,14 @@ export class EmployeeAppVisitsService {
     },
   ): CarerAppIncidentParams {
     const { employeeId, userId, now } = x;
-    const kinds = (dto.affectedPersonKinds ?? []) as IncidentPersonKind[];
+    // IN5 (run 25): a report on a client's visit that names nobody affected is about that client.
+    const kinds = (
+      dto.affectedPersonKinds?.length
+        ? dto.affectedPersonKinds
+        : x.scheduledJobId && x.serviceUserId
+          ? [IncidentPersonKind.SERVICE_USER]
+          : []
+    ) as IncidentPersonKind[];
     // Staff choices must be carers on this visit (allocations can change while offline,
     // so unknown ids are dropped rather than rejecting the report). Outside a visit
     // the only staff member is the reporter.
@@ -5624,6 +6926,21 @@ export class EmployeeAppVisitsService {
         [dto.idempotencyKey]: response,
       },
     }));
+    // RC12 (X20): who the carer found, in the visit log.
+    await this.visitTimeline.upsertEvent({
+      scheduledJobId: jobId,
+      eventType: 'identity',
+      sourceType: 'identity',
+      sourceId: `identity:${employeeId}`,
+      title: identityConfirmed ? 'Identity confirmed' : 'Identity mismatch reported',
+      detail:
+        [dto.method ? `Method: ${dto.method}` : null, dto.notes?.trim() || null]
+          .filter(Boolean)
+          .join('\n') || null,
+      tone: identityConfirmed ? 'success' : 'danger',
+      occurredAt: parseOccurredAt(dto.deviceRecordedAt, new Date(now)),
+      createdByEmployeeId: employeeId,
+    });
 
     return { data: response };
   }
@@ -5662,6 +6979,17 @@ export class EmployeeAppVisitsService {
         [dto.idempotencyKey]: response,
       },
     }));
+    // RC12 (X20): the carer read the last handover before starting care.
+    await this.visitTimeline.upsertEvent({
+      scheduledJobId: jobId,
+      eventType: 'handover',
+      sourceType: 'handover',
+      sourceId: `handover_ack:${employeeId}`,
+      title: 'Read the last handover',
+      tone: 'teal',
+      occurredAt: parseOccurredAt(dto.acknowledgedAt, new Date()),
+      createdByEmployeeId: employeeId,
+    });
 
     return { data: response };
   }
@@ -5677,9 +7005,11 @@ export class EmployeeAppVisitsService {
 
     const closed =
       job.status === ScheduledJobStatus.COMPLETED ||
+      job.status === ScheduledJobStatus.NOT_DELIVERED ||
       job.status === ScheduledJobStatus.CANCELLED ||
       job.status === ScheduledJobStatus.CALLED_OFF ||
       visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
       visit.status === ScheduledVisitStatus.CANCELLED ||
       visit.status === ScheduledVisitStatus.CALLED_OFF;
 
@@ -5726,6 +7056,7 @@ export class EmployeeAppVisitsService {
     const taskRows = (taskRaw.data.tasks as Array<Record<string, unknown>>) ?? [];
     const tasks = taskRows.map((task) => {
       const isCompleted = isVisitTaskAddressed({
+        outcome: typeof task.outcome === 'string' ? task.outcome : null,
         isCompleted: Boolean(task.isCompleted),
         recordedValue: task.recordedValue != null ? String(task.recordedValue) : null,
         notes: task.notes != null ? String(task.notes) : null,
@@ -5949,7 +7280,19 @@ export class EmployeeAppVisitsService {
             actualEndDateTime: true,
             medicationRequired: true,
             notes: true,
-            visitPlanSlot: { select: { slotCode: true, medicationRoundCode: true, nightDuty: true } },
+            // Typed delivery record (D1 / RC11).
+            deliveryOutcome: true,
+            notDeliveredReasonCode: true,
+            notDeliveredNotes: true,
+            visitPlanSlot: {
+              select: {
+                slotCode: true,
+                medicationRoundCode: true,
+                nightDuty: true,
+                timeCritical: true,
+                timeToleranceMinutes: true,
+              },
+            },
           },
         },
         allocations: {
@@ -5990,7 +7333,14 @@ export class EmployeeAppVisitsService {
     }
 
     const primaryVisit = job.visits[0];
-    if (!primaryVisit) throw new BadRequestException('Visit has no scheduled visit rows');
+    if (!primaryVisit) {
+      // Can't happen for jobs created since RC9 (job and visit are written together); a
+      // data problem the carer can't fix, so tell them who can.
+      throw new ConflictException({
+        code: 'VISIT_NOT_SET_UP',
+        message: "This visit isn't set up yet. Call the office.",
+      });
+    }
 
     const metadata = this.parseMetadata(job.metadata);
     const employeeAppMeta =
@@ -6421,20 +7771,41 @@ export class EmployeeAppVisitsService {
     );
   }
 
-  private assertManualCheckInReason(dto: EmployeeAppVisitCheckInDto) {
-    if (normalizeCheckInMethod(dto.method) !== 'MANUAL') return;
-    const code = dto.manualOverrideReasonCode?.trim();
-    if (!code) {
-      validationError('A reason is required for manual check-in.');
-    }
-    if (code.toUpperCase() === 'OTHER' && !dto.manualOverrideNotes?.trim()) {
-      validationError('Notes are required when the manual reason is Other.');
-    }
+  /** RC2 / U10 / X1: the reason for a carer-app Manual check-in (null for other methods). */
+  private async resolveManualReasonForCheckIn(
+    dto: EmployeeAppVisitCheckInDto,
+    jobId: string,
+    employeeId: string,
+  ): Promise<ResolvedManualCheckInReason | null> {
+    if (normalizeCheckInMethod(dto.method) !== 'MANUAL') return null;
+    const [grant, catalogue] = await Promise.all([
+      this.checkInMethodGrants.findActiveAuthorised(jobId, employeeId),
+      this.prisma.visitManualAuthorisationReasonCatalog.findMany({
+        select: { code: true, label: true, requiresNotes: true, isActive: true },
+      }),
+    ]);
+    const verdict = resolveManualCheckInReason({
+      carerReasonCode: dto.manualOverrideReasonCode,
+      carerNotes: dto.manualOverrideNotes,
+      grant: grant ?? null,
+      catalogue,
+    });
+    if (!verdict.ok) validationError(verdict.message);
+    return verdict.reason;
+  }
+
+  /** RC2 / U10: the one manual-reason list (office catalogue) for the app's Manual check-in. */
+  private async manualCheckInReasonsForApp() {
+    return this.prisma.visitManualAuthorisationReasonCatalog.findMany({
+      where: { isActive: true },
+      orderBy: [{ sortOrder: 'asc' }, { label: 'asc' }],
+      select: { code: true, label: true, requiresNotes: true },
+    });
   }
 
   private buildProgress(
     progress: { tasksDone: number; tasksTotal: number; obsCount?: number },
-    medProgress?: { dueCount: number; givenCount: number },
+    medProgress?: { dueCount: number; givenCount: number; recordedCount?: number },
   ) {
     const tasksPercent =
       progress.tasksTotal === 0
@@ -6447,6 +7818,8 @@ export class EmployeeAppVisitsService {
       tasksPercent,
       medsDone: medProgress?.givenCount ?? 0,
       medsTotal: medProgress?.dueCount ?? 0,
+      // RT6: doses with any outcome (a refusal included), the clock-out rule's first check.
+      medsRecorded: medProgress?.recordedCount ?? medProgress?.givenCount ?? 0,
       medsLabel:
         medProgress != null
           ? `${medProgress.givenCount}/${medProgress.dueCount}`
@@ -6562,6 +7935,39 @@ export class EmployeeAppVisitsService {
    * When an Obs-linked visit task is completed with a reading, mirror it into observations
    * so Tasks + Obs tabs stay consistent.
    */
+  /**
+   * TK3: an entry above the office's per-entry maximum. Refused only when the carer did not
+   * confirm and the office chose "Refuse"; otherwise returns what to keep on the payload.
+   */
+  private async checkObservationEntryMax(input: {
+    serviceUserId: string;
+    observationTypeCode: string;
+    payload: Record<string, unknown>;
+    numericValue: number | null | undefined;
+    confirmed: boolean;
+  }): Promise<Record<string, unknown> | null> {
+    const policy = await this.observationEntryMaxPolicyFor(input.serviceUserId);
+    const result = evaluateObservationEntryMax({ ...input, ...policy });
+    if (result.reject) {
+      throw new BadRequestException({
+        code: 'OBS_ENTRY_ABOVE_MAX',
+        message: observationEntryMaxMessage(result.over),
+        over: result.over,
+      });
+    }
+    return result.mark;
+  }
+
+  private async observationEntryMaxPolicyFor(serviceUserId: string) {
+    if (!this.carePolicies) {
+      return {
+        limits: Object.fromEntries(OBS_ENTRY_MAX_FIELDS.map((f) => [f.ruleKey, f.default])),
+        unconfirmed: 'ACCEPT_AND_MARK',
+      };
+    }
+    return this.carePolicies.observationEntryMaxPolicy(serviceUserId);
+  }
+
   private async syncObservationFromCompletedTask(input: {
     employeeId: string;
     jobId: string;
@@ -6572,8 +7978,10 @@ export class EmployeeAppVisitsService {
     flagsJson?: unknown;
     recordedValue?: string | null;
     notes?: string | null;
+    payloadExtra?: Record<string, unknown> | null;
   }) {
     await syncObservationFromCompletedVisitTask(this.prisma, {
+      payloadExtra: input.payloadExtra,
       serviceUserId: input.serviceUserId,
       jobId: input.jobId,
       visitId: input.visitId,
@@ -6604,6 +8012,8 @@ export class EmployeeAppVisitsService {
     medicationRoundCode?: string | null;
   }) {
     if (!input.visitEnd) return;
+    // X22: the organisation (or client) may want the carer to sign the task off separately.
+    if ((await this.medicationPromptTask(input.serviceUserId)) !== 'AUTO_FROM_MAR') return;
 
     const visitDate = dayKeyInTimeZone(input.visitStart, input.timeZone);
     const { start, end } = operationalDayBounds(visitDate, input.timeZone);
@@ -6631,6 +8041,7 @@ export class EmployeeAppVisitsService {
       },
       select: {
         id: true,
+        medicationName: true,
         ...VISIT_DUE_MEDICATION_SELECT,
         schedules: {
           where: { deletedAt: null, isActive: true, dueTime: { not: null } },
@@ -6644,16 +8055,16 @@ export class EmployeeAppVisitsService {
     const dueCount = dueMeds.length;
     if (dueCount === 0) return;
 
-    // Count medicines whose dose on THIS visit is given: several records for one dose
-    // are one medicine, and another dose of the same medicine that day does not count.
+    // X22: the latest record of each medicine's dose for THIS visit (several records for one dose
+    // are one medicine; another dose of the same medicine that day does not count). Any recorded
+    // outcome answers the prompt; a dose not given makes the task Partial (RT6 / D47).
     const visitWindow = { startHm, endHm };
-    const givenCount = pickVisitDoseRecords(
+    const picked = pickVisitDoseRecords(
       await this.prisma.medicationAdministrationEvent.findMany({
         where: {
           serviceUserId: input.serviceUserId,
           deletedAt: null,
           supersededAt: null,
-          status: MedicationAdministrationStatus.GIVEN,
           OR: [
             { scheduledDateTime: { gte: start, lte: end } },
             { actualDateTime: { gte: start, lte: end } },
@@ -6661,12 +8072,16 @@ export class EmployeeAppVisitsService {
           serviceUserMedicationId: { in: dueMeds.map((m) => m.id) },
         },
         orderBy: { createdAt: 'desc' },
-        select: VISIT_DOSE_RECORD_SELECT,
+        select: { ...VISIT_DOSE_RECORD_SELECT, status: true },
       }),
       new Map(dueMeds.map((m) => [m.id, dueTimesInVisitWindow(m.schedules, visitWindow)])),
       { visitId: input.visitId, window: visitWindow, timeZone: input.timeZone },
-    ).size;
-    if (givenCount < dueCount) return;
+    );
+    const fromMar = medicationPromptOutcomeFromMar(
+      dueMeds.map((m) => ({ medicationId: m.id, name: m.medicationName })),
+      new Map([...picked].map(([id, r]) => [id, r.status])),
+    );
+    if (!fromMar) return;
 
     // Visit tasks attach by clock window, same as the medicines checked above.
     const assignments = await this.loadVisitWindowAssignments({
@@ -6705,12 +8120,26 @@ export class EmployeeAppVisitsService {
           medicationRoundCode:
             input.medicationRoundCode ?? match.medicationRoundCode ?? undefined,
           isAdHoc: false,
-          isCompleted: true,
-          recordedValue: 'COMPLETED',
-          notes: null,
+          isCompleted: fromMar.outcome === 'COMPLETED',
+          recordedValue: fromMar.outcome,
+          outcome: fromMar.outcome,
+          notes: fromMar.notes,
           completedAt: now,
           completedById: input.completedById ?? input.employeeId,
         },
+      });
+      // Same visit history as a carer's task save, credited to the same carer.
+      await this.visitTimeline.upsertEvent({
+        scheduledJobId: input.jobId,
+        eventType: 'task',
+        sourceType: 'task',
+        sourceId: match.id,
+        title: String(match.task.name ?? 'Task').trim() || 'Task',
+        detail: `${taskOutcomeTimelineDetail(fromMar.outcome)} (from the MAR)`,
+        tone: taskOutcomeTimelineTone(fromMar.outcome),
+        occurredAt: now,
+        createdByEmployeeId: input.completedById ?? input.employeeId,
+        writeIdempotencyKey: `mar-auto:${input.jobId}:${match.id}`,
       });
     }
   }
@@ -6759,6 +8188,8 @@ export class EmployeeAppVisitsService {
         data: {
           isCompleted: true,
           recordedValue: input.valueLabel?.trim() || existing.recordedValue,
+          outcome: 'COMPLETED',
+          outcomeReasonCode: null,
           notes: input.notes?.trim() || existing.notes,
           completedAt: now,
           completedById: input.employeeId,
@@ -6776,6 +8207,7 @@ export class EmployeeAppVisitsService {
         isAdHoc: false,
         isCompleted: true,
         recordedValue: input.valueLabel?.trim() || null,
+        outcome: 'COMPLETED',
         notes: input.notes?.trim() || null,
         completedAt: now,
         completedById: input.employeeId,
@@ -6790,7 +8222,14 @@ export class EmployeeAppVisitsService {
     );
     const { start, end } = operationalDayBounds(visitDate, ctx.timeZone);
     const visitWindow = this.resolveVisitMedicationHmWindow(ctx);
-    if (!visitWindow) return { dueCount: 0, givenCount: 0 };
+    const none = { dueCount: 0, givenCount: 0, recordedCount: 0, notGiven: [], notRecorded: [] } as {
+      dueCount: number;
+      givenCount: number;
+      recordedCount: number;
+      notGiven: Array<{ name: string; status: MedicationAdministrationStatus }>;
+      notRecorded: string[];
+    };
+    if (!visitWindow) return none;
 
     const meds = await this.prisma.serviceUserMedication.findMany({
       where: {
@@ -6812,6 +8251,7 @@ export class EmployeeAppVisitsService {
       },
       select: {
         id: true,
+        medicationName: true,
         ...VISIT_DUE_MEDICATION_SELECT,
         schedules: {
           where: { deletedAt: null, isActive: true, dueTime: { not: null } },
@@ -6824,17 +8264,19 @@ export class EmployeeAppVisitsService {
       (m) => filterSchedulesDueOnVisit(m, visitDate, visitWindow).length > 0,
     );
     const dueCount = dueMeds.length;
-    if (dueCount === 0) return { dueCount: 0, givenCount: 0 };
+    if (dueCount === 0) return none;
 
-    // Count medicines whose dose on THIS visit is given: several records for one dose
-    // are one medicine, and another dose of the same medicine that day does not count.
-    const givenCount = pickVisitDoseRecords(
+    // RT6: the visit's dose per medicine, matched exactly as the MAR list matches it (pickVisitDoseRecords):
+    // the latest current record with an outcome. Several records for one dose are one medicine, and
+    // another dose of the same medicine that day does not count. "Recorded" is any outcome (given,
+    // refused, held, not given, missed); "given" is the subset the outcome GIVEN.
+    const picked = pickVisitDoseRecords(
       await this.prisma.medicationAdministrationEvent.findMany({
         where: {
           serviceUserId: ctx.job.serviceUserId,
           deletedAt: null,
           supersededAt: null,
-          status: MedicationAdministrationStatus.GIVEN,
+          ...VISIT_DOSE_HAS_OUTCOME,
           OR: [
             { scheduledDateTime: { gte: start, lte: end } },
             { actualDateTime: { gte: start, lte: end } },
@@ -6842,13 +8284,19 @@ export class EmployeeAppVisitsService {
           serviceUserMedicationId: { in: dueMeds.map((m) => m.id) },
         },
         orderBy: { createdAt: 'desc' },
-        select: VISIT_DOSE_RECORD_SELECT,
+        select: { ...VISIT_DOSE_RECORD_SELECT, status: true },
       }),
       new Map(dueMeds.map((m) => [m.id, dueTimesInVisitWindow(m.schedules, visitWindow)])),
       { visitId: ctx.primaryVisit.id, window: visitWindow, timeZone: ctx.timeZone },
-    ).size;
+    );
+    const nameById = new Map(dueMeds.map((m) => [m.id, m.medicationName]));
+    const givenCount = [...picked.values()].filter((r) => r.status === MedicationAdministrationStatus.GIVEN).length;
+    const notGiven = [...picked.values()]
+      .filter((r) => r.status !== MedicationAdministrationStatus.GIVEN)
+      .map((r) => ({ name: nameById.get(r.serviceUserMedicationId) ?? 'Medicine', status: r.status }));
+    const notRecorded = dueMeds.filter((m) => !picked.has(m.id)).map((m) => m.medicationName);
 
-    return { dueCount, givenCount };
+    return { dueCount, givenCount, recordedCount: picked.size, notGiven, notRecorded };
   }
 
   /** Visit planned clock window as HH:mm in org TZ — used to attach meds by dueTime. */
@@ -6869,7 +8317,7 @@ export class EmployeeAppVisitsService {
 
   private async loadOverviewExtras(ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>) {
     const suId = ctx.job.serviceUserId;
-    const [allergies, openRisks, flash, carePlans, ia, progress, medProgress, bodyMapHandover, medSupport, sosAlerts, iaSubmissionMeta] =
+    const [allergies, openRiskRows, flash, carePlans, ia, progress, medProgress, bodyMapHandover, medSupport, sosAlerts, iaSubmissionMeta] =
       await Promise.all([
         this.loadAllergies(suId),
         this.prisma.initialAssessmentRiskRecord.findMany({
@@ -6887,7 +8335,7 @@ export class EmployeeAppVisitsService {
               ],
             },
           },
-          select: { riskType: true, riskLevel: true, description: true },
+          select: { riskType: true, riskLevel: true, description: true, supersededBySubmissionId: true },
         }),
         this.prisma.serviceUserFlashMessage.findFirst({
           where: { serviceUserId: suId, ...activeServiceUserFlashMessageWhere() },
@@ -6924,7 +8372,9 @@ export class EmployeeAppVisitsService {
         findCarerVisibleIa(this.prisma, suId, { metadata: true }),
       ]);
 
-    const riskTags = openRisks.map((r) => ({
+    // DC1: the current risks only, and one header chip per risk type (the highest level).
+    const openRisks = currentCarerRisks(openRiskRows);
+    const riskTags = onePerRiskType(openRisks).map((r) => ({
       id: r.riskType.toLowerCase(),
       label: riskLabel(r.riskType),
       tone: 'warning' as Tone,
@@ -7102,6 +8552,7 @@ export class EmployeeAppVisitsService {
           howAssisted: true,
           isControlledMedication: true,
           timeCritical: true,
+          timeToleranceMinutes: true,
           medicationPackId: true,
           status: true,
           ...VISIT_DUE_MEDICATION_SELECT,
@@ -7141,6 +8592,7 @@ export class EmployeeAppVisitsService {
           howAssisted: true,
           isControlledMedication: true,
           timeCritical: true,
+          timeToleranceMinutes: true,
           prnMinGapHours: true,
           prnMaxDosesIn24Hours: true,
           prnMaxDosePerTime: true,
@@ -7188,6 +8640,7 @@ export class EmployeeAppVisitsService {
                   howAssisted: true,
                   isControlledMedication: true,
                   timeCritical: true,
+                  timeToleranceMinutes: true,
                   route: { select: { name: true } },
                   medicationPack: { select: { adminRules: true } },
                   ...VISIT_DUE_MEDICATION_SELECT,
@@ -7243,6 +8696,7 @@ export class EmployeeAppVisitsService {
                 serviceUserId: ctx.job.serviceUserId,
                 deletedAt: null,
                 supersededAt: null,
+                ...VISIT_DOSE_HAS_OUTCOME,
                 serviceUserMedicationId: { in: medIds },
                 OR: [
                   { scheduledDateTime: { gte: start, lte: end } },
@@ -7343,13 +8797,16 @@ export class EmployeeAppVisitsService {
     // "recorded" status must be scoped to THIS visit, otherwise a PRN given in
     // an earlier same-day visit would wrongly show as already given here.
     const prnEventThisVisit = new Map<string, (typeof events)[number]>();
+    // MD3: every PRN dose of this visit, so a second dose can be recorded and each one changed.
+    const prnEventsThisVisit = new Map<string, (typeof events)[number][]>();
     for (const e of events) {
-      if (
-        e.isPrn &&
-        e.visitId === ctx.primaryVisit.id &&
-        !prnEventThisVisit.has(e.serviceUserMedicationId)
-      ) {
-        prnEventThisVisit.set(e.serviceUserMedicationId, e);
+      if (e.isPrn && e.visitId === ctx.primaryVisit.id) {
+        if (!prnEventThisVisit.has(e.serviceUserMedicationId)) {
+          prnEventThisVisit.set(e.serviceUserMedicationId, e);
+        }
+        const list = prnEventsThisVisit.get(e.serviceUserMedicationId) ?? [];
+        list.push(e);
+        prnEventsThisVisit.set(e.serviceUserMedicationId, list);
       }
     }
 
@@ -7394,6 +8851,10 @@ export class EmployeeAppVisitsService {
       };
     };
 
+    // JRY-79 window on each row, so the app can ask for a reason before saving.
+    const marWindowSettings = parseMarSettings(
+      await this.prisma.organisationGeneralSettings.findFirst({ select: MAR_SETTINGS_SELECT }),
+    );
     const mapMed = (m: (typeof scheduledMeds)[number] | (typeof prnMeds)[number], isPrn: boolean) => {
       const dose = [m.dose, m.strength].filter(Boolean).join(' ') || null;
       const route = m.route?.name ?? null;
@@ -7429,12 +8890,24 @@ export class EmployeeAppVisitsService {
       const dueTime =
         'schedules' in m && m.schedules[0]?.dueTime ? String(m.schedules[0].dueTime) : null;
       const scheduledDoseId = isPrn ? `${m.id}:prn` : `${m.id}:${dueTime ?? 'dose'}`;
+      // MD6 / JRY-79: the dose's due instant and its window (same rule as the write).
+      const rowDueAt =
+        !isPrn && dueTime ? doseDueAt(ctx.primaryVisit.scheduledStartDateTime, formatHm(dueTime), ctx.timeZone) : null;
+      const rowTolerance = isPrn
+        ? null
+        : marDoseWindowForMedicine(m, 0, marWindowSettings).toleranceMinutes;
       const prnInfo = isPrn && 'prnMinGapHours' in m ? prnInfoFor(m) : null;
       const relatedAllergy = allergyHit ? allergyMatches.map((x) => x.allergy).join(', ') : null;
 
       return {
         id: m.id,
         scheduledDoseId,
+        /** MD6 / JRY-79: when this dose is due and the window either side (minutes); null for PRN. */
+        dueAt: rowDueAt?.toISOString() ?? null,
+        toleranceMinutes: rowTolerance,
+        windowStart: rowDueAt && rowTolerance != null ? new Date(rowDueAt.getTime() - rowTolerance * 60_000).toISOString() : null,
+        windowEnd: rowDueAt && rowTolerance != null ? new Date(rowDueAt.getTime() + rowTolerance * 60_000).toISOString() : null,
+        doseWindowMode: isPrn ? null : marWindowSettings.windowMode,
         name: m.medicationName,
         strength: m.strength ?? null,
         dose: m.dose ?? null,
@@ -7453,6 +8926,18 @@ export class EmployeeAppVisitsService {
         medicationStatus,
         countsTowardScheduledProgress: !isPrn,
         prnInfo,
+        /** MD3: PRN doses already recorded on this visit (newest first); each key changes that dose. */
+        prnDosesThisVisit: isPrn
+          ? (prnEventsThisVisit.get(m.id) ?? []).map((e) => ({
+              recordId: e.id,
+              scheduledDoseId: `${m.id}:prn:${e.id}`,
+              timeGiven: e.timeGiven ?? null,
+              statusCode: e.statusCode ?? null,
+              prnReason: e.prnReason ?? null,
+            }))
+          : [],
+        /** MD3: send this key to record another PRN dose (gap and 24-hour limits still checked). */
+        recordAnotherDoseId: isPrn ? `${m.id}:prn:new` : null,
         // Flat copies of the PRN lines the carer app shows on the row and the dose sheet.
         lastAdministrationLabel: prnInfo?.summary ?? null,
         minIntervalLabel: prnInfo?.minIntervalLabel ?? null,
@@ -7647,15 +9132,32 @@ export class EmployeeAppVisitsService {
     if (progress.tasksTotal > 0 && progress.tasksDone < progress.tasksTotal) {
       contractError(
         'REQUIRED_TASKS_INCOMPLETE',
-        `Required tasks incomplete (${progress.tasksDone}/${progress.tasksTotal})`,
+        `Required tasks incomplete (${progress.tasksDone}/${progress.tasksTotal}). Record the remaining tasks, or choose Partially met.`,
       );
     }
 
-    if (medProgress.dueCount > 0 && medProgress.givenCount < medProgress.dueCount) {
-      contractError(
-        'OUTSTANDING_MEDICATION',
-        `Outstanding medication (${medProgress.givenCount}/${medProgress.dueCount})`,
-      );
+    // RT6: one rule with the MAR list. A dose with no outcome is always outstanding; a dose refused,
+    // held or not given blocks "Fully met" only when MED_FULLY_MET_DOSES is "every dose given".
+    if (medProgress.dueCount > 0 && medProgress.recordedCount < medProgress.dueCount) {
+      throw new ConflictException({
+        code: 'OUTSTANDING_MEDICATION',
+        reason: 'NOT_RECORDED',
+        message: `Outstanding medication (${medProgress.recordedCount}/${medProgress.dueCount} recorded: ${medProgress.notRecorded.join(', ')} still to record). Record the remaining doses, or choose Partially met.`,
+        medicines: medProgress.notRecorded,
+      });
+    }
+    if (
+      medProgress.dueCount > 0 &&
+      medProgress.givenCount < medProgress.dueCount &&
+      (await this.medFullyMetDoses(ctx.job.serviceUserId)) === 'GIVEN'
+    ) {
+      const list = medProgress.notGiven.map((m) => `${m.name}: ${humaniseCode(m.status).toLowerCase()}`).join(', ');
+      throw new ConflictException({
+        code: 'OUTSTANDING_MEDICATION',
+        reason: 'NOT_GIVEN',
+        message: `Every dose is recorded, but not all were given (${list}). Choose Partially met.`,
+        medicines: medProgress.notGiven.map((m) => m.name),
+      });
     }
 
     void dto;
@@ -7842,7 +9344,9 @@ function mapUiStatus(
   }
   if (
     jobStatus === ScheduledJobStatus.COMPLETED ||
+    jobStatus === ScheduledJobStatus.NOT_DELIVERED ||
     visitStatus === ScheduledVisitStatus.COMPLETED ||
+    visitStatus === ScheduledVisitStatus.NOT_DELIVERED ||
     visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED
   ) {
     return 'completed';
@@ -7865,11 +9369,13 @@ export function isVisitClosedForCarerSos(
 ): boolean {
   return (
     visitStatus === ScheduledVisitStatus.COMPLETED ||
+    visitStatus === ScheduledVisitStatus.NOT_DELIVERED ||
     visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
     visitStatus === ScheduledVisitStatus.CANCELLED ||
     visitStatus === ScheduledVisitStatus.CALLED_OFF ||
     visitStatus === ScheduledVisitStatus.MISSED ||
     jobStatus === ScheduledJobStatus.COMPLETED ||
+    jobStatus === ScheduledJobStatus.NOT_DELIVERED ||
     jobStatus === ScheduledJobStatus.PARTIALLY_COMPLETED ||
     jobStatus === ScheduledJobStatus.CANCELLED ||
     jobStatus === ScheduledJobStatus.CALLED_OFF ||

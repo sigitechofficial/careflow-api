@@ -23,6 +23,9 @@ import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
+import { combineOperationalDateAndHm, dayKeyInTimeZone } from '../common/utils/operational-day.util';
+import { yearInTimeZone } from '../common/utils/uk-date-label.util';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 import {
   AWARENESS_TOLERANCE_MS,
   CQC_NOTIFICATION_TARGET_HOURS,
@@ -271,7 +274,13 @@ export class CqcNotificationsService {
     }
     const now = new Date();
     const soon = new Date(now.getTime() + 4 * 3600_000);
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    // "This month" is the organisation's month, not the server's (RC17).
+    const timeZone = await loadOperationalTimeZone(this.prisma);
+    const monthStart = combineOperationalDateAndHm(
+      `${dayKeyInTimeZone(now, timeZone).slice(0, 7)}-01`,
+      '00:00',
+      timeZone,
+    );
     const open = { status: { in: OPEN_CQC_NOTIFICATION_STATUSES } };
     const count = (extra: Prisma.CqcNotificationWhereInput) =>
       this.prisma.cqcNotification.count({ where: { AND: [...and, extra] } });
@@ -403,7 +412,8 @@ export class CqcNotificationsService {
         : dto.eventOccurredAt
           ? this.date(dto.eventOccurredAt, 'eventOccurredAt')!
           : null;
-    const year = becameAwareAt.getFullYear();
+    // Reference numbers run per organisation year (RC17).
+    const year = yearInTimeZone(becameAwareAt, await loadOperationalTimeZone(this.prisma));
     const created = await this.prisma.$transaction(async (tx) => {
       const referenceNumber = await this.allocateReference(tx, year);
       return tx.cqcNotification.create({
@@ -1340,7 +1350,12 @@ export class CqcNotificationsService {
     const knownBy = known.length
       ? new Date(Math.min(...known.map((d) => d.getTime())))
       : null;
-    const problem = awarenessProblem(aware, knownBy, new Date());
+    const problem = awarenessProblem(
+      aware,
+      knownBy,
+      new Date(),
+      await loadOperationalTimeZone(this.prisma),
+    );
     if (problem) throw new BadRequestException(problem);
   }
 

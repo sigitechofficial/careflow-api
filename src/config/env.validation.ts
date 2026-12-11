@@ -155,6 +155,11 @@ class EnvironmentVariables {
   @IsString()
   MAIL_MODE?: string;
 
+  /** D33: outside production, real email and texts are sent only when this is "true". */
+  @IsOptional()
+  @IsString()
+  ALLOW_REAL_OUTBOUND_MESSAGES?: string;
+
   /** Survey text messages: `log` (default; masked number and length written to the log, nothing sent) | `off`. */
   @IsOptional()
   @IsString()

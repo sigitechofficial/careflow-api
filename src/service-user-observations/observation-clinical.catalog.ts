@@ -1,4 +1,5 @@
 /** Wave-2 clinical observation payloads: NEWS2, wellbeing, ABC, seizure, urinalysis, infection. */
+import { parseNews2Payload, scoreNews2 } from './observation-classifier';
 
 const EMPLOYEE_STRUCTURED_PAYLOAD_TYPES = new Set([
   'SLEEP',
@@ -63,27 +64,13 @@ export function extractWellbeingScoresFromPayload(payload: unknown): WellbeingSc
   return out;
 }
 
-export function calculateNews2Score(payload: Record<string, unknown>): number | null {
-  const rr = toNum(payload.respirationRate);
-  const spo2 = toNum(payload.oxygenSaturation);
-  const sys = toNum(payload.systolic);
-  const pulse = toNum(payload.pulse);
-  const temp = toNum(payload.temperature);
-  const air = typeof payload.airOrOxygen === 'string' ? payload.airOrOxygen.trim() : '';
-  const con = typeof payload.consciousness === 'string' ? payload.consciousness.trim() : '';
-  if (rr == null || spo2 == null || sys == null || pulse == null || temp == null || !air || !con) {
-    return null;
-  }
-
-  const scoreRr = rr <= 8 ? 3 : rr <= 11 ? 1 : rr <= 20 ? 0 : rr <= 24 ? 2 : 3;
-  const scoreSpo2 = spo2 <= 91 ? 3 : spo2 <= 93 ? 2 : spo2 <= 95 ? 1 : 0;
-  const scoreO2 = air === 'OXYGEN' ? 2 : 0;
-  const scoreSys = sys <= 90 ? 3 : sys <= 100 ? 2 : sys <= 110 ? 1 : sys <= 219 ? 0 : 3;
-  const scorePulse =
-    pulse <= 40 ? 3 : pulse <= 50 ? 1 : pulse <= 90 ? 0 : pulse <= 110 ? 1 : pulse <= 130 ? 2 : 3;
-  const scoreCon = con === 'A' ? 0 : 3;
-  const scoreTemp = temp <= 35.0 ? 3 : temp <= 36.0 ? 1 : temp <= 38.0 ? 0 : temp <= 39.0 ? 1 : 2;
-  return scoreRr + scoreSpo2 + scoreO2 + scoreSys + scorePulse + scoreCon + scoreTemp;
+/** NEWS2 total (RCP 2017), Scale 1. One scorer for the whole API: see observation-classifier.ts. */
+export function calculateNews2Score(
+  payload: Record<string, unknown>,
+  opts: { scale2?: boolean } = {},
+): number | null {
+  const params = parseNews2Payload(payload);
+  return params ? scoreNews2(params, opts).total : null;
 }
 
 export function formatClinicalObservationValue(

@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { DEFAULT_CARER_UNSYNCED_REMINDER_MINUTES } from '../care-policies/care-policy.catalog';
 import {
   AllocationStatus,
   MedicationRecordStatus,
@@ -26,6 +28,7 @@ import {
 import { loadVisitRefsByScheduledVisitIds } from '../scheduling/visit-ref-lookup.util';
 import { VisitReconciliationsService } from '../billing/visit-reconciliations.service';
 import { carerHomeUiStatus, resolveCarerRole } from './employee-app-multi-carer.util';
+import { isNotDeliveredStatus } from '../scheduling/visit-status-groups.util';
 import {
   loadVisitTaskPlacement,
 } from '../visit-tasks/visit-task-window.util';
@@ -38,6 +41,16 @@ const ACTIVE_ALLOCATION: AllocationStatus[] = [
 
 /** Draft jobs stay hidden; cancelled/called-off appear as read-only list cards. */
 const EXCLUDED_JOB_STATUSES: ScheduledJobStatus[] = [ScheduledJobStatus.DRAFT];
+/** RT2: a visit from an earlier day in one of these states is finished, not open. */
+const CLOSED_JOB_STATUSES: ScheduledJobStatus[] = [
+  ScheduledJobStatus.DRAFT,
+  ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.PARTIALLY_COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
+  ScheduledJobStatus.CANCELLED,
+  ScheduledJobStatus.CALLED_OFF,
+  ScheduledJobStatus.MISSED,
+];
 
 type HomeVisitUiStatus =
   | 'in_progress'
@@ -61,12 +74,16 @@ export class EmployeeAppHomeService {
     private readonly prisma: PrismaService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
     private readonly visitReconciliations: VisitReconciliationsService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
 
   async getHome(employeeId: string, dateParam?: string) {
     const timeZone = await this.orgSettings.getOperationalTimezone();
     const date = this.resolveDate(dateParam, timeZone);
     const { start, end } = operationalDayBounds(date, timeZone);
+    // RT2 (run 23): on today's Home, a visit the carer is still clocked in to from an earlier day
+    // is returned too, so the app can show it and the carer can clock out.
+    const isToday = date === operationalTodayIso(new Date(), timeZone);
 
     const [allocations, hourlyRate] = await Promise.all([
       this.prisma.jobAllocation.findMany({
@@ -75,12 +92,37 @@ export class EmployeeAppHomeService {
           deletedAt: null,
           isActive: true,
           status: { in: ACTIVE_ALLOCATION },
-          scheduledJob: {
-            deletedAt: null,
-            isActive: true,
-            scheduledStartDateTime: { gte: start, lte: end },
-            status: { notIn: EXCLUDED_JOB_STATUSES },
-          },
+          OR: [
+            {
+              scheduledJob: {
+                deletedAt: null,
+                isActive: true,
+                scheduledStartDateTime: { gte: start, lte: end },
+                status: { notIn: EXCLUDED_JOB_STATUSES },
+              },
+            },
+            ...(isToday
+              ? [
+                  {
+                    actualEndDateTime: null,
+                    scheduledJob: {
+                      deletedAt: null,
+                      isActive: true,
+                      scheduledStartDateTime: { lt: start },
+                      OR: [
+                        { status: ScheduledJobStatus.IN_PROGRESS },
+                        {
+                          status: { notIn: CLOSED_JOB_STATUSES },
+                          visits: {
+                            some: { deletedAt: null, isActive: true, status: ScheduledVisitStatus.STARTED },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ]
+              : []),
+          ],
         },
         orderBy: { scheduledJob: { scheduledStartDateTime: 'asc' } },
         include: {
@@ -158,7 +200,7 @@ export class EmployeeAppHomeService {
     ]);
 
     const now = new Date();
-    const visitRows = allocations.map((allocation) => {
+    const allRows = allocations.map((allocation) => {
       const job = allocation.scheduledJob;
       const primaryVisit = job.visits[0] ?? null;
       const su = job.serviceUser;
@@ -237,6 +279,8 @@ export class EmployeeAppHomeService {
         visitRef: null as string | null,
         clientId: su.id,
         status: uiStatus,
+        notDelivered:
+          isNotDeliveredStatus(primaryVisit?.status) || isNotDeliveredStatus(job.status),
         scheduledStart,
         scheduledEnd,
         scheduledStartIso,
@@ -262,17 +306,35 @@ export class EmployeeAppHomeService {
         taskProgress,
         address,
         durationMinutes: durationMinutes(startAt, endAt, job.estimatedDurationMinutes),
+        // SUM1-R: this carer's own clocked time (open visit: up to now).
+        clockedMinutes: carerClockedMinutes({
+          start: allocation.actualStartDateTime ?? primaryVisit?.actualStartDateTime ?? null,
+          end: allocation.actualEndDateTime ?? primaryVisit?.actualEndDateTime ?? null,
+          stillClockedIn: uiStatus === 'in_progress',
+          now,
+        }),
         travelMinutes: null as number | null,
         distanceMiles: null as number | null,
         nightDuty,
         nightDutyLabel: nightDutyAppLabel(nightDuty),
         isOvernight,
+        // RT2: still clocked in to a visit from an earlier day.
+        carriedOver: job.scheduledStartDateTime.getTime() < start.getTime(),
+        openSinceIso: (allocation.actualStartDateTime ?? primaryVisit?.actualStartDateTime ?? null)?.toISOString() ?? null,
+        openSinceLabel: (() => {
+          const since = allocation.actualStartDateTime ?? primaryVisit?.actualStartDateTime ?? null;
+          return since ? `${formatDayMonthInTimeZone(since, timeZone)}, ${formatHmInTimeZone(since, timeZone)}` : null;
+        })(),
       };
     });
+    // Earlier-day open visits are not part of today's list or totals: they come back as the
+    // active visit (when nothing today is in progress) and in openVisitsFromEarlierDays.
+    const visitRows = allRows.filter((r) => !r.carriedOver);
+    const carriedRows = allRows.filter((r) => r.carriedOver && r.status === 'in_progress');
 
     applyTravelBetweenVisits(visitRows);
 
-    const visitIds = visitRows
+    const visitIds = allRows
       .map((r) => r.visitId)
       .filter((id): id is string => Boolean(id));
     const visitRefById = await loadVisitRefsByScheduledVisitIds(this.prisma, visitIds);
@@ -283,7 +345,7 @@ export class EmployeeAppHomeService {
       );
       for (const [id, ref] of issued) visitRefById.set(id, ref);
     }
-    for (const row of visitRows) {
+    for (const row of allRows) {
       row.visitRef = row.visitId ? visitRefById.get(row.visitId) ?? null : null;
     }
 
@@ -306,6 +368,8 @@ export class EmployeeAppHomeService {
           lastName: row.lastName,
         },
         visitType: row.visitTypeShort,
+        /** VC1-N: the client's address, the same text as the active visit's directions.address. */
+        address: row.address.formatted || null,
         scheduledStart: row.scheduledStart,
         scheduledEnd: row.scheduledEnd,
         scheduledStartIso: row.scheduledStartIso,
@@ -313,9 +377,14 @@ export class EmployeeAppHomeService {
         subtitle: buildVisitSubtitle(row),
         travelMinutes: row.travelMinutes,
         distanceMiles: row.distanceMiles,
+        // `status` stays 'completed' for a not-delivered visit so every app build treats it as
+        // finished; the label and `deliveryStatus` say what happened (U13).
         status: row.status,
-        statusLabel: listStatusLabel(row.status, row.scheduledStart),
-        statusTone: statusTone(row.status),
+        deliveryStatus: row.notDelivered ? ('not_delivered' as const) : null,
+        statusLabel: row.notDelivered
+          ? 'Not delivered'
+          : listStatusLabel(row.status, row.scheduledStart),
+        statusTone: row.notDelivered ? ('danger' as const) : statusTone(row.status),
         tags,
         tasksDone: row.tasksDone,
         tasksTotal: row.tasksTotal,
@@ -329,7 +398,8 @@ export class EmployeeAppHomeService {
       };
     });
 
-    const activeRow = visitRows.find((v) => v.status === 'in_progress') ?? null;
+    const activeRow =
+      visitRows.find((v) => v.status === 'in_progress') ?? carriedRows[0] ?? null;
     const activeVisit = activeRow ? buildActiveVisit(activeRow) : null;
 
     const totalMinutes = visitRows
@@ -346,23 +416,53 @@ export class EmployeeAppHomeService {
         v.status === 'in_progress' ||
         v.status === 'needs_attention',
     ).length;
+    // SUM1-R: time actually clocked today (finished visits, plus the open one so far).
+    const clockedRows = visitRows.filter((v) => v.clockedMinutes != null);
+    const clockedMinutes = clockedRows.reduce((sum, v) => sum + (v.clockedMinutes ?? 0), 0);
+    // Pay is settled at visit reconciliation (overruns at planned time unless approved, short visits
+    // against the duration tolerance), so the Home estimate stays on planned time and says so.
     const estimatedPay =
       hourlyRate != null ? Math.round(hourlyRate * (totalMinutes / 60) * 100) / 100 : null;
+
+    // RC14: organisation rules the carer app applies on the phone (OF1 reminder).
+    const carerUnsyncedReminderMinutes = this.carePolicies
+      ? await this.carePolicies.carerUnsyncedReminderMinutes()
+      : DEFAULT_CARER_UNSYNCED_REMINDER_MINUTES;
 
     return {
       data: buildEmployeeAppHomeData({
         date,
         organisationTimezone: timeZone,
+        policies: { carerUnsyncedReminderMinutes },
         activeVisit,
+        openVisitsFromEarlierDays: carriedRows.map((r) => ({
+          jobId: r.jobId,
+          visitId: r.visitId,
+          visitRef: r.visitRef,
+          clientName: r.clientName,
+          visitType: r.visitTypeLong,
+          scheduledStartIso: r.scheduledStartIso,
+          openSince: r.openSinceIso,
+          message: `You are still clocked in to ${r.clientName}${r.openSinceLabel ? ` since ${r.openSinceLabel}` : ''}. Clock out of that visit.`,
+        })),
         visits,
         endOfShift: {
           enabled: totalCount > 0,
           durationLabel: formatDurationLabel(totalMinutes),
+          plannedMinutes: totalMinutes,
+          clockedMinutes: clockedRows.length ? clockedMinutes : null,
+          clockedLabel: clockedRows.length ? formatDurationLabel(clockedMinutes) : null,
           estimatedPay,
+          estimatedPayBasis: 'PLANNED',
           estimatedPayLabel: estimatedPay != null ? formatGbp(estimatedPay) : null,
           currency: 'GBP',
           outstandingCount,
-          subtitle: buildEndOfShiftSubtitle(totalMinutes, estimatedPay, outstandingCount),
+          subtitle: buildEndOfShiftSubtitle(
+            clockedRows.length ? clockedMinutes : null,
+            totalMinutes,
+            estimatedPay,
+            outstandingCount,
+          ),
         },
       }),
     };
@@ -498,6 +598,7 @@ export class EmployeeAppHomeService {
           scheduledJobId: true,
           assignmentId: true,
           isCompleted: true,
+          outcome: true,
           recordedValue: true,
           notes: true,
         },
@@ -534,6 +635,8 @@ type VisitRow = {
   visitRef?: string | null;
   clientId: string;
   status: HomeVisitUiStatus;
+  /** Closed as NOT_DELIVERED (D1): finished (`status: 'completed'`), but care did not happen. */
+  notDelivered: boolean;
   scheduledStart: string;
   scheduledEnd: string | null;
   scheduledStartIso: string;
@@ -564,14 +667,34 @@ type VisitRow = {
   nightDuty: ReturnType<typeof resolveStoredNightDuty>;
   nightDutyLabel: string | null;
   isOvernight: boolean;
+  /** RT2: still clocked in to a visit from an earlier day. */
+  carriedOver: boolean;
+  openSinceIso: string | null;
+  openSinceLabel: string | null;
 };
+
+/** UI2-S: "45 min", "1 hour", "1 h 30 min" from the planned start and end; null when unknown. */
+export function plannedLengthLabel(startIso: string | null, endIso: string | null): string | null {
+  if (!startIso || !endIso) return null;
+  const minutes = Math.round((new Date(endIso).getTime() - new Date(startIso).getTime()) / 60_000);
+  if (!Number.isFinite(minutes) || minutes <= 0) return null;
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (m === 0) return h === 1 ? '1 hour' : `${h} hours`;
+  return `${h} h ${m} min`;
+}
 
 function buildActiveVisit(row: VisitRow) {
   const allergiesLabel =
     row.allergyNames.length > 0 ? `Allergies: ${row.allergyNames.join(', ')}` : null;
+  // UI2-S (run 31): no raw elapsed minutes ("· 1890 min") in the card's text. An in-progress visit
+  // shows when it was opened (a visit left open from an earlier day) or its planned length; the
+  // numbers stay in elapsedMinutes / scheduled times for the app's own wording.
   const subtitleParts = [row.visitTypeLong];
-  if (row.elapsedMinutes != null) subtitleParts.push(`${row.elapsedMinutes} min`);
-  else if (row.travelMinutes != null) subtitleParts.push(`${row.travelMinutes} min`);
+  const planned = plannedLengthLabel(row.scheduledStartIso, row.scheduledEndIso);
+  if (row.carriedOver && row.openSinceLabel) subtitleParts.push(`since ${row.openSinceLabel}`);
+  else if (planned) subtitleParts.push(planned);
   if (row.distanceMiles != null) subtitleParts.push(`${row.distanceMiles} mi`);
 
   const mapsUrl =
@@ -626,7 +749,16 @@ function buildActiveVisit(row: VisitRow) {
     nightDuty: row.nightDuty,
     nightDutyLabel: row.nightDutyLabel,
     isOvernight: row.isOvernight,
+    // RT2: a visit left open from an earlier day (the app shows a "still clocked in" banner).
+    carriedOver: row.carriedOver,
+    openSince: row.carriedOver ? row.openSinceIso : null,
+    carriedOverLabel:
+      row.carriedOver && row.openSinceLabel ? `Still clocked in since ${row.openSinceLabel}` : null,
   };
+}
+
+function formatDayMonthInTimeZone(at: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone }).format(at);
 }
 
 function buildVisitSubtitle(row: VisitRow): string {
@@ -705,13 +837,19 @@ export function buildEmployeeAppHomeData(input: {
   date: string;
   organisationTimezone: string;
   activeVisit: ReturnType<typeof buildActiveVisit> | null;
+  /** RT2: visits still clocked in from an earlier day. */
+  openVisitsFromEarlierDays?: Array<Record<string, unknown>>;
   visits: Array<Record<string, unknown>>;
   endOfShift: Record<string, unknown>;
+  /** RC14 organisation rules the app applies on the phone. */
+  policies?: { carerUnsyncedReminderMinutes: number | null };
 }) {
   return {
     date: input.date,
     organisationTimezone: input.organisationTimezone,
+    ...(input.policies ? { policies: input.policies } : {}),
     activeVisit: input.activeVisit,
+    openVisitsFromEarlierDays: input.openVisitsFromEarlierDays ?? [],
     visits: input.visits,
     endOfShift: input.endOfShift,
   };
@@ -735,9 +873,12 @@ function mapUiStatus(
   if (
     jobStatus === ScheduledJobStatus.COMPLETED ||
     jobStatus === ScheduledJobStatus.PARTIALLY_COMPLETED ||
+    jobStatus === ScheduledJobStatus.NOT_DELIVERED ||
     visitStatus === ScheduledVisitStatus.COMPLETED ||
-    visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED
+    visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
+    visitStatus === ScheduledVisitStatus.NOT_DELIVERED
   ) {
+    // Finished. A not-delivered visit is labelled separately by the caller (D1).
     return 'completed';
   }
   if (jobStatus === ScheduledJobStatus.MISSED || visitStatus === ScheduledVisitStatus.MISSED) {
@@ -790,6 +931,19 @@ function durationMinutes(startAt: Date, endAt: Date | null, estimated: number | 
   return 30;
 }
 
+/** SUM1-R: minutes this carer was clocked in; null before clock-in. */
+export function carerClockedMinutes(input: {
+  start: Date | null;
+  end: Date | null;
+  stillClockedIn: boolean;
+  now: Date;
+}): number | null {
+  if (!input.start) return null;
+  const end = input.end ?? (input.stillClockedIn ? input.now : null);
+  if (!end) return null;
+  return Math.max(0, Math.round((end.getTime() - input.start.getTime()) / 60_000));
+}
+
 function formatDurationLabel(totalMinutes: number): string {
   const h = Math.floor(totalMinutes / 60);
   const m = totalMinutes % 60;
@@ -802,13 +956,17 @@ function formatGbp(amount: number): string {
   return `£${amount.toFixed(2)}`;
 }
 
-function buildEndOfShiftSubtitle(
-  totalMinutes: number,
+/** SUM1-R: clocked time first; planned time named as planned (never passed off as worked). */
+export function buildEndOfShiftSubtitle(
+  clockedMinutes: number | null,
+  plannedMinutes: number,
   estimatedPay: number | null,
   outstandingCount: number,
 ): string {
-  const parts = [formatDurationLabel(totalMinutes)];
-  if (estimatedPay != null) parts.push(`${formatGbp(estimatedPay)} est. pay`);
+  const parts: string[] = [];
+  if (clockedMinutes != null) parts.push(`${formatDurationLabel(clockedMinutes)} clocked`);
+  parts.push(`${formatDurationLabel(plannedMinutes)} planned`);
+  if (estimatedPay != null) parts.push(`${formatGbp(estimatedPay)} est. pay (planned time)`);
   parts.push(`${outstandingCount} outstanding`);
   return parts.join(' · ');
 }

@@ -134,6 +134,7 @@ export function fullVisitMessage(activeCarers: number, requiredCarers: number): 
 const CLOSED_JOB_STATUSES = new Set([
   'COMPLETED',
   'PARTIALLY_COMPLETED',
+  'NOT_DELIVERED',
   'MISSED',
   'CANCELLED',
   'CALLED_OFF',

@@ -1,3 +1,10 @@
+import { FLUID_DRINK_TYPES } from '../service-user-observations/observation-fluid.util';
+import {
+  BOWEL_AMOUNT,
+  BOWEL_BLOOD,
+  BOWEL_COLOUR,
+} from '../service-user-observations/observation-bowel.util';
+
 /**
  * Enterprise carer-app Obs catalog: picker sections, form schemas, units, ranges.
  * Clinical content lives here (and DB observation types / vital ranges) — not on mobile.
@@ -34,6 +41,11 @@ export type EmployeeAppObsBounds = {
   warningMax: number | null;
   criticalMin: number | null;
   criticalMax: number | null;
+  /** OB-V1: outside this the server refuses the reading as not possible. */
+  plausibleMin?: number | null;
+  plausibleMax?: number | null;
+  /** OB-V2: the server's critical limits are inclusive (a reading equal to the limit is critical). */
+  criticalInclusive?: boolean;
   /** Secondary component bounds (e.g. BP diastolic). */
   secondary?: {
     key: string;
@@ -46,6 +58,8 @@ export type EmployeeAppObsBounds = {
     criticalMin: number | null;
     criticalMax: number | null;
     normalRangeLabel: string | null;
+    plausibleMin?: number | null;
+    plausibleMax?: number | null;
   } | null;
 };
 
@@ -209,7 +223,7 @@ function numericField(
         ? 'Enter e.g. 72'
         : unit === '%'
           ? 'Enter e.g. 96'
-          : unit === 'rpm'
+          : unit === 'rpm' || unit === 'breaths/min'
             ? 'Enter e.g. 16'
             : unit === '°C' || unit === 'C'
               ? 'Enter e.g. 36.6'
@@ -244,22 +258,75 @@ function notesField(required = false): EmployeeAppObsFormField {
   };
 }
 
+/**
+ * OB-V2 (run 20): no invented bands. Before, warning and critical were the normal range padded by
+ * 15 % of its width, so the app and the server disagreed (pulse 400 was "not critical"). Without the
+ * office's thresholds the app gets the normal range only; with them, see buildObsBoundsFromThresholds.
+ */
 function deriveBands(min: number | null, max: number | null): {
   warningMin: number | null;
   warningMax: number | null;
   criticalMin: number | null;
   criticalMax: number | null;
 } {
-  if (min == null || max == null) {
-    return { warningMin: null, warningMax: null, criticalMin: null, criticalMax: null };
-  }
-  const span = max - min;
-  const pad = span > 0 ? span * 0.15 : 1;
+  return { warningMin: min, warningMax: max, criticalMin: null, criticalMax: null };
+}
+
+type RangeRow = {
+  normalLow: number | null;
+  normalHigh: number | null;
+  criticalLow: number | null;
+  criticalHigh: number | null;
+  acceptedLow?: number | null;
+  acceptedHigh?: number | null;
+};
+
+function rangeLabel(lo: number | null, hi: number | null, unit: string | null): string | null {
+  const u = unit ? ` ${unit}` : '';
+  if (lo != null && hi != null) return `${lo}–${hi}${u}`;
+  if (lo != null) return `${lo}${u} or more`;
+  if (hi != null) return `up to ${hi}${u}`;
+  return null;
+}
+
+/**
+ * OB-V2 / OB-V3: the app's bands are the server's own thresholds (the same rows that grade the
+ * reading): normal = expected range, critical = the office's critical limits, plausible = accepted.
+ * A one-sided normal range (oxygen 96 or more) is closed with the accepted limit for the app.
+ */
+export function buildObsBoundsFromThresholds(input: {
+  unit: string | null;
+  primary: RangeRow;
+  secondary?: { key: string; label: string; unit: string | null; row: RangeRow } | null;
+}): EmployeeAppObsBounds {
+  const side = (r: RangeRow, unit: string | null) => {
+    const lo = r.normalLow ?? r.acceptedLow ?? null;
+    const hi = r.normalHigh ?? r.acceptedHigh ?? null;
+    return {
+      minAccepted: lo,
+      maxAccepted: hi,
+      warningMin: lo,
+      warningMax: hi,
+      criticalMin: r.criticalLow,
+      criticalMax: r.criticalHigh,
+      plausibleMin: r.acceptedLow ?? null,
+      plausibleMax: r.acceptedHigh ?? null,
+      normalRangeLabel: rangeLabel(r.normalLow, r.normalHigh, unit),
+    };
+  };
+  const p = side(input.primary, input.unit);
   return {
-    warningMin: Math.round((min - pad / 2) * 100) / 100,
-    warningMax: Math.round((max + pad / 2) * 100) / 100,
-    criticalMin: Math.round((min - pad) * 100) / 100,
-    criticalMax: Math.round((max + pad) * 100) / 100,
+    unit: input.unit,
+    ...p,
+    criticalInclusive: true,
+    secondary: input.secondary
+      ? {
+          key: input.secondary.key,
+          label: input.secondary.label,
+          unit: input.secondary.unit,
+          ...side(input.secondary.row, input.secondary.unit),
+        }
+      : null,
   };
 }
 
@@ -510,6 +577,15 @@ export function buildObsFormForType(input: {
           required: false,
           payloadPath: 'fluidOutMl',
         }),
+        // FL1 (D41): what was drunk (optional).
+        {
+          key: 'drinkType',
+          label: 'Drink',
+          inputType: 'select',
+          required: false,
+          payloadPath: 'drinkType',
+          options: FLUID_DRINK_TYPES.map((o) => ({ value: o.value, label: o.label })),
+        },
         notesField(),
       ],
     };
@@ -744,11 +820,24 @@ export function buildObsFormForType(input: {
       ...base,
       subtitle: 'Select the Bristol stool type that best matches',
       fields: [
+        // BW2 (D41): "no bowel movement" is a record too (constipation is tracked from it).
+        {
+          key: 'opened',
+          label: 'Bowels opened?',
+          inputType: 'select',
+          required: false,
+          payloadPath: 'opened',
+          options: [
+            { value: 'YES', label: 'Yes' },
+            { value: 'NO', label: 'No bowel movement' },
+          ],
+        },
         {
           key: 'bristol',
           label: 'Bristol type',
           inputType: 'select',
-          required: true,
+          // Required unless "No bowel movement" is chosen (checked on save).
+          required: false,
           payloadPath: 'bristol',
           options: [
             { value: 'TYPE_1', label: 'Type 1 · hard lumps' },
@@ -772,6 +861,30 @@ export function buildObsFormForType(input: {
             { value: 'CATHETER', label: 'Catheter' },
             { value: 'INCONTINENT', label: 'Incontinent' },
           ],
+        },
+        {
+          key: 'amount',
+          label: 'Amount',
+          inputType: 'select',
+          required: false,
+          payloadPath: 'amount',
+          options: BOWEL_AMOUNT.map((o) => ({ value: o.value, label: o.label })),
+        },
+        {
+          key: 'blood',
+          label: 'Blood',
+          inputType: 'select',
+          required: false,
+          payloadPath: 'blood',
+          options: BOWEL_BLOOD.map((o) => ({ value: o.value, label: o.label })),
+        },
+        {
+          key: 'colour',
+          label: 'Colour',
+          inputType: 'select',
+          required: false,
+          payloadPath: 'colour',
+          options: BOWEL_COLOUR.map((o) => ({ value: o.value, label: o.label })),
         },
         notesField(),
       ],

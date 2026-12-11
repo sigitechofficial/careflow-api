@@ -69,7 +69,6 @@ import {
 } from './pay-inter-visit-travel.util';
 import {
   estimateEmployerCost,
-  nmwHourlyRate,
 } from './pay-compliance.util';
 import {
   derivePeriodKeyFromRange,
@@ -102,6 +101,7 @@ import {
   furthestPayoutState,
 } from './earning-status.util';
 import { agreementTermsOf, carriesSalary, governingAgreement, guaranteeForWeek } from '../payroll/salary.util';
+import { loadMinimumWageRates, minimumWageRateOn } from './minimum-wage-rates.util';
 import {
   NMW_ISSUE_MESSAGES,
   NMW_PERIOD_SOURCE,
@@ -1238,6 +1238,8 @@ export class PayrollRunsService {
     const nmwAssessments: Prisma.NmwPeriodAssessmentCreateManyInput[] = [];
     const nmwEmployeeIds = [...nmwByEmployee.keys()];
     if (nmwEmployeeIds.length) {
+      // PAY1 (D42): the dated rates in Settings > Minimum wage rates, not rates fixed in code.
+      const minimumWageRates = await loadMinimumWageRates(this.prisma);
       const [employments, profiles, agreementRows, otherAssessments, otherTopUps] = await Promise.all([
         this.prisma.employeeEmployment.findMany({
           where: { employeeId: { in: nmwEmployeeIds }, deletedAt: null },
@@ -1309,7 +1311,7 @@ export class PayrollRunsService {
             apprenticeContract: /apprentice/i.test(employment?.contractType?.name ?? ''),
             apprenticeshipStartDate: profile?.apprenticeshipStartDate ?? null,
           });
-          const requiredHourly = nmwHourlyRate(decision.category, periodStart);
+          const requiredHourly = minimumWageRateOn(minimumWageRates, decision.category, periodStart);
           const thisPay = round2(inPeriod.filter((c) => c.pay).reduce((sum, c) => sum + c.amount, 0));
           const thisMinutes = inPeriod.filter((c) => c.hours).reduce((sum, c) => sum + c.minutes, 0);
           const before = otherAssessments.filter((a) => a.employeeId === employeeId && isoKey(a.periodStart) === period.start);

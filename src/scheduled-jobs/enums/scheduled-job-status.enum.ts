@@ -9,4 +9,6 @@ export enum ScheduledJobStatus {
   CANCELLED = 'CANCELLED',
   CALLED_OFF = 'CALLED_OFF',
   NEEDS_ATTENTION = 'NEEDS_ATTENTION',
+  /** Carer attended (or tried to) but care was not delivered (D1). */
+  NOT_DELIVERED = 'NOT_DELIVERED',
 }

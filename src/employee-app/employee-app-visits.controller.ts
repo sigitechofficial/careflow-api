@@ -7,6 +7,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   Req,
   Res,
   UploadedFile,
@@ -20,6 +21,7 @@ import {
   ApiBody,
   ApiConsumes,
   ApiOperation,
+  ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
@@ -528,6 +530,23 @@ export class EmployeeAppVisitsController {
   })
   completionOptions(@CurrentUser() user: RequestUser, @Param('jobId') jobId: string) {
     return this.visitsService.getCompletionOptions(user.employeeId!, jobId);
+  }
+
+  @Get(':jobId/clock-out-check')
+  @ApiOperation({
+    summary: 'Does this clock-out time need a timing reason? (RT8)',
+    description:
+      'The same rule as POST complete and the office ECM verdict: late or early start against the timing tolerance, short visit and overrun against the ECM short- and long-visit tolerances. Returns requiresReason, the exceptions, the thresholds, and the clock-out reasons to offer (endReasonKind EARLY / LATE).',
+  })
+  @ApiQuery({ name: 'actualEndDateTime', required: false, description: 'ISO end time the carer proposes (default now)' })
+  @ApiQuery({ name: 'partial', required: false, description: 'true when closing as Partially met' })
+  clockOutCheck(
+    @CurrentUser() user: RequestUser,
+    @Param('jobId') jobId: string,
+    @Query('actualEndDateTime') actualEndDateTime?: string,
+    @Query('partial') partial?: string,
+  ) {
+    return this.visitsService.clockOutTimingCheck(user.employeeId!, jobId, actualEndDateTime, partial === 'true');
   }
 
   @Post(':jobId/complete')

@@ -14,7 +14,7 @@ const OPEN_ALERT_LIFECYCLES = ['DETECTED', 'ALERT_GENERATED', 'ASSIGNED', 'ACKNO
 /** Allocation statuses that put a carer on a visit. */
 const ACTIVE_ALLOCATION = ['PENDING_CONFIRMATION', 'ALLOCATED', 'CONFIRMED'];
 /** Job statuses that no longer need a carer. */
-const CLOSED_JOB = ['CANCELLED', 'CALLED_OFF', 'COMPLETED', 'PARTIALLY_COMPLETED', 'MISSED'];
+const CLOSED_JOB = ['CANCELLED', 'CALLED_OFF', 'COMPLETED', 'PARTIALLY_COMPLETED', 'NOT_DELIVERED', 'MISSED'];
 const CANCELLED_JOB = ['CANCELLED', 'CALLED_OFF'];
 /** Cancellation reasons where the provider, not the person, stopped the visit. */
 const PROVIDER_REASONS = ['PROVIDER_UNABLE_TO_STAFF', 'PROVIDER_ROTA_ERROR'];

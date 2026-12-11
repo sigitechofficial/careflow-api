@@ -10,12 +10,23 @@ export const MANAGER_ATTENTION_ROLE_KEYS = [SYSTEM_ROLE.ADMIN, SYSTEM_ROLE.MANAG
  * Admins and users with no location rows are treated as company-wide.
  */
 export async function resolveManagerUserIds(
-  prisma: PrismaClient,
-  opts?: { locationId?: string | null; excludeUserId?: string },
+  prisma: Pick<PrismaClient, 'role' | 'userRole' | 'userLocation'>,
+  opts?: {
+    locationId?: string | null
+    excludeUserId?: string
+    /** Roles to include (system keys). Default: the manager-attention roles. */
+    roleKeys?: readonly string[]
+    /**
+     * D6 / ALERT_ORG_WIDE_ROLES: leave out organisation-wide admins, unless that would leave nobody,
+     * so an alert is never dropped for want of a branch team.
+     */
+    excludeOrgWide?: boolean
+  },
 ): Promise<string[]> {
+  const roleKeys = opts?.roleKeys?.length ? [...opts.roleKeys] : [...MANAGER_ATTENTION_ROLE_KEYS]
   const roles = await prisma.role.findMany({
     where: {
-      systemKey: { in: [...MANAGER_ATTENTION_ROLE_KEYS] },
+      systemKey: { in: roleKeys },
       deletedAt: null,
       isActive: true,
     },
@@ -30,7 +41,11 @@ export async function resolveManagerUserIds(
   const allUserIds = [...new Set(links.map((l) => l.userId))]
   if (!allUserIds.length) return []
 
-  const adminRoleIds = new Set(roles.filter((r) => r.systemKey === SYSTEM_ROLE.ADMIN).map((r) => r.id))
+  // Organisation-wide roles see every branch.
+  const companyWideKeys = new Set<string>([SYSTEM_ROLE.ADMIN, SYSTEM_ROLE.SUPER_ADMIN])
+  const adminRoleIds = new Set(
+    roles.filter((r) => r.systemKey && companyWideKeys.has(r.systemKey)).map((r) => r.id),
+  )
   const adminUserIds = new Set(
     links.filter((l) => adminRoleIds.has(l.roleId)).map((l) => l.userId),
   )
@@ -55,5 +70,10 @@ export async function resolveManagerUserIds(
     return locs.includes(locationId)
   })
 
-  return scoped.filter((id) => id !== opts?.excludeUserId)
+  const result = scoped.filter((id) => id !== opts?.excludeUserId)
+  if (opts?.excludeOrgWide) {
+    const branchOnly = result.filter((id) => !adminUserIds.has(id))
+    if (branchOnly.length) return branchOnly
+  }
+  return result
 }

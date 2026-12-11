@@ -37,6 +37,7 @@ import {
   LearningCourseType,
   LearningDeliveryMethod,
   LearningDifficultyLevel,
+  LearningFailedAttemptFeedback,
   LearningPathwayStatus,
   LearningQuestionType,
 } from '@prisma/client';
@@ -265,6 +266,13 @@ export class CreateLearningCourseDto {
   @Type(() => Number)
   @IsInt()
   maximumAttempts?: number;
+
+  /** LN4: after a failed quiz attempt; null = the organisation's setting. */
+  @ApiPropertyOptional({ enum: LearningFailedAttemptFeedback, nullable: true })
+  @IsOptional()
+  @ValidateIf((_o, v) => v !== null)
+  @IsEnum(LearningFailedAttemptFeedback)
+  failedAttemptFeedback?: LearningFailedAttemptFeedback | null;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -1279,6 +1287,12 @@ export class UpsertLearningSettingsDto {
   @IsOptional()
   @IsBoolean()
   allowCourseRetakeAfterPass?: boolean;
+
+  /** LN4: what a carer sees after a failed quiz attempt, unless the course sets its own. */
+  @ApiPropertyOptional({ enum: LearningFailedAttemptFeedback })
+  @IsOptional()
+  @IsEnum(LearningFailedAttemptFeedback)
+  defaultFailedAttemptFeedback?: LearningFailedAttemptFeedback;
 
   @ApiPropertyOptional()
   @IsOptional()

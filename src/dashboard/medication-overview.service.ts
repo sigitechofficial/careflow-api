@@ -185,7 +185,11 @@ export class MedicationOverviewService {
         _count: { _all: true },
       }),
       this.prisma.medicationAdministrationEvent.count({
-        where: { ...periodWhere, status: { in: EXCEPTION_STATUSES }, managerReviewedAt: null },
+        // Same as the review queue: exceptions plus (MD4 / MD5) doses flagged for a timing review.
+        where: {
+          AND: [periodWhere, { OR: [{ status: { in: EXCEPTION_STATUSES } }, { timingNeedsReview: true }] }],
+          managerReviewedAt: null,
+        },
       }),
       this.prisma.medicationAdministrationEvent.count({
         where: { ...periodWhere, status: MedicationAdministrationStatus.GIVEN, isPrn: true },

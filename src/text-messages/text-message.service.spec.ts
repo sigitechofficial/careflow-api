@@ -3,7 +3,8 @@ import type { ConfigService } from '@nestjs/config';
 import { MAX_TEXT_MESSAGE_LENGTH, TextMessageService } from './text-message.service';
 
 const config = (mode?: string, replyUrl: string | undefined = 'https://api.care.example/api/text-messages/replies') =>
-  ({ get: (key: string) => (key === 'TEXT_MESSAGE_MODE' ? mode : key === 'TEXT_MESSAGE_REPLY_URL' ? replyUrl : undefined) }) as unknown as ConfigService;
+  // D33: these tests run a live provider on purpose, so real sending is allowed explicitly.
+  ({ get: (key: string) => (key === 'TEXT_MESSAGE_MODE' ? mode : key === 'TEXT_MESSAGE_REPLY_URL' ? replyUrl : key === 'ALLOW_REAL_OUTBOUND_MESSAGES' ? 'true' : undefined) }) as unknown as ConfigService;
 
 describe('TextMessageService', () => {
   it('log mode is the default and sends nothing, logging only a masked number and the length', async () => {

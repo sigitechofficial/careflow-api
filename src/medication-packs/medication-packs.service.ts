@@ -6,6 +6,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
@@ -37,12 +38,16 @@ const PACK_TYPE_LABEL: Record<string, string> = {
   OTHER: 'Other',
 };
 
-function formatPdfDate(value: Date | string | null): string {
+/**
+ * `09 Dec 2026`. Calendar values (date of birth, pack start/end, stored as UTC midnight) read
+ * UTC; pass the organisation zone for instants such as published / generated (RC17).
+ */
+function formatPdfDate(value: Date | string | null, timeZone = 'UTC'): string {
   if (!value) return '';
   const d = value instanceof Date ? value : new Date(value);
   return Number.isNaN(d.getTime())
     ? ''
-    : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone });
 }
 
 const packInclude = {
@@ -617,6 +622,7 @@ export class MedicationPacksService {
 
   async getManifestPdf(serviceUserId: string, packId: string, generatedByName?: string): Promise<Buffer> {
     const manifest = await this.getManifest(serviceUserId, packId);
+    const timeZone = await loadOperationalTimeZone(this.prisma);
     const serviceUser = await this.prisma.serviceUser.findUnique({
       where: { id: serviceUserId },
       select: { firstName: true, lastName: true, preferredName: true, dateOfBirth: true },
@@ -638,8 +644,8 @@ export class MedicationPacksService {
       nhsNumber: manifest.nhsNumber,
       startDate: formatPdfDate(manifest.startDate),
       endDate: formatPdfDate(manifest.endDate),
-      publishedAt: formatPdfDate(manifest.publishedAt),
-      generatedAt: formatPdfDate(new Date()),
+      publishedAt: formatPdfDate(manifest.publishedAt, timeZone),
+      generatedAt: formatPdfDate(new Date(), timeZone),
       generatedBy: generatedByName,
       lines: manifest.lines.map((l) => ({
         medicationName: l.medicationName,

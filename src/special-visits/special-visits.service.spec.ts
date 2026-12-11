@@ -20,7 +20,17 @@ describe('SpecialVisitsService.create — carer weekly hours', () => {
   ) {
     const { overMax = true, noContractedHours = false } = opts;
     const tx = {
-      scheduledJob: { create: jest.fn().mockResolvedValue({ id: 'job-1' }) },
+      scheduledJob: {
+        create: jest.fn().mockResolvedValue({
+          id: 'job-1',
+          jobName: 'Special',
+          serviceUserId: 'su-1',
+          scheduledStartDateTime: new Date('2026-11-04T10:00:00Z'),
+          scheduledEndDateTime: new Date('2026-11-04T11:00:00Z'),
+          requiredCarers: 1,
+        }),
+      },
+      scheduledVisit: { create: jest.fn().mockResolvedValue({ id: 'visit-1' }) },
       jobAllocation: { create: jest.fn() },
     };
     const prisma = {
@@ -46,7 +56,13 @@ describe('SpecialVisitsService.create — carer weekly hours', () => {
       requestRotaVisitApproval: jest.fn().mockResolvedValue({ id: 'req-1' }),
       weekStartOf: jest.fn().mockResolvedValue('2026-11-02'),
     };
-    const service = new SpecialVisitsService(prisma as never, weeklyHours as never, carerHours as never);
+    const audit = { logAudit: jest.fn() };
+    const service = new SpecialVisitsService(
+      prisma as never,
+      weeklyHours as never,
+      carerHours as never,
+      audit as never,
+    );
     return { service, tx, carerHours };
   }
 
@@ -86,6 +102,18 @@ describe('SpecialVisitsService.create — carer weekly hours', () => {
     expect(tx.jobAllocation.create).toHaveBeenCalled();
     expect(carerHours.requestRotaVisitApproval).not.toHaveBeenCalled();
     expect(result.data.carerHoursWarning).toMatch(/weekly maximum/);
+  });
+
+  it('always writes a visit row with the job, and the allocation points at it (W1)', async () => {
+    const { service, tx } = build({ behavior: 'REQUEST_CONFIRMATION', allowOverMax: 'YES' });
+    await service.create('user-1', dto as never);
+    expect(tx.scheduledVisit.create).toHaveBeenCalledTimes(1);
+    expect(tx.scheduledVisit.create.mock.calls[0][0].data).toMatchObject({
+      scheduledJobId: 'job-1',
+      serviceUserId: 'su-1',
+      status: 'PLANNED',
+    });
+    expect(tx.jobAllocation.create.mock.calls[0][0].data.scheduledVisitId).toBe('visit-1');
   });
 
   it('under the maximum + approval: waits for a manager', async () => {

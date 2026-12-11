@@ -4,6 +4,7 @@
  */
 
 export const VISIT_CARE_NOT_DELIVERED_REASON_CODES = [
+  'NO_ANSWER',
   'CLIENT_NOT_HOME',
   'CLIENT_IN_HOSPITAL',
   'CLIENT_DECEASED',
@@ -24,9 +25,17 @@ export type VisitCareNotDeliveredReasonMeta = {
 
 export const VISIT_CARE_NOT_DELIVERED_REASONS: VisitCareNotDeliveredReasonMeta[] = [
   {
+    // RC1 / D2: urgent. Nobody answered and the person was not seen, so they may need help.
+    code: 'NO_ANSWER',
+    label: 'No answer, person not seen',
+    description: 'Nobody answered and the person was not seen. The office treats this as urgent.',
+    requiresNotes: true,
+  },
+  {
     code: 'CLIENT_NOT_HOME',
     label: 'Client not at home',
-    description: 'Carer arrived but the client was not at the address.',
+    description:
+      'The person is known to be out and safe (for example, family say they are away). If you do not know they are safe, choose "No answer, person not seen".',
     requiresNotes: true,
   },
   {
@@ -74,4 +83,47 @@ export function visitCareNotDeliveredReasonLabel(
 ): string | null {
   if (!code) return null;
   return VISIT_CARE_NOT_DELIVERED_REASONS.find((r) => r.code === code)?.label ?? code;
+}
+
+export type CareNotDeliveredRecord = {
+  reasonCode: string | null;
+  reasonLabel: string | null;
+  notes: string | null;
+};
+
+/**
+ * Care not delivered (D1), from one place. The NOT_DELIVERED status and the typed visit columns
+ * are the record; job metadata (`careNotDelivered*`) is read only for rows written before the
+ * typed columns existed. Returns null when care was delivered.
+ */
+export function resolveCareNotDelivered(input: {
+  jobStatus?: string | null;
+  visitStatus?: string | null;
+  notDeliveredReasonCode?: string | null;
+  notDeliveredNotes?: string | null;
+  metadata?: unknown;
+}): CareNotDeliveredRecord | null {
+  const meta =
+    input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
+      ? (input.metadata as Record<string, unknown>)
+      : {};
+  const metaReason =
+    typeof meta.careNotDeliveredReasonCode === 'string' ? meta.careNotDeliveredReasonCode : null;
+  const byStatus =
+    input.visitStatus === 'NOT_DELIVERED' || input.jobStatus === 'NOT_DELIVERED';
+  if (!byStatus && meta.careNotDelivered !== true && !metaReason) return null;
+
+  const typedReason = input.notDeliveredReasonCode?.trim() || null;
+  const reasonCode = typedReason ?? metaReason;
+  const metaLabel =
+    typeof meta.careNotDeliveredReasonLabel === 'string' ? meta.careNotDeliveredReasonLabel : null;
+  const metaNotes =
+    typeof meta.careNotDeliveredNotes === 'string' ? meta.careNotDeliveredNotes.trim() : '';
+  return {
+    reasonCode,
+    reasonLabel: typedReason
+      ? visitCareNotDeliveredReasonLabel(typedReason)
+      : (metaLabel ?? visitCareNotDeliveredReasonLabel(reasonCode)),
+    notes: input.notDeliveredNotes?.trim() || metaNotes || null,
+  };
 }

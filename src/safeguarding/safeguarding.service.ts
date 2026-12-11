@@ -17,6 +17,8 @@ import {
   ScheduledJobStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { yearInTimeZone } from '../common/utils/uk-date-label.util';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
@@ -669,7 +671,8 @@ export class SafeguardingService {
     const cqcDecisionNote = await this.assertCqcDecision(null, cqcNotified, dto.cqcDecisionReason);
 
     return this.prisma.$transaction(async tx => {
-      const year = new Date().getFullYear();
+      // Reference numbers run per organisation year, not the server's (RC17).
+      const year = yearInTimeZone(new Date(), await loadOperationalTimeZone(this.prisma));
       const seq = await tx.safeguardingNumberSequence.upsert({
         where: { year },
         create: { year, lastValue: 1 },
@@ -902,8 +905,9 @@ export class SafeguardingService {
     });
     if (!su) throw new NotFoundException('Service user not found');
 
+    // Visit time in the organisation's zone (RC17).
     const when = input.scheduledStart.toLocaleString('en-GB', {
-      timeZone: 'Europe/London',
+      timeZone: await loadOperationalTimeZone(this.prisma),
       dateStyle: 'medium',
       timeStyle: 'short',
     });
@@ -912,7 +916,8 @@ export class SafeguardingService {
     const userId = input.userId?.trim() || null;
 
     return this.prisma.$transaction(async tx => {
-      const year = new Date().getFullYear();
+      // Reference numbers run per organisation year, not the server's (RC17).
+      const year = yearInTimeZone(new Date(), await loadOperationalTimeZone(this.prisma));
       const seq = await tx.safeguardingNumberSequence.upsert({
         where: { year },
         create: { year, lastValue: 1 },

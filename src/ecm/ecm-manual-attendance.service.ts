@@ -2,7 +2,9 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import {
   EcmAuditEventType,
   ScheduledVisitStatus,
@@ -16,6 +18,9 @@ import { VisitAttendanceService } from '../visit-attendance/visit-attendance.ser
 import { humaniseCode } from '../notifications/notification-kinds';
 import { EcmAuditService } from './ecm-audit.service';
 import { EcmEvaluationService } from './ecm-evaluation.service';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { ScheduledJobsHousekeepingService } from '../scheduled-jobs-housekeeping/scheduled-jobs-housekeeping.service';
+import { ScheduledVisitStatus as LocalVisitStatus } from '../scheduled-visits/enums/scheduled-visit-status.enum';
 
 export type ManualAttendanceInput = {
   scheduledJobId: string;
@@ -40,6 +45,9 @@ export class EcmManualAttendanceService {
     private readonly evaluation: EcmEvaluationService,
     private readonly audit: EcmAuditService,
     private readonly reconciliations: VisitReconciliationsService,
+    // The completion path lives in housekeeping, which already depends on ECM: resolved when used.
+    @Optional() private readonly moduleRef?: ModuleRef,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
 
   async recordManual(input: ManualAttendanceInput) {
@@ -140,6 +148,7 @@ export class EcmManualAttendanceService {
   private async carryIntoPay(
     job: {
       id: string;
+      serviceUserId?: string | null;
       metadata: unknown;
       visits: Array<{ id: string; status: ScheduledVisitStatus; actualStartDateTime: Date | null; actualEndDateTime: Date | null }>;
       allocations: Array<{ id: string; actualStartDateTime: Date | null; actualEndDateTime: Date | null }>;
@@ -158,8 +167,15 @@ export class EcmManualAttendanceService {
     // different, the difference is flagged for review rather than one side silently winning.
     if (
       visit.status !== ScheduledVisitStatus.COMPLETED &&
-      visit.status !== ScheduledVisitStatus.PARTIALLY_COMPLETED
+      visit.status !== ScheduledVisitStatus.PARTIALLY_COMPLETED &&
+      visit.status !== ScheduledVisitStatus.NOT_DELIVERED
     ) {
+      // RT1: an office check-out finishes the carer's part the way their own clock-out would
+      // (setting OFFICE_CHECK_OUT_OPEN_VISIT, default "finish"). Without this the allocation kept
+      // no end time and the carer showed as busy for every new visit.
+      if (input.eventType === 'CHECK_OUT' && (await this.officeCheckOutFinishes(job.serviceUserId))) {
+        return this.finishOpenVisitForCarer(job, input, occurredAt, reason);
+      }
       const { record } = await recordOfficeAttendanceTime(this.prisma, {
         scheduledJobId: job.id,
         employeeId: input.employeeId,
@@ -234,6 +250,109 @@ export class EcmManualAttendanceService {
       jobAllocationId: allocation?.id ?? null,
     });
     return result.data;
+  }
+
+  private async officeCheckOutFinishes(serviceUserId: string | null | undefined): Promise<boolean> {
+    if (!this.carePolicies) return true;
+    const rule = await this.carePolicies.value<string>(
+      'OFFICE_CHECK_OUT_OPEN_VISIT',
+      serviceUserId ? { serviceUserId } : {},
+    );
+    return rule !== 'RECORD_ONLY';
+  }
+
+  /**
+   * RT1: close this carer's part of an open visit at the office's time. Other carers still on the
+   * visit keep it open; when nobody is left on it, the visit is completed through the same path as a
+   * carer clock-out (housekeeping completeJob: visit and job status, times, pay records, audit).
+   */
+  private async finishOpenVisitForCarer(
+    job: { id: string; visits: Array<{ id: string; actualStartDateTime: Date | null }> },
+    input: ManualAttendanceInput,
+    occurredAt: Date,
+    reason: string,
+  ) {
+    const visit = job.visits[0];
+    const allocations = await this.prisma.jobAllocation.findMany({
+      where: { scheduledJobId: job.id, deletedAt: null, isActive: true, unallocatedAt: null },
+      select: { id: true, employeeId: true, actualStartDateTime: true, actualEndDateTime: true },
+    });
+    const mine = allocations.find((a) => a.employeeId === input.employeeId) ?? null;
+    const start = mine?.actualStartDateTime ?? visit.actualStartDateTime;
+    if (!start) {
+      throw new BadRequestException(
+        'This carer has no start time on the visit. Record the check-in first, then the check-out.',
+      );
+    }
+    if (start.getTime() >= occurredAt.getTime()) {
+      throw new BadRequestException('The check-out time must be later than the check-in time.');
+    }
+    const stillOn = allocations.filter(
+      (a) => a.id !== mine?.id && a.actualStartDateTime && !a.actualEndDateTime,
+    );
+
+    if (mine && stillOn.length > 0) {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.jobAllocation.update({ where: { id: mine.id }, data: { actualEndDateTime: occurredAt } });
+        await recordOfficeAttendanceTime(tx, {
+          scheduledJobId: job.id,
+          employeeId: input.employeeId,
+          jobAllocationId: mine.id,
+          eventType: input.eventType,
+          occurredAt,
+          byUserId: input.approvedByUserId,
+          reason,
+          verified: true,
+        });
+      });
+      return [
+        {
+          reconciliationId: null,
+          visitRef: null,
+          outcome: 'CARER_FINISHED' as const,
+          message: `Checked out. The visit stays open for the ${stillOn.length === 1 ? 'other carer' : `${stillOn.length} other carers`}.`,
+          payableBefore: null,
+          payableAfter: null,
+        },
+      ];
+    }
+
+    const housekeeping = this.moduleRef?.get(ScheduledJobsHousekeepingService, { strict: false });
+    if (!housekeeping) throw new Error('Visit completion is not available');
+    // Every carer who worked keeps their own times; this carer ends at the office's time.
+    const carerActuals = allocations
+      .filter((a) => a.id === mine?.id || a.actualStartDateTime)
+      .map((a) => ({
+        allocationId: a.id,
+        actualStartDateTime: (a.id === mine?.id ? start : a.actualStartDateTime!).toISOString(),
+        actualEndDateTime: (a.id === mine?.id ? occurredAt : (a.actualEndDateTime ?? occurredAt)).toISOString(),
+      }));
+    await housekeeping.completeJob(input.approvedByUserId, job.id, {
+      status: LocalVisitStatus.COMPLETED,
+      actualStartDateTime: start.toISOString(),
+      actualEndDateTime: occurredAt.toISOString(),
+      ...(carerActuals.length ? { carerActuals } : {}),
+    });
+    await recordOfficeAttendanceTime(this.prisma, {
+      scheduledJobId: job.id,
+      employeeId: input.employeeId,
+      jobAllocationId: mine?.id,
+      eventType: input.eventType,
+      occurredAt,
+      byUserId: input.approvedByUserId,
+      reason,
+      verified: true,
+    });
+    return [
+      {
+        reconciliationId: null,
+        visitRef: null,
+        outcome: 'VISIT_COMPLETED' as const,
+        message: 'Checked out. The visit is completed and its pay records are updated.',
+        payableBefore: null,
+        payableAfter: null,
+      },
+    ];
   }
 
   async amendAttendance(input: ManualAttendanceInput & { originalEventId?: string }) {

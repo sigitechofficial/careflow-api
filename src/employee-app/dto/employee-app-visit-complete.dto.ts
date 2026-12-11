@@ -38,6 +38,21 @@ export class EmployeeAppLeavingSafeChecksDto {
   homeSecure?: boolean;
 }
 
+/** X18: what is wrong, for each leaving check answered "No". */
+export class EmployeeAppLeavingSafeCheckNotesDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  personSafeComfortable?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  homeSecure?: string;
+}
+
 export class EmployeeAppVisitCompleteDto {
   @ApiPropertyOptional({
     enum: [
@@ -62,6 +77,15 @@ export class EmployeeAppVisitCompleteDto {
   @IsString()
   @MaxLength(32)
   visitOutcome?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'What was not delivered and why. Required for partially_met / not_met (X24); stored with the outcome.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  visitOutcomeNotes?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -128,12 +152,38 @@ export class EmployeeAppVisitCompleteDto {
   @MaxLength(2000)
   timingExceptionNotes?: string;
 
+  @ApiPropertyOptional({
+    description:
+      'LS1: why the carer arrived early or late, when the start needs a reason and none was given at clock-in (clock-out-check: reasonsFor has part START and checkInReasonOnFile is null). A label from the office arrival-reason catalogue (as at clock-in). Stored as this carer\'s arrival reason.',
+    example: 'Traffic',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  arrivalReasonCode?: string;
+
+  @ApiPropertyOptional({ description: 'LS1: notes for the arrival reason (when the reason requires notes).' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  arrivalReasonNotes?: string;
+
   @ApiPropertyOptional({ type: EmployeeAppLeavingSafeChecksDto })
   @IsOptional()
   @IsObject()
   @ValidateNested()
   @Type(() => EmployeeAppLeavingSafeChecksDto)
   leavingSafeChecks?: EmployeeAppLeavingSafeChecksDto;
+
+  @ApiPropertyOptional({
+    type: EmployeeAppLeavingSafeCheckNotesDto,
+    description: 'Required for each safety check answered "No" when the policy says so (X18).',
+  })
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => EmployeeAppLeavingSafeCheckNotesDto)
+  leavingSafeCheckNotes?: EmployeeAppLeavingSafeCheckNotesDto;
 
   @ApiPropertyOptional()
   @IsOptional()

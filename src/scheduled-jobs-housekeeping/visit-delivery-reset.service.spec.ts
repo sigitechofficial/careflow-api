@@ -66,6 +66,20 @@ function setup(o: Opts = {}) {
     visitCheckInMethodGrant: rec('grants'),
     ecmException: {
       findMany: jest.fn(async () => exceptions.map((e) => ({ ...e, title: e.kind, createdAt: new Date() }))),
+      // A1: closing goes through the lifecycle service (one alert at a time).
+      findUnique: jest.fn(() => Promise.resolve({
+        acknowledgedAt: null,
+        acknowledgedById: null,
+        firstActionAt: null,
+        resolvedAt: null,
+        resolvedById: null,
+        closedAt: null,
+        closedById: null,
+      })),
+      update: jest.fn((args: { where: unknown; data: unknown }) => {
+        (updates.ecmException ??= []).push(args);
+        return Promise.resolve({ id: 'exc' });
+      }),
       updateMany: jest.fn(async (args: { where: unknown; data: unknown }) => {
         (updates.ecmException ??= []).push(args);
         return { count: 1 };
@@ -155,7 +169,8 @@ describe('VisitDeliveryResetService (JRY-183)', () => {
     const { service, updates } = setup();
     await service.reset(RESETTER as never, JOB, { reason: REASON });
     const closeCall = updates.ecmException.find((u) => (u.data as { lifecycle?: string }).lifecycle === 'CLOSED');
-    expect(closeCall?.where).toEqual({ id: { in: ['exc-late'] } });
+    expect(updates.ecmException.filter((u) => (u.data as { lifecycle?: string }).lifecycle === 'CLOSED')).toHaveLength(1);
+    expect(closeCall?.where).toEqual({ id: 'exc-late' });
     const stamp = updates.ecmException.find((u) => (u.data as { supersededByResetId?: string }).supersededByResetId);
     expect(stamp?.where).toEqual({ id: { in: ['exc-late'] }, supersededByResetId: null });
     expect(updates.evidence[0].where).toEqual({ id: { in: ['ev-late'] }, supersededByResetId: null });

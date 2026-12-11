@@ -1,3 +1,5 @@
+import { VisitTimingThresholdsService, type VisitTimingThresholds } from '../scheduling/visit-timing-thresholds.service';
+import { movedVisitTimes } from './scheduled-job-visit-times.util';
 import { ConflictException, Inject, Injectable, NotFoundException, forwardRef } from '@nestjs/common';
 import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
 import {
@@ -30,6 +32,7 @@ import {
   parseIsoDateTime,
 } from '../scheduling/scheduling-validation.util';
 import { deriveJobStatusFromVisits } from '../scheduling/scheduling-job-status.util';
+import { createScheduledJobWithVisits } from './scheduled-job-visit.factory';
 import { ScheduledJobQueryDto } from './dto/scheduled-job-query.dto';
 import { CreateScheduledJobDto } from './dto/create-scheduled-job.dto';
 import { UpdateScheduledJobDto } from './dto/update-scheduled-job.dto';
@@ -42,7 +45,6 @@ import {
 import { attachVisitRefsToJobs } from '../scheduling/visit-ref-lookup.util';
 import { assessVisitDeliveryFromJobLike } from '../scheduling/visit-delivery-assessment.util';
 import { visitTimingExceptionReasonLabel } from '../scheduling/visit-timing-exception-reason.util';
-import { visitCareNotDeliveredReasonLabel } from '../scheduling/visit-care-not-delivered-reason.util';
 import {
   buildAdminCheckInSummary,
   extractEmployeeAppCheckIn,
@@ -108,9 +110,17 @@ export class ScheduledJobsService {
     private readonly jobAllocations: JobAllocationsService,
     private readonly carerPush: CarerVisitPushHook,
     private readonly careStart: CareStartReadinessService,
+    private readonly visitTimingThresholds: VisitTimingThresholdsService,
   ) {}
 
+  /** D53: the thresholds visits are judged by (the same as the clock-out gate). */
+  private visitTiming(): Promise<VisitTimingThresholds> {
+    return this.visitTimingThresholds.current();
+  }
+
+
   async list(query: ScheduledJobQueryDto, actor?: RequestUser) {
+    const timing = await this.visitTiming();
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
@@ -159,10 +169,11 @@ export class ScheduledJobsService {
       this.prisma.scheduledJob.count({ where }),
       this.prisma.scheduledJob.findMany({ where, orderBy, skip, take: limit, include: jobInclude }),
     ]);
-    return { data: rows.map((r) => this.mapJob(r)), meta: buildPaginationMeta({ page, limit, total }) };
+    return { data: rows.map((r) => this.mapJob(r, timing)), meta: buildPaginationMeta({ page, limit, total }) };
   }
 
   async getById(id: string, actor?: RequestUser) {
+    const timing = await this.visitTiming();
     if (actor) {
       await this.orgScope.assertScheduledJobInScope(this.orgScope.fromRequestUser(actor), id);
     }
@@ -171,7 +182,7 @@ export class ScheduledJobsService {
       include: jobDetailInclude,
     });
     if (!row) throw new NotFoundException('Scheduled job not found');
-    const detail = this.mapJobDetail(row);
+    const detail = this.mapJobDetail(row, timing);
     const [withRef] = await attachVisitRefsToJobs(this.prisma, [detail]);
     return { data: withRef };
   }
@@ -269,6 +280,7 @@ export class ScheduledJobsService {
   }
 
   async create(userId: string, dto: CreateScheduledJobDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const start = parseIsoDateTime(dto.scheduledStartDateTime, 'scheduledStartDateTime');
     const end = dto.scheduledEndDateTime
       ? parseIsoDateTime(dto.scheduledEndDateTime, 'scheduledEndDateTime')
@@ -282,7 +294,9 @@ export class ScheduledJobsService {
     await this.careStart.assertCanRoster(this.prisma, dto.serviceUserId);
 
     return this.prisma.$transaction(async (tx) => {
-      const created = await tx.scheduledJob.create({
+      // The job and its primary visit are written together (W1): the carer app, ECM and
+      // the MAR all work on the visit row.
+      const { job: createdJob } = await createScheduledJobWithVisits(tx, {
         data: {
           scheduleBatchId: dto.scheduleBatchId,
           scheduleAreaId: dto.scheduleAreaId ?? null,
@@ -304,18 +318,16 @@ export class ScheduledJobsService {
           notes: dto.notes?.trim() ?? null,
           createdById: userId,
         },
-        include: jobInclude,
+        auditContext: {
+          audit: this.audit,
+          userId,
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        },
       });
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.SCHEDULING,
-        action: AuditAction.SCHEDULED_JOB_CREATED,
-        recordType: 'ScheduledJob',
-        recordId: created.id,
-        newValues: auditSnapshot(created),
-        ipAddress: meta?.ipAddress,
-        userAgent: meta?.userAgent,
+      const created = await tx.scheduledJob.findUniqueOrThrow({
+        where: { id: createdJob.id },
+        include: jobInclude,
       });
       await this.ecmScheduleVersions.ensureOriginal({
         tx,
@@ -324,11 +336,12 @@ export class ScheduledJobsService {
         plannedEndDateTime: created.scheduledEndDateTime,
         changedById: userId,
       });
-      return { message: 'Scheduled job created', data: this.mapJob(created) };
+      return { message: 'Scheduled job created', data: this.mapJob(created, timing) };
     });
   }
 
   async update(userId: string, id: string, dto: UpdateScheduledJobDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const existing = await this.prisma.scheduledJob.findFirst({
       where: { id, deletedAt: null },
       include: jobInclude,
@@ -375,6 +388,31 @@ export class ScheduledJobsService {
           userId,
           meta,
         });
+        // RT4: the visits carry the planned times too; move them with the job.
+        let visitsMoved = false;
+        for (const visit of existing.visits ?? []) {
+          const moved = movedVisitTimes({
+            previousJob: { start: existing.scheduledStartDateTime, end: existing.scheduledEndDateTime },
+            nextJob: { start: updated.scheduledStartDateTime, end: updated.scheduledEndDateTime },
+            visit: { start: visit.scheduledStartDateTime, end: visit.scheduledEndDateTime },
+          });
+          if (!moved) continue;
+          await tx.scheduledVisit.update({
+            where: { id: visit.id },
+            data: {
+              scheduledStartDateTime: moved.start,
+              scheduledEndDateTime: moved.end,
+              updatedById: userId,
+            },
+          });
+          visitsMoved = true;
+        }
+        if (visitsMoved) {
+          updated.visits = await tx.scheduledVisit.findMany({
+            where: { scheduledJobId: id, deletedAt: null },
+            orderBy: { scheduledStartDateTime: 'asc' },
+          });
+        }
       }
       await this.audit.logAudit({
         tx,
@@ -424,7 +462,7 @@ export class ScheduledJobsService {
           serviceUserId: updated.serviceUserId,
         });
       }
-      return { message: 'Scheduled job updated', data: this.mapJob(updated) };
+      return { message: 'Scheduled job updated', data: this.mapJob(updated, timing) };
     });
   }
 
@@ -434,6 +472,7 @@ export class ScheduledJobsService {
     dto: UpdateScheduledJobStatusDto,
     meta?: RequestAuditMeta,
   ) {
+    const timing = await this.visitTiming();
     const existing = await this.prisma.scheduledJob.findFirst({
       where: { id, deletedAt: null },
       include: jobInclude,
@@ -462,11 +501,12 @@ export class ScheduledJobsService {
         ipAddress: meta?.ipAddress,
         userAgent: meta?.userAgent,
       });
-      return { message: 'Scheduled job status updated', data: this.mapJob(updated) };
+      return { message: 'Scheduled job status updated', data: this.mapJob(updated, timing) };
     });
   }
 
   async remove(userId: string, id: string, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const existing = await this.prisma.scheduledJob.findFirst({
       where: { id, deletedAt: null },
       include: jobInclude,
@@ -490,7 +530,7 @@ export class ScheduledJobsService {
         ipAddress: meta?.ipAddress,
         userAgent: meta?.userAgent,
       });
-      return { message: 'Scheduled job deleted', data: this.mapJob(deleted) };
+      return { message: 'Scheduled job deleted', data: this.mapJob(deleted, timing) };
     });
   }
 
@@ -571,7 +611,34 @@ export class ScheduledJobsService {
       await ensureScheduleArea(tx, item.scheduleAreaId);
       await ensureScheduleRun(tx, item.scheduleRunId, scheduleBatchId);
 
-      const job = await tx.scheduledJob.create({
+      // Parse and check each visit's times before writing anything for this job.
+      const visitSources = item.visits?.length
+        ? item.visits
+        : [
+            {
+              visitName: item.jobName,
+              scheduledStartDateTime: item.scheduledStartDateTime,
+              scheduledEndDateTime: item.scheduledEndDateTime,
+              requiredCarers: item.requiredCarers,
+            },
+          ];
+      const visitInputs = visitSources.map((v) => {
+        const vStart = parseIsoDateTime(v.scheduledStartDateTime, 'scheduledStartDateTime');
+        const vEnd = v.scheduledEndDateTime
+          ? parseIsoDateTime(v.scheduledEndDateTime, 'scheduledEndDateTime')
+          : null;
+        assertDateRange(vStart, vEnd);
+        return {
+          visitName: v.visitName,
+          scheduledStartDateTime: vStart,
+          scheduledEndDateTime: vEnd,
+          status: ('status' in v && v.status ? v.status : 'PLANNED') as PrismaVisitStatus,
+          requiredCarers: v.requiredCarers ?? item.requiredCarers ?? 1,
+          notes: 'notes' in v ? (v.notes ?? null) : null,
+        };
+      });
+
+      const { job, visits: createdVisits } = await createScheduledJobWithVisits(tx, {
         data: {
           scheduleBatchId,
           scheduleAreaId: item.scheduleAreaId ?? null,
@@ -588,69 +655,22 @@ export class ScheduledJobsService {
           metadata: { source: 'schedule_build', phase: 2 } as Prisma.InputJsonValue,
           createdById: userId,
         },
-      });
-      jobIds.push(job.id);
-
-      await this.audit.logAudit({
-        tx,
-        userId,
-        module: AuditModule.SCHEDULING,
-        action: AuditAction.SCHEDULED_JOB_CREATED,
-        recordType: 'ScheduledJob',
-        recordId: job.id,
-        newValues: auditSnapshot(job),
-        metadata: { source: 'schedule_build' },
-        ipAddress: meta?.ipAddress,
-        userAgent: meta?.userAgent,
-      });
-
-      const visits = item.visits?.length
-        ? item.visits
-        : [
-            {
-              visitName: item.jobName,
-              scheduledStartDateTime: item.scheduledStartDateTime,
-              scheduledEndDateTime: item.scheduledEndDateTime,
-              requiredCarers: item.requiredCarers,
-            },
-          ];
-
-      for (const v of visits) {
-        const vStart = parseIsoDateTime(v.scheduledStartDateTime, 'scheduledStartDateTime');
-        const vEnd = v.scheduledEndDateTime
-          ? parseIsoDateTime(v.scheduledEndDateTime, 'scheduledEndDateTime')
-          : null;
-        assertDateRange(vStart, vEnd);
-
-        const visit = await tx.scheduledVisit.create({
-          data: {
-            scheduledJobId: job.id,
-            serviceUserId: item.serviceUserId,
-            visitName: v.visitName.trim(),
-            scheduledStartDateTime: vStart,
-            scheduledEndDateTime: vEnd,
-            status: (v.status ?? 'PLANNED') as PrismaVisitStatus,
-            requiredCarers: v.requiredCarers ?? item.requiredCarers ?? 1,
-            notes: v.notes?.trim() ?? null,
-            createdById: userId,
-          },
-        });
-        visitCount += 1;
-
-        await this.audit.logAudit({
-          tx,
+        visits: visitInputs,
+        auditContext: {
+          audit: this.audit,
           userId,
-          module: AuditModule.SCHEDULING,
-          action: AuditAction.SCHEDULED_VISIT_CREATED,
-          recordType: 'ScheduledVisit',
-          recordId: visit.id,
-          newValues: auditSnapshot(visit),
-          metadata: { source: 'schedule_build' },
+          source: 'schedule_build',
           ipAddress: meta?.ipAddress,
           userAgent: meta?.userAgent,
-        });
+        },
+      });
+      jobIds.push(job.id);
+      visitCount += createdVisits.length;
 
-        for (const action of v.actions ?? []) {
+      for (const [index, visit] of createdVisits.entries()) {
+        const source = visitSources[index];
+        const actions = source && 'actions' in source ? (source.actions ?? []) : [];
+        for (const action of actions) {
           await tx.visitAction.create({
             data: {
               scheduledVisitId: visit.id,
@@ -683,7 +703,7 @@ export class ScheduledJobsService {
     return { jobIds, visitCount };
   }
 
-  mapJob(row: Prisma.ScheduledJobGetPayload<{ include: typeof jobInclude }>) {
+  mapJob(row: Prisma.ScheduledJobGetPayload<{ include: typeof jobInclude }>, timing?: VisitTimingThresholds) {
     const visits = row.visits?.map((v) => ({
       id: v.id,
       visitName: v.visitName,
@@ -737,6 +757,8 @@ export class ScheduledJobsService {
     return {
       ...mapped,
       deliveryAssessment: assessVisitDeliveryFromJobLike({
+        // D53: the organisation's thresholds, as the clock-out gate.
+        ...timing,
         status: mapped.status,
         requiredCarers: mapped.requiredCarers,
         scheduledStartDateTime: mapped.scheduledStartDateTime,
@@ -748,8 +770,11 @@ export class ScheduledJobsService {
     };
   }
 
-  private mapJobDetail(row: Prisma.ScheduledJobGetPayload<{ include: typeof jobDetailInclude }>) {
-    const timeline = mapTimelineJob(row);
+  private mapJobDetail(
+    row: Prisma.ScheduledJobGetPayload<{ include: typeof jobDetailInclude }>,
+    timing?: VisitTimingThresholds,
+  ) {
+    const timeline = mapTimelineJob(row, timing);
     const latestAttendance = row.attendanceEvents[0] ?? null;
     const meta =
       row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
@@ -763,15 +788,9 @@ export class ScheduledJobsService {
       typeof meta.timingExceptionNotes === 'string' ? meta.timingExceptionNotes : null;
     const overrunReason =
       typeof meta.overrunReason === 'string' ? meta.overrunReason : null;
-    const careNotDeliveredReasonCode =
-      typeof meta.careNotDeliveredReasonCode === 'string'
-        ? meta.careNotDeliveredReasonCode
-        : null;
-    const careNotDeliveredNotes =
-      typeof meta.careNotDeliveredNotes === 'string' ? meta.careNotDeliveredNotes : null;
-    const careNotDeliveredFlag = meta.careNotDelivered === true || Boolean(careNotDeliveredReasonCode);
 
     const deliveryAssessment = assessVisitDeliveryFromJobLike({
+      ...timing,
       status: timeline.status,
       requiredCarers: timeline.requiredCarers,
       allocatedCarers: timeline.allocatedCarers,
@@ -807,31 +826,20 @@ export class ScheduledJobsService {
         distanceMeters: e.distanceMeters,
         supersededByResetId: e.supersededByResetId,
       })),
-      timingException: timingExceptionReasonCode
-        ? {
-            reasonCode: timingExceptionReasonCode,
-            reasonLabel: visitTimingExceptionReasonLabel(timingExceptionReasonCode),
-            notes: timingExceptionNotes,
-            overrunReason,
-          }
-        : overrunReason
+      // LS1-N: a notes-only timing answer shows too (no office reason list for that side).
+      timingException:
+        timingExceptionReasonCode || timingExceptionNotes || overrunReason
           ? {
-              reasonCode: null,
-              reasonLabel: null,
+              reasonCode: timingExceptionReasonCode,
+              reasonLabel: timingExceptionReasonCode
+                ? visitTimingExceptionReasonLabel(timingExceptionReasonCode)
+                : null,
               notes: timingExceptionNotes,
               overrunReason,
             }
           : null,
-      careNotDelivered: careNotDeliveredFlag
-        ? {
-            reasonCode: careNotDeliveredReasonCode,
-            reasonLabel:
-              typeof meta.careNotDeliveredReasonLabel === 'string'
-                ? meta.careNotDeliveredReasonLabel
-                : visitCareNotDeliveredReasonLabel(careNotDeliveredReasonCode),
-            notes: careNotDeliveredNotes,
-          }
-        : null,
+      // Status + typed visit columns first, pre-D1 metadata as fallback (resolveCareNotDelivered).
+      careNotDelivered: timeline.careNotDelivered,
       checkIn: buildAdminCheckInSummary(extractEmployeeAppCheckIn(row.metadata), {
         scheduledStart: timeline.scheduledStartDateTime,
         actualStart: timeline.actualStartDateTime,

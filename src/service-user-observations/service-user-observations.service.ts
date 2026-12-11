@@ -1,3 +1,4 @@
+import { ObservationEscalationService } from './observation-escalation.service';
 import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
 import { Prisma } from '@prisma/client';
@@ -11,6 +12,7 @@ import { AuditEventType } from '@prisma/client';
 import { CreateServiceUserObservationDto } from './dto/create-service-user-observation.dto';
 import type { ObservationQueryDto } from './dto/observation-query.dto';
 import { validateObservationCreate } from './observation-payload.validation';
+import { isFluidType, normaliseFluidRecord } from './observation-fluid.util';
 
 type ObservationRow = Prisma.ServiceUserObservationGetPayload<{
   include: {
@@ -108,6 +110,7 @@ export class ServiceUserObservationsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     @Optional() private readonly visitTimeline?: VisitTimelineService,
+    @Optional() private readonly escalation?: ObservationEscalationService,
   ) {}
 
   /** Office observation recorded on a visit → office row in that visit Log (Office tag + who). */
@@ -214,6 +217,27 @@ export class ServiceUserObservationsService {
     }
     const dimensionByCode = new Map(dimensions.map((d) => [d.code, d]));
 
+    // OB-V1: a reading that isn't possible is refused, not stored (same rule as the carer app).
+    let adminPayload: Record<string, unknown> = dto.payload ?? {};
+    let adminNumeric = dto.numericValue ?? null;
+    if (isFluidType(type.code)) {
+      // FL1: one fluid contract (fluidInMl / fluidOutMl), the number mirrored for lists and charts.
+      ({ payload: adminPayload, numericValue: adminNumeric } = normaliseFluidRecord(
+        adminPayload,
+        adminNumeric,
+      ));
+    }
+    if (this.escalation && adminPayload.outcome !== 'unable') {
+      await this.escalation.assertReadingPossible({
+        observationTypeId: type.id,
+        typeCode: type.code,
+        serviceUserId,
+        unit: dto.unit ?? type.unitLabel,
+        numericValue: adminNumeric,
+        payload: adminPayload,
+      });
+    }
+
     const result = await this.prisma.$transaction(async (tx) => {
       const created = await tx.serviceUserObservation.create({
         data: {
@@ -221,9 +245,12 @@ export class ServiceUserObservationsService {
           observationTypeId: type.id,
           recordedAt,
           notes: dto.notes?.trim() || null,
-          numericValue: dto.numericValue != null ? dto.numericValue : null,
+          numericValue: adminNumeric,
           unit: dto.unit?.trim() || type.unitLabel,
-          payload: dto.payload != null ? (dto.payload as Prisma.InputJsonValue) : undefined,
+          payload:
+            dto.payload != null || isFluidType(type.code)
+              ? (adminPayload as Prisma.InputJsonValue)
+              : undefined,
           recordedByUserId: userId,
           createdById: userId,
           shares:
@@ -290,7 +317,28 @@ export class ServiceUserObservationsService {
       typeName: result.logInfo.typeName,
       valueLabel: result.logInfo.valueLabel,
     });
-    return { message: result.message, data: result.data };
+
+    // Same server grading as the carer app (RC15): an office-entered critical reading
+    // alerts the branch too.
+    const escalation = this.escalation
+      ? await this.escalation.gradeAndEscalate({
+          observationId: result.logInfo.id,
+          observationTypeId: type.id,
+          typeCode: type.code,
+          typeName: type.name,
+          serviceUserId,
+          numericValue: adminNumeric,
+          unit: dto.unit?.trim() || type.unitLabel,
+          payload: adminPayload,
+          recorded: true,
+          scheduledJobId: dto.scheduledJobId ?? null,
+        })
+      : null;
+    return {
+      message: result.message,
+      data: escalation ? { ...result.data, severity: escalation.severity } : result.data,
+      escalation,
+    };
   }
 
   async remove(

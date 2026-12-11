@@ -207,7 +207,10 @@ function statusKey(row: {
   lifecycleStatus: EcmLifecycleStatus;
   arrivalClassification: EcmArrivalClassification;
   missedClassification: EcmMissedClassification;
+  scheduledJob?: { status?: string | null } | null;
 }): string {
+  // D1: care not delivered is its own count, never "completed on time".
+  if (row.scheduledJob?.status === 'NOT_DELIVERED') return 'notDelivered';
   if (
     row.missedClassification === EcmMissedClassification.POTENTIAL_MISSED ||
     row.missedClassification === EcmMissedClassification.ATTENDANCE_VERIFICATION_PENDING
@@ -336,6 +339,7 @@ export class EcmGraphAnalyticsService {
         scheduledJob: {
           select: {
             jobName: true,
+            status: true,
             scheduleArea: { select: { id: true, name: true } },
             serviceUser: {
               select: {
@@ -388,6 +392,7 @@ export class EcmGraphAnalyticsService {
       'late',
       'potentialMissed',
       'missed',
+      'notDelivered',
       'unassigned',
       'other',
     ] as const;
@@ -398,6 +403,7 @@ export class EcmGraphAnalyticsService {
       late: HOUR_KEYS.map(() => 0),
       potentialMissed: HOUR_KEYS.map(() => 0),
       missed: HOUR_KEYS.map(() => 0),
+      notDelivered: HOUR_KEYS.map(() => 0),
       unassigned: HOUR_KEYS.map(() => 0),
       other: HOUR_KEYS.map(() => 0),
     };

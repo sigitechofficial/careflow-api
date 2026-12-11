@@ -44,15 +44,51 @@ export function parseMarSettings(
 /**
  * Whether a dose recorded `minutesFromDue` from its due time is outside its window. A
  * time-critical medicine uses its own tolerance (default 30); others use the organisation window.
+ * Time-critical is the medicine's flag OR its pack's admin rules (the same rule the MAR row, the
+ * timeline and the blister pack use: medicineIsTimeSensitive).
  */
 export function marDoseOutsideWindow(input: {
   minutesFromDue: number;
   timeCritical: boolean;
   medicineToleranceMinutes: number | null | undefined;
+  /** The medicine pack's admin rules (`timeCritical`, `timeToleranceMinutes`). */
+  adminRules?: unknown;
   settings: MarSettings;
 }): { outside: boolean; toleranceMinutes: number } {
-  const toleranceMinutes = input.timeCritical
-    ? Math.max(1, input.medicineToleranceMinutes ?? 30)
+  const timeCritical = medicineIsTimeSensitive({ timeCritical: input.timeCritical, adminRules: input.adminRules });
+  const toleranceMinutes = timeCritical
+    ? Math.max(
+        1,
+        medicineToleranceMinutes({
+          timeCritical: input.timeCritical,
+          timeToleranceMinutes: input.medicineToleranceMinutes ?? null,
+          adminRules: input.adminRules,
+        }),
+      )
     : input.settings.windowMinutes;
   return { outside: Math.abs(input.minutesFromDue) > toleranceMinutes, toleranceMinutes };
+}import { medicineIsTimeSensitive, medicineToleranceMinutes } from '../scheduling/time-sensitive-visit.util';
+
+/**
+ * MD11 (run 25): the one way the MAR row (read) and the dose write (save) get a medicine's window.
+ * Every field is required on purpose: a medicine query that leaves `timeToleranceMinutes` out no
+ * longer compiles, instead of silently falling back to 30 minutes.
+ */
+export function marDoseWindowForMedicine(
+  medicine: {
+    timeCritical: boolean | null;
+    timeToleranceMinutes: number | null;
+    /** Optional: PRN queries skip it (a PRN dose has no window). */
+    medicationPack?: { adminRules: unknown } | null;
+  },
+  minutesFromDue: number,
+  settings: MarSettings,
+): { outside: boolean; toleranceMinutes: number } {
+  return marDoseOutsideWindow({
+    minutesFromDue,
+    timeCritical: Boolean(medicine.timeCritical),
+    medicineToleranceMinutes: medicine.timeToleranceMinutes,
+    adminRules: medicine.medicationPack?.adminRules,
+    settings,
+  });
 }
