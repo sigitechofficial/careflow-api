@@ -55,8 +55,12 @@ describe('carer notification inbox (NT1)', () => {
       }),
     ).toEqual({ screen: 'POLICY', id: 'd1' });
     expect(
+      employeeNotificationOpen({ type: 'SURVEY', surveyId: 'v1', token: 'tok1' }),
+    ).toEqual({ screen: 'SURVEY', id: 'tok1' });
+    // An anonymous survey's push has no token: the app opens My surveys.
+    expect(
       employeeNotificationOpen({ type: 'SURVEY', surveyId: 'v1' }),
-    ).toEqual({ screen: 'SURVEY', id: 'v1' });
+    ).toEqual({ screen: 'SURVEY', id: null });
     expect(
       employeeNotificationOpen({ type: 'SUPERVISION_DUE', reviewTypeId: 'r1' }),
     ).toEqual({ screen: 'SUPERVISION', id: 'r1' });

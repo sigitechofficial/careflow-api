@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { reconcileEmarPromptsAfterMedicationChange } from '../visit-tasks/visit-task-emar-prompt.sync';
 import {
   MedicationAdministrationStatus,
   MedicationKind,
@@ -137,6 +138,8 @@ export type RegularChartQuery = {
 
 @Injectable()
 export class MedicationChartsService {
+  private readonly logger = new Logger(MedicationChartsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
@@ -198,6 +201,7 @@ export class MedicationChartsService {
     const autoEnded = await syncMedicationsPastEndDate(this.prisma, serviceUserId);
     if (autoEnded.length) {
       await auditAutoEndedMedications(this.audit, serviceUserId, autoEnded, meta);
+      await reconcileEmarPromptsAfterMedicationChange(this.prisma, serviceUserId, userId, this.logger);
     }
     await this.logChartAccess(userId, serviceUserId, meta, 'regular', {
       month,

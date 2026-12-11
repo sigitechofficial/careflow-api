@@ -18,7 +18,8 @@ import {
   type MedicationStatusChangeReason,
   validateStatusChange,
 } from './medication-status-change.util';
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { reconcileEmarPromptsAfterMedicationChange } from '../visit-tasks/visit-task-emar-prompt.sync';
 import {
   MedicationKind,
   MedicationRecordStatus,
@@ -122,6 +123,8 @@ const ALLERGY_OVERRIDE_PERMISSION = 'service_users.medications.allergy_override'
 
 @Injectable()
 export class ServiceUserMedicationsService {
+  private readonly logger = new Logger(ServiceUserMedicationsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
@@ -143,7 +146,13 @@ export class ServiceUserMedicationsService {
     const autoEnded = await syncMedicationsPastEndDate(this.prisma, serviceUserId);
     if (autoEnded.length) {
       await auditAutoEndedMedications(this.audit, serviceUserId, autoEnded, meta);
+      await this.reconcilePrompts(serviceUserId, null);
     }
+  }
+
+  /** MP1: keep the round Medication prompt tasks in step with this client's medicines. */
+  private reconcilePrompts(serviceUserId: string, userId: string | null) {
+    return reconcileEmarPromptsAfterMedicationChange(this.prisma, serviceUserId, userId, this.logger);
   }
 
   async list(userId: string, serviceUserId: string, query: ServiceUserMedicationQueryDto, meta: RequestAuditMeta) {
@@ -608,6 +617,7 @@ export class ServiceUserMedicationsService {
       ...meta,
     });
 
+    await this.reconcilePrompts(serviceUserId, userId);
     return {
       data: created,
       meta: { allergyWarnings: warnings, scheduleCount: dto.schedules?.length ?? 0, visitCoverage: coverage },
@@ -878,6 +888,7 @@ export class ServiceUserMedicationsService {
     });
     const warnings = buildAllergyWarnings(nameForWarn, allergies);
 
+    await this.reconcilePrompts(serviceUserId, userId);
     return { data: updated, meta: { allergyWarnings: warnings, ...(coverage ? { visitCoverage: coverage } : {}) } };
   }
 
@@ -901,6 +912,7 @@ export class ServiceUserMedicationsService {
       newValues: auditSnapshot(updated),
       ...meta,
     });
+    await this.reconcilePrompts(serviceUserId, userId);
     return { data: { id: medicationId, deleted: true } };
   }
 
@@ -942,6 +954,7 @@ export class ServiceUserMedicationsService {
       },
       ...meta,
     });
+    await this.reconcilePrompts(serviceUserId, userId);
     return { data: updated };
   }
 
@@ -1026,6 +1039,7 @@ export class ServiceUserMedicationsService {
       metadata: { serviceUserId, statusChangeId: statusChange.id },
       ...meta,
     });
+    await this.reconcilePrompts(serviceUserId, userId);
     return updated;
   }
 

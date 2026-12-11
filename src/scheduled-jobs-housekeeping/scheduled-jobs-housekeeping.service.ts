@@ -2480,6 +2480,14 @@ export class ScheduledJobsHousekeepingService {
     });
     if (!job) throw new NotFoundException('Scheduled job not found');
 
+    // MP1: reconcile the round's Medication prompt BEFORE placement, so a prompt added for a new
+    // round is placed on this visit the first time (carers see it even if the planner was never opened).
+    await syncEmarMedicationPromptsForServiceUser(
+      this.prisma,
+      job.serviceUserId,
+      userId || null,
+    );
+
     const medicationRoundCode = resolveJobMedicationRoundCode(job.visits);
     const { window: taskWindow, placementById } = await this.resolveJobTaskPlacement(job);
 
@@ -2489,13 +2497,6 @@ export class ScheduledJobsHousekeepingService {
           select: { name: true, code: true, windowStart: true, windowEnd: true },
         })
       : null;
-
-    // Ensure carers see Medication prompt even if planner was never opened.
-    await syncEmarMedicationPromptsForServiceUser(
-      this.prisma,
-      job.serviceUserId,
-      userId || null,
-    );
 
     const [allAssignments, completions] = await Promise.all([
       this.prisma.serviceUserVisitTaskAssignment.findMany({
@@ -2775,6 +2776,8 @@ export class ScheduledJobsHousekeepingService {
       }
     }
 
+    // MP1: same reconcile as reading the tasks, so placement below knows every current prompt.
+    await syncEmarMedicationPromptsForServiceUser(this.prisma, job.serviceUserId, this.actorUserId(actor) || null);
     const assignmentIds = plannedItems.map((task) => task.assignmentId!);
     const assignments =
       assignmentIds.length > 0

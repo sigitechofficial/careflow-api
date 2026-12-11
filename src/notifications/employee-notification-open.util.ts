@@ -51,7 +51,9 @@ export function employeeNotificationOpen(
     case 'POLICY_ACKNOWLEDGEMENT':
       return { screen: 'POLICY', id: pick('documentId') };
     case 'SURVEY':
-      return { screen: 'SURVEY', id: pick('surveyId') };
+      // The survey form opens by the carer's own recipient token; anonymous surveys send none,
+      // so the app opens My surveys.
+      return { screen: 'SURVEY', id: pick('token') };
     case 'SUPERVISION_DUE':
       return { screen: 'SUPERVISION', id: pick('reviewTypeId') };
     case 'COMPLIANCE_EXPIRED':

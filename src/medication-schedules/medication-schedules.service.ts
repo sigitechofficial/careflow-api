@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { reconcileEmarPromptsAfterMedicationChange } from '../visit-tasks/visit-task-emar-prompt.sync';
 import { MedicationKind, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -23,6 +24,8 @@ const scheduleInclude = {
 
 @Injectable()
 export class MedicationSchedulesService {
+  private readonly logger = new Logger(MedicationSchedulesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
@@ -173,6 +176,7 @@ export class MedicationSchedulesService {
       metadata: { serviceUserId, medicationId, doseCoverage: this.coverageAudit(coverage) },
       ...meta,
     });
+    await reconcileEmarPromptsAfterMedicationChange(this.prisma, serviceUserId, userId, this.logger);
     return created;
   }
 
@@ -228,6 +232,7 @@ export class MedicationSchedulesService {
       metadata: { serviceUserId, medicationId, doseCoverage: this.coverageAudit(coverage) },
       ...meta,
     });
+    await reconcileEmarPromptsAfterMedicationChange(this.prisma, serviceUserId, userId, this.logger);
     return updated;
   }
 
@@ -251,6 +256,7 @@ export class MedicationSchedulesService {
       oldValues: auditSnapshot(existing),
       ...meta,
     });
+    await reconcileEmarPromptsAfterMedicationChange(this.prisma, serviceUserId, userId, this.logger);
     return { id: scheduleId, deleted: true };
   }
 }
