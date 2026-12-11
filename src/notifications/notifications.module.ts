@@ -1,3 +1,5 @@
+import { EmployeeNotificationInboxService } from './employee-notification-inbox.service';
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -19,6 +21,7 @@ import { CarerVisitPushHook } from './carer-visit-push.hook';
 @Module({
   imports: [
     PrismaModule,
+    CarePoliciesModule,
     AuditLogsModule,
     UsersModule,
     ConfigModule,
@@ -31,7 +34,15 @@ import { CarerVisitPushHook } from './carer-visit-push.hook';
     }),
   ],
   controllers: [NotificationsController, NotificationPreferencesController, NotificationKindSettingsController],
-  providers: [NotificationsService, NotificationsGateway, FcmPushService, CarerVisitPushHook, NotificationKindSettingsService, VisitAlertsService],
-  exports: [NotificationsService, FcmPushService, CarerVisitPushHook, VisitAlertsService],
+  providers: [
+    NotificationsService,
+    NotificationsGateway,
+    FcmPushService,
+    CarerVisitPushHook,
+    NotificationKindSettingsService,
+    VisitAlertsService,
+    EmployeeNotificationInboxService,
+  ],
+  exports: [NotificationsService, FcmPushService, CarerVisitPushHook, VisitAlertsService, EmployeeNotificationInboxService],
 })
 export class NotificationsModule {}

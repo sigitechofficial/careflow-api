@@ -8121,6 +8121,32 @@ enum CarerMessageAudience {
   @@schema("notifications")
 }
 
+/// NT1: the carer's own notification inbox. One row per carer for every push sent to them
+/// (written before delivery, so a missed or undelivered push is still here). Kept for
+/// CARER_NOTIFICATION_RETENTION_DAYS (care policy).
+model EmployeeNotification {
+  id         String    @id @default(uuid()) @db.Uuid
+  employeeId String    @db.Uuid
+  /// One id per send, shared by every carer it went to; the push carries it as notificationId.
+  pushId     String?   @db.Uuid
+  /// The push type (e.g. VISIT_ASSIGN, OFFICE_MESSAGE, CARE_PLAN_UPDATED).
+  kind       String    @db.VarChar(64)
+  title      String    @db.VarChar(200)
+  body       String
+  /// What a tap opens: VISIT, MESSAGE, CARE_PLAN, LEARNING, POLICY, SURVEY, SUPERVISION, COMPLIANCE or NONE.
+  openScreen String    @db.VarChar(24)
+  openId     String?   @db.VarChar(64)
+  /// The push data as sent.
+  data       Json?
+  readAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([employeeId, createdAt(sort: Desc)])
+  @@index([employeeId, readAt])
+  @@index([employeeId, pushId])
+  @@schema("notifications")
+}
+
 /// A push notification an office user sent by hand to carers (Settings › Carer notifications).
 model CarerMessage {
   id             String               @id @default(uuid()) @db.Uuid

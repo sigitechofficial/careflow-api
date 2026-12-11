@@ -1,3 +1,4 @@
+import { EmployeeNotificationInboxService } from './employee-notification-inbox.service';
 import { existsSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 import { Injectable, Logger, Optional } from '@nestjs/common';
@@ -29,6 +30,7 @@ export class FcmPushService {
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
     @Optional() private readonly delivery?: MessageDeliveryService,
+    @Optional() private readonly inbox?: EmployeeNotificationInboxService,
   ) {
     this.ready = this.initAdmin();
   }
@@ -135,6 +137,20 @@ export class FcmPushService {
     let unique = [...new Set(employeeIds.filter(Boolean))];
     if (!unique.length) {
       return fcmReport({ ready: this.ready, reason: 'NO_EMPLOYEE' });
+    }
+    // NT1: every carer push is kept in their inbox first, so one that is held, has no phone to go
+    // to, or is dismissed is still there. The push carries the inbox id and what a tap opens.
+    const inboxed = await this.inbox?.record(unique, payload, kind);
+    if (inboxed) {
+      payload = {
+        ...payload,
+        data: {
+          ...payload.data,
+          notificationId: inboxed.pushId,
+          openScreen: inboxed.open.screen,
+          ...(inboxed.open.id ? { openId: inboxed.open.id } : {}),
+        },
+      };
     }
     // Message delivery: carers are matched by their email (no email: only "everyone" reaches them).
     let logKind = kind ?? 'other';

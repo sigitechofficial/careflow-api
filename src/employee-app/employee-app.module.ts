@@ -1,3 +1,4 @@
+import { EmployeeAppNotificationsController } from './employee-app-notifications.controller';
 import { EmployeeEmergencyContactsModule } from '../employee-emergency-contacts/employee-emergency-contacts.module';
 import { ObservationEscalationModule } from '../service-user-observations/observation-escalation.module';
 import { Module } from '@nestjs/common';
@@ -80,6 +81,7 @@ import { CareAlertsModule } from '../care-alerts/care-alerts.module';
     }),
   ],
   controllers: [
+    EmployeeAppNotificationsController,
     EmployeeAppDocumentsController,
     EmployeeAppAuthController,
     EmployeeAppHomeController,

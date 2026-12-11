@@ -1526,6 +1526,28 @@ const medFullyMetDoses = choiceRule(
   'Choose what Fully met needs from the doses due on the visit.',
 );
 
+/** NT1: how long a carer's notification inbox keeps each notification. */
+export const CARER_NOTIFICATION_RETENTION_DAYS_KEY = 'CARER_NOTIFICATION_RETENTION_DAYS';
+export const DEFAULT_CARER_NOTIFICATION_RETENTION_DAYS = 90;
+
+const carerNotificationRetentionDays = wholeNumberRule(
+  {
+    key: CARER_NOTIFICATION_RETENTION_DAYS_KEY,
+    group: 'CARER_APP',
+    label: 'Keep carer notifications for',
+    description:
+      'Every notification sent to a carer is kept in their app inbox (the bell) for this many days, read or not, then removed.',
+    levels: ['ORGANISATION'],
+    default: DEFAULT_CARER_NOTIFICATION_RETENTION_DAYS,
+    decision: 'D58 (NT1)',
+    unit: 'days',
+    allowOff: false,
+    min: 7,
+    max: 730,
+  },
+  'a number of days',
+);
+
 /** X22: the visit's "Medication prompt" task when the MAR already records the round. */
 export const MEDICATION_PROMPT_TASK_KEY = 'MEDICATION_PROMPT_TASK';
 export const MEDICATION_PROMPT_TASK_OPTIONS: CarePolicyOption[] = [
@@ -1636,6 +1658,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   prnLimitRule,
   medFullyMetDoses,
   medicationPromptTask,
+  carerNotificationRetentionDays,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));
