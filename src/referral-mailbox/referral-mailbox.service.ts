@@ -79,6 +79,14 @@ const CHECK_LOCK_MS = 10 * 60_000;
 /** Automatic tries after a failed read: 5 minutes, 30 minutes, then 2 hours later. */
 export const READ_RETRY_DELAYS_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
 
+/** B8: where a test referral is now, in words for the person who added it. */
+function testReferralState(saved: boolean, readerReady: boolean): string {
+  if (!saved) return 'It was not added as a new referral to read: it was screened out, or filed with an earlier email in the same thread.';
+  return readerReady
+    ? 'It is in the inbox and being read now.'
+    : 'It is in the inbox, waiting to be read: the referral reader (AI) is not set up on this system.';
+}
+
 type StoredAttachment = { fileName: string; mimeType: string; size: number; storedName: string | null; skippedReason?: string };
 
 export type ImapMailboxInput = ImapConfig & {
@@ -562,7 +570,8 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     if (mb.provider === ReferralMailboxProvider.INBOUND_WEBHOOK) {
       const [email] = await parseInboundPost(Buffer.from(mime, 'utf8'), 'message/rfc822', null);
       const saved = await this.saveFetched(mb, email);
-      if (saved) void this.readInBackground([saved]);
+      const readerReady = this.extraction.readerReady;
+      if (saved && readerReady) void this.readInBackground([saved]);
       // The same made-up email goes to the people who get copies, through the app's mail service.
       const copied = await this.testCopyRecipients(mb.emailAddress);
       if (copied.length && this.mail) {
@@ -576,8 +585,11 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
           })
           .catch((e: Error) => this.logger.warn(`Test referral copy to ${copied.join(', ')} failed: ${e.message}`));
       }
+      // B8: say what happened to it: in the inbox and being read, or in the inbox waiting to be read.
       return {
-        message: `Test referral posted to ${mb.displayName ?? mb.emailAddress}: "${subject}"${copied.length ? `; a copy was sent to ${copied.join(', ')}` : ''}`,
+        message: `Test referral posted to ${mb.displayName ?? mb.emailAddress}: "${subject}"${copied.length ? `; a copy was sent to ${copied.join(', ')}` : ''}. ${testReferralState(Boolean(saved), readerReady)}`,
+        emailId: saved,
+        readerReady,
       };
     }
     const c = this.connectors.connector(mb);
@@ -604,7 +616,9 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
         }
       }
       return {
-        message: `Test referral placed in ${mb.emailAddress}: "${subject}"${copied.length ? `; a copy was sent to ${copied.join(', ')}` : ''}`,
+        message: `Test referral placed in ${mb.emailAddress}: "${subject}"${copied.length ? `; a copy was sent to ${copied.join(', ')}` : ''}. It shows in the inbox once the mailbox is checked${this.extraction.readerReady ? '' : '; it will wait there to be read, as the referral reader (AI) is not set up on this system'}.`,
+        emailId: null,
+        readerReady: this.extraction.readerReady,
       };
     } catch (e) {
       if (e instanceof MailboxError) throw new BadRequestException(e.message);
