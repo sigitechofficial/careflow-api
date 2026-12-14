@@ -1,5 +1,5 @@
 /**
- * The 15 Careflow jobs that are triggered from Azure Functions (trigger = `function` in the
+ * The Careflow jobs that are triggered from Azure Functions (trigger = `function` in the
  * scheduled-jobs contract). The function name IS the job name: it is the canonical ID used by
  * the API (`POST /internal/jobs/:name`), the JobRun table, the admin "System jobs" screen and the
  * per-function kill switch app setting `AzureWebJobs.<name>.Disabled`.
