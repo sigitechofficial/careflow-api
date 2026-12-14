@@ -179,4 +179,45 @@ export class InitialAssessmentNotificationHook {
       this.logger.warn(`Failed to send initial assessment reviewed notification: ${e}`);
     }
   }
+
+  /**
+   * A3: a manager returned a submitted assessment to the assessor with a reason. The managers'
+   * "needs manager review" notices are answered, and the assessor (who submitted it) is told why.
+   */
+  async onReturnedToAssessor(params: {
+    submissionId: string;
+    serviceUserId: string;
+    returnedById: string;
+    assessorUserId: string | null;
+    reason: string;
+  }): Promise<void> {
+    if (!this.notifications) return;
+    await this.notifications
+      .resolve({
+        subjectType: 'InitialAssessmentSubmission',
+        subjectId: params.submissionId,
+        kinds: [IA_REVIEW_KIND],
+        reason: 'Returned to assessor',
+        resolvedById: params.returnedById,
+      })
+      .catch((e) => this.logger.warn(`Initial assessment review notice resolve failed: ${e}`));
+    if (!params.assessorUserId || params.assessorUserId === params.returnedById) return;
+    try {
+      const names = await this.serviceUserNames(params.serviceUserId);
+      await this.notifications.notifyUsers({
+        recipientUserIds: [params.assessorUserId],
+        type: NotificationType.SYSTEM_MESSAGE,
+        title: `Initial assessment returned: ${names.short ?? 'service user'}`,
+        message: `The initial assessment for ${names.full ?? 'the service user'} was returned to you to finish. Reason: ${params.reason}`,
+        severity: NotificationSeverity.WARNING,
+        module: NotificationModule.SERVICE_USER,
+        recordType: 'InitialAssessmentSubmission',
+        recordId: params.submissionId,
+        metadata: { serviceUserId: params.serviceUserId, href: `/service-users/${params.serviceUserId}/initial-assessment` },
+        createdById: params.returnedById,
+      });
+    } catch (e) {
+      this.logger.warn(`Failed to send initial assessment returned notification: ${e}`);
+    }
+  }
 }

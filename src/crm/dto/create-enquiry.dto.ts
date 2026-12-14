@@ -1,3 +1,4 @@
+import { IsUkPhone } from '../../common/validators/uk-phone.validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsEmail,
@@ -10,9 +11,13 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
   IsArray,
   ArrayMaxSize,
+  Matches,
+  ValidateIf,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 import {
   EnquiryFundingType,
   EnquiryKind,
@@ -82,6 +87,7 @@ export class CreateEnquiryDto {
   @IsOptional()
   @IsString()
   @MaxLength(60)
+  @IsUkPhone()
   contactPhone?: string;
 
   @ApiPropertyOptional()
@@ -159,6 +165,15 @@ export class CreateEnquiryDto {
   @IsString()
   @MaxLength(20)
   postcode?: string;
+
+  /** A4: optional; stored as its 10 digits (spaces and dashes are ignored). Empty clears it. */
+  @ApiPropertyOptional({ example: '943 476 5919', nullable: true })
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.replace(/[\s-]/g, '') || null : value,
+  )
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @Matches(/^\d{10}$/, { message: 'NHS number must be 10 digits' })
+  nhsNumber?: string | null;
 
   @ApiPropertyOptional({ description: 'Map position of the address (from Google Places). Null clears it.' })
   @IsOptional()
@@ -263,4 +278,14 @@ export class CreateEnquiryDto {
   @IsString()
   @MaxLength(1000)
   quoteNotes?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'A4b: when this person matches an open enquiry, staff either add this referral to it or confirm it is someone else. The reason is recorded on the new enquiry.',
+  })
+  @IsOptional()
+  @IsString()
+  @MinLength(10, { message: 'Say why this is not the same person (at least 10 characters)' })
+  @MaxLength(1000)
+  notSamePersonReason?: string;
 }

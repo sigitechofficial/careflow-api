@@ -13,11 +13,23 @@ function metaObject(metadata: Prisma.JsonValue | null | undefined): Record<strin
   return metadata as Record<string, unknown>;
 }
 
+function blocksCareActivation(message: string): boolean {
+  const m = message.toLowerCase();
+  return m.includes('no response procedure') || m.includes('cannot activate care');
+}
+
 export function careActivationBlockedFromValidation(blocks: { message: string }[]): boolean {
-  return blocks.some((b) => {
-    const m = b.message.toLowerCase();
-    return m.includes('no response procedure') || m.includes('cannot activate care');
-  });
+  return blocks.some((b) => blocksCareActivation(b.message));
+}
+
+/** A3: the validation messages (rules) that stop care starting, e.g. "No response procedure not agreed …". */
+export function careActivationBlockReasons(blocks: { message: string }[]): string[] {
+  return [...new Set(blocks.filter((b) => blocksCareActivation(b.message)).map((b) => b.message))];
+}
+
+/** How a blocking rule is shown to staff: it names the rule that failed. */
+export function careActivationBlockerText(reason: string): string {
+  return `Care activation blocked: ${reason}`;
 }
 
 export function evaluateCareActivation(params: {
@@ -39,7 +51,18 @@ export function evaluateCareActivation(params: {
     blockers.push('Manager has not approved care start');
   }
   if (meta.careActivationBlocked === true) {
-    blockers.push('Care activation blocked — no response procedure or other blocking rule');
+    const reasons = Array.isArray(meta.careActivationBlockedReasons)
+      ? meta.careActivationBlockedReasons.filter((r): r is string => typeof r === 'string' && r.trim() !== '')
+      : [];
+    if (reasons.length) {
+      blockers.push(...reasons.map(careActivationBlockerText));
+    } else {
+      // Submitted before the rule was stored: the only rule that sets this flag is the no response
+      // procedure (section 13.5), or an answer saying care cannot be activated.
+      blockers.push(
+        careActivationBlockerText('the no response procedure is not agreed (section 13.5), or an answer says care cannot be activated'),
+      );
+    }
   }
   if (meta.managerReviewRequired === true && params.status === PrismaStatus.SUBMITTED) {
     blockers.push('Manager review required before care can start');

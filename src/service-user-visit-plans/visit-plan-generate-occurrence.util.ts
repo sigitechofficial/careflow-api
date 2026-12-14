@@ -21,6 +21,7 @@ import {
   type ResolvedCarerWindow,
 } from './visit-plan-slot-window.util';
 import type { VisitPlanSlotScheduleShape } from './visit-plan-schedule-match.util';
+import { isBeforeCareStart, visitPlanCareStartsOn } from './visit-plan-care-start.util';
 
 export type SlotWithRelations = VisitPlanSlot & {
   carerAssignments?: VisitPlanSlotCarerAssignment[];
@@ -74,7 +75,12 @@ export function buildVisitPlanOccurrence(
   day: Date,
   planAnchor: Date,
   planEffectiveTo: Date | null,
-  options?: { extendBeforeEffectiveFromDays?: number; timeZone?: string },
+  options?: {
+    extendBeforeEffectiveFromDays?: number;
+    timeZone?: string;
+    /** The person's Service Start Date: no visit before it (nor before planAnchor, the plan start). */
+    serviceStartDate?: Date | null;
+  },
 ): GeneratedOccurrence | null {
   const timeZone = options?.timeZone?.trim() || DEFAULT_OPERATIONAL_TIMEZONE;
   const exceptions = mapExceptions(slot.exceptions);
@@ -91,6 +97,10 @@ export function buildVisitPlanOccurrence(
     monthlyPatternWeekday: slot.monthlyPatternWeekday,
   };
 
+  // An extra visit is still care: none before care starts.
+  if (extraRow != null && isBeforeCareStart(day, visitPlanCareStartsOn(planAnchor, options?.serviceStartDate))) {
+    return null;
+  }
   const shouldOccur =
     extraRow != null ||
     visitPlanSlotOccurrenceOnDay({
@@ -107,6 +117,7 @@ export function buildVisitPlanOccurrence(
       planEffectiveTo,
       exceptions,
       extendBeforeEffectiveFromDays: options?.extendBeforeEffectiveFromDays,
+      serviceStartDate: options?.serviceStartDate,
     });
 
   if (!shouldOccur) return null;

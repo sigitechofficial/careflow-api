@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { slotLabel } from '../service-user-visit-plans/visit-plan-slot-defaults';
+import { visitPlanSlotName } from '../service-user-visit-plans/visit-plan-slot-defaults';
 
 export const PORTAL_VISIT_PLAN_DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
@@ -97,7 +97,7 @@ export function mapPortalVisitPlan(
 
       return {
         id: slot.id,
-        label: slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode),
+        label: visitPlanSlotName(slot, roundNameByCode),
         daysOfWeek: slot.daysOfWeek,
         daysLabel: formatPortalVisitPlanWeekdays(slot.daysOfWeek),
         plannedStartTime: slot.plannedStartTime,

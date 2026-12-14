@@ -10,14 +10,17 @@ import { InitialAssessmentsModule } from '../initial-assessments/initial-assessm
 import { QuotationsController } from './quotations/quotations.controller';
 import { QuotationsService } from './quotations/quotations.service';
 import { EnquiryConversionService } from './enquiry-conversion.service';
+import { EnquiryMergeService } from './enquiry-merge.service';
 import { ConversionSideEffectsService } from './conversion-side-effects.service';
 import { ServiceUserBillingSetupModule } from '../billing/service-user-billing-setup.module';
 import { CareStartReadinessModule } from '../care-start-readiness/care-start-readiness.module';
+import { NotificationsModule } from '../notifications/notifications.module';
+import { EnquiryAssessmentBookingService } from './enquiry-assessment-booking.service';
 
 @Module({
-  imports: [PrismaModule, AuditLogsModule, OrganisationGeneralSettingsModule, ServiceUserVisitPlansModule, InitialAssessmentsModule, ServiceUserBillingSetupModule, CareStartReadinessModule],
+  imports: [PrismaModule, AuditLogsModule, OrganisationGeneralSettingsModule, ServiceUserVisitPlansModule, InitialAssessmentsModule, ServiceUserBillingSetupModule, CareStartReadinessModule, NotificationsModule],
   controllers: [CrmController, QuotationsController],
-  providers: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService, QuoteStandardRatesService],
-  exports: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService, QuoteStandardRatesService],
+  providers: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService, QuoteStandardRatesService, EnquiryMergeService, EnquiryAssessmentBookingService],
+  exports: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService, QuoteStandardRatesService, EnquiryMergeService],
 })
 export class CrmModule {}

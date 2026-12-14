@@ -30,6 +30,8 @@ import type { CarePlanFormSeed } from './care-plan-forms.seed-data';
 export const CARE_PLAN_REVIEW_FORM_NAME = 'Care Plan review form';
 
 export const CARE_PLAN_REVIEW_FORM_SEED: CarePlanFormSeed = {
+  // C8: reviews a care plan; it is not a care need.
+  offeredAsCareNeed: false,
   description:
     'Structured review of the service user’s care plan. Capture what is working, risks, changes required, and who will action follow-up.',
   sections: [

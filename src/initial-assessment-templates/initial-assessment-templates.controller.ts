@@ -15,7 +15,6 @@ import { CreateInitialAssessmentSectionDto } from './dto/create-initial-assessme
 import { UpdateInitialAssessmentSectionDto } from './dto/update-initial-assessment-section.dto';
 import { CreateInitialAssessmentQuestionDto } from './dto/create-initial-assessment-question.dto';
 import { UpdateInitialAssessmentQuestionDto } from './dto/update-initial-assessment-question.dto';
-import { getInitialAssessmentAgencySettings } from '../initial-assessments/initial-assessment-agency-settings.util';
 import { LookupsService } from '../lookups/lookups.service';
 
 @ApiTags('Initial Assessment Templates')
@@ -45,8 +44,9 @@ export class InitialAssessmentTemplatesController {
   @Get('agency-settings')
   @AnyPermission('initial_assessment_templates.read', 'service_users.initial_assessment.read')
   @ApiOperation({ summary: 'Agency thresholds and blocking rules for initial assessments' })
-  getAgencySettings() {
-    return { data: getInitialAssessmentAgencySettings() };
+  async getAgencySettings() {
+    // A3: with the organisation's own review / consent choices (Settings › General › Pre-assessment).
+    return { data: await this.service.getAgencySettings() };
   }
 
   @Get('vital-accepted-ranges')

@@ -491,6 +491,11 @@ export class ReferralExtractionService {
   private readonly logger = new Logger(ReferralExtractionService.name);
   private client?: Anthropic;
 
+  /** B8: whether emails can be read at all here (AI_API_KEY set); when not, they wait as "received". */
+  get readerReady(): boolean {
+    return Boolean(process.env.AI_API_KEY?.trim());
+  }
+
   private getClient() {
     const apiKey = process.env.AI_API_KEY?.trim();
     if (!apiKey) throw new ServiceUnavailableException('AI is not set up. Add AI_API_KEY to the API .env file and restart the API.');

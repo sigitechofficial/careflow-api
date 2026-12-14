@@ -1147,6 +1147,12 @@ model OrganisationGeneralSettings {
   preventCarerWebLogin                 Boolean                    @default(true)
   shiftAccessMinutesBefore             Int                        @default(60)
   shiftAccessMinutesAfter              Int                        @default(30)
+  /// B4: "Minimum fields to publish a care plan". 0 = off (default): any plan with content can be published.
+  carePlanMinFieldsToPublish           Int                        @default(0)
+  /// B2: "Allow booking an assessment in the past": WARN (default, allowed with a warning) or BLOCK.
+  assessmentBookingInPast              String                     @default("WARN")
+  /// C6: "Default visit length (minutes)": a new visit on a visit plan starts at this length.
+  domDefaultVisitMinutes               Int                        @default(60)
   domJobCancellationRules              Json                       @default("[]")
   domGlobalToleranceMinutes            Int                        @default(30)
   domGeofenceDistanceMeters            Int                        @default(100)
@@ -1235,6 +1241,12 @@ model OrganisationGeneralSettings {
   optionalFamilyShareVisitInfo         Json                       @default("{}")
   optionalAllowInspectorLogin          Boolean                    @default(true)
   preAssessmentCareRequired            Boolean                    @default(true)
+  /// Initial assessment: "Assessment reviewer must be a different person from the assessor". When on,
+  /// the person who submitted an assessment cannot mark it reviewed or approve care start. On by default.
+  preAssessmentReviewerMustDiffer      Boolean                    @default(true)
+  /// Initial assessment: "Allow submitting an assessment without consent and assessor sign-off". Off by
+  /// default: consent answers and sign-off must be complete even on an incomplete submit.
+  preAssessmentAllowNoConsentSignOff   Boolean                    @default(false)
   preAssessmentComponents              Json                       @default("[]")
   preAssessmentForms                   Json                       @default("[]")
   alertActionsOverdueEnabled           Boolean                    @default(true)
@@ -6346,6 +6358,8 @@ model VisitPlanSlot {
   id                     String                     @id @default(uuid()) @db.Uuid
   visitPlanId            String                     @db.Uuid
   slotCode               String
+  /// The visit's own name (e.g. "Morning call" from the accepted quote). Empty = the time slot's name.
+  visitName              String?
   daysOfWeek             Int[]
   plannedStartTime       String
   plannedEndTime         String
@@ -10168,6 +10182,9 @@ model CarePathwayForm {
   versionLabel          String                @default("1")
   /// Care-plan review interval in calendar months. Allowed: 1, 2, 3, 6, 12. Null for non-care-plan forms.
   reviewFrequencyMonths Int?
+  /// C8: CARE_PLAN forms only. Offered as a care need on enquiries (and recommended from them). Off for
+  /// care plan forms that are not a care need, e.g. a review form.
+  offeredAsCareNeed     Boolean               @default(true)
   isActive              Boolean               @default(true)
   createdAt             DateTime              @default(now())
   updatedAt             DateTime              @updatedAt
@@ -18232,6 +18249,8 @@ enum EnquiryLostReason {
   NO_RESPONSE
   FUNDING_DECLINED
   OTHER
+  /// A4b: closed because it was merged into another open enquiry for the same person (not a genuine loss).
+  MERGED
 
   @@schema("service_users")
 }
@@ -18288,6 +18307,8 @@ model Enquiry {
   receivedAt                 DateTime?
   addressLine                String?
   postcode                   String?
+  /// A4: NHS number (10 digits), optional; a strong duplicate match on its own.
+  nhsNumber                  String?                  @db.VarChar(10)
   /// Map position of the address (from Google Places); copied to the service user's address.
   latitude                   Decimal?                 @db.Decimal(10, 7)
   longitude                  Decimal?                 @db.Decimal(10, 7)
@@ -18345,6 +18366,14 @@ model Enquiry {
   legacyQuoteReconciledById String?   @db.Uuid
   legacyQuoteReconcileNote  String?   @db.Text
 
+  /// A4b: set when this enquiry was merged into another (it is then LOST with reason MERGED, never deleted).
+  mergedIntoEnquiryId String?                  @db.Uuid
+  mergedAt            DateTime?
+  mergedById          String?                  @db.Uuid
+  mergedInto          Enquiry?                 @relation("EnquiryMerge", fields: [mergedIntoEnquiryId], references: [id], onDelete: SetNull)
+  mergedFrom          Enquiry[]                @relation("EnquiryMerge")
+  furtherReferrals    EnquiryFurtherReferral[] @relation("EnquiryFurtherReferrals")
+
   events             EnquiryEvent[]
   quotations         EnquiryQuotation[]
   /// RP-11: the person converted from this enquiry (ServiceUser.sourceEnquiryId).
@@ -18354,6 +18383,9 @@ model Enquiry {
   @@index([stage])
   @@index([kind])
   @@index([source])
+  @@index([convertedServiceUserId])
+  @@index([nhsNumber])
+  @@index([mergedIntoEnquiryId])
   @@index([ownerId])
   @@index([locationId])
   @@index([deletedAt])
@@ -18392,6 +18424,40 @@ model EnquiryEvent {
   quotationVersionId String?  @db.Uuid
 
   enquiry Enquiry @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+
+  @@index([enquiryId])
+  @@schema("service_users")
+}
+
+/// A4b: another referral for a person whose enquiry is already open, added to that enquiry
+/// ("Add to this referral"), or the referral details of an enquiry merged into it.
+model EnquiryFurtherReferral {
+  id                    String        @id @default(uuid()) @db.Uuid
+  enquiryId             String        @db.Uuid
+  kind                  EnquiryKind   @default(REFERRAL)
+  source                EnquirySource @default(OTHER)
+  referringOrganisation String?
+  referrerRole          String?
+  referralReference     String?
+  referralDate          DateTime?
+  contactName           String?
+  contactRelationship   String?
+  contactPhone          String?
+  contactEmail          String?
+  receivedAt            DateTime      @default(now())
+  reason                String?       @db.Text
+  hoursPerWeek          Float?
+  visitsPerDay          Int?
+  requestedStartDate    DateTime?
+  notes                 String?       @db.Text
+  /// The inbox email it came from (its attachments and text are shown through it).
+  referralEmailId       String?       @unique @db.Uuid
+  /// The enquiry whose details these were, when it came from a merge.
+  mergedFromEnquiryId   String?       @db.Uuid
+  createdById           String?       @db.Uuid
+  createdAt             DateTime      @default(now())
+
+  enquiry Enquiry @relation("EnquiryFurtherReferrals", fields: [enquiryId], references: [id], onDelete: Cascade)
 
   @@index([enquiryId])
   @@schema("service_users")

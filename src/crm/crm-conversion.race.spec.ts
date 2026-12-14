@@ -121,7 +121,7 @@ d('RP-11 conversion under concurrency (real database)', () => {
     expect(await prisma.enquiryConversionRequest.count({ where: { idempotencyKey: key } })).toBe(1);
   });
 
-  it('the database itself refuses a second person for an enquiry and a second enquiry for a person', async () => {
+  it('the database itself refuses a second person for an enquiry and a second OPEN enquiry for a person', async () => {
     const e = await newEnquiry('db');
     const r = await crm.startInitialAssessment(actor, e.id);
     const personId = r.data.serviceUserId;
@@ -131,6 +131,11 @@ d('RP-11 conversion under concurrency (real database)', () => {
     const e2 = await newEnquiry('db2');
     await expect(prisma.enquiry.update({ where: { id: e2.id }, data: { convertedServiceUserId: personId } })).rejects.toMatchObject({
       code: 'P2002',
+    });
+    // A4 (option a): once the first enquiry is won, a new referral can be linked to the same person.
+    await prisma.enquiry.update({ where: { id: e.id }, data: { stage: 'WON' } });
+    await expect(prisma.enquiry.update({ where: { id: e2.id }, data: { convertedServiceUserId: personId } })).resolves.toMatchObject({
+      convertedServiceUserId: personId,
     });
   });
 });

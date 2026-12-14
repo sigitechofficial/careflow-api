@@ -43,6 +43,8 @@ import {
   ResumeCarePlanDto,
 } from './dto/save-care-plan-draft.dto';
 import { carePlanApprovalTransitionError, carePlanDraftContentHash } from './care-plan-approval.util';
+import { carePlanPublishRefusal, countFilledCarePlanFields } from './care-plan-publish-rules.util';
+import { dayKeyInTimeZone, getOperationalTimeZone } from '../common/utils/operational-day.util';
 import { CarePlanCarerNotificationService } from './care-plan-carer-notification.service';
 import type { SaveCarePlanDraftDto } from './dto/save-care-plan-draft.dto';
 import {
@@ -812,6 +814,18 @@ export class ServiceUserCarePlansService {
       reviewFrequencyMonths: form.reviewFrequencyMonths,
       from: publishedAt,
     });
+    // B4: never published with a review date that is today or past, and (when the organisation sets
+    // one) only with the minimum number of answered fields.
+    const publishRules = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { carePlanMinFieldsToPublish: true, timezone: true },
+    });
+    const refusal = carePlanPublishRefusal({
+      nextReviewDay: nextReviewDueAt ? isoDateOnly(nextReviewDueAt) : null,
+      today: dayKeyInTimeZone(publishedAt, getOperationalTimeZone(publishRules?.timezone)),
+      filledFields: countFilledCarePlanFields(values),
+      minFields: publishRules?.carePlanMinFieldsToPublish ?? 0,
+    });
+    if (refusal) throw new BadRequestException(refusal);
 
     let flaggedTaskLinks = 0;
     const version = await this.prisma.$transaction(async (tx) => {

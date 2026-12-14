@@ -30,6 +30,8 @@ type PreviewParams = {
   enabledSlots: SlotWithRelations[];
   scheduleAnchor: Date;
   planEffectiveTo: Date | null;
+  /** The person's Service Start Date: nothing is previewed before it (nor before the plan start). */
+  serviceStartDate?: Date | null;
   bankHolidayDates: Set<string>;
   absenceDays: Set<string>;
   /** Org operational IANA timezone for converting slot HH:mm → UTC. */
@@ -146,6 +148,7 @@ export async function previewGenerateScheduleFromPlan(
       const occurrence = buildVisitPlanOccurrence(slot, day, params.scheduleAnchor, params.planEffectiveTo, {
         extendBeforeEffectiveFromDays: extendBefore,
         timeZone: params.timeZone?.trim() || DEFAULT_OPERATIONAL_TIMEZONE,
+        serviceStartDate: params.serviceStartDate,
       });
       if (!occurrence) {
         const hasSkip = (slot.exceptions ?? []).some(

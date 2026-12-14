@@ -72,6 +72,15 @@ export class VisitPlanSlotDto {
   @MaxLength(40)
   medicationRoundCode?: string | null;
 
+  @ApiPropertyOptional({
+    example: 'Morning call',
+    description: "The visit's own name (e.g. from the accepted quote). Empty = the time slot's name.",
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  visitName?: string | null;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()

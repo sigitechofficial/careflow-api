@@ -1,3 +1,4 @@
+import { IsUkPhone } from '../../common/validators/uk-phone.validator';
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
@@ -60,6 +61,7 @@ export class CreateReferralDto {
   @IsOptional()
   @IsString()
   @MaxLength(50)
+  @IsUkPhone()
   referrerPhone?: string;
 
   @ApiPropertyOptional({ maxLength: 200 })
@@ -302,6 +304,7 @@ export class CreateQuotationDto {
   @IsOptional()
   @IsString()
   @MaxLength(50)
+  @IsUkPhone()
   payerPhone?: string;
 
   @ApiPropertyOptional({ maxLength: 1000 })

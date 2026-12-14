@@ -42,6 +42,8 @@ import { hashWebhookToken, newWebhookToken, parseInboundPost, webhookTokenMatche
 import { POLLED_PROVIDERS, ReferralConnectorsService, type RelayConfig } from './connectors/referral-connectors.service';
 import { RecruitmentInboxService } from '../hr/recruitment/inbox/recruitment-inbox.service';
 import { isSuperAdmin } from '../common/auth/system-roles';
+import { EnquiryMergeService } from '../crm/enquiry-merge.service';
+import type { ReferralCheck } from './referral-checks.util';
 
 /** What a mailbox is for: care referrals (CRM enquiries) or job applications (recruitment inbox). */
 export const MAILBOX_PURPOSES = ['REFERRALS', 'RECRUITMENT'] as const;
@@ -76,6 +78,14 @@ const hashOAuthState = (state: string) => createHash('sha256').update(state).dig
 const CHECK_LOCK_MS = 10 * 60_000;
 /** Automatic tries after a failed read: 5 minutes, 30 minutes, then 2 hours later. */
 export const READ_RETRY_DELAYS_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
+
+/** B8: where a test referral is now, in words for the person who added it. */
+function testReferralState(saved: boolean, readerReady: boolean): string {
+  if (!saved) return 'It was not added as a new referral to read: it was screened out, or filed with an earlier email in the same thread.';
+  return readerReady
+    ? 'It is in the inbox and being read now.'
+    : 'It is in the inbox, waiting to be read: the referral reader (AI) is not set up on this system.';
+}
 
 type StoredAttachment = { fileName: string; mimeType: string; size: number; storedName: string | null; skippedReason?: string };
 
@@ -116,6 +126,7 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     private readonly connectors: ReferralConnectorsService,
     private readonly recruitmentInbox: RecruitmentInboxService,
     private readonly orgScope: OrgScopeService,
+    private readonly merges: EnquiryMergeService,
     @Optional() private readonly jobRunner?: JobRunner,
     @Optional() private readonly mail?: MailService,
     @Optional() private readonly delivery?: MessageDeliveryService,
@@ -559,7 +570,8 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     if (mb.provider === ReferralMailboxProvider.INBOUND_WEBHOOK) {
       const [email] = await parseInboundPost(Buffer.from(mime, 'utf8'), 'message/rfc822', null);
       const saved = await this.saveFetched(mb, email);
-      if (saved) void this.readInBackground([saved]);
+      const readerReady = this.extraction.readerReady;
+      if (saved && readerReady) void this.readInBackground([saved]);
       // The same made-up email goes to the people who get copies, through the app's mail service.
       const copied = await this.testCopyRecipients(mb.emailAddress);
       if (copied.length && this.mail) {
@@ -573,8 +585,11 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
           })
           .catch((e: Error) => this.logger.warn(`Test referral copy to ${copied.join(', ')} failed: ${e.message}`));
       }
+      // B8: say what happened to it: in the inbox and being read, or in the inbox waiting to be read.
       return {
-        message: `Test referral posted to ${mb.displayName ?? mb.emailAddress}: "${subject}"${copied.length ? `; a copy was sent to ${copied.join(', ')}` : ''}`,
+        message: `Test referral posted to ${mb.displayName ?? mb.emailAddress}: "${subject}"${copied.length ? `; a copy was sent to ${copied.join(', ')}` : ''}. ${testReferralState(Boolean(saved), readerReady)}`,
+        emailId: saved,
+        readerReady,
       };
     }
     const c = this.connectors.connector(mb);
@@ -601,7 +616,9 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
         }
       }
       return {
-        message: `Test referral placed in ${mb.emailAddress}: "${subject}"${copied.length ? `; a copy was sent to ${copied.join(', ')}` : ''}`,
+        message: `Test referral placed in ${mb.emailAddress}: "${subject}"${copied.length ? `; a copy was sent to ${copied.join(', ')}` : ''}. It shows in the inbox once the mailbox is checked${this.extraction.readerReady ? '' : '; it will wait there to be read, as the referral reader (AI) is not set up on this system'}.`,
+        emailId: null,
+        readerReady: this.extraction.readerReady,
       };
     } catch (e) {
       if (e instanceof MailboxError) throw new BadRequestException(e.message);
@@ -1237,7 +1254,9 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
       screening: row.screening ?? null,
       enquiryId: row.enquiryId,
       locationId: row.locationId ?? null,
-      checks: (row.checks as unknown as Array<{ key: string; label: string; result: string; detail: string }> | null) ?? null,
+      checks: (row.checks as unknown as ReferralCheck[] | null) ?? null,
+      /** A4b: the person's open enquiry this email matches, while staff haven't decided what to do with it. */
+      needsDecision: row.enquiryId ? null : (((row.checks as unknown as ReferralCheck[] | null) ?? []).find((c) => c.openEnquiry)?.openEnquiry ?? null),
       decision: row.decision ?? null,
       decisionReasons: row.decisionReasons ?? [],
       replySubject: row.replySubject ?? null,
@@ -1315,7 +1334,7 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     return { data: { fileName: f.fileName, text } };
   }
 
-  async createEnquiry(actor: RequestUser, id: string, locationId: string, meta?: RequestAuditMeta) {
+  async createEnquiry(actor: RequestUser, id: string, locationId: string, meta?: RequestAuditMeta, notSamePersonReason?: string) {
     await this.assertEmailInScope(actor, id);
     const row = await this.prisma.referralEmail.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Referral email not found');
@@ -1323,6 +1342,9 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     const extraction = row.extraction as unknown as ReferralExtraction | null;
     if (!extraction) throw new BadRequestException('This email has not been read yet. Use "Read again" first.');
     const dto = enquiryFromReferral(extraction, row, locationId);
+    // A4b: when the person has an open enquiry, this refuses (409 OPEN_ENQUIRY_EXISTS) unless staff
+    // said why it is someone else; otherwise they use "Add to this referral".
+    if (notSamePersonReason) dto.notSamePersonReason = notSamePersonReason;
     const created = await this.crm.create(actor, dto, meta);
     const enquiry = created.data as { id: string; referenceNumber: string };
     await this.prisma.referralEmail.update({
@@ -1330,6 +1352,45 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
       data: { status: ReferralEmailStatus.ENQUIRY_CREATED, enquiryId: enquiry.id, handledById: actor.id, handledAt: new Date() },
     });
     return { message: `Enquiry ${enquiry.referenceNumber} created`, data: { enquiryId: enquiry.id, referenceNumber: enquiry.referenceNumber } };
+  }
+
+  /**
+   * A4b: "Add to this referral": the email is another referral for a person whose enquiry is open. It
+   * becomes a further referral on that enquiry (with the email and its attachments), not a new enquiry.
+   */
+  async addToEnquiry(actor: RequestUser, id: string, enquiryId: string, meta?: RequestAuditMeta) {
+    await this.assertEmailInScope(actor, id);
+    const row = await this.prisma.referralEmail.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException('Referral email not found');
+    if (row.enquiryId) throw new BadRequestException('This email is already on an enquiry.');
+    const extraction = row.extraction as unknown as ReferralExtraction | null;
+    if (!extraction) throw new BadRequestException('This email has not been read yet. Use "Read again" first.');
+    const d = enquiryFromReferral(extraction, row, row.locationId ?? '');
+    const res = await this.merges.addFurtherReferral(
+      actor,
+      enquiryId,
+      {
+        kind: d.kind,
+        source: d.source,
+        referringOrganisation: d.referringOrganisation,
+        referrerRole: d.referrerRole,
+        referralReference: d.referralReference,
+        referralDate: d.referralDate,
+        contactName: d.contactName,
+        contactRelationship: d.contactRelationship,
+        contactPhone: d.contactPhone,
+        contactEmail: d.contactEmail,
+        receivedAt: d.receivedAt,
+        needs: d.needs,
+        hoursPerWeek: d.hoursPerWeek,
+        visitsPerDay: d.visitsPerDay,
+        requestedStartDate: d.requestedStartDate,
+        notes: row.subject ? `Email: ${row.subject}` : undefined,
+      },
+      meta,
+      { referralEmailId: id },
+    );
+    return res;
   }
 
   async dismiss(actor: RequestUser, id: string) {

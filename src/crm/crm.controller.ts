@@ -30,10 +30,13 @@ import { EnquiryNoteDto } from './dto/note-enquiry.dto';
 import { ListEnquiriesQueryDto } from './dto/list-enquiries-query.dto';
 import { EnquiryDuplicatesQueryDto } from './dto/duplicates-query.dto';
 import { ConvertEnquiryDto } from './dto/convert-enquiry.dto';
+import { ActivateEnquiryServiceUserDto, EnquiryPersonChoiceDto, LinkEnquiryServiceUserDto } from './dto/enquiry-person.dto';
 import { EnquiryConversionService } from './enquiry-conversion.service';
-import { CareStartOverrideDto } from '../care-start-readiness/dto/care-start-readiness.dto';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
 import { EnquiryScope } from '../common/scope/record-scope.decorator';
+import { EnquiryMergeService } from './enquiry-merge.service';
+import { EnquiryAssessmentBookingService } from './enquiry-assessment-booking.service';
+import { FurtherReferralDto, MergeEnquiryDto } from './dto/enquiry-merge.dto';
 
 @ApiTags('CRM / Enquiries')
 @ApiBearerAuth()
@@ -43,6 +46,8 @@ export class CrmController {
   constructor(
     private readonly service: CrmService,
     private readonly conversion: EnquiryConversionService,
+    private readonly merges: EnquiryMergeService,
+    private readonly assessmentBooking: EnquiryAssessmentBookingService,
   ) {}
 
   @Get()
@@ -88,6 +93,13 @@ export class CrmController {
     return this.service.owners();
   }
 
+  @Get('my-assessment-visits')
+  @AnyPermission('crm.read', 'crm.manage')
+  @ApiOperation({ summary: 'B2: assessment visits the signed-in user is the assessor for (My tasks)' })
+  myAssessmentVisits(@CurrentUser() user: RequestUser) {
+    return this.assessmentBooking.myVisits(user);
+  }
+
   @Get('duplicates')
   @AnyPermission('crm.read', 'crm.manage')
   @ApiOperation({ summary: 'Possible duplicate enquiries / service users for a person' })
@@ -95,36 +107,97 @@ export class CrmController {
     return this.service.duplicates(user, query);
   }
 
+  @Get(':id/possible-people')
+  @EnquiryScope('id')
+  @AnyPermission('crm.read', 'crm.manage')
+  @ApiOperation({
+    summary: 'A4: existing service users this enquiry is likely about (same check as creating a person)',
+  })
+  possiblePeople(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.service.possiblePeople(user, id);
+  }
+
+  @Post(':id/link-service-user')
+  @EnquiryScope('id')
+  @Permissions('crm.manage', 'service_users.create')
+  @ApiOperation({ summary: 'A4: link the enquiry to an existing service user instead of making a new person' })
+  linkServiceUser(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: LinkEnquiryServiceUserDto,
+    @Req() req: Request,
+  ) {
+    return this.service.linkExistingServiceUser(user, id, dto.serviceUserId, getRequestAuditMeta(req));
+  }
+
   @Get(':id')
   @EnquiryScope('id')
   @AnyPermission('crm.read', 'crm.manage')
   @ApiOperation({ summary: 'Get an enquiry with its timeline' })
-  getById(@CurrentUser() user: RequestUser, @Param('id') id: string) {
-    return this.service.getById(user, id);
+  async getById(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    const res = await this.service.getById(user, id);
+    return { data: { ...res.data, ...(await this.merges.enquiryExtras(id)) } };
+  }
+
+  @Post(':id/further-referrals')
+  @EnquiryScope('id')
+  @Permissions('crm.manage')
+  @ApiOperation({ summary: "A4b: add a referral to this person's open enquiry instead of opening a second one" })
+  addFurtherReferral(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: FurtherReferralDto,
+    @Req() req: Request,
+  ) {
+    return this.merges.addFurtherReferral(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Get(':id/possible-duplicates')
+  @EnquiryScope('id')
+  @AnyPermission('crm.read', 'crm.manage')
+  @ApiOperation({ summary: 'A4b: other open enquiries for the same person, side by side, for Merge' })
+  possibleDuplicates(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.merges.possibleDuplicates(user, id);
+  }
+
+  @Post(':id/merge')
+  @EnquiryScope('id')
+  @Permissions('crm.manage')
+  @ApiOperation({ summary: 'A4b: merge a duplicate open enquiry into this one (the other closes as Merged, not deleted)' })
+  merge(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: MergeEnquiryDto,
+    @Req() req: Request,
+  ) {
+    return this.merges.merge(user, id, dto.mergeId, getRequestAuditMeta(req));
   }
 
   @Post()
   @Permissions('crm.manage')
   @ApiOperation({ summary: 'Capture a new enquiry' })
-  create(
+  async create(
     @CurrentUser() user: RequestUser,
     @Body() dto: CreateEnquiryDto,
     @Req() req: Request,
   ) {
-    return this.service.create(user, dto, getRequestAuditMeta(req));
+    // B2: a booking warning (assessment time in the past) travels in meta, where the response envelope keeps it.
+    const { warning, ...created } = await this.service.create(user, dto, getRequestAuditMeta(req));
+    return warning ? { data: created, meta: { warning } } : created;
   }
 
   @Patch(':id')
   @EnquiryScope('id')
   @Permissions('crm.manage')
   @ApiOperation({ summary: 'Update enquiry details' })
-  update(
+  async update(
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
     @Body() dto: UpdateEnquiryDto,
     @Req() req: Request,
   ) {
-    return this.service.update(user, id, dto, getRequestAuditMeta(req));
+    const { warning, ...result } = await this.service.update(user, id, dto, getRequestAuditMeta(req));
+    return warning ? { ...result, meta: { warning } } : result;
   }
 
   @Post(':id/move')
@@ -219,10 +292,13 @@ export class CrmController {
   startInitialAssessment(
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
+    @Body() dto: EnquiryPersonChoiceDto,
     @Req() req: Request,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.conversion.startInitialAssessment(user, id, getRequestAuditMeta(req), idempotencyKey);
+    return this.conversion.startInitialAssessment(user, id, getRequestAuditMeta(req), idempotencyKey, {
+      confirmDuplicate: dto?.confirmDuplicate === true,
+    });
   }
 
   @Post(':id/pre-admission')
@@ -234,10 +310,13 @@ export class CrmController {
   createPreAdmission(
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
+    @Body() dto: EnquiryPersonChoiceDto,
     @Req() req: Request,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.service.createPreAdmissionServiceUser(user, id, getRequestAuditMeta(req), idempotencyKey);
+    return this.service.createPreAdmissionServiceUser(user, id, getRequestAuditMeta(req), idempotencyKey, {
+      confirmDuplicate: dto?.confirmDuplicate === true,
+    });
   }
 
   @Post(':id/activate-service-user')
@@ -249,11 +328,13 @@ export class CrmController {
   activateServiceUser(
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
-    @Body() dto: CareStartOverrideDto,
+    @Body() dto: ActivateEnquiryServiceUserDto,
     @Req() req: Request,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.conversion.activateFromEnquiry(user, id, getRequestAuditMeta(req), { reason: dto.overrideReason }, idempotencyKey);
+    return this.conversion.activateFromEnquiry(user, id, getRequestAuditMeta(req), { reason: dto.overrideReason }, idempotencyKey, {
+      confirmDuplicate: dto.confirmDuplicate === true,
+    });
   }
 
   @Post(':id/notes')

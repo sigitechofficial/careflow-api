@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsDateString, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsBoolean, IsDateString, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
 
 export class SuspendVisitPlanDto {
   @ApiProperty({ description: 'Catalogued pause reason (CQC audit)' })
@@ -86,4 +86,13 @@ export class ActivateVisitPlanDto {
   @IsString()
   @MaxLength(2000)
   quotedHoursOverrideReason?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Activating a draft: the day care starts (YYYY-MM-DD). Leave out to use the later of the draft\'s planned start, the person\'s Service Start Date and today. It may not be in the past or before the Service Start Date.',
+    example: '2027-01-05',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'careStartsOn must be YYYY-MM-DD' })
+  careStartsOn?: string;
 }

@@ -5,6 +5,7 @@ import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { CareStartReadinessService } from './care-start-readiness.service';
 import { deriveOnboarding, ONBOARDING_STEPS, type OnboardingState, type OnboardingStepCode } from './onboarding.util';
+import { personEnquiryOrder, pickPersonEnquiry } from '../crm/person-enquiry.util';
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -40,6 +41,7 @@ export class OnboardingService {
       }),
       db.enquiry.findMany({
         where: { convertedServiceUserId: { in: unique }, deletedAt: null },
+        orderBy: personEnquiryOrder,
         select: { id: true, referenceNumber: true, stage: true, stageChangedAt: true, ownerId: true, convertedServiceUserId: true },
       }),
       db.initialAssessmentSubmission.findMany({
@@ -59,7 +61,7 @@ export class OnboardingService {
     for (const p of people) {
       const r = readiness.get(p.id);
       if (!r) continue;
-      const e = enquiries.find((x) => x.convertedServiceUserId === p.id) ?? null;
+      const e = pickPersonEnquiry(enquiries, p.id);
       const ia = assessments.find((a) => a.serviceUserId === p.id) ?? null;
       out.set(
         p.id,

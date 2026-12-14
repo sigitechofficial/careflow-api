@@ -49,6 +49,7 @@ import {
   type QuotePatternInput,
   type QuotePricingResult,
   type QuoteRates,
+  calendarMonthEstimateLabel,
 } from './quote-pricing.util';
 import {
   assessQuoteBillingReadiness,
@@ -79,6 +80,12 @@ import type {
 import { assessmentPrerequisite } from './assessment-prerequisite.util';
 import { quotedWeeklyHours } from './quoted-hours.util';
 import { syncServiceUserWeeklyHours } from '../../service-user-dom-care/service-user-weekly-hours-sync.util';
+import {
+  OTHER_VISITS_SLOT_CODE,
+  nextVisitSlotCode,
+  normalizeVisitPlanSlotCode,
+  roundForStartTime,
+} from '../../service-user-visit-plans/visit-plan-slot-defaults';
 
 type Tx = Prisma.TransactionClient;
 
@@ -2380,7 +2387,7 @@ export class QuotationsService implements OnModuleInit {
         ...(p.calendarMonth.complete
           ? [
               {
-                label: 'Calendar month estimate',
+                label: calendarMonthEstimateLabel(p.calendarMonth.month, isoDay(v.proposedStartDate)),
                 amount: gbp(p.calendarMonth.amount),
                 method: p.calendarMonth.method,
               },
@@ -3335,7 +3342,25 @@ export class QuotationsService implements OnModuleInit {
 
     let planId: string;
     try {
-      const slots = v.patterns.flatMap((p, i): VisitPlanSlotDto[] => {
+      // A2: each quote visit goes into the time slot (Settings → Time slots) whose window holds its
+      // start time, coded like the editor's own visits (MORNING, MORNING__2, …), and keeps its quote
+      // name ("Morning call"). A visit no window covers goes under "Other visits" (OTHER-1, …).
+      const rounds = await this.prisma.medicationAdministrationRound.findMany({
+        where: { deletedAt: null, isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+        select: { code: true, windowStart: true, windowEnd: true },
+      });
+      const takenCodes = new Set<string>();
+      let otherCount = 0;
+      const placeVisit = (startTime: string) => {
+        const round = roundForStartTime(rounds, startTime);
+        const slotCode = round
+          ? nextVisitSlotCode(normalizeVisitPlanSlotCode(round.code), takenCodes)
+          : `${OTHER_VISITS_SLOT_CODE}-${++otherCount}`;
+        takenCodes.add(slotCode);
+        return { slotCode, medicationRoundCode: round ? normalizeVisitPlanSlotCode(round.code) : null };
+      };
+      const slots = v.patterns.flatMap((p): VisitPlanSlotDto[] => {
         const end =
           p.endTime ??
           (() => {
@@ -3363,11 +3388,12 @@ export class QuotationsService implements OnModuleInit {
           notes,
           nightDuty: p.nightDuty,
           assignedEmployeeIds: [] as string[],
+          visitName: p.label?.trim() || null,
         };
         if (p.frequency === 'ONE_OFF') {
-          return p.oneOffDates.map((d, j) => ({
+          return p.oneOffDates.map((d) => ({
             ...base,
-            slotCode: `Q${i + 1}-${j + 1}`,
+            ...placeVisit(p.startTime),
             daysOfWeek: [d.getUTCDay()],
             slotKind: 'ONE_OFF' as const,
             oneOffDate: isoDay(d),
@@ -3376,7 +3402,7 @@ export class QuotationsService implements OnModuleInit {
         return [
           {
             ...base,
-            slotCode: `Q${i + 1}`,
+            ...placeVisit(p.startTime),
             daysOfWeek: p.daysOfWeek,
             slotKind: overnight
               ? ('OVERNIGHT' as const)

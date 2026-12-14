@@ -14,8 +14,9 @@ import { OrganisationScope, RecordScope, ReferralEmailScope, ScopedInService } f
 import { CRM_MAILBOXES_MANAGE } from './referral-settings-scope.util';
 import { ReferralMailboxService } from './referral-mailbox.service';
 import { ReferralAutomationService } from './referral-automation.service';
-import { IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, Max, Min, ValidateIf, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsNumber, IsObject, IsOptional, Max, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
+import { AddReferralEmailToEnquiryDto } from '../crm/dto/enquiry-merge.dto';
 
 class CoverageRowDto {
   @IsUUID()
@@ -83,6 +84,10 @@ class StandardRateDto {
 class CreateEnquiryFromReferralDto {
   @IsUUID()
   locationId!: string;
+
+  /** A4b: the person matches an open enquiry and staff confirm this is someone else (recorded). */
+  @IsOptional() @IsString() @MinLength(10, { message: 'Say why this is not the same person (at least 10 characters)' }) @MaxLength(1000)
+  notSamePersonReason?: string;
 }
 
 class CreateFolderDto {
@@ -407,7 +412,20 @@ export class ReferralMailboxController {
     @Body() dto: CreateEnquiryFromReferralDto,
     @Req() req: Request,
   ) {
-    return this.service.createEnquiry(user, id, dto.locationId, getRequestAuditMeta(req));
+    return this.service.createEnquiry(user, id, dto.locationId, getRequestAuditMeta(req), dto.notSamePersonReason);
+  }
+
+  @Post('emails/:id/add-to-enquiry')
+  @Permissions('crm.manage')
+  @RecordScope({ kind: 'referralEmail', key: 'id' }, { kind: 'enquiry', source: 'body', key: 'enquiryId' })
+  @ApiOperation({ summary: "A4b: add the email to the person's open enquiry as a further referral" })
+  addToEnquiry(
+    @CurrentUser() user: RequestUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AddReferralEmailToEnquiryDto,
+    @Req() req: Request,
+  ) {
+    return this.service.addToEnquiry(user, id, dto.enquiryId, getRequestAuditMeta(req));
   }
 
   @Post('emails/:id/dismiss')

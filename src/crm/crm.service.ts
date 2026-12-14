@@ -33,13 +33,22 @@ import { InitialAssessmentsService } from '../initial-assessments/initial-assess
 import { QuoteBillingCarryOverService } from '../billing/quote-billing-carry-over.service';
 import { EnquiryStageService } from './enquiry-stage.service';
 import { OnboardingService } from '../care-start-readiness/onboarding.service';
+import { EnquiryAssessmentBookingService } from './enquiry-assessment-booking.service';
 import { enqueueConversionSideEffect } from './conversion-side-effects.util';
 import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { syncServiceUserActiveFlag } from '../service-users/service-user-active-flag.util';
 import {
+  assertNoServiceUserDuplicate,
+  DUPLICATE_REASON_LABEL,
+  findServiceUserDuplicates,
+  normaliseNhsNumber,
+} from '../service-users/service-user-duplicates.util';
+import {
   CareStartReadinessService,
   type CareStartOverrideRequest,
 } from '../care-start-readiness/care-start-readiness.service';
+import { openEnquiryWhere } from './person-enquiry.util';
+import { findOpenEnquiryMatches, formatDayInZone, openEnquiryNotice } from './open-enquiry-match.util';
 
 type EventRow = Prisma.EnquiryEventGetPayload<object>;
 type EnquiryRow = Prisma.EnquiryGetPayload<{ include: { events: true } }>;
@@ -60,6 +69,7 @@ export const LOST_REASON_LABELS: Record<EnquiryLostReason, string> = {
   NO_RESPONSE: 'No response from enquirer',
   FUNDING_DECLINED: 'Funding declined',
   OTHER: 'Other',
+  MERGED: 'Merged into another enquiry',
 };
 
 /** Date and time in the organisation's zone (RC17). */
@@ -126,6 +136,7 @@ function mapEnquiry(row: AnyEnquiryRow, maps: NameMaps = {}) {
     receivedAt: row.receivedAt?.toISOString() ?? null,
     addressLine: row.addressLine,
     postcode: row.postcode,
+    nhsNumber: row.nhsNumber ?? null,
     latitude: row.latitude == null ? null : Number(row.latitude),
     longitude: row.longitude == null ? null : Number(row.longitude),
     fundingType: row.fundingType,
@@ -148,6 +159,9 @@ function mapEnquiry(row: AnyEnquiryRow, maps: NameMaps = {}) {
     quoteNotes: row.quoteNotes,
     lostReasonCode: row.lostReasonCode,
     lostReason: row.lostReason,
+    /** A4b: set when this enquiry was merged into another (closed as LOST / MERGED). */
+    mergedIntoEnquiryId: row.mergedIntoEnquiryId ?? null,
+    mergedAt: row.mergedAt?.toISOString() ?? null,
     convertedServiceUserId: row.convertedServiceUserId,
     /** RP-05/RP-10: the converted person's status (so the UI never infers it from the stage). */
     convertedServiceUser: row.convertedServiceUserId ? (maps.people?.get(row.convertedServiceUserId) ?? null) : null,
@@ -216,6 +230,7 @@ export class CrmService {
     private readonly quoteBilling: QuoteBillingCarryOverService,
     private readonly careStart: CareStartReadinessService,
     @Optional() private readonly onboarding?: OnboardingService,
+    @Optional() private readonly assessmentBooking?: EnquiryAssessmentBookingService,
   ) {
     this.stages = new EnquiryStageService(audit);
   }
@@ -237,7 +252,7 @@ export class CrmService {
    * Rows the actor may see. Branch-restricted users see their branches' enquiries plus the ones
    * they recorded; company-wide users see all (optionally narrowed to the header branch).
    */
-  private scopeWhere(actor: RequestUser, requestedLocationId?: string): Prisma.EnquiryWhereInput {
+  scopeWhere(actor: RequestUser, requestedLocationId?: string): Prisma.EnquiryWhereInput {
     const scope = this.orgScope.fromRequestUser(actor);
     const ids = this.orgScope.resolveListLocationIds(scope, requestedLocationId);
     const where: Prisma.EnquiryWhereInput = { deletedAt: null };
@@ -340,6 +355,20 @@ export class CrmService {
     return new Map(rows.map(r => [r.id, r.name]));
   }
 
+  /**
+   * C7: funding routes paid by the person or family (billing type in SELF_FUNDED_CODES). Their
+   * enquiries convert from an accepted quote only, never a commissioner's reference.
+   */
+  private async selfFundedRoutes(ids: Array<string | null | undefined>) {
+    const unique = [...new Set(ids.filter((v): v is string => !!v))];
+    if (unique.length === 0) return new Set<string>();
+    const rows = await this.prisma.serviceUserFundingType.findMany({
+      where: { id: { in: unique }, billingFundingType: { code: { in: [...SELF_FUNDED_CODES] } } },
+      select: { id: true },
+    });
+    return new Set(rows.map(r => r.id));
+  }
+
   private async carePlanNames(ids: string[]) {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return new Map<string, string>();
@@ -380,7 +409,7 @@ export class CrmService {
 
   /** Map rows to API shape with user / funding / branch names resolved. */
   private async present<T extends AnyEnquiryRow>(rows: T[]) {
-    const [users, funding, locations, carePlans, assessments, attachments, people] = await Promise.all([
+    const [users, funding, locations, carePlans, assessments, attachments, people, selfFunded] = await Promise.all([
       this.userNames(rows.flatMap(r => [r.recordedById, r.ownerId, r.assessorId])),
       this.fundingNames(rows.map(r => r.fundingTypeId)),
       this.locationNames(rows.map(r => r.locationId)),
@@ -388,6 +417,7 @@ export class CrmService {
       this.latestAssessments(rows.map(r => r.convertedServiceUserId)),
       this.attachmentCounts(rows.map(r => r.id)),
       this.personStatuses(rows.map(r => r.convertedServiceUserId)),
+      this.selfFundedRoutes(rows.map(r => r.fundingTypeId)),
     ]);
     // RP-16: the onboarding stage of each converted person (shown on Won cards), from the readiness model.
     const won = rows.filter(r => r.stage === EnquiryStage.WON && r.convertedServiceUserId).map(r => r.convertedServiceUserId as string);
@@ -397,6 +427,9 @@ export class CrmService {
       return {
         ...mapEnquiry(r, { users, funding, locations, carePlans, assessments, people }),
         attachmentCount: attachments.get(r.id) ?? 0,
+        // C7: the same rule convert() enforces: a self- or family-funded enquiry is won from an
+        // accepted quote, so the commissioner's reference route is not offered for it.
+        commissioningAllowed: !(r.fundingTypeId && selfFunded.has(r.fundingTypeId)),
         onboarding: o ? { stage: o.stage, stageLabel: o.stageLabel, complete: o.complete, blocker: o.blockers[0] ?? null, daysInStage: o.daysInStage } : null,
       };
     });
@@ -460,7 +493,9 @@ export class CrmService {
   /** Published, active care plan forms (Settings → Care pathway), for the care needs list. */
   async carePlans() {
     const rows = await this.prisma.carePathwayForm.findMany({
-      where: { formType: 'CARE_PLAN', status: 'PUBLISHED', isActive: true, deletedAt: null },
+      // C8: only care plan forms marked as a care need (Form builder › "Offered as a care need on
+      // enquiries"), so review and other non-care-need forms are not offered.
+      where: { formType: 'CARE_PLAN', offeredAsCareNeed: true, status: 'PUBLISHED', isActive: true, deletedAt: null },
       orderBy: { name: 'asc' },
       select: { id: true, name: true },
     });
@@ -520,10 +555,17 @@ export class CrmService {
     const byStage: Record<string, number> = {};
     const lostByReason: Record<string, number> = {};
     let followUpsDue = 0;
+    // A4b: an enquiry merged into another is not a loss; it is counted apart and left out of the win rate.
+    let merged = 0;
     for (const r of rows) {
       byStage[r.stage] = (byStage[r.stage] ?? 0) + 1;
       const open = r.stage !== EnquiryStage.WON && r.stage !== EnquiryStage.LOST;
       if (open && r.nextFollowUpAt && r.nextFollowUpAt.getTime() <= now) followUpsDue++;
+      if (r.stage === EnquiryStage.LOST && r.lostReasonCode === EnquiryLostReason.MERGED) {
+        merged++;
+        byStage[r.stage]--;
+        continue;
+      }
       if (r.stage === EnquiryStage.LOST) {
         const key = r.lostReasonCode ?? 'UNSPECIFIED';
         lostByReason[key] = (lostByReason[key] ?? 0) + 1;
@@ -534,10 +576,11 @@ export class CrmService {
     const decided = won + lost;
     return {
       data: {
-        total: rows.length,
-        open: rows.length - decided,
+        total: rows.length - merged,
+        open: rows.length - merged - decided,
         won,
         lost,
+        merged,
         winRate: decided ? Math.round((won / decided) * 100) : 0,
         followUpsDue,
         byStage,
@@ -567,7 +610,8 @@ export class CrmService {
     const dob = this.parseDate(q.dateOfBirth) ?? null;
     const hasName = Boolean(first && last);
     const hasPhone = phone.length >= 7;
-    if (!hasName && !hasPhone) return { data: { enquiries: [], serviceUsers: [] } };
+    const nhs = normaliseNhsNumber(q.nhsNumber);
+    if (!hasName && !hasPhone && !nhs) return { data: { enquiries: [], serviceUsers: [] } };
 
     const sameDay = (a: Date | null, b: Date | null) =>
       !a || !b || a.toISOString().slice(0, 10) === b.toISOString().slice(0, 10);
@@ -586,31 +630,52 @@ export class CrmService {
       OR: [
         ...(nameFilter ? [nameFilter] : []),
         ...(hasPhone ? [{ contactPhone: { contains: phoneTail } }] : []),
+        ...(nhs ? [{ nhsNumber: nhs }] : []),
       ],
     });
     const enquiryRows = await this.prisma.enquiry.findMany({
       where: enquiryWhere,
-      select: { id: true, referenceNumber: true, firstName: true, lastName: true, stage: true, dateOfBirth: true, contactPhone: true },
+      select: { id: true, referenceNumber: true, firstName: true, lastName: true, stage: true, dateOfBirth: true, contactPhone: true, nhsNumber: true },
       take: 20,
     });
     const enquiries = enquiryRows
-      .filter(r => {
+      .map(r => {
+        const sameNhs = Boolean(nhs && r.nhsNumber === nhs);
         const byName = hasName && r.firstName.toLowerCase() === first!.toLowerCase()
           && r.lastName.toLowerCase() === last!.toLowerCase() && sameDay(r.dateOfBirth, dob);
         const byPhone = hasPhone && digitsOnly(r.contactPhone).endsWith(phoneTail);
-        return byName || byPhone;
+        return { r, sameNhs, hit: sameNhs || byName || byPhone };
       })
+      .filter(x => x.hit)
+      .sort((a, b) => Number(b.sameNhs) - Number(a.sameNhs))
       .slice(0, 5)
-      .map(r => ({ id: r.id, referenceNumber: r.referenceNumber, name: `${r.firstName} ${r.lastName}`, stage: r.stage }));
+      .map(({ r, sameNhs }) => ({
+        id: r.id,
+        referenceNumber: r.referenceNumber,
+        name: `${r.firstName} ${r.lastName}`,
+        stage: r.stage,
+        ...(sameNhs ? { match: DUPLICATE_REASON_LABEL.NHS_NUMBER, strong: true } : {}),
+      }));
 
     // Service users
     const scope = this.orgScope.fromRequestUser(actor);
+    // Stored NHS numbers may hold spaces: compared as digits only (the shared duplicate check's rule).
+    const nhsIds = nhs
+      ? (
+          await this.prisma.$queryRaw<Array<{ id: string }>>`
+            SELECT "id" FROM "service_users"."ServiceUser"
+            WHERE "deletedAt" IS NULL
+              AND regexp_replace(COALESCE("nhsNumber", ''), '[^0-9]', '', 'g') = ${nhs}
+            LIMIT 20`
+        ).map(r => r.id)
+      : [];
     const suWhere: Prisma.ServiceUserWhereInput = { deletedAt: null };
     andWhereFragment(suWhere, this.orgScope.serviceUserScopeWhere(scope));
     andWhereFragment(suWhere, {
       OR: [
         ...(nameFilter ? [nameFilter] : []),
         ...(hasPhone ? [{ phone: { contains: phoneTail } }, { mobile: { contains: phoneTail } }] : []),
+        ...(nhsIds.length ? [{ id: { in: nhsIds } }] : []),
       ],
     });
     const suRows = await this.prisma.serviceUser.findMany({
@@ -618,16 +683,25 @@ export class CrmService {
       select: { id: true, firstName: true, lastName: true, dateOfBirth: true, phone: true, mobile: true },
       take: 20,
     });
+    const nhsSet = new Set(nhsIds);
     const serviceUsers = suRows
-      .filter(r => {
+      .map(r => {
+        const sameNhs = nhsSet.has(r.id);
         const byName = hasName && r.firstName.toLowerCase() === first!.toLowerCase()
           && r.lastName.toLowerCase() === last!.toLowerCase() && sameDay(r.dateOfBirth, dob);
         const byPhone = hasPhone
           && (digitsOnly(r.phone).endsWith(phoneTail) || digitsOnly(r.mobile).endsWith(phoneTail));
-        return byName || byPhone;
+        return { r, sameNhs, hit: sameNhs || byName || byPhone };
       })
+      .filter(x => x.hit)
+      .sort((a, b) => Number(b.sameNhs) - Number(a.sameNhs))
       .slice(0, 5)
-      .map(r => ({ id: r.id, name: `${r.firstName} ${r.lastName}`, dateOfBirth: r.dateOfBirth?.toISOString() ?? null }));
+      .map(({ r, sameNhs }) => ({
+        id: r.id,
+        name: `${r.firstName} ${r.lastName}`,
+        dateOfBirth: r.dateOfBirth?.toISOString() ?? null,
+        ...(sameNhs ? { match: DUPLICATE_REASON_LABEL.NHS_NUMBER, strong: true } : {}),
+      }));
 
     return { data: { enquiries, serviceUsers } };
   }
@@ -640,7 +714,27 @@ export class CrmService {
     // Every enquiry belongs to the branch that received it (drives who sees and manages it).
     if (!locationId) throw new BadRequestException('Choose the branch that received this enquiry');
 
-    return this.prisma.$transaction(async tx => {
+    // A4b: one open enquiry per person. A new referral for someone whose enquiry is still open is
+    // added to that enquiry ("Add to this referral") unless staff confirm it is someone else, with a
+    // reason. A match never merges anything by itself.
+    const openMatches = await findOpenEnquiryMatches(this.prisma, dto, { scope: this.scopeWhere(actor) });
+    const notSamePerson = dto.notSamePersonReason?.trim() || null;
+    if (openMatches.length && !notSamePerson) {
+      const tz = await loadOperationalTimeZone(this.prisma);
+      throw new ConflictException({
+        code: 'OPEN_ENQUIRY_EXISTS',
+        message: openEnquiryNotice(openMatches[0], iso => formatDayInZone(iso, tz)),
+        matches: openMatches,
+      });
+    }
+    const notSameNote = notSamePerson && openMatches.length
+      ? `Checked against ${openMatches.map(m => `${m.referenceNumber} (${m.match.toLowerCase()})`).join(', ')}: ${notSamePerson}`
+      : null;
+    // B2: an assessment visit booked with the enquiry follows the same rules as booking it later.
+    const bookedAt = this.parseDate(dto.assessmentAt) ?? null;
+    const assessmentWarning = (await this.assessmentBooking?.checkPast(bookedAt)) ?? null;
+
+    const created = await this.prisma.$transaction(async tx => {
       // Reference numbers run per organisation year, not the server's (RC17).
       const year = yearInTimeZone(new Date(), await loadOperationalTimeZone(this.prisma));
       const seq = await tx.enquiryNumberSequence.upsert({
@@ -679,6 +773,7 @@ export class CrmService {
           receivedAt: this.parseDate(dto.receivedAt) ?? null,
           addressLine: dto.addressLine ?? null,
           postcode: dto.postcode ?? null,
+          nhsNumber: dto.nhsNumber ?? null,
           latitude: dto.latitude ?? null,
           longitude: dto.longitude ?? null,
           fundingType: dto.fundingType ?? null,
@@ -697,7 +792,12 @@ export class CrmService {
           quoteSentAt: this.parseDate(dto.quoteSentAt) ?? null,
           quoteNotes: dto.quoteNotes ?? null,
           recordedById: userId,
-          events: { create: { action: isReferral ? 'Referral created' : 'Enquiry created', userId } },
+          events: {
+            create: [
+              { action: isReferral ? 'Referral created' : 'Enquiry created', userId },
+              ...(notSameNote ? [{ action: 'Not the same person', note: notSameNote, userId }] : []),
+            ],
+          },
         },
         include: { events: true },
       });
@@ -711,7 +811,11 @@ export class CrmService {
         recordType: 'Enquiry',
         recordId: created.id,
         description: `${isReferral ? 'Referral' : 'Enquiry'} ${referenceNumber} created`,
-        newValues: auditSnapshot({ referenceNumber, name: `${created.firstName} ${created.lastName}` }),
+        newValues: auditSnapshot({
+          referenceNumber,
+          name: `${created.firstName} ${created.lastName}`,
+          ...(notSameNote ? { notSamePerson: { reason: notSamePerson, checkedAgainst: openMatches.map(m => m.id) } } : {}),
+        }),
         ipAddress: meta?.ipAddress ?? undefined,
         userAgent: meta?.userAgent ?? undefined,
       });
@@ -719,6 +823,19 @@ export class CrmService {
       const [data] = await this.present([created]);
       return { message: isReferral ? 'Referral created' : 'Enquiry created', data };
     });
+    if (bookedAt && dto.assessorId) {
+      await this.assessmentBooking?.notifyAssessor({
+        enquiryId: created.data.id,
+        referenceNumber: created.data.referenceNumber,
+        personName: `${dto.firstName} ${dto.lastName}`.trim(),
+        assessorId: dto.assessorId,
+        at: bookedAt,
+        location: dto.assessmentLocation ?? null,
+        bookedById: userId,
+        rebooked: false,
+      });
+    }
+    return { ...created, warning: assessmentWarning ?? undefined };
   }
 
   async update(actor: RequestUser, id: string, dto: UpdateEnquiryDto, meta?: RequestAuditMeta) {
@@ -740,13 +857,13 @@ export class CrmService {
     const locationId =
       dto.locationId === undefined ? undefined : this.resolveLocationId(actor, dto.locationId);
 
-    return this.prisma.$transaction(async tx => {
+    const result = await this.prisma.$transaction(async tx => {
       const before = await this.getInScope(actor, id, tx);
 
       const data: Record<string, unknown> = {};
       (['firstName', 'lastName', 'contactName', 'contactRelationship', 'contactPhone',
         'contactEmail', 'source', 'sourceDetail', 'enquiryType', 'urgency', 'needs', 'carePlanFormIds',
-        'ownerId', 'receivedVia', 'addressLine', 'postcode', 'latitude', 'longitude', 'fundingType', 'fundingTypeId', 'funderName',
+        'ownerId', 'receivedVia', 'addressLine', 'postcode', 'nhsNumber', 'latitude', 'longitude', 'fundingType', 'fundingTypeId', 'funderName',
         'hoursPerWeek', 'visitsPerDay', 'nextAction', 'assessorId', 'assessmentLocation',
         'quoteWeeklyAmount', 'quoteHourlyRate', 'quoteNotes', 'kind', 'referringOrganisation', 'referrerRole',
         'referralReference'] as const).forEach(k => {
@@ -785,6 +902,23 @@ export class CrmService {
       const events: Prisma.EnquiryEventCreateWithoutEnquiryInput[] = [];
       if (changedKeys.some(k => !special.has(k))) events.push({ action: 'Details updated', userId });
 
+      // B2: booking (or moving) the assessment visit. A time in the past is warned about or refused
+      // by the organisation's setting, and the booking answers the open follow-up ("call to book the
+      // assessment") unless this save sets a new one.
+      let assessmentWarning: string | null = null;
+      if (has('assessmentAt') && data.assessmentAt instanceof Date) {
+        assessmentWarning = (await this.assessmentBooking?.checkPast(data.assessmentAt)) ?? null;
+        if (!has('nextFollowUpAt', 'nextAction') && (prev.nextFollowUpAt || prev.nextAction)) {
+          data.nextFollowUpAt = null;
+          data.nextAction = null;
+          events.push({
+            action: 'Follow-up closed',
+            note: [(prev.nextAction as string | null) ?? null, 'assessment visit booked'].filter(Boolean).join(' · '),
+            userId,
+          });
+        }
+      }
+
       if (has('ownerId')) {
         const newOwner = pick<string | null>('ownerId');
         const ownerName = newOwner ? (await this.userNames([newOwner])).get(newOwner) : null;
@@ -818,6 +952,7 @@ export class CrmService {
                   at.toLocaleString('en-GB', orgDateTime(crmTimeZone)),
                   assessor ? `with ${assessor}` : null,
                   where ? `at ${where}` : null,
+                  assessmentWarning ? 'time in the past' : null,
                 ].filter(Boolean).join(' · '),
                 userId,
               }
@@ -868,8 +1003,29 @@ export class CrmService {
 
       const fresh = booked?.changed ? await tx.enquiry.findUniqueOrThrow({ where: { id }, include: { events: true } }) : updated;
       const [mapped] = await this.present([fresh]);
-      return { message: 'Enquiry updated', data: mapped };
+      const assessorId = pick<string | null>('assessorId');
+      const notify =
+        assessorId && updated.assessmentAt && has('assessmentAt', 'assessorId', 'assessmentLocation')
+          ? {
+              enquiryId: id,
+              referenceNumber: updated.referenceNumber,
+              personName: `${updated.firstName} ${updated.lastName}`.trim(),
+              assessorId,
+              at: updated.assessmentAt,
+              location: updated.assessmentLocation,
+              bookedById: userId,
+              rebooked: Boolean(before.assessmentAt) && before.assessorId === assessorId,
+            }
+          : null;
+      return { message: 'Enquiry updated', data: mapped, assessmentWarning, notify };
     });
+    // B2: the assessor hears about it once the booking is saved.
+    if (result.notify) await this.assessmentBooking?.notifyAssessor(result.notify);
+    return {
+      message: result.message,
+      data: result.data,
+      ...(result.assessmentWarning ? { warning: result.assessmentWarning } : {}),
+    };
   }
 
   /**
@@ -1049,7 +1205,14 @@ export class CrmService {
     statusCode: 'PRE_ADMISSION' | 'ACTIVE',
     serviceStartDate: Date | null,
     quotationVersionId?: string | null,
+    opts: { confirmDuplicate?: boolean } = {},
   ) {
+    // A4: the same duplicate check as Add service user. The client links the enquiry to the
+    // existing person instead, or resends with confirmDuplicate when it is a different person.
+    await assertNoServiceUserDuplicate(tx, this.orgScope, actor, enquiry, {
+      confirmDuplicate: opts.confirmDuplicate,
+      linkHint: ' and link this enquiry to them',
+    });
     const locationId = enquiry.locationId ?? this.resolveLocationId(actor, undefined) ?? null;
     const status = await tx.serviceUserStatus.findFirst({
       where: { code: statusCode, isActive: true },
@@ -1063,6 +1226,7 @@ export class CrmService {
         statusId: status?.id ?? null,
         locationId,
         fundingTypeId: enquiry.fundingTypeId,
+        nhsNumber: enquiry.nhsNumber,
         serviceStartDate,
         // RP-11: unique — a second person for the same enquiry cannot be stored.
         sourceEnquiryId: enquiry.id,
@@ -1254,6 +1418,8 @@ export class CrmService {
       action?: string;
       /** RP-13: record the draft care package from the accepted quote as a side effect of this conversion. */
       createCarePackage?: boolean;
+      /** A4: create the person even though a likely duplicate exists. */
+      confirmDuplicate?: boolean;
     },
     meta?: RequestAuditMeta,
   ) {
@@ -1326,7 +1492,9 @@ export class CrmService {
           }
           await this.fillPersonFromEnquiry(tx, actor, before, serviceUserId, serviceStartDate, version?.id ?? null);
         } else {
-          const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', serviceStartDate, version?.id ?? null);
+          const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', serviceStartDate, version?.id ?? null, {
+            confirmDuplicate: opts.confirmDuplicate,
+          });
           serviceUserId = su.id;
           created = true;
           statusBefore = 'PRE_ADMISSION';
@@ -1489,9 +1657,8 @@ export class CrmService {
       select: { dateOfBirth: true, locationId: true, fundingTypeId: true, serviceStartDate: true, sourceEnquiryId: true },
     });
     if (!su) throw new NotFoundException('The linked service user no longer exists');
-    if (su.sourceEnquiryId && su.sourceEnquiryId !== enquiry.id) {
-      throw new ConflictException('The linked service user was converted from another enquiry');
-    }
+    // A4: a person linked to this enquiry with "Link to existing person" was made from another
+    // enquiry (or added directly). They keep that source; blanks are still filled from this enquiry.
     await tx.serviceUser.update({
       where: { id: serviceUserId },
       data: {
@@ -1499,7 +1666,7 @@ export class CrmService {
         locationId: su.locationId ?? enquiry.locationId,
         fundingTypeId: su.fundingTypeId ?? enquiry.fundingTypeId,
         serviceStartDate: su.serviceStartDate ?? serviceStartDate,
-        sourceEnquiryId: enquiry.id,
+        sourceEnquiryId: su.sourceEnquiryId ?? enquiry.id,
         updatedById: actor.id,
       },
     });
@@ -1538,6 +1705,7 @@ export class CrmService {
       override?: CareStartOverrideRequest;
       idempotencyKey?: string | null;
       commissioning?: { reference: string; commissionedBy?: string | null; confirmedOn?: Date | null; note?: string | null } | null;
+      confirmDuplicate?: boolean;
     },
     meta?: RequestAuditMeta,
   ) {
@@ -1551,8 +1719,14 @@ export class CrmService {
     meta?: RequestAuditMeta,
     override?: CareStartOverrideRequest,
     idempotencyKey?: string | null,
+    person: { confirmDuplicate?: boolean } = {},
   ) {
-    const result = await this.activateServiceUser(actor, id, { serviceStartDate: null, override, idempotencyKey }, meta);
+    const result = await this.activateServiceUser(
+      actor,
+      id,
+      { serviceStartDate: null, override, idempotencyKey, confirmDuplicate: person.confirmDuplicate },
+      meta,
+    );
     return {
       message: result.created ? 'Active service user created' : 'Service user made active',
       data: result,
@@ -1565,17 +1739,28 @@ export class CrmService {
    * stage (it is not marked Won), and the new service user gets a draft assessment to fill in.
    * Returns the existing link when there is one.
    */
-  async startInitialAssessment(actor: RequestUser, id: string, meta?: RequestAuditMeta, idempotencyKey?: string | null) {
+  async startInitialAssessment(
+    actor: RequestUser,
+    id: string,
+    meta?: RequestAuditMeta,
+    idempotencyKey?: string | null,
+    person: { confirmDuplicate?: boolean } = {},
+  ) {
     const linked = await this.linkPreAdmissionServiceUser(
       actor,
       id,
       'Initial assessment started',
       'for the initial assessment',
       meta,
-      { action: 'INITIAL_ASSESSMENT', idempotencyKey },
+      { action: 'INITIAL_ASSESSMENT', idempotencyKey, confirmDuplicate: person.confirmDuplicate },
     );
 
     if (!linked.created) {
+      // A4: a referral linked to someone already in care leads to a reassessment of that person:
+      // no Pre-admission record and no status change.
+      if (linked.existingClient) {
+        return { message: 'Reassessment started for the existing service user', data: { serviceUserId: linked.serviceUserId, created: false, reassessment: true } };
+      }
       return { message: 'Enquiry already has a service user', data: { serviceUserId: linked.serviceUserId, created: false } };
     }
     // The draft initial assessment is an outbox side effect (EnquiryConversionService runs it).
@@ -1587,19 +1772,107 @@ export class CrmService {
    * service user holds (title, GP, NHS number…) can be added before it is made active.
    * Returns the existing link when there is one.
    */
-  async createPreAdmissionServiceUser(actor: RequestUser, id: string, meta?: RequestAuditMeta, idempotencyKey?: string | null) {
+  async createPreAdmissionServiceUser(
+    actor: RequestUser,
+    id: string,
+    meta?: RequestAuditMeta,
+    idempotencyKey?: string | null,
+    person: { confirmDuplicate?: boolean } = {},
+  ) {
     const linked = await this.linkPreAdmissionServiceUser(
       actor,
       id,
       'Pre-admission service user created',
       'to add their details',
       meta,
-      { action: 'PRE_ADMISSION', idempotencyKey },
+      { action: 'PRE_ADMISSION', idempotencyKey, confirmDuplicate: person.confirmDuplicate },
     );
     return {
       message: linked.created ? 'Pre-admission service user created' : 'Enquiry already has a service user',
       data: { serviceUserId: linked.serviceUserId },
     };
+  }
+
+  /**
+   * A4: the existing people this enquiry is likely about — the same check every person-creating
+   * path runs (name with date of birth or postcode). Empty once the enquiry is linked to a person.
+   */
+  async possiblePeople(actor: RequestUser, id: string) {
+    const enquiry = await this.getInScope(actor, id);
+    if (enquiry.convertedServiceUserId) return { data: { matches: [], otherBranchMatches: 0, basis: null } };
+    const found = await findServiceUserDuplicates(this.prisma, this.orgScope, actor, enquiry);
+    return { data: found ?? { matches: [], otherBranchMatches: 0, basis: null } };
+  }
+
+  /**
+   * A4: "Link to existing person". A new referral for someone already on the system is linked to
+   * their record instead of making a second one. Convert, initial assessment and pre-admission
+   * then use that person; their own details are kept (blanks are filled from the enquiry).
+   */
+  async linkExistingServiceUser(actor: RequestUser, id: string, serviceUserId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    return this.prisma.$transaction(async tx => {
+      const before = await this.lockInScope(actor, id, tx);
+      if (before.convertedServiceUserId === serviceUserId) {
+        return { message: 'Enquiry already linked to this person', data: { serviceUserId, linked: false } };
+      }
+      if (before.convertedServiceUserId) {
+        throw new ConflictException('This enquiry is already linked to a service user');
+      }
+      const where: Prisma.ServiceUserWhereInput = { id: serviceUserId, deletedAt: null };
+      andWhereFragment(where, this.orgScope.serviceUserScopeWhere(this.orgScope.fromRequestUser(actor)));
+      const su = await tx.serviceUser.findFirst({
+        where,
+        select: { id: true, firstName: true, lastName: true, status: { select: { code: true } } },
+      });
+      if (!su) throw new NotFoundException('Service user not found');
+      if (su.status?.code === 'DECEASED') {
+        throw new ConflictException('This person is recorded as deceased and cannot be linked to a new enquiry');
+      }
+      // A4 (option a): a person keeps every enquiry and referral they have had (won or lost), but
+      // only one is worked on at a time (index Enquiry_convertedServiceUserId_open_key). A person
+      // with another OPEN enquiry is refused by name, so staff finish or close that one first.
+      const other = await tx.enquiry.findFirst({
+        where: { ...openEnquiryWhere(su.id), id: { not: id } },
+        select: { id: true, referenceNumber: true },
+      });
+      if (other) {
+        throw new ConflictException({
+          code: 'SERVICE_USER_HAS_ENQUIRY',
+          message: `${su.firstName} ${su.lastName} already has an open enquiry, ${other.referenceNumber}. Continue on that one, or mark it won or lost, before linking this referral.`,
+          enquiryId: other.id,
+          referenceNumber: other.referenceNumber,
+        });
+      }
+      await tx.enquiry.update({
+        where: { id },
+        data: {
+          convertedServiceUserId: su.id,
+          events: {
+            create: {
+              action: 'Linked to existing person',
+              note: `Linked to the existing service user ${su.firstName} ${su.lastName}`,
+              userId,
+            },
+          },
+        },
+      });
+      await this.audit.logAudit({
+        tx,
+        userId,
+        module: AuditModule.CRM,
+        action: AuditAction.ENQUIRY_LINKED_TO_SERVICE_USER,
+        eventType: AuditEventType.UPDATE,
+        recordType: 'Enquiry',
+        recordId: id,
+        description: `Enquiry ${before.referenceNumber} linked to the existing service user ${su.firstName} ${su.lastName}`,
+        oldValues: auditSnapshot({ convertedServiceUserId: null }),
+        newValues: auditSnapshot({ convertedServiceUserId: su.id }),
+        ipAddress: meta?.ipAddress ?? undefined,
+        userAgent: meta?.userAgent ?? undefined,
+      });
+      return { message: 'Enquiry linked to the existing person', data: { serviceUserId: su.id, linked: true } };
+    });
   }
 
   /** Makes and links a Pre-admission service user from the enquiry, unless one is linked already. */
@@ -1609,14 +1882,39 @@ export class CrmService {
     eventAction: string,
     purpose: string,
     meta?: RequestAuditMeta,
-    replay: { action: string; idempotencyKey?: string | null } = { action: 'PRE_ADMISSION' },
+    replay: { action: string; idempotencyKey?: string | null; confirmDuplicate?: boolean } = { action: 'PRE_ADMISSION' },
   ) {
     const userId = actor.id;
     return this.prisma.$transaction(async tx => {
       const before = await this.lockInScope(actor, id, tx);
       return this.idempotent(tx, actor, id, replay.action, replay.idempotencyKey, async () => {
-        if (before.convertedServiceUserId) return { serviceUserId: before.convertedServiceUserId, created: false };
-        const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', null);
+        if (before.convertedServiceUserId) {
+          const linkedTo = await tx.serviceUser.findFirst({
+            where: { id: before.convertedServiceUserId, deletedAt: null },
+            select: { status: { select: { code: true } } },
+          });
+          // A4: linked to someone already in care (not a Pre-admission record made from this
+          // enquiry): Start initial assessment starts their reassessment. The draft is made after
+          // the commit, unless they already have an unfinished assessment; once per referral.
+          const statusCode = linkedTo?.status?.code ?? null;
+          const existingClient = Boolean(statusCode && statusCode !== 'PRE_ADMISSION');
+          if (existingClient && replay.action === 'INITIAL_ASSESSMENT') {
+            await this.stages.milestone(tx, id, 'ASSESSMENT_STARTED', actor, { meta });
+            await enqueueConversionSideEffect(tx, {
+              enquiryId: id,
+              serviceUserId: before.convertedServiceUserId,
+              kind: 'INITIAL_ASSESSMENT_DRAFT',
+              createdById: actor.id,
+            });
+            await tx.enquiryEvent.create({
+              data: { enquiryId: id, action: 'Reassessment started', note: 'Reassessment of the existing service user for this referral', userId },
+            });
+          }
+          return { serviceUserId: before.convertedServiceUserId, created: false, existingClient };
+        }
+        const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', null, null, {
+          confirmDuplicate: replay.confirmDuplicate,
+        });
         if (replay.action === 'INITIAL_ASSESSMENT') {
           await this.stages.milestone(tx, id, 'ASSESSMENT_STARTED', actor, { meta });
           // RP-13: the draft initial assessment is recorded here, in the transaction that makes the
@@ -1692,7 +1990,9 @@ export class CrmService {
     ];
     if (!personKeys.some(changed)) return;
     const su = await tx.serviceUser.findFirst({
-      where: { id: enquiry.convertedServiceUserId, deletedAt: null, status: { code: 'PRE_ADMISSION' } },
+      // A4: only a person made from this enquiry follows its edits. An existing person the enquiry
+      // was linked to ("Link to existing person") keeps their own details.
+      where: { id: enquiry.convertedServiceUserId, deletedAt: null, sourceEnquiryId: enquiry.id, status: { code: 'PRE_ADMISSION' } },
       select: { id: true },
     });
     if (!su) return;

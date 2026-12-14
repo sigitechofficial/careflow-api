@@ -55,6 +55,7 @@ import {
   deathStatusAction,
 } from './service-user-date-of-death.util';
 import { syncServiceUserActiveFlag } from './service-user-active-flag.util';
+import { assertNoServiceUserDuplicate } from './service-user-duplicates.util';
 
 export type ServiceUserAuditMeta = RequestAuditMeta & { actorUserId?: string };
 
@@ -753,7 +754,8 @@ export class ServiceUsersService implements OnModuleInit {
       });
     }
 
-    return { data: { ...mapServiceUserDetail(user, scheduleAreaByLocation), originEnquiry: await this.originEnquiry(id) } };
+    const [originEnquiry, referralHistory] = await Promise.all([this.originEnquiry(id), this.referralHistory(id)]);
+    return { data: { ...mapServiceUserDetail(user, scheduleAreaByLocation), originEnquiry, referralHistory } };
   }
 
   /**
@@ -761,8 +763,11 @@ export class ServiceUsersService implements OnModuleInit {
    * confirmation) that agreed their care, for the record's "Origin" card.
    */
   private async originEnquiry(serviceUserId: string) {
+    // A4: a person can have several enquiries; the origin is the one they were made from (their
+    // source enquiry), else the earliest linked to them.
     const e = await this.prisma.enquiry.findFirst({
       where: { deletedAt: null, OR: [{ convertedPerson: { id: serviceUserId } }, { convertedServiceUserId: serviceUserId }] },
+      orderBy: [{ convertedPerson: { id: 'asc' } }, { createdAt: 'asc' }],
       select: {
         id: true,
         referenceNumber: true,
@@ -815,6 +820,53 @@ export class ServiceUsersService implements OnModuleInit {
           }
         : null,
     };
+  }
+
+  /**
+   * A4: every enquiry and referral for this person, newest first, for the record's referral
+   * history: who referred them, why (the needs recorded), the hours asked for, and where it stands.
+   */
+  private async referralHistory(serviceUserId: string) {
+    const rows = await this.prisma.enquiry.findMany({
+      where: { deletedAt: null, OR: [{ convertedPerson: { id: serviceUserId } }, { convertedServiceUserId: serviceUserId }] },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 50,
+      select: {
+        id: true,
+        referenceNumber: true,
+        kind: true,
+        stage: true,
+        source: true,
+        referringOrganisation: true,
+        referrerRole: true,
+        contactName: true,
+        contactRelationship: true,
+        needs: true,
+        hoursPerWeek: true,
+        visitsPerDay: true,
+        receivedAt: true,
+        referralDate: true,
+        createdAt: true,
+        convertedPerson: { select: { id: true } },
+      },
+    });
+    return rows.map((r) => ({
+      id: r.id,
+      reference: r.referenceNumber,
+      kind: r.kind,
+      stage: r.stage,
+      /** The enquiry this person was first made from. */
+      isOrigin: r.convertedPerson?.id === serviceUserId,
+      referredBy:
+        r.referringOrganisation ??
+        (r.contactName ? `${r.contactName}${r.contactRelationship ? ` (${r.contactRelationship})` : ''}` : null),
+      referrerRole: r.referrerRole,
+      source: r.source,
+      reason: r.needs,
+      hoursPerWeek: r.hoursPerWeek,
+      visitsPerDay: r.visitsPerDay,
+      receivedAt: (r.referralDate ?? r.receivedAt ?? r.createdAt).toISOString(),
+    }));
   }
 
   async create(actor: RequestUser, dto: CreateServiceUserDto, meta?: RequestAuditMeta) {
@@ -1437,60 +1489,10 @@ export class ServiceUsersService implements OnModuleInit {
     });
   }
 
-  /**
-   * RP-12: server-side duplicate check on create. The same first and last name (case-insensitive)
-   * with the same date of birth, or with the same postcode on their address, is a likely duplicate;
-   * the client sends `confirmDuplicate: true` to create anyway. Matches in the actor's branches are
-   * listed; matches in other branches are only counted (no personal data across branches).
-   */
+  /** RP-12: server-side duplicate check on create (the same check every enquiry path uses, A4). */
   private async assertNoDuplicate(actor: RequestUser, dto: CreateServiceUserDto) {
-    if (dto.confirmDuplicate) return;
-    const first = dto.firstName?.trim();
-    const last = dto.lastName?.trim();
-    if (!first || !last) return;
-    const dob = dto.dateOfBirth ? new Date(dto.dateOfBirth) : null;
-    const norm = (p: string | null | undefined) => (p ?? '').replace(/\s+/g, '').toUpperCase() || null;
-    const postcode = norm(dto.postcode);
-    if (!dob && !postcode) return;
-    const candidates = await this.prisma.serviceUser.findMany({
-      where: {
-        deletedAt: null,
-        firstName: { equals: first, mode: 'insensitive' },
-        lastName: { equals: last, mode: 'insensitive' },
-      },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        dateOfBirth: true,
-        status: { select: { name: true } },
-        address: { select: { postcode: true } },
-      },
-      take: 50,
-    });
-    const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
-    const matches = candidates.filter(
-      (c) => (dob && day(c.dateOfBirth) === day(dob)) || (postcode && norm(c.address?.postcode) === postcode),
-    );
-    if (!matches.length) return;
-    const scope = this.orgScope.fromRequestUser(actor);
-    const where: Prisma.ServiceUserWhereInput = { id: { in: matches.map((m) => m.id) } };
-    andWhereFragment(where, this.orgScope.serviceUserScopeWhere(scope));
-    const visibleIds = new Set(
-      (await this.prisma.serviceUser.findMany({ where, select: { id: true } })).map((v) => v.id),
-    );
-    const shown = matches.filter((m) => visibleIds.has(m.id));
-    throw new ConflictException({
-      code: 'DUPLICATE_SERVICE_USER',
-      message: `A person with this name and ${dob ? 'date of birth' : 'postcode'} already exists. Open the existing record, or confirm this is a different person.`,
-      matches: shown.map((m) => ({
-        id: m.id,
-        name: `${m.firstName} ${m.lastName}`,
-        dateOfBirth: day(m.dateOfBirth),
-        postcode: m.address?.postcode ?? null,
-        status: m.status?.name ?? null,
-      })),
-      otherBranchMatches: matches.length - shown.length,
+    await assertNoServiceUserDuplicate(this.prisma, this.orgScope, actor, dto, {
+      confirmDuplicate: dto.confirmDuplicate,
     });
   }
 

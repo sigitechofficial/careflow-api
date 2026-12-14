@@ -478,6 +478,7 @@ export class CarerWeeklyHoursService {
         serviceUserId: true,
         effectiveFrom: true,
         effectiveTo: true,
+        serviceUser: { select: { serviceStartDate: true } },
         slots: {
           where: {
             isActive: true,
@@ -576,7 +577,7 @@ export class CarerWeeklyHoursService {
             utcDay(day),
             plan.effectiveFrom,
             plan.effectiveTo,
-            { timeZone },
+            { timeZone, serviceStartDate: plan.serviceUser.serviceStartDate },
           );
           if (!occurrence) continue;
           for (const window of occurrence.carerWindows) {

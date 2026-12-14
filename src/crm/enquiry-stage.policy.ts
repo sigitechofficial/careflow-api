@@ -26,7 +26,9 @@ export type EnquiryStageCause =
   | 'QUOTE_ACCEPTED'
   | 'QUOTE_DECLINED'
   | 'REFERRAL_DECLINED'
-  | 'LEGACY_RECONCILE';
+  | 'LEGACY_RECONCILE'
+  /** A4b: closed because it was merged into another open enquiry for the same person. */
+  | 'MERGED';
 
 export const MILESTONE_CAUSES: ReadonlySet<EnquiryStageCause> = new Set<EnquiryStageCause>([
   'CONTACT_MADE',
@@ -38,7 +40,7 @@ export const MILESTONE_CAUSES: ReadonlySet<EnquiryStageCause> = new Set<EnquiryS
 ]);
 
 /** Causes that may decide an enquiry is lost (each needs a reason code). */
-const LOSING_CAUSES: ReadonlySet<EnquiryStageCause> = new Set<EnquiryStageCause>(['MANUAL', 'QUOTE_DECLINED', 'REFERRAL_DECLINED']);
+const LOSING_CAUSES: ReadonlySet<EnquiryStageCause> = new Set<EnquiryStageCause>(['MANUAL', 'QUOTE_DECLINED', 'REFERRAL_DECLINED', 'MERGED']);
 
 export const OPEN_STAGE_ORDER: Record<string, number> = {
   [EnquiryStage.NEW]: 0,
@@ -72,6 +74,7 @@ export const STAGE_CAUSE_LABEL: Record<EnquiryStageCause, string> = {
   QUOTE_DECLINED: 'Quote declined',
   REFERRAL_DECLINED: 'Referral declined',
   LEGACY_RECONCILE: 'Legacy quote reconciled',
+  MERGED: 'Merged into another enquiry',
 };
 
 export type StageDecision =

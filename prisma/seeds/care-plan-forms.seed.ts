@@ -198,6 +198,8 @@ export async function seedCarePlanForms(prisma: PrismaClient): Promise<void> {
           formType: CarePathwayFormType.CARE_PLAN,
           description: seed.description,
           pictureUrl,
+          // C8: set when the template is first made; staff can change it later in the form builder.
+          offeredAsCareNeed: seed.offeredAsCareNeed ?? true,
           status: CarePathwayFormStatus.PUBLISHED,
           versionLabel: '1',
           lastPublishedAt: new Date(),

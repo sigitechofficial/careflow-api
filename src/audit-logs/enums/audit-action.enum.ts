@@ -205,6 +205,7 @@ export enum AuditAction {
   INITIAL_ASSESSMENT_ANSWERS_SAVED = 'initial_assessment_answers_saved',
   INITIAL_ASSESSMENT_SUBMITTED = 'initial_assessment_submitted',
   INITIAL_ASSESSMENT_REVIEWED = 'initial_assessment_reviewed',
+  INITIAL_ASSESSMENT_RETURNED_TO_ASSESSOR = 'initial_assessment_returned_to_assessor',
   INITIAL_ASSESSMENT_STATUS_CHANGED = 'initial_assessment_status_changed',
   INITIAL_ASSESSMENT_SUMMARY_VIEWED = 'initial_assessment_summary_viewed',
   INITIAL_ASSESSMENT_RISK_SUMMARY_VIEWED = 'initial_assessment_risk_summary_viewed',
@@ -634,6 +635,9 @@ export enum AuditAction {
   ENQUIRY_ASSESSMENT_OUTCOME_RECORDED = 'enquiry_assessment_outcome_recorded',
   ENQUIRY_CONVERSION_REQUESTED = 'enquiry_conversion_requested',
   ENQUIRY_CONVERTED = 'enquiry_converted',
+  ENQUIRY_LINKED_TO_SERVICE_USER = 'enquiry_linked_to_service_user',
+  ENQUIRY_MERGED = 'enquiry_merged',
+  ENQUIRY_FURTHER_REFERRAL_ADDED = 'enquiry_further_referral_added',
   CARE_START_READINESS_POLICY_UPDATED = 'care_start_readiness_policy_updated',
   CARE_START_READINESS_OVERRIDDEN = 'care_start_readiness_overridden',
   CARE_START_READINESS_OVERRIDE_REVOKED = 'care_start_readiness_override_revoked',
@@ -816,4 +820,6 @@ export enum AuditAction {
   // OB-V1 / OB-V2 (D40): observation ranges set by the office.
   OBSERVATION_RANGE_UPDATED = 'observation_range_updated',
   OBSERVATION_RANGE_REMOVED = 'observation_range_removed',
+  // A5 one-off: a time typed in an old admin form (saved as UTC) moved to the real time.
+  BST_FORM_TIME_CORRECTED = 'bst_form_time_corrected',
 }

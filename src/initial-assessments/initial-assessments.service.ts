@@ -104,10 +104,12 @@ import { ServiceUserVisitPlansService } from '../service-user-visit-plans/servic
 import { CarePlanRecommendationDecision } from './dto/initial-assessment-care-plan-decision.dto';
 import type { InitialAssessmentReviewQueueQueryDto } from './dto/initial-assessment-review-queue-query.dto';
 import { comparableAnswerValue } from './initial-assessment-answer-format.util';
-import { getInitialAssessmentAgencySettings } from './initial-assessment-agency-settings.util';
+import { loadInitialAssessmentAgencySettings } from './initial-assessment-agency-settings.util';
 import { syncEmergencyContactAnswerFromProfile } from './initial-assessment-contacts-sync.util';
 import {
   careActivationBlockedFromValidation,
+  careActivationBlockReasons,
+  careActivationBlockerText,
   evaluateCareActivation,
 } from './initial-assessment-care-activation.util';
 import {
@@ -177,6 +179,7 @@ import { decideKeySafeProposal } from './initial-assessment-key-safe.util';
 import { encryptKeySafeCode, revealKeySafeCode } from '../service-user-addresses/key-safe.util';
 import { buildLoneWorkerSystemFacts } from './initial-assessment-lone-worker-facts.util';
 import { EnquiryStageService } from '../crm/enquiry-stage.service';
+import { openEnquiryWhere, personEnquiryOrder } from '../crm/person-enquiry.util';
 
 const submissionUserSelect = {
   id: true,
@@ -1408,7 +1411,7 @@ export class InitialAssessmentsService {
       submission.metadata,
     );
     const answers = await this.prisma.initialAssessmentAnswer.findMany({ where: { submissionId } });
-    const agencySettings = getInitialAssessmentAgencySettings();
+    const agencySettings = await loadInitialAssessmentAgencySettings(this.prisma);
     const validation = validateInitialAssessmentSubmission({
       status: submission.status,
       questions,
@@ -1417,7 +1420,9 @@ export class InitialAssessmentsService {
       agencySettings,
     });
     const skipIncomplete = dto.skipIncompleteValidation === true;
-    const { hardBlocks, skippableBlocks } = partitionSubmitValidationBlocks(validation.blocks);
+    const { hardBlocks, skippableBlocks } = partitionSubmitValidationBlocks(validation.blocks, {
+      allowWithoutConsentAndSignOff: agencySettings.allowSubmitWithoutConsentAndSignOff,
+    });
     const canSubmitIncomplete =
       validation.canSubmitIncomplete ??
       (hardBlocks.length === 0 && skippableBlocks.length > 0);
@@ -1447,6 +1452,8 @@ export class InitialAssessmentsService {
 
     const bodyMapNeed = bodyMapRequiredFromSubmission({ questions, answers });
     const careActivationBlocked = careActivationBlockedFromValidation(validation.blocks);
+    // A3: the rule(s) that block care, by name, for the review page and onboarding.
+    const careActivationBlockedReasons = careActivationBlockReasons(validation.blocks);
 
     const result = await this.prisma.$transaction(async (tx) => {
       let submissionMetadata: Prisma.InputJsonValue = {
@@ -1455,6 +1462,9 @@ export class InitialAssessmentsService {
           : {}),
         managerReviewRequired,
         careActivationBlocked,
+        careActivationBlockedReasons,
+        // A3: what was left out when "Submit incomplete" was used (shown on the review page).
+        incompleteItems: skipIncomplete ? skippableBlocks.map((b) => b.message) : [],
       } as Prisma.InputJsonValue;
 
       if (bodyMapNeed.required) {
@@ -1564,8 +1574,10 @@ export class InitialAssessmentsService {
       });
       // RP-05 / RP-09 milestone: the assessment is done when the initial assessment is submitted;
       // the person's source enquiry moves forward to Assessment (never back, never out of Won / Lost).
+      // A4: the person's open enquiry (a re-referral being assessed); won or lost ones never move.
       const sourceEnquiry = await tx.enquiry.findFirst({
-        where: { convertedServiceUserId: serviceUserId, deletedAt: null },
+        where: openEnquiryWhere(serviceUserId),
+        orderBy: personEnquiryOrder,
         select: { id: true },
       });
       if (sourceEnquiry) {
@@ -1661,6 +1673,13 @@ export class InitialAssessmentsService {
     if (submission.status !== PrismaStatus.SUBMITTED) {
       throw new BadRequestException('Only submitted assessments can be reviewed');
     }
+    if (dto.status === PrismaStatus.REVIEWED) {
+      const check = await this.computeReviewCheck(actor, submission);
+      if (!check.canMarkReviewed) throw new ForbiddenException(check.markReviewedRefusal);
+      if (dto.approvedForCareStart === true && !check.canApproveCareStart) {
+        throw new BadRequestException(check.approveCareStartRefusal);
+      }
+    }
 
     const result = await this.prisma.$transaction(async (tx) => {
       const prevMeta =
@@ -1723,6 +1742,160 @@ export class InitialAssessmentsService {
       message: 'Initial assessment reviewed',
       data: { ...this.mapSubmission(result), visitPlanDraft },
     };
+  }
+
+  /**
+   * A3: what the review page needs before a manager marks an assessment reviewed: what was left
+   * out, what blocks care from starting (by rule), and whether this person may review it.
+   * Computed live from the answers, so it is right for assessments submitted before this existed.
+   */
+  async reviewCheck(actor: RequestUser, serviceUserId: string, submissionId: string) {
+    await this.assertActorInScope(actor, serviceUserId);
+    const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
+    return { data: await this.computeReviewCheck(actor, submission) };
+  }
+
+  private async computeReviewCheck(
+    actor: RequestUser,
+    submission: { id: string; templateId: string; status: PrismaStatus; metadata: Prisma.JsonValue; submittedById: string | null },
+  ) {
+    const agencySettings = await loadInitialAssessmentAgencySettings(this.prisma);
+    const questions = await this.prisma.initialAssessmentQuestion.findMany({
+      where: { isActive: true, deletedAt: null, section: { templateId: submission.templateId, deletedAt: null } },
+      select: {
+        id: true,
+        questionText: true,
+        questionType: true,
+        isRequired: true,
+        metadata: true,
+        section: { select: { sectionNumber: true } },
+      },
+    });
+    const answers = await this.prisma.initialAssessmentAnswer.findMany({
+      where: { submissionId: submission.id },
+      select: {
+        questionId: true,
+        checked: true,
+        booleanValue: true,
+        textValue: true,
+        numberValue: true,
+        dateValue: true,
+        timeValue: true,
+        selectedOptions: true,
+      },
+    });
+    // Validate the answers as they stand (validation only runs on editable statuses).
+    const validation = validateInitialAssessmentSubmission({
+      status: PrismaStatus.IN_PROGRESS,
+      questions,
+      answers,
+      metadata: submission.metadata,
+      agencySettings,
+    });
+    const meta =
+      submission.metadata && typeof submission.metadata === 'object' && !Array.isArray(submission.metadata)
+        ? (submission.metadata as Record<string, unknown>)
+        : {};
+    const evaluation = evaluateCareActivation({ status: PrismaStatus.REVIEWED, metadata: { ...meta, approvedForCareStart: true } });
+    const careActivationBlockers = [
+      ...new Set([...careActivationBlockReasons(validation.blocks).map(careActivationBlockerText), ...evaluation.blockers]),
+    ];
+    const submitter = submission.submittedById
+      ? await this.prisma.user.findUnique({
+          where: { id: submission.submittedById },
+          select: { firstName: true, lastName: true, email: true },
+        })
+      : null;
+    const submittedByName = submitter
+      ? [submitter.firstName, submitter.lastName].filter(Boolean).join(' ').trim() || submitter.email
+      : null;
+    const youSubmittedIt = !!submission.submittedById && submission.submittedById === actor.id;
+    const sameReviewerBlocked = agencySettings.reviewerMustDifferFromAssessor && youSubmittedIt;
+    const canMarkReviewed = submission.status === PrismaStatus.SUBMITTED && !sameReviewerBlocked;
+    return {
+      submittedWithIncompleteFields: meta.submittedWithIncompleteFields === true,
+      incompleteItems: validation.blocks.map((b) => b.message),
+      careActivationBlockers,
+      submittedById: submission.submittedById,
+      submittedByName,
+      youSubmittedIt,
+      reviewerMustDifferFromAssessor: agencySettings.reviewerMustDifferFromAssessor,
+      canMarkReviewed,
+      markReviewedRefusal: sameReviewerBlocked
+        ? 'You submitted this assessment, so another person must review it (Settings › General › Pre-assessment: "Assessment reviewer must be a different person from the assessor").'
+        : submission.status !== PrismaStatus.SUBMITTED
+          ? 'Only submitted assessments can be reviewed'
+          : null,
+      canApproveCareStart: canMarkReviewed && careActivationBlockers.length === 0,
+      approveCareStartRefusal: careActivationBlockers.length
+        ? `Care start can't be approved while the assessment blocks it: ${careActivationBlockers.join('; ')}. Return it to the assessor to fix.`
+        : null,
+    };
+  }
+
+  /**
+   * A3: send a submitted assessment back to the assessor with a reason. It goes back to In progress
+   * (answers kept), the reason is stored and audited, and the assessor is told.
+   */
+  async returnToAssessor(
+    actor: RequestUser,
+    serviceUserId: string,
+    submissionId: string,
+    reason: string,
+    meta?: RequestAuditMeta,
+  ) {
+    await this.assertActorInScope(actor, serviceUserId);
+    const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
+    if (submission.status !== PrismaStatus.SUBMITTED) {
+      throw new BadRequestException('Only a submitted assessment can be returned to the assessor');
+    }
+    const text = reason.trim();
+    const prevMeta =
+      submission.metadata && typeof submission.metadata === 'object' && !Array.isArray(submission.metadata)
+        ? (submission.metadata as Record<string, unknown>)
+        : {};
+    const returnedAt = new Date();
+    const history = Array.isArray(prevMeta.returnsToAssessor) ? prevMeta.returnsToAssessor : [];
+    const returned = { reason: text, returnedAt: returnedAt.toISOString(), returnedById: actor.id };
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.initialAssessmentSubmission.updateMany({
+        where: { id: submissionId, status: PrismaStatus.SUBMITTED, deletedAt: null },
+        data: {
+          status: PrismaStatus.IN_PROGRESS,
+          reviewNotes: text,
+          updatedById: actor.id,
+          metadata: {
+            ...prevMeta,
+            returnedToAssessor: returned,
+            returnsToAssessor: [...history, returned],
+          } as Prisma.InputJsonValue,
+        },
+      });
+      if (!claimed.count) throw new ConflictException('This assessment changed while you were returning it. Reload and try again.');
+      const row = await tx.initialAssessmentSubmission.findUniqueOrThrow({ where: { id: submissionId }, include: submissionInclude });
+      await this.audit.logAudit({
+        tx,
+        userId: actor.id,
+        module: AuditModule.SERVICE_USER,
+        action: AuditAction.INITIAL_ASSESSMENT_RETURNED_TO_ASSESSOR,
+        recordType: 'InitialAssessmentSubmission',
+        recordId: submissionId,
+        oldValues: { status: submission.status },
+        newValues: { status: row.status },
+        metadata: { serviceUserId, templateId: submission.templateId, reason: text, assessorUserId: submission.submittedById },
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      });
+      return row;
+    });
+    await this.notifications.onReturnedToAssessor({
+      submissionId,
+      serviceUserId,
+      returnedById: actor.id,
+      assessorUserId: submission.submittedById,
+      reason: text,
+    });
+    return { message: 'Initial assessment returned to the assessor', data: this.mapSubmission(updated) };
   }
 
   /**
@@ -2452,7 +2625,7 @@ export class InitialAssessmentsService {
       submission.serviceUserId,
       carePlanRecommendations,
     );
-    const agencySettings = getInitialAssessmentAgencySettings();
+    const agencySettings = await loadInitialAssessmentAgencySettings(this.prisma);
     const careActivation = evaluateCareActivation({
       status: submission.status,
       metadata: submission.metadata,
@@ -2624,7 +2797,7 @@ export class InitialAssessmentsService {
       questions,
       answers,
       metadata: submission.metadata,
-      agencySettings: getInitialAssessmentAgencySettings(),
+      agencySettings: await loadInitialAssessmentAgencySettings(this.prisma),
     });
 
     const riskRows = await this.prisma.initialAssessmentRiskRecord.findMany({

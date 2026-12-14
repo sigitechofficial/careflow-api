@@ -24,7 +24,8 @@ export type CarePlanRecommendation = {
   status: 'pending' | 'accepted' | 'declined' | 'deferred';
   carePathwayFormId?: string;
   carePathwayFormName?: string;
-  source?: 'rule' | 'legacy' | 'medical_condition';
+  /** B5: 'enquiry' = a care need picked on the person's enquiry. */
+  source?: 'rule' | 'legacy' | 'medical_condition' | 'enquiry';
   ruleId?: string;
   /**
    * Ids this recommendation was also known by (recommendations merged into it, and legacy ids that
