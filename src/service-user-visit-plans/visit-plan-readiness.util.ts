@@ -1,10 +1,11 @@
 import type { VisitPlanSlot, VisitPlanSlotCarerAssignment } from '@prisma/client';
-import { slotLabel } from './visit-plan-slot-defaults';
+import { visitPlanSlotName } from './visit-plan-slot-defaults';
 
 export type VisitPlanSlotReadinessInput = Pick<
   VisitPlanSlot,
   | 'slotCode'
   | 'medicationRoundCode'
+  | 'visitName'
   | 'isEnabled'
   | 'plannedStartTime'
   | 'plannedEndTime'
@@ -67,7 +68,7 @@ export function assessVisitPlanSlotReadiness(
   const requireCarers = options?.requireCarers !== false;
   if (!slot.isEnabled) return [];
 
-  const label = slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode);
+  const label = visitPlanSlotName(slot, roundNameByCode);
   const issues: string[] = [];
 
   if (!slot.plannedStartTime?.trim() || !slot.plannedEndTime?.trim()) {

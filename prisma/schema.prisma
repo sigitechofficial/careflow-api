@@ -6346,6 +6346,8 @@ model VisitPlanSlot {
   id                     String                     @id @default(uuid()) @db.Uuid
   visitPlanId            String                     @db.Uuid
   slotCode               String
+  /// The visit's own name (e.g. "Morning call" from the accepted quote). Empty = the time slot's name.
+  visitName              String?
   daysOfWeek             Int[]
   plannedStartTime       String
   plannedEndTime         String

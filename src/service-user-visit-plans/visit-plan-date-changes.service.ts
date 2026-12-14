@@ -56,7 +56,7 @@ import {
   computeVisitPlanWeeklyHours,
   visitPlanOccurrenceMinutes,
 } from './visit-plan-weekly-hours.util';
-import { normalizeVisitPlanSlotCode, slotLabel } from './visit-plan-slot-defaults';
+import { normalizeVisitPlanSlotCode, roundForStartTime, visitPlanSlotName } from './visit-plan-slot-defaults';
 import { clampRotaHorizonDays } from './visit-plan-rolling-rota.util';
 import { wallClockVisitEnd } from './visit-plan-slot-window.util';
 import {
@@ -384,7 +384,7 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
         });
         if (!occurrence) continue;
 
-        const baseLabel = slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode);
+        const baseLabel = visitPlanSlotName(slot, roundNameByCode);
         const label = occurrence.isExtra ? `${baseLabel} (extra)` : baseLabel;
         const onRota = rotaByKey.get(`${slot.id}|${dayIso}`) ?? [];
         const base = {
@@ -557,7 +557,7 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
           id: ex.id,
           visitPlanSlotId: slot.id,
           slotCode: slot.slotCode,
-          slotLabel: slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode),
+          slotLabel: visitPlanSlotName(slot, roundNameByCode),
           date: ex.exceptionDate.toISOString().slice(0, 10),
           type: isCancel ? ('CANCELLED' as const) : ('EXTRA' as const),
           plannedStartTime: ex.plannedStartTime ?? slot.plannedStartTime,
@@ -873,9 +873,7 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
         );
       }
     } else {
-      const withWindow = rounds.filter((r) => r.windowStart && r.windowEnd);
-      round =
-        withWindow.find((r) => inWindow(r.windowStart!, r.windowEnd!)) ?? withWindow.find((r) => endsAtMidnight(r));
+      round = roundForStartTime(rounds, startHm) ?? undefined;
       if (!round) {
         return noSlot(`No time slot covers ${startHm}. Extra visits outside the time slot windows are not available yet.`);
       }

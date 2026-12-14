@@ -35,7 +35,7 @@ import {
 } from './carer-weekly-hours.service';
 import { resolveEndFromStartAndTimes } from '../service-user-visit-plans/visit-plan-amendment-impact.util';
 import { visitPlanTodayUtc } from '../service-user-visit-plans/visit-plan-effective-dates.util';
-import { slotLabel } from '../service-user-visit-plans/visit-plan-slot-defaults';
+import { visitPlanSlotName } from '../service-user-visit-plans/visit-plan-slot-defaults';
 import { findInactiveCarerIds } from '../service-user-visit-plans/visit-plan-inactive-carers.util';
 
 /** One thing a carer-hours request waits on (Hours approvals). */
@@ -1575,7 +1575,7 @@ export class EmployeeHoursApprovalsService {
       (slotIds.size
         ? await this.prisma.visitPlanSlot.findMany({
             where: { id: { in: [...slotIds] } },
-            select: { id: true, slotCode: true, medicationRoundCode: true, plannedStartTime: true, plannedEndTime: true },
+            select: { id: true, slotCode: true, medicationRoundCode: true, visitName: true, plannedStartTime: true, plannedEndTime: true },
           })
         : []
       ).map((s) => [s.id, s]),
@@ -1600,7 +1600,7 @@ export class EmployeeHoursApprovalsService {
           list.push({
             kind: 'HELD_VISIT',
             date,
-            slotLabel: slot ? slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNames) : 'Visit',
+            slotLabel: slot ? visitPlanSlotName(slot, roundNames) : 'Visit',
             startTime: slot?.plannedStartTime.slice(0, 5),
             endTime: slot?.plannedEndTime.slice(0, 5),
           });

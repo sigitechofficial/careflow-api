@@ -25,12 +25,7 @@ import { CreateVisitPlanDto } from './dto/create-visit-plan.dto';
 import { UpdateVisitPlanDto } from './dto/update-visit-plan.dto';
 import { GenerateVisitPlanScheduleDto } from './dto/generate-visit-plan-schedule.dto';
 import { VisitPlanSlotDto } from './dto/visit-plan-slot.dto';
-import {
-  defaultVisitPlanSlotsFromRounds,
-  normalizeVisitPlanSlotCode,
-  slotLabel,
-  type MedicationRoundCatalogRow,
-} from './visit-plan-slot-defaults';
+import { defaultVisitPlanSlotsFromRounds, normalizeVisitPlanSlotCode, type MedicationRoundCatalogRow, visitPlanSlotName } from './visit-plan-slot-defaults';
 import { mergeSlotSchedulingOptions } from './visit-plan-slot-options.defaults';
 import { buildSlotsFromPreferredVisitTimes } from './visit-plan-from-assessment.util';
 import { SuggestVisitPlanCarersDto } from './dto/suggest-visit-plan-carers.dto';
@@ -335,7 +330,8 @@ export class ServiceUserVisitPlansService {
       slots: (row.slots ?? []).map((s) => ({
         id: s.id,
         slotCode: s.slotCode,
-        label: slotLabel(s.medicationRoundCode ?? s.slotCode, roundNameByCode),
+        label: visitPlanSlotName(s, roundNameByCode),
+        visitName: s.visitName,
         daysOfWeek: s.daysOfWeek,
         plannedStartTime: s.plannedStartTime,
         plannedEndTime: s.plannedEndTime,
@@ -426,6 +422,7 @@ export class ServiceUserVisitPlansService {
         row.plannedEndTime <= row.plannedStartTime ? VisitPlanSlotKind.OVERNIGHT : VisitPlanSlotKind.STANDARD;
       return {
         ...row,
+        visitName: null,
         slotKind,
         nightDuty: resolveVisitPlanNightDuty({ ...row, slotKind }),
         slotEffectiveFrom: null,
@@ -485,6 +482,7 @@ export class ServiceUserVisitPlansService {
         requiredCarers: input?.requiredCarers ?? defaults.requiredCarers,
         isEnabled: input?.isEnabled ?? defaults.isEnabled,
         medicationRoundCode: input?.medicationRoundCode ?? defaults.medicationRoundCode,
+        visitName: input?.visitName?.trim() || null,
         notes: input?.notes?.trim() ?? '',
         sortOrder: defaults.sortOrder ?? index,
         linkedCarePlanFormIds: input?.linkedCarePlanFormIds ?? [],
@@ -523,6 +521,7 @@ export class ServiceUserVisitPlansService {
       requiredCarers: slot.requiredCarers,
       isEnabled: slot.isEnabled,
       medicationRoundCode: slot.medicationRoundCode,
+      visitName: slot.visitName,
       notes: slot.notes,
       scheduleFrequency: slot.scheduleFrequency,
       repeatEvery: slot.repeatEvery,
@@ -600,6 +599,7 @@ export class ServiceUserVisitPlansService {
       id: string;
       slotCode: string;
       medicationRoundCode: string | null;
+      visitName: string | null;
       plannedStartTime: string;
       plannedEndTime: string;
       durationMinutes: number | null;
@@ -628,7 +628,7 @@ export class ServiceUserVisitPlansService {
       if (toMinutes <= fromMinutes) continue;
       out.push({
         slotId: a.id,
-        slotLabel: slotLabel(b.medicationRoundCode ?? b.slotCode, roundNameByCode),
+        slotLabel: visitPlanSlotName(b, roundNameByCode),
         fromStart: b.plannedStartTime.slice(0, 5),
         fromEnd: b.plannedEndTime.slice(0, 5),
         fromMinutes,
@@ -1828,6 +1828,7 @@ export class ServiceUserVisitPlansService {
       id: string;
       slotCode: string;
       medicationRoundCode: string | null;
+      visitName: string | null;
       plannedStartTime: string;
       plannedEndTime: string;
       durationMinutes: number | null;
@@ -1863,7 +1864,7 @@ export class ServiceUserVisitPlansService {
         return [
           {
             slotId: a.id,
-            slotLabel: slotLabel(a.medicationRoundCode ?? a.slotCode, roundNameByCode),
+            slotLabel: visitPlanSlotName(a, roundNameByCode),
             fromStart: b.plannedStartTime.slice(0, 5),
             fromEnd: b.plannedEndTime.slice(0, 5),
             toStart: a.plannedStartTime.slice(0, 5),
@@ -2053,6 +2054,7 @@ export class ServiceUserVisitPlansService {
             requiredCarers: slot.requiredCarers,
             isEnabled: slot.isEnabled,
             medicationRoundCode: slot.medicationRoundCode,
+            visitName: slot.visitName,
             assignedEmployeeIds: slot.assignedEmployeeIds,
             carerAssignments: slot.carerAssignments?.map((a) => ({
               employeeId: a.employeeId,
@@ -2069,7 +2071,7 @@ export class ServiceUserVisitPlansService {
       .filter((slot) => slot.isEnabled)
       .map((slot) => ({
         slotCode: slot.slotCode,
-        slotLabel: slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode),
+        slotLabel: visitPlanSlotName(slot, roundNameByCode),
         daysOfWeek: slot.daysOfWeek,
         plannedStartTime: slot.plannedStartTime,
         plannedEndTime: slot.plannedEndTime,
@@ -2328,7 +2330,7 @@ export class ServiceUserVisitPlansService {
       toDate: skipDay,
       scope: { visitPlanSlotId: slotId },
     });
-    return { data: { scheduleImpact, slotLabel: slotLabel(slot.medicationRoundCode ?? slot.slotCode) } };
+    return { data: { scheduleImpact, slotLabel: visitPlanSlotName(slot) } };
   }
 
   async previewReturnScheduleImpact(
@@ -3352,7 +3354,7 @@ export class ServiceUserVisitPlansService {
           endTime: slot.plannedEndTime,
           durationMinutes: visit.durationMinutes,
           requiredCarers: visit.requiredCarers,
-          slotLabel: slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode),
+          slotLabel: visitPlanSlotName(slot, roundNameByCode),
           weekStart,
           weekMinutes: after,
           limitWeeklyHours: hoursLimit,
@@ -3558,7 +3560,7 @@ export class ServiceUserVisitPlansService {
                 scheduleBatchId: batch.id,
                 scheduleAreaId: dto.scheduleAreaId ?? null,
                 serviceUserId,
-                jobName: `${slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
+                jobName: `${visitPlanSlotName(slot, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
                 scheduledStartDateTime: start,
                 scheduledEndDateTime: end,
                 estimatedDurationMinutes: durationMinutes,
@@ -3630,7 +3632,7 @@ export class ServiceUserVisitPlansService {
               scheduleBatchId: batch.id,
               scheduleAreaId: dto.scheduleAreaId ?? null,
               serviceUserId,
-              jobName: `${slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
+              jobName: `${visitPlanSlotName(slot, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
               scheduledStartDateTime: start,
               scheduledEndDateTime: end,
               estimatedDurationMinutes: durationMinutes,
@@ -3664,7 +3666,7 @@ export class ServiceUserVisitPlansService {
             data: {
               scheduledJobId: job.id,
               serviceUserId,
-              visitName: slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode),
+              visitName: visitPlanSlotName(slot, roundNameByCode),
               scheduledStartDateTime: start,
               scheduledEndDateTime: end,
               requiredCarers,
@@ -4131,7 +4133,7 @@ export class ServiceUserVisitPlansService {
           data: {
             scheduleBatchId: batch.id,
             serviceUserId,
-            jobName: `${slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
+            jobName: `${visitPlanSlotName(slot, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
             scheduledStartDateTime: start,
             scheduledEndDateTime: end,
             estimatedDurationMinutes: durationMinutes,
@@ -4158,7 +4160,7 @@ export class ServiceUserVisitPlansService {
           data: {
             scheduledJobId: job.id,
             serviceUserId,
-            visitName: slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode),
+            visitName: visitPlanSlotName(slot, roundNameByCode),
             scheduledStartDateTime: start,
             scheduledEndDateTime: end,
             requiredCarers,

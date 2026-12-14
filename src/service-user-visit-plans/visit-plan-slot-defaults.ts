@@ -36,6 +36,57 @@ export function slotLabel(code: string, roundNameByCode?: Map<string, string>): 
   return roundNameByCode?.get(normalized) ?? roundNameByCode?.get(code) ?? code;
 }
 
+/**
+ * The name a visit is shown and put on the rota with: its own name (e.g. "Morning call" from the
+ * accepted quote) or else its time slot's name ("Morning"). `visitName` is not optional so a
+ * query that forgets to select it does not compile.
+ */
+export function visitPlanSlotName(
+  slot: { slotCode: string; medicationRoundCode: string | null; visitName: string | null },
+  roundNameByCode?: Map<string, string>,
+): string {
+  return slot.visitName?.trim() || slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode);
+}
+
+/** A time slot window that ends before it starts runs past midnight (e.g. Night 20:00–07:00). */
+function startsInWindow(startHm: string, windowStart: string, windowEnd: string): boolean {
+  return windowEnd > windowStart
+    ? startHm >= windowStart && startHm < windowEnd
+    : startHm >= windowStart || startHm < windowEnd;
+}
+
+/**
+ * The time slot (Settings → Time slots) whose window holds a visit starting at `startHm`, the same
+ * rule the visit plan editor and extra visits use. The last minute of the day belongs to the slot
+ * that ends there (Night 20:00–23:59). Null when no window covers it.
+ */
+export function roundForStartTime<R extends { windowStart: string | null; windowEnd: string | null }>(
+  rounds: R[],
+  startHm: string,
+): R | null {
+  const withWindow = rounds.filter((r) => r.windowStart && r.windowEnd);
+  return (
+    withWindow.find((r) => startsInWindow(startHm, r.windowStart!, r.windowEnd!)) ??
+    withWindow.find((r) => r.windowEnd! >= '23:59' && startHm === r.windowEnd) ??
+    null
+  );
+}
+
+/** Code of the visit row group for visits no time slot window covers ("Other visits" in the editor). */
+export const OTHER_VISITS_SLOT_CODE = 'OTHER';
+
+/**
+ * Row code for one more visit in a time slot: the slot's own code first (`MORNING`), then
+ * `MORNING__2`, `MORNING__3`, … (the editor's code style). `taken` holds codes already used.
+ */
+export function nextVisitSlotCode(roundCode: string, taken: Set<string>): string {
+  if (!taken.has(roundCode)) return roundCode;
+  for (let n = 2; ; n += 1) {
+    const code = `${roundCode}__${n}`;
+    if (!taken.has(code)) return code;
+  }
+}
+
 export function defaultVisitPlanSlotsFromRounds(
   rounds: MedicationRoundCatalogRow[] = DEFAULT_MEDICATION_ADMINISTRATION_ROUNDS,
 ): Array<{
