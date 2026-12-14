@@ -196,7 +196,12 @@ describe('SafeguardingService', () => {
     prisma.serviceUser.findFirst.mockResolvedValue({ id: 'su-1', locationId: 'loc-b' });
     prisma.safeguardingNumberSequence.upsert.mockResolvedValue({ lastValue: 7 });
     prisma.safeguardingCase.create.mockResolvedValue(baseRow({ locationId: 'loc-b' }));
-    await service.create(admin, { category: 'NEGLECT', description: 'x', aboutServiceUserId: 'su-1' } as any);
+    await service.create(admin, {
+      category: 'NEGLECT',
+      riskLevel: 'MEDIUM',
+      description: 'x',
+      aboutServiceUserId: 'su-1',
+    } as any);
     expect(prisma.safeguardingCase.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ locationId: 'loc-b' }) }),
     );
@@ -375,7 +380,11 @@ describe('SafeguardingService', () => {
     prisma.safeguardingNumberSequence.upsert.mockResolvedValue({ lastValue: 7 });
     prisma.safeguardingCase.create.mockResolvedValue(baseRow({ id: 'sg9', category: 'NEGLECT' }));
 
-    const res = await service.decideMissedVisit(admin, 'job-1', { decision: 'RAISE' });
+    const res = await service.decideMissedVisit(admin, 'job-1', {
+      decision: 'RAISE',
+      category: 'NEGLECT',
+      riskLevel: 'MEDIUM',
+    });
 
     expect(res.data.caseId).toBe('sg9');
     const data = prisma.safeguardingCase.create.mock.calls[0][0].data;
@@ -430,7 +439,11 @@ describe('SafeguardingService', () => {
     prisma.serviceUser.findFirst.mockResolvedValue({ locationId: 'loc-a' });
     prisma.safeguardingNumberSequence.upsert.mockResolvedValue({ lastValue: 8 });
     prisma.safeguardingCase.create.mockResolvedValue(baseRow({ id: 'sg10' }));
-    await service.decideMissedVisit(admin, 'job-1', { decision: 'RAISE' });
+    await service.decideMissedVisit(admin, 'job-1', {
+      decision: 'RAISE',
+      category: 'NEGLECT',
+      riskLevel: 'MEDIUM',
+    });
     expect(prisma.safeguardingCase.create.mock.calls[0][0].data.description).toContain('Visit time passed with no check-in');
   });
 
@@ -499,5 +512,82 @@ describe('SafeguardingService', () => {
     prisma.scheduledJob.findFirst.mockResolvedValue({ ...missedJob, metadata: { safeguardingDecision: 'RAISED' } });
     await expect(service.decideMissedVisit(admin, 'job-1', { decision: 'RAISE' })).rejects.toBeInstanceOf(BadRequestException);
     expect(prisma.safeguardingCase.create).not.toHaveBeenCalled();
+  });
+
+  describe('SG-2: required fields when raising a concern', () => {
+    const useRule = (rule: string) => {
+      Object.assign(service, {
+        carePolicies: {
+          value: jest.fn().mockResolvedValue(rule),
+        },
+      });
+    };
+
+    it('by default needs the person, category and risk level', async () => {
+      await expect(
+        service.create(admin, { description: 'x' } as any),
+      ).rejects.toThrow(
+        'To raise a safeguarding concern, add who the concern is about (a name or initials, or link a service user), the category, the risk level.',
+      );
+      expect(prisma.safeguardingCase.create).not.toHaveBeenCalled();
+    });
+
+    it('accepts initials instead of a linked service user', async () => {
+      prisma.safeguardingNumberSequence.upsert.mockResolvedValue({
+        lastValue: 3,
+      });
+      prisma.safeguardingCase.create.mockResolvedValue(baseRow());
+      await service.create(admin, {
+        category: 'FINANCIAL',
+        riskLevel: 'HIGH',
+        description: 'x',
+        personDescription: 'A.B.',
+      } as any);
+      expect(prisma.safeguardingCase.create).toHaveBeenCalled();
+    });
+
+    it('"Category and risk level" does not need the person', async () => {
+      useRule('CATEGORY_RISK');
+      prisma.safeguardingNumberSequence.upsert.mockResolvedValue({
+        lastValue: 3,
+      });
+      prisma.safeguardingCase.create.mockResolvedValue(baseRow());
+      await service.create(admin, {
+        category: 'NEGLECT',
+        riskLevel: 'LOW',
+        description: 'x',
+      } as any);
+      await expect(
+        service.create(admin, { riskLevel: 'LOW', description: 'x' } as any),
+      ).rejects.toThrow('add the category.');
+    });
+
+    it('"Only what the concern is" files it as Other, Medium risk', async () => {
+      useRule('DESCRIPTION_ONLY');
+      prisma.safeguardingNumberSequence.upsert.mockResolvedValue({
+        lastValue: 3,
+      });
+      prisma.safeguardingCase.create.mockResolvedValue(baseRow());
+      await service.create(admin, { description: 'x' });
+      expect(prisma.safeguardingCase.create.mock.calls[0][0].data).toEqual(
+        expect.objectContaining({ category: 'OTHER', riskLevel: 'MEDIUM' }),
+      );
+    });
+
+    it('a missed-visit concern needs the category and risk from the confirm form', async () => {
+      prisma.scheduledJob.findFirst.mockResolvedValue({
+        id: 'job-2',
+        status: 'MISSED',
+        serviceUserId: 'su-1',
+        scheduledStartDateTime: new Date('2026-11-30T09:00:00Z'),
+        metadata: {},
+        ecmEvaluation: null,
+      });
+      await expect(
+        service.decideMissedVisit(admin, 'job-2', { decision: 'RAISE' }),
+      ).rejects.toThrow('add the category, the risk level.');
+      expect(prisma.safeguardingCase.create).not.toHaveBeenCalled();
+      expect(prisma.scheduledJob.update).not.toHaveBeenCalled();
+    });
   });
 });

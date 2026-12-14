@@ -44,6 +44,7 @@ import {
   safeguardingCategoryForIncident,
   safeguardingRiskForSeverity,
 } from './safeguarding-from-incident.util';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 
 /** SG-1: event on a case when an incident is linked to it. */
 const INCIDENT_LINKED_EVENT = 'Incident linked';
@@ -408,7 +409,54 @@ export class SafeguardingService {
     private readonly audit: AuditLogsService,
     private readonly orgScope: OrgScopeService,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
+
+  /**
+   * SG-2: what must be filled in to raise a concern (Settings › Care policies › "Required fields
+   * when raising a safeguarding concern"). What the concern is is always required.
+   */
+  async raiseRequirements(): Promise<{
+    data: {
+      rule: string;
+      person: boolean;
+      category: boolean;
+      riskLevel: boolean;
+    };
+  }> {
+    const rule = this.carePolicies
+      ? await this.carePolicies.value<string>('SAFEGUARDING_RAISE_REQUIRED')
+      : 'PERSON_CATEGORY_RISK';
+    return {
+      data: {
+        rule,
+        person: rule === 'PERSON_CATEGORY_RISK',
+        category: rule !== 'DESCRIPTION_ONLY',
+        riskLevel: rule !== 'DESCRIPTION_ONLY',
+      },
+    };
+  }
+
+  /** SG-2: refuse a concern missing a field the setting requires (office wording). */
+  private async assertRaiseRequirements(input: {
+    category?: SafeguardingCategory | null;
+    riskLevel?: SafeguardingRisk | null;
+    hasPerson: boolean;
+  }): Promise<void> {
+    const { data: req } = await this.raiseRequirements();
+    const missing = [
+      req.person && !input.hasPerson
+        ? 'who the concern is about (a name or initials, or link a service user)'
+        : null,
+      req.category && !input.category ? 'the category' : null,
+      req.riskLevel && !input.riskLevel ? 'the risk level' : null,
+    ].filter((x): x is string => Boolean(x));
+    if (missing.length) {
+      throw new BadRequestException(
+        `To raise a safeguarding concern, add ${missing.join(', ')}.`,
+      );
+    }
+  }
 
   /* ─── helpers ───────────────────────────────────────────────────────── */
 
@@ -707,6 +755,13 @@ export class SafeguardingService {
     const raisedAt = this.parseDate(dto.raisedAt) ?? new Date();
     const cqcNotified = dto.cqcNotified ?? SafeguardingReferralDecision.PENDING;
     const cqcDecisionNote = await this.assertCqcDecision(null, cqcNotified, dto.cqcDecisionReason);
+    await this.assertRaiseRequirements({
+      category: dto.category,
+      riskLevel: dto.riskLevel,
+      hasPerson: Boolean(
+        dto.aboutServiceUserId || dto.personDescription?.trim(),
+      ),
+    });
 
     return this.prisma.$transaction(async tx => {
       // Reference numbers run per organisation year, not the server's (RC17).
@@ -721,7 +776,7 @@ export class SafeguardingService {
       const created = await tx.safeguardingCase.create({
         data: {
           referenceNumber,
-          category: dto.category,
+          category: dto.category ?? SafeguardingCategory.OTHER,
           riskLevel: dto.riskLevel ?? 'MEDIUM',
           aboutServiceUserId: dto.aboutServiceUserId ?? null,
           personDescription: dto.personDescription ?? null,
@@ -1045,7 +1100,16 @@ export class SafeguardingService {
 
     let caseId: string | null = null;
     if (dto.decision === 'RAISE') {
+      // SG-2: the person is the visit's service user; category and risk come from the confirm form.
+      await this.assertRaiseRequirements({
+        category: dto.category,
+        riskLevel: dto.riskLevel,
+        hasPerson: true,
+      });
       const raised = await this.raiseForMissedVisit({
+        category: dto.category ?? SafeguardingCategory.NEGLECT,
+        riskLevel: dto.riskLevel ?? SafeguardingRisk.MEDIUM,
+        note: dto.note?.trim() || null,
         scheduledJobId,
         serviceUserId: job.serviceUserId,
         scheduledStart: job.scheduledStartDateTime,
@@ -1113,6 +1177,9 @@ export class SafeguardingService {
    * The person's branch is used; the case starts as RAISED / NEGLECT for the team to triage.
    */
   private async raiseForMissedVisit(input: {
+    category: SafeguardingCategory;
+    riskLevel: SafeguardingRisk;
+    note: string | null;
     scheduledJobId: string;
     serviceUserId: string;
     scheduledStart: Date;
@@ -1140,7 +1207,7 @@ export class SafeguardingService {
       timeStyle: 'short',
     });
     const reason = [input.reasonLabel, input.reasonNotes].filter(Boolean).join(' — ');
-    const description = `Visit on ${when} was missed${reason ? ` (${reason})` : ''}. Check the person is safe and whether care needs were left unmet.`;
+    const description = `Visit on ${when} was missed${reason ? ` (${reason})` : ''}. Check the person is safe and whether care needs were left unmet.${input.note ? `\n\nNote: ${input.note}` : ''}`;
     const userId = input.userId?.trim() || null;
 
     return this.prisma.$transaction(async tx => {
@@ -1156,8 +1223,8 @@ export class SafeguardingService {
       const created = await tx.safeguardingCase.create({
         data: {
           referenceNumber,
-          category: SafeguardingCategory.NEGLECT,
-          riskLevel: 'MEDIUM',
+          category: input.category,
+          riskLevel: input.riskLevel,
           aboutServiceUserId: input.serviceUserId,
           locationId: su.locationId ?? null,
           raisedByRole: 'Missed visit',

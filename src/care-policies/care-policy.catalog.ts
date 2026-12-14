@@ -1634,10 +1634,41 @@ const incidentSafeguardingCase = choiceRule(
   'Choose what happens to a safeguarding incident.',
 );
 
+/** SG-2: what must be filled in to raise a safeguarding concern (register form and missed visits). */
+export const SAFEGUARDING_RAISE_REQUIRED_OPTIONS: CarePolicyOption[] = [
+  {
+    value: 'PERSON_CATEGORY_RISK',
+    label:
+      'The person (name, initials or service user), category and risk level',
+  },
+  { value: 'CATEGORY_RISK', label: 'Category and risk level' },
+  {
+    value: 'DESCRIPTION_ONLY',
+    label:
+      'Only what the concern is (category Other and Medium risk if left empty)',
+  },
+];
+
+const safeguardingRaiseRequired = choiceRule(
+  {
+    key: 'SAFEGUARDING_RAISE_REQUIRED',
+    group: 'INCIDENTS',
+    label: 'Required fields when raising a safeguarding concern',
+    description:
+      'Applies to "Raise concern" on the Safeguarding register and from "Missed visits to review". Category and risk start empty, so a concern can’t be raised with values nobody chose. What the concern is is always required.',
+    levels: ['ORGANISATION'],
+    default: 'PERSON_CATEGORY_RISK',
+    decision: 'SG-2 (admin findings, 14 Dec 2026)',
+    options: SAFEGUARDING_RAISE_REQUIRED_OPTIONS,
+  },
+  'Choose what must be filled in.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
   incidentSafeguardingCase,
+  safeguardingRaiseRequired,
   unsyncedReminder,
   ...leavingCheckRules,
   missingLeavingChecks,

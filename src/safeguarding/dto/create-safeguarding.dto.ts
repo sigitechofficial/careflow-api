@@ -20,9 +20,14 @@ export const CAPACITY_OPTIONS = ['YES', 'NO', 'FLUCTUATING', 'NOT_ASSESSED'];
 export const MEETING_OPTIONS = ['YES', 'NO', 'PLANNED'];
 
 export class CreateSafeguardingDto {
-  @ApiProperty({ enum: SafeguardingCategory })
+  @ApiPropertyOptional({
+    enum: SafeguardingCategory,
+    description:
+      'SG-2: required unless SAFEGUARDING_RAISE_REQUIRED is "Only what the concern is" (then Other when left out).',
+  })
+  @IsOptional()
   @IsEnum(SafeguardingCategory)
-  category!: SafeguardingCategory;
+  category?: SafeguardingCategory;
 
   @ApiPropertyOptional({ enum: SafeguardingRisk, default: 'MEDIUM' })
   @IsOptional()
