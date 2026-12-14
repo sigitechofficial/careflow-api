@@ -8,6 +8,10 @@ import { UpdateEmployeePersonalDetailsDto } from './dto/update-employee-personal
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
+import {
+  assertNoOtherEmployeeWithEmail,
+  normaliseEmployeeEmail,
+} from '../common/email/account-email.util';
 
 @Injectable()
 export class EmployeePersonalDetailsService {
@@ -47,7 +51,7 @@ export class EmployeePersonalDetailsService {
     if (dto.lastName !== undefined) data.lastName = dto.lastName;
     if (dto.titleId !== undefined) data.titleId = dto.titleId;
     if (dto.genderId !== undefined) data.genderId = dto.genderId;
-    if (dto.email !== undefined) data.email = dto.email;
+    if (dto.email !== undefined) data.email = normaliseEmployeeEmail(dto.email);
     if (dto.username !== undefined) data.username = dto.username;
     if (dto.dateOfBirth !== undefined) data.dateOfBirth = dto.dateOfBirth;
     if (dto.nationalityId !== undefined) data.nationalityId = dto.nationalityId;
@@ -76,6 +80,12 @@ export class EmployeePersonalDetailsService {
     if (!exists) throw new NotFoundException('Employee not found');
 
     return this.prisma.$transaction(async (tx) => {
+      // U-1: an employee email is theirs alone, whatever the case it was typed in.
+      await assertNoOtherEmployeeWithEmail(
+        tx,
+        normaliseEmployeeEmail(dto.email),
+        employeeId,
+      );
       const before = await tx.employeePersonalDetail.findUnique({ where: { employeeId } });
       const fields = this.buildPersonalDetailFields(dto);
       fields.updatedById = userId;
@@ -87,7 +97,7 @@ export class EmployeePersonalDetailsService {
           firstName: dto.firstName ?? 'Unknown',
           lastName: dto.lastName ?? 'Unknown',
           username: dto.username ?? `employee-${employeeId}`,
-          email: dto.email,
+          email: normaliseEmployeeEmail(dto.email),
           titleId: dto.titleId,
           genderId: dto.genderId,
           nationalityId: dto.nationalityId,
