@@ -1147,6 +1147,12 @@ model OrganisationGeneralSettings {
   preventCarerWebLogin                 Boolean                    @default(true)
   shiftAccessMinutesBefore             Int                        @default(60)
   shiftAccessMinutesAfter              Int                        @default(30)
+  /// B4: "Minimum fields to publish a care plan". 0 = off (default): any plan with content can be published.
+  carePlanMinFieldsToPublish           Int                        @default(0)
+  /// B2: "Allow booking an assessment in the past": WARN (default, allowed with a warning) or BLOCK.
+  assessmentBookingInPast              String                     @default("WARN")
+  /// C6: "Default visit length (minutes)": a new visit on a visit plan starts at this length.
+  domDefaultVisitMinutes               Int                        @default(60)
   domJobCancellationRules              Json                       @default("[]")
   domGlobalToleranceMinutes            Int                        @default(30)
   domGeofenceDistanceMeters            Int                        @default(100)
@@ -10176,6 +10182,9 @@ model CarePathwayForm {
   versionLabel          String                @default("1")
   /// Care-plan review interval in calendar months. Allowed: 1, 2, 3, 6, 12. Null for non-care-plan forms.
   reviewFrequencyMonths Int?
+  /// C8: CARE_PLAN forms only. Offered as a care need on enquiries (and recommended from them). Off for
+  /// care plan forms that are not a care need, e.g. a review form.
+  offeredAsCareNeed     Boolean               @default(true)
   isActive              Boolean               @default(true)
   createdAt             DateTime              @default(now())
   updatedAt             DateTime              @updatedAt

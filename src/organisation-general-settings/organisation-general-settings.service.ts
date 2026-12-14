@@ -144,6 +144,9 @@ type SettingsRow = {
   preventCarerWebLogin: boolean;
   shiftAccessMinutesBefore: number;
   shiftAccessMinutesAfter: number;
+  carePlanMinFieldsToPublish: number;
+  assessmentBookingInPast: string;
+  domDefaultVisitMinutes: number;
   domJobCancellationRules: unknown;
   domGlobalToleranceMinutes: number;
   domGeofenceDistanceMeters: number;
@@ -305,6 +308,9 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     preventCarerWebLogin: row.preventCarerWebLogin,
     shiftAccessMinutesBefore: row.shiftAccessMinutesBefore,
     shiftAccessMinutesAfter: row.shiftAccessMinutesAfter,
+    carePlanMinFieldsToPublish: row.carePlanMinFieldsToPublish,
+    assessmentBookingInPast: row.assessmentBookingInPast === 'BLOCK' ? 'BLOCK' : 'WARN',
+    domDefaultVisitMinutes: row.domDefaultVisitMinutes,
     domJobCancellationRules: parseDomJobCancellationRules(
       row.domJobCancellationRules as Parameters<typeof parseDomJobCancellationRules>[0],
     ),
@@ -453,6 +459,9 @@ function buildUpdateData(
   set('preventCarerWebLogin', dto.preventCarerWebLogin);
   set('shiftAccessMinutesBefore', dto.shiftAccessMinutesBefore);
   set('shiftAccessMinutesAfter', dto.shiftAccessMinutesAfter);
+  set('carePlanMinFieldsToPublish', dto.carePlanMinFieldsToPublish);
+  set('assessmentBookingInPast', dto.assessmentBookingInPast);
+  set('domDefaultVisitMinutes', dto.domDefaultVisitMinutes);
 
   if (dto.domJobCancellationRules !== undefined) {
     data.domJobCancellationRules = serializeDomJobCancellationRules(

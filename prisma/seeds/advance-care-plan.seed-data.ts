@@ -24,6 +24,8 @@ export const ACP_TREATMENT_ESCALATION_OPTIONS = [
 ];
 
 export const ADVANCE_CARE_PLAN_SEED: CarePlanFormSeed = {
+  // C8: advance care planning is recorded when the time comes, not picked as a care need on an enquiry.
+  offeredAsCareNeed: false,
   description:
     'Record advance care planning discussions, the person’s needs, goals and the support required to achieve them, treatment preferences, and any advance decision to refuse treatment including DNACPR. Update when the service user’s wishes change.',
   sections: [
