@@ -754,7 +754,8 @@ export class ServiceUsersService implements OnModuleInit {
       });
     }
 
-    return { data: { ...mapServiceUserDetail(user, scheduleAreaByLocation), originEnquiry: await this.originEnquiry(id) } };
+    const [originEnquiry, referralHistory] = await Promise.all([this.originEnquiry(id), this.referralHistory(id)]);
+    return { data: { ...mapServiceUserDetail(user, scheduleAreaByLocation), originEnquiry, referralHistory } };
   }
 
   /**
@@ -762,8 +763,11 @@ export class ServiceUsersService implements OnModuleInit {
    * confirmation) that agreed their care, for the record's "Origin" card.
    */
   private async originEnquiry(serviceUserId: string) {
+    // A4: a person can have several enquiries; the origin is the one they were made from (their
+    // source enquiry), else the earliest linked to them.
     const e = await this.prisma.enquiry.findFirst({
       where: { deletedAt: null, OR: [{ convertedPerson: { id: serviceUserId } }, { convertedServiceUserId: serviceUserId }] },
+      orderBy: [{ convertedPerson: { id: 'asc' } }, { createdAt: 'asc' }],
       select: {
         id: true,
         referenceNumber: true,
@@ -816,6 +820,53 @@ export class ServiceUsersService implements OnModuleInit {
           }
         : null,
     };
+  }
+
+  /**
+   * A4: every enquiry and referral for this person, newest first, for the record's referral
+   * history: who referred them, why (the needs recorded), the hours asked for, and where it stands.
+   */
+  private async referralHistory(serviceUserId: string) {
+    const rows = await this.prisma.enquiry.findMany({
+      where: { deletedAt: null, OR: [{ convertedPerson: { id: serviceUserId } }, { convertedServiceUserId: serviceUserId }] },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 50,
+      select: {
+        id: true,
+        referenceNumber: true,
+        kind: true,
+        stage: true,
+        source: true,
+        referringOrganisation: true,
+        referrerRole: true,
+        contactName: true,
+        contactRelationship: true,
+        needs: true,
+        hoursPerWeek: true,
+        visitsPerDay: true,
+        receivedAt: true,
+        referralDate: true,
+        createdAt: true,
+        convertedPerson: { select: { id: true } },
+      },
+    });
+    return rows.map((r) => ({
+      id: r.id,
+      reference: r.referenceNumber,
+      kind: r.kind,
+      stage: r.stage,
+      /** The enquiry this person was first made from. */
+      isOrigin: r.convertedPerson?.id === serviceUserId,
+      referredBy:
+        r.referringOrganisation ??
+        (r.contactName ? `${r.contactName}${r.contactRelationship ? ` (${r.contactRelationship})` : ''}` : null),
+      referrerRole: r.referrerRole,
+      source: r.source,
+      reason: r.needs,
+      hoursPerWeek: r.hoursPerWeek,
+      visitsPerDay: r.visitsPerDay,
+      receivedAt: (r.referralDate ?? r.receivedAt ?? r.createdAt).toISOString(),
+    }));
   }
 
   async create(actor: RequestUser, dto: CreateServiceUserDto, meta?: RequestAuditMeta) {

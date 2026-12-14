@@ -32,6 +32,7 @@ import {
   type CareStartReadinessInput,
   type CareStartReadinessResult,
 } from './care-start-readiness.util';
+import { personEnquiryOrder, pickPersonEnquiry } from '../crm/person-enquiry.util';
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -227,7 +228,9 @@ export class CareStartReadinessService {
       }),
       db.enquiry.findMany({
         where: { convertedServiceUserId: { in: ids }, deletedAt: null },
+        orderBy: personEnquiryOrder,
         select: {
+          stage: true,
           convertedServiceUserId: true,
           enquiryType: true,
           fundingType: true,
@@ -262,7 +265,8 @@ export class CareStartReadinessService {
           .filter((d): d is Date => d != null)
           .sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
       const plans = carePlans.filter((p) => p.serviceUserId === su.id);
-      const sourceEnquiry = enquiries.find((e) => e.convertedServiceUserId === su.id) ?? null;
+      // A4: a person can have several enquiries; the open one, else the latest.
+      const sourceEnquiry = pickPersonEnquiry(enquiries, su.id);
       const assessment = assessments.find((a) => a.serviceUserId === su.id) ?? null;
       const input: CareStartReadinessInput = {
         serviceUserId: su.id,

@@ -7,6 +7,7 @@ import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { decideStageTransition, MILESTONE_STAGE, STAGE_CAUSE_LABEL, type EnquiryStageCause } from './enquiry-stage.policy';
+import { openEnquiryWhere } from './person-enquiry.util';
 
 export const ENQUIRY_REOPEN_PERMISSION = 'crm.enquiries.reopen';
 
@@ -52,7 +53,7 @@ export class EnquiryStageService {
   async transition(tx: Prisma.TransactionClient, input: StageTransitionInput): Promise<StageTransitionResult> {
     const current = await tx.enquiry.findFirst({
       where: { id: input.enquiryId, deletedAt: null },
-      select: { id: true, stage: true, referenceNumber: true, lostReasonCode: true, lostReason: true },
+      select: { id: true, stage: true, referenceNumber: true, lostReasonCode: true, lostReason: true, convertedServiceUserId: true },
     });
     if (!current) throw new NotFoundException('Enquiry not found');
     const from = current.stage;
@@ -79,6 +80,21 @@ export class EnquiryStageService {
     const reason = input.reason?.trim() || null;
     if (input.cause === 'REOPEN' && (!reason || reason.length < 10)) {
       throw new BadRequestException('Give a reason of at least 10 characters for reopening this enquiry');
+    }
+    // A4: one open enquiry per person (index Enquiry_convertedServiceUserId_open_key). Reopening a
+    // lost enquiry for someone who already has another open one is refused by name.
+    if (input.cause === 'REOPEN' && current.convertedServiceUserId) {
+      const other = await tx.enquiry.findFirst({
+        where: { ...openEnquiryWhere(current.convertedServiceUserId), id: { not: current.id } },
+        select: { referenceNumber: true },
+      });
+      if (other) {
+        throw new ConflictException({
+          code: 'SERVICE_USER_HAS_ENQUIRY',
+          message: `This person already has an open enquiry, ${other.referenceNumber}. Continue on that one, or close it, before reopening this enquiry.`,
+          stage: from,
+        });
+      }
     }
 
     const now = new Date();

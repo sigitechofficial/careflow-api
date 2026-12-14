@@ -12,7 +12,10 @@ import {
   Min,
   IsArray,
   ArrayMaxSize,
+  Matches,
+  ValidateIf,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 import {
   EnquiryFundingType,
   EnquiryKind,
@@ -159,6 +162,15 @@ export class CreateEnquiryDto {
   @IsString()
   @MaxLength(20)
   postcode?: string;
+
+  /** A4: optional; stored as its 10 digits (spaces and dashes are ignored). Empty clears it. */
+  @ApiPropertyOptional({ example: '943 476 5919', nullable: true })
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.replace(/[\s-]/g, '') || null : value,
+  )
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @Matches(/^\d{10}$/, { message: 'NHS number must be 10 digits' })
+  nhsNumber?: string | null;
 
   @ApiPropertyOptional({ description: 'Map position of the address (from Google Places). Null clears it.' })
   @IsOptional()

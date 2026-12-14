@@ -93,7 +93,7 @@ describe('RP-12 service user status changes and duplicates', () => {
     it('same name + date of birth: 409 with the match, unless confirmed', async () => {
       const { service, prisma } = setup();
       prisma.serviceUser.findMany.mockImplementation(async ({ where }: any) =>
-        where.firstName
+        where.OR
           ? [{ id: 'su-old', firstName: 'Ann', lastName: 'Lee', dateOfBirth: new Date('1940-02-01T00:00:00Z'), status: { name: 'Active' }, address: { postcode: 'SE10 9AA' } }]
           : [{ id: 'su-old' }],
       );
@@ -111,7 +111,7 @@ describe('RP-12 service user status changes and duplicates', () => {
     it('same name + postcode matches; a different date of birth and postcode does not', async () => {
       const { service, prisma } = setup();
       const old = { id: 'su-old', firstName: 'Ann', lastName: 'Lee', dateOfBirth: new Date('1950-01-01T00:00:00Z'), status: null, address: { postcode: 'SE10 9AA' } };
-      prisma.serviceUser.findMany.mockImplementation(async ({ where }: any) => (where.firstName ? [old] : [{ id: 'su-old' }]));
+      prisma.serviceUser.findMany.mockImplementation(async ({ where }: any) => (where.OR ? [old] : [{ id: 'su-old' }]));
       await expect(service.create(admin, { firstName: 'Ann', lastName: 'Lee', postcode: 'se109aa', statusId: 'st-pre', locationId: 'loc-a' } as never)).rejects.toBeInstanceOf(ConflictException);
       await service.create(admin, { firstName: 'Ann', lastName: 'Lee', dateOfBirth: '1960-01-01', postcode: 'N1 1AA', statusId: 'st-pre', locationId: 'loc-a' } as never);
       expect(prisma.serviceUser.create).toHaveBeenCalled();
@@ -120,7 +120,7 @@ describe('RP-12 service user status changes and duplicates', () => {
     it("another branch's match is counted, never shown", async () => {
       const { service, prisma } = setup();
       prisma.serviceUser.findMany.mockImplementation(async ({ where }: any) =>
-        where.firstName
+        where.OR
           ? [{ id: 'su-b', firstName: 'Ann', lastName: 'Lee', dateOfBirth: new Date('1940-02-01T00:00:00Z'), status: null, address: null }]
           : [],
       );

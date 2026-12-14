@@ -161,6 +161,7 @@ import type {
 } from './dto/visit-plan-impact-preview.dto';
 import { hoursAboveQuote, quotedWeeklyHours } from '../crm/quotations/quoted-hours.util';
 import { utcDayIso, visitPlanActivationStart, visitPlanCareStartsOn } from './visit-plan-care-start.util';
+import { personEnquiryOrder } from '../crm/person-enquiry.util';
 
 const planInclude = {
   // Care starts on the later of the plan start and the person's Service Start Date.
@@ -2494,7 +2495,12 @@ export class ServiceUserVisitPlansService {
   ) {
     const versionId =
       plan.sourceEnquiryQuotationVersionId ??
-      (await tx.enquiry.findFirst({ where: { convertedServiceUserId: serviceUserId, deletedAt: null }, select: { acceptedQuotationVersionId: true } }))
+      (await tx.enquiry.findFirst({
+        // A4: the latest enquiry of this person that has an accepted quote.
+        where: { convertedServiceUserId: serviceUserId, deletedAt: null, acceptedQuotationVersionId: { not: null } },
+        orderBy: personEnquiryOrder,
+        select: { acceptedQuotationVersionId: true },
+      }))
         ?.acceptedQuotationVersionId ??
       null;
     if (!versionId) return;

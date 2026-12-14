@@ -724,7 +724,43 @@ describe('CrmService', () => {
       expect(prisma.serviceUser.create).not.toHaveBeenCalled();
     });
 
-    it('will not link a person who already has a live enquiry (RP-11: one per person); names that enquiry', async () => {
+    it('A4a: links a person whose earlier enquiry is won or lost: only another OPEN enquiry blocks', async () => {
+      prisma.enquiry.findFirst.mockResolvedValueOnce(enquiry()).mockResolvedValueOnce(null);
+      prisma.serviceUser.findFirst.mockResolvedValue({ id: 'su-old', firstName: 'Jo', lastName: 'Bloggs', status: { code: 'ACTIVE' } });
+      await service.linkExistingServiceUser(admin, 'e1', 'su-old');
+      const otherQuery = prisma.enquiry.findFirst.mock.calls[1][0].where;
+      expect(otherQuery).toEqual(expect.objectContaining({
+        convertedServiceUserId: 'su-old',
+        stage: { notIn: ['WON', 'LOST'] },
+        id: { not: 'e1' },
+      }));
+      expect(prisma.serviceUser.create).not.toHaveBeenCalled();
+    });
+
+    it('A4a: Start initial assessment on a referral linked to someone in care starts their reassessment, never a new person or status', async () => {
+      prisma.serviceUser.findMany.mockReset();
+      prisma.enquiry.findFirst.mockResolvedValue(row({ ...enquiry(), convertedServiceUserId: 'su-old' }));
+      prisma.serviceUser.findFirst.mockResolvedValue({ status: { code: 'ACTIVE' } });
+      const res = await service.startInitialAssessment(admin, 'e1');
+      expect(res.data).toEqual({ serviceUserId: 'su-old', created: false, reassessment: true });
+      expect(prisma.conversionSideEffect.upsert).toHaveBeenCalledWith(expect.objectContaining({
+        create: expect.objectContaining({ enquiryId: 'e1', serviceUserId: 'su-old', kind: 'INITIAL_ASSESSMENT_DRAFT' }),
+      }));
+      expect(prisma.enquiryEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'Reassessment started' }) });
+      expect(prisma.serviceUser.create).not.toHaveBeenCalled();
+      expect(prisma.serviceUser.update).not.toHaveBeenCalled();
+    });
+
+    it('A4a: a Pre-admission person made from this enquiry is not a reassessment (unchanged)', async () => {
+      prisma.serviceUser.findMany.mockReset();
+      prisma.enquiry.findFirst.mockResolvedValue(row({ ...enquiry(), convertedServiceUserId: 'su-new' }));
+      prisma.serviceUser.findFirst.mockResolvedValue({ status: { code: 'PRE_ADMISSION' } });
+      const res = await service.startInitialAssessment(admin, 'e1');
+      expect(res.data).toEqual({ serviceUserId: 'su-new', created: false });
+      expect(prisma.conversionSideEffect.upsert).not.toHaveBeenCalled();
+    });
+
+    it('will not link a person who already has another OPEN enquiry; names that enquiry', async () => {
       prisma.enquiry.findFirst
         .mockResolvedValueOnce(enquiry())
         .mockResolvedValueOnce({ id: 'e0', referenceNumber: 'ENQ-2026-0000' });

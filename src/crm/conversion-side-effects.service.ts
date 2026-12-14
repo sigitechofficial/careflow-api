@@ -177,9 +177,11 @@ export class ConversionSideEffectsService {
     meta?: RequestAuditMeta,
   ): Promise<string | null> {
     if (row.kind === 'INITIAL_ASSESSMENT_DRAFT') {
-      // Already has one (made by hand meanwhile): nothing to make.
+      // Already has an unfinished one (made by hand meanwhile, or awaiting review): nothing to
+      // make. A4: a finished (reviewed) assessment does not count, so a re-referral of someone in
+      // care gets a new one: their reassessment.
       const existing = await this.prisma.initialAssessmentSubmission.findFirst({
-        where: { serviceUserId: row.serviceUserId, deletedAt: null, status: { notIn: ['ARCHIVED', 'CANCELLED'] } },
+        where: { serviceUserId: row.serviceUserId, deletedAt: null, status: { in: ['DRAFT', 'IN_PROGRESS', 'SUBMITTED'] } },
         select: { id: true },
       });
       if (existing) return existing.id;

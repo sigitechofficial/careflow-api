@@ -179,6 +179,7 @@ import { decideKeySafeProposal } from './initial-assessment-key-safe.util';
 import { encryptKeySafeCode, revealKeySafeCode } from '../service-user-addresses/key-safe.util';
 import { buildLoneWorkerSystemFacts } from './initial-assessment-lone-worker-facts.util';
 import { EnquiryStageService } from '../crm/enquiry-stage.service';
+import { openEnquiryWhere, personEnquiryOrder } from '../crm/person-enquiry.util';
 
 const submissionUserSelect = {
   id: true,
@@ -1573,8 +1574,10 @@ export class InitialAssessmentsService {
       });
       // RP-05 / RP-09 milestone: the assessment is done when the initial assessment is submitted;
       // the person's source enquiry moves forward to Assessment (never back, never out of Won / Lost).
+      // A4: the person's open enquiry (a re-referral being assessed); won or lost ones never move.
       const sourceEnquiry = await tx.enquiry.findFirst({
-        where: { convertedServiceUserId: serviceUserId, deletedAt: null },
+        where: openEnquiryWhere(serviceUserId),
+        orderBy: personEnquiryOrder,
         select: { id: true },
       });
       if (sourceEnquiry) {

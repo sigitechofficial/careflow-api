@@ -18296,6 +18296,8 @@ model Enquiry {
   receivedAt                 DateTime?
   addressLine                String?
   postcode                   String?
+  /// A4: NHS number (10 digits), optional; a strong duplicate match on its own.
+  nhsNumber                  String?                  @db.VarChar(10)
   /// Map position of the address (from Google Places); copied to the service user's address.
   latitude                   Decimal?                 @db.Decimal(10, 7)
   longitude                  Decimal?                 @db.Decimal(10, 7)
@@ -18362,6 +18364,8 @@ model Enquiry {
   @@index([stage])
   @@index([kind])
   @@index([source])
+  @@index([convertedServiceUserId])
+  @@index([nhsNumber])
   @@index([ownerId])
   @@index([locationId])
   @@index([deletedAt])
