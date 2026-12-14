@@ -899,17 +899,27 @@ export function priceQuote(
 /** "January 2027" for "2027-01". */
 export function calendarMonthLabel(month: string): string {
   const [y, m] = month.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, 1)).toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleString('en-GB', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
 }
 
 /**
  * C10: the quote email's month line names the month it prices and why: the first whole calendar
  * month of care (a 5 January start is priced on February, since January is only part of a month).
  */
-export function calendarMonthEstimateLabel(month: string, startIso: string | null | undefined): string {
-  const startsOnFirst = Boolean(startIso && startIso.slice(0, 7) === month && startIso.endsWith('-01'));
-  const why = startIso && !startsOnFirst
-    ? `the first full month of care (care starts ${Number(startIso.slice(8, 10))} ${calendarMonthLabel(startIso.slice(0, 7))})`
-    : 'the first full month of care';
+export function calendarMonthEstimateLabel(
+  month: string,
+  startIso: string | null | undefined,
+): string {
+  const startsOnFirst = Boolean(
+    startIso && startIso.slice(0, 7) === month && startIso.endsWith('-01'),
+  );
+  const why =
+    startIso && !startsOnFirst
+      ? `the first full month of care (care starts ${Number(startIso.slice(8, 10))} ${calendarMonthLabel(startIso.slice(0, 7))})`
+      : 'the first full month of care';
   return `Calendar month estimate: ${calendarMonthLabel(month)}, ${why}`;
 }
