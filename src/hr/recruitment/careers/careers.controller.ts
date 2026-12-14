@@ -17,6 +17,7 @@ import { extname, join } from 'path';
 import { Public } from '../../../common/decorators/public.decorator';
 import { ApplyForVacancyDto } from './dto/apply-for-vacancy.dto';
 import { CareersService } from './careers.service';
+import { uuidUploadFileName } from '../../../common/utils/upload-path.util';
 
 /** Same folder as staff-uploaded candidate files, so the CV shows on the candidate page. */
 const UPLOAD_ROOT = join(process.cwd(), 'uploads', 'recruitment', 'candidates');
@@ -61,7 +62,7 @@ export class CareersController {
           cb(null, UPLOAD_ROOT);
         },
         filename: (_req, file, cb) => {
-          cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${extname(file.originalname).toLowerCase()}`);
+          cb(null, uuidUploadFileName(file.originalname));
         },
       }),
       limits: { fileSize: 10 * 1024 * 1024, files: 1 },

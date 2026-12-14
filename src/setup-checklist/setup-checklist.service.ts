@@ -1,3 +1,4 @@
+import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -243,11 +244,12 @@ export class SetupChecklistService {
           bankAccountNumber: true,
         },
       }),
-      this.prisma.funder.count({ where: { deletedAt: null, isActive: true } }),
+      this.prisma.funder.count({ where: { deletedAt: null, isActive: true, ...ORGANISATION_FUNDERS } }),
       this.prisma.funder.count({
         where: {
           deletedAt: null,
           isActive: true,
+          ...ORGANISATION_FUNDERS,
           email: { not: null },
           addressLine1: { not: null },
           postcode: { not: null },
@@ -754,8 +756,9 @@ export class SetupChecklistService {
       }),
       // Same rows as the Compliance board (no actor → no report-view audit entry).
       this.complianceReports.board({}),
-      this.carePlans.reviewQueue({ status: 'overdue' }),
-      this.assessments.reviewQueue({ alertsOnly: true }),
+      // Organisation-wide set-up counts (system caller, not a user's list).
+      this.carePlans.reviewQueue(null, { status: 'overdue' }),
+      this.assessments.reviewQueue(null, { alertsOnly: true }),
       this.prisma.location.findMany({
         where: { deletedAt: null, isActive: true },
         select: {

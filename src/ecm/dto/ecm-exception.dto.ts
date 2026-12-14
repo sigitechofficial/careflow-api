@@ -43,6 +43,26 @@ export class ResolveEcmExceptionDto {
   note?: string;
 }
 
+/** RC1 / D2: one follow-up step on an alert. */
+export class AddEcmFollowUpDto {
+  @ApiProperty({ description: 'Code from the UNABLE_TO_START_FOLLOW_UP_ACTIONS list' })
+  @IsString()
+  @MaxLength(64)
+  actionCode!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  note?: string;
+
+  @ApiPropertyOptional({ description: 'When the step was taken (ISO); defaults to now' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  occurredAt?: string;
+}
+
 export class AllowVisitContinueDto {
   @ApiProperty({ description: 'Catalog id of the selected left-area allow reason' })
   @IsUUID()

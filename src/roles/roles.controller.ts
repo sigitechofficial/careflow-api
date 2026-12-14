@@ -26,15 +26,15 @@ export class RolesController {
 
   @Post()
   @Permissions('roles.manage')
-  async create(@Body() dto: CreateRoleDto) {
-    const role = await this.rolesService.create(dto);
+  async create(@CurrentUser() actor: RequestUser, @Body() dto: CreateRoleDto) {
+    const role = await this.rolesService.create(actor, dto);
     return { message: 'Role created', data: role };
   }
 
   @Patch(':id')
   @Permissions('roles.manage')
-  async update(@Param('id') id: string, @Body() dto: UpdateRoleDto) {
-    const role = await this.rolesService.update(id, dto);
+  async update(@CurrentUser() actor: RequestUser, @Param('id') id: string, @Body() dto: UpdateRoleDto) {
+    const role = await this.rolesService.update(actor, id, dto);
     return { message: 'Role updated', data: role };
   }
 
@@ -47,7 +47,7 @@ export class RolesController {
     @Body() dto: SetRolePermissionsDto,
   ) {
     const role = await this.rolesService.setPermissions(
-      { id: actor.id, roles: actor.roles },
+      actor,
       id,
       dto.permissionKeys,
     );

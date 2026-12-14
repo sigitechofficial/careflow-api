@@ -1,3 +1,4 @@
+import { INCIDENT_REPORTER_TYPES, REPORTER_TYPE_LABEL } from './incident-reporter.util';
 import { Injectable } from '@nestjs/common';
 import {
   IncidentActionStatus,
@@ -38,6 +39,7 @@ type LeanRow = Prisma.IncidentGetPayload<{
     involvedServiceUserIds: true;
     involvedEmployeeIds: true;
     reporterEmployeeId: true;
+    reporterType: true;
     createdById: true;
     category: { select: { key: true; label: true } };
     subtype: { select: { key: true; label: true } };
@@ -120,6 +122,7 @@ export class IncidentAnalyticsService {
         involvedServiceUserIds: true,
         involvedEmployeeIds: true,
         reporterEmployeeId: true,
+        reporterType: true,
         createdById: true,
         category: { select: { key: true, label: true } },
         subtype: { select: { key: true, label: true } },
@@ -137,6 +140,8 @@ export class IncidentAnalyticsService {
     const byReporter = new Map<string, number>();
     // Carer-app reports have no office creator; office-recorded ones do.
     const bySource = { carerApp: 0, office: 0 };
+    // Who told us: staff, service users, family, professionals, the public, anonymous.
+    const byReporterType = new Map<string, number>();
     const byTimeOfDay = TIME_BUCKETS.map((b) => ({
       key: b.key,
       label: b.label,
@@ -189,6 +194,7 @@ export class IncidentAnalyticsService {
       if (r.reporterEmployeeId) {
         byReporter.set(r.reporterEmployeeId, (byReporter.get(r.reporterEmployeeId) ?? 0) + 1);
       }
+      byReporterType.set(r.reporterType, (byReporterType.get(r.reporterType) ?? 0) + 1);
       if (r.createdById) bySource.office += 1;
       else bySource.carerApp += 1;
 
@@ -292,6 +298,11 @@ export class IncidentAnalyticsService {
           count: byReporter.get(id) ?? 0,
         })),
         bySource,
+        byReporterType: INCIDENT_REPORTER_TYPES.map((type) => ({
+          type,
+          label: REPORTER_TYPE_LABEL[type],
+          count: byReporterType.get(type) ?? 0,
+        })),
         byTimeOfDay,
         byDayOfWeek,
         injuryTypes: injuryGroups.map((g) => ({

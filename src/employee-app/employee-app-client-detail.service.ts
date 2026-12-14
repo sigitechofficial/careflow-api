@@ -1,4 +1,5 @@
-import { dayKeyInTimeZone } from '../common/utils/operational-day.util';
+import { matchMedicationAllergies } from '../medications/medication-allergy-match.util';
+import { DEFAULT_OPERATIONAL_TIMEZONE, dayKeyInTimeZone } from '../common/utils/operational-day.util';
 import { carerPhotoConsent, carerSharingNotes, communicationNeedsWords } from '../service-user-privacy/service-user-privacy.util';
 import {
   prnLimitLabels,
@@ -24,6 +25,10 @@ import {
   ServiceUserMedicalConditionStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  CLOSED_AFTER_ATTENDANCE_JOB_STATUSES,
+  isClosedAfterAttendanceStatus,
+} from '../scheduling/visit-status-groups.util';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import {
   formatHmInTimeZone,
@@ -31,7 +36,11 @@ import {
   operationalDayBounds,
   operationalTodayIso,
 } from '../common/utils/operational-day.util';
-import { formatUkDateLabel } from '../common/utils/uk-date-label.util';
+import {
+  formatUkDateInZone,
+  formatUkDateLabel,
+  formatUkWeekdayShort,
+} from '../common/utils/uk-date-label.util';
 import { plannedHowAssistedLabel } from './medication/employee-app-visit-medication-round.util';
 import { EmployeeAppClientsService } from './employee-app-clients.service';
 import { employeeAppAccessPayload } from './employee-app-access.util';
@@ -50,6 +59,8 @@ import { sanitizeComposeTextOrNull } from '../service-user-care-plans/compose/co
 import { mapPublishedCarePlanForCarer } from './employee-app-care-plan-detail.util';
 import { resolveCprStatus, loadCprIaReport } from './employee-app-cpr-status.util';
 import { CARER_VISIBLE_RISK_WHERE, withoutUnreviewedIaRows } from './employee-app-ia-source.util';
+import { CareChartSummaryService } from '../service-user-observations/care-chart-summary.service';
+import { fluidAmounts } from '../service-user-observations/observation-fluid.util';
 import {
   loadVisitTaskPlacement,
 } from '../visit-tasks/visit-task-window.util';
@@ -76,6 +87,7 @@ export class EmployeeAppClientDetailService {
     private readonly clientsService: EmployeeAppClientsService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
     @Optional() private readonly audit?: AuditLogsService,
+    @Optional() private readonly charts?: CareChartSummaryService,
   ) {}
 
   async getProfile(employeeId: string, clientId: string, dateParam?: string) {
@@ -598,6 +610,7 @@ export class EmployeeAppClientDetailService {
         where: {
           serviceUserId: clientId,
           deletedAt: null,
+          supersededAt: null,
           OR: [
             { scheduledDateTime: { gte: since } },
             { actualDateTime: { gte: since } },
@@ -617,7 +630,6 @@ export class EmployeeAppClientDetailService {
     ]);
 
     const allergyNames = allergies.map((a) => a.allergyName.trim()).filter(Boolean);
-    const allergyLower = allergyNames.map((a) => a.toLowerCase());
 
     const list = medications.map((m) => {
       const isPrn = m.medicationKind === MedicationKind.PRN;
@@ -634,7 +646,8 @@ export class EmployeeAppClientDetailService {
         Boolean(m.timeCritical) ||
         Boolean(adminRules.timeCritical) ||
         /insulin|lantus/i.test(m.medicationName);
-      const allergyHit = allergyLower.some((a) => m.medicationName.toLowerCase().includes(a));
+      // JRY-134: by drug class, the same check as the visit MAR and the office.
+      const allergyHit = matchMedicationAllergies(m.medicationName, allergyNames).length > 0;
       const tags: Array<{ id: string; label: string; tone: Tone }> = [];
       if (timeCritical) tags.push({ id: 'time_critical', label: 'Time-critical', tone: 'warning' });
       if (isCovert) tags.push({ id: 'covert', label: 'Covert', tone: 'neutral' });
@@ -706,6 +719,7 @@ export class EmployeeAppClientDetailService {
 
   async getAssessments(employeeId: string, clientId: string) {
     await this.clientsService.assertClientOnRound(employeeId, clientId);
+    const timeZone = await this.orgSettings.getOperationalTimezone();
     const su = await this.loadClientOrThrow(clientId);
 
     const since30 = new Date();
@@ -774,7 +788,7 @@ export class EmployeeAppClientDetailService {
           badgeLabel: scoreInfo.badgeLabel,
           tone: scoreInfo.tone,
           updatedAt: latest.completedAt.toISOString(),
-          updatedLabel: `Updated ${formatSlashDate(latest.completedAt)}${by ? ` · ${by}` : ''}`,
+          updatedLabel: `Updated ${formatSlashDate(latest.completedAt, timeZone)}${by ? ` · ${by}` : ''}`,
           actions: scoreInfo.canUpdate
             ? [
                 { id: 'update', label: 'Update reading' },
@@ -820,6 +834,7 @@ export class EmployeeAppClientDetailService {
 
   async getHistoryTrends(employeeId: string, clientId: string) {
     await this.clientsService.assertClientOnRound(employeeId, clientId);
+    const timeZone = await this.orgSettings.getOperationalTimezone();
     const su = await this.loadClientOrThrow(clientId);
 
     const since = new Date();
@@ -848,14 +863,16 @@ export class EmployeeAppClientDetailService {
     });
 
     const bpPoints = [];
-    const fluidPoints = [];
+    // FL1 / FL3: each day's intake is the sum of its drinks (organisation calendar); the target is
+    // the client's FLUID_DAILY_TARGET_ML (none set: no target line).
+    const fluidByDay = new Map<string, { value: number; recordedAt: string }>();
     const weightPoints = [];
     const moodPoints = [];
-    const fluidTargetMl = 1500;
+    const fluidTargetMl = this.charts ? await this.charts.fluidTargetMl(clientId) : null;
 
     for (const obs of observations) {
       const code = obs.observationType.code.toUpperCase();
-      const day = weekdayLabel(obs.recordedAt);
+      const day = weekdayLabel(obs.recordedAt, timeZone);
       const payload =
         obs.payload && typeof obs.payload === 'object' ? (obs.payload as Record<string, unknown>) : {};
 
@@ -875,17 +892,11 @@ export class EmployeeAppClientDetailService {
           });
         }
       } else if (code === 'FLUID_MONITOR' || code === 'FLUID' || code === 'FLUID_INTAKE') {
-        const ml =
-          numberOrNull(payload.intakeMl) ??
-          numberOrNull(payload.totalMl) ??
-          numberOrNull(obs.numericValue);
-        if (ml != null) {
-          const met = ml >= fluidTargetMl;
-          fluidPoints.push({
-            label: day,
-            value: ml,
-            metTarget: met,
-            tone: met ? ('primary' as Tone) : ('warning' as Tone),
+        const { inMl } = fluidAmounts(payload, numberOrNull(obs.numericValue));
+        if (inMl != null && payload.outcome !== 'unable') {
+          const prev = fluidByDay.get(day);
+          fluidByDay.set(day, {
+            value: (prev?.value ?? 0) + inMl,
             recordedAt: obs.recordedAt.toISOString(),
           });
         }
@@ -937,8 +948,20 @@ export class EmployeeAppClientDetailService {
             label: 'Fluid intake (ml)',
             unit: 'ml',
             target: fluidTargetMl,
-            footer: `Target ${fluidTargetMl}ml · amber = below`,
-            points: collapseByLabel(fluidPoints),
+            footer:
+              fluidTargetMl != null
+                ? `Target ${fluidTargetMl}ml a day · amber = below`
+                : 'Total per day · no daily target set',
+            points: [...fluidByDay.entries()].map(([label, d]) => {
+              const met = fluidTargetMl == null || d.value >= fluidTargetMl;
+              return {
+                label,
+                value: d.value,
+                metTarget: met,
+                tone: met ? 'primary' : 'warning',
+                recordedAt: d.recordedAt,
+              };
+            }),
             summaryText: null,
           },
           {
@@ -962,6 +985,7 @@ export class EmployeeAppClientDetailService {
 
   async getConsentCapacity(employeeId: string, clientId: string) {
     await this.clientsService.assertClientOnRound(employeeId, clientId);
+    const timeZone = await this.orgSettings.getOperationalTimezone();
     const su = await this.loadClientOrThrow(clientId);
 
     const [legal, capacityAssessments, authorityRows] = await Promise.all([
@@ -1046,7 +1070,7 @@ export class EmployeeAppClientDetailService {
           ? (latest.snapshot as Record<string, unknown>)
           : {};
       const mapped = (Array.isArray(snap.decisions) ? snap.decisions : [])
-        .map((d, idx) => mapCapacityDecision(d, idx, latest))
+        .map((d, idx) => mapCapacityDecision(d, idx, latest, timeZone))
         .filter((d): d is NonNullable<typeof d> => d != null);
       if (mapped.length) decisions.push(...mapped);
       else if (!unnamedScreeningAt || latest.completedAt > unnamedScreeningAt) {
@@ -1057,7 +1081,7 @@ export class EmployeeAppClientDetailService {
     const bannerMessage = [
       'Capacity is decision-specific and time-specific — never a person-level yes/no. A refusal is not a lack of capacity.',
       unnamedScreeningAt && !decisions.length
-        ? `A capacity screening was recorded on ${formatSlashDate(unnamedScreeningAt)}, but the decision it relates to is not recorded — capacity decision not recorded, see office.`
+        ? `A capacity screening was recorded on ${formatSlashDate(unnamedScreeningAt, timeZone)}, but the decision it relates to is not recorded — capacity decision not recorded, see office.`
         : null,
       awaitingReview && !decisions.length
         ? 'A capacity assessment is awaiting manager review — see office.'
@@ -1364,11 +1388,12 @@ export class EmployeeAppClientDetailService {
         },
       }),
       this.prisma.scheduledVisitTaskCompletion.findMany({
-        where: { scheduledJobId: { in: jobs.map((j) => j.id) } },
+        where: { supersededByResetId: null, scheduledJobId: { in: jobs.map((j) => j.id) } },
         select: {
           scheduledJobId: true,
           assignmentId: true,
           isCompleted: true,
+          outcome: true,
           recordedValue: true,
           notes: true,
         },
@@ -1420,12 +1445,14 @@ function formatDisplayDate(date: Date): string {
   return formatUkDateLabel(date);
 }
 
-function formatSlashDate(date: Date): string {
-  return formatUkDateLabel(date);
+/** When something was recorded: the instant's day in the organisation's zone (RC17). */
+function formatSlashDate(date: Date, timeZone: string): string {
+  return formatUkDateInZone(date, timeZone);
 }
 
-function weekdayLabel(date: Date): string {
-  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getUTCDay()];
+/** Weekday of a recorded instant in the organisation's zone (RC17). */
+function weekdayLabel(date: Date, timeZone: string): string {
+  return formatUkWeekdayShort(new Date(`${dayKeyInTimeZone(date, timeZone)}T00:00:00Z`));
 }
 
 function weekBucket(date: Date, since: Date): string {
@@ -1452,9 +1479,11 @@ function mapVisitStatus(
   if (jobStatus === ScheduledJobStatus.IN_PROGRESS || visitStatus === ScheduledVisitStatus.STARTED) {
     return 'in_progress';
   }
+  // Every finished-after-attendance status is "completed" here (partly done and not delivered
+  // used to fall through to "upcoming"); the visit's own label says what happened (D1).
   if (
-    jobStatus === ScheduledJobStatus.COMPLETED ||
-    visitStatus === ScheduledVisitStatus.COMPLETED
+    CLOSED_AFTER_ATTENDANCE_JOB_STATUSES.includes(jobStatus) ||
+    isClosedAfterAttendanceStatus(visitStatus)
   ) {
     return 'completed';
   }
@@ -1660,6 +1689,7 @@ export function mapCapacityDecision(
     completedAt: Date;
     completedBy: { firstName: string | null; lastName: string | null } | null;
   },
+  timeZone: string = DEFAULT_OPERATIONAL_TIMEZONE,
 ) {
   const d = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const statusText = String(d.status ?? d.capacityStatus ?? '');
@@ -1678,7 +1708,7 @@ export function mapCapacityDecision(
     statusLabel: has ? 'Has capacity' : 'Lacks capacity',
     tone: has ? ('success' as Tone) : ('danger' as Tone),
     assessedAt: latest.completedAt.toISOString(),
-    assessedLabel: `Assessed ${formatSlashDate(latest.completedAt)}`,
+    assessedLabel: `Assessed ${formatSlashDate(latest.completedAt, timeZone)}`,
     reviewAt: typeof d.reviewAt === 'string' ? d.reviewAt : null,
     reviewLabel: typeof d.reviewAt === 'string' ? `Review ${d.reviewAt}` : null,
     assessor: latest.completedBy

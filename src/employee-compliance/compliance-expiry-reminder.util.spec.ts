@@ -51,7 +51,7 @@ describe('compliance expiry reminder stages', () => {
   it('describes the expiry', () => {
     expect(expiryText(0, '5 Nov 2026')).toBe('expires today');
     expect(expiryText(1, '6 Nov 2026')).toBe('expires tomorrow');
-    expect(expiryText(30, '5 Dec 2026')).toBe('expires in 30 days (5 Dec 2026)');
+    expect(expiryText(30, '5 Dec 2026')).toBe('expires in 30 days, on 5 Dec 2026');
     expect(expiryText(-2, '3 Nov 2026')).toBe('expired on 3 Nov 2026');
   });
 });

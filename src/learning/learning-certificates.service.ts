@@ -18,6 +18,7 @@ import { signedCertificatePdfUrl } from './learning-file.util';
 import { CAREFLOW_LOGO_PNG } from './learning-certificate-logo';
 import { readFile } from 'fs/promises';
 import { safeUploadPath } from '../common/utils/upload-path.util';
+import { fullNameMatch } from './learning-name-search.util';
 
 const DELIVERY_LABEL: Record<string, string> = {
   ONLINE: 'Online',
@@ -54,7 +55,7 @@ export class LearningCertificatesService {
         cpdMinutes: number | null;
       } | null;
     },
-    extras?: { employeeName?: string | null },
+    extras?: { employeeName?: string | null; issuedByName?: string | null },
   ) {
     return {
       id: row.id,
@@ -79,6 +80,9 @@ export class LearningCertificatesService {
       revocationReason: row.revocationReason,
       issuedById: row.issuedById ?? null,
       issueNotes: row.issueNotes ?? null,
+      // Where it came from (1 Dec 2026): a finished course (has assignmentId) or issued by the office.
+      source: row.assignmentId ? 'COURSE' : 'OFFICE',
+      issuedByName: extras?.issuedByName ?? null,
     };
   }
 
@@ -104,8 +108,25 @@ export class LearningCertificatesService {
   }
 
   private async enrich(rows: CertificateRow[]) {
-    const names = await this.resolveEmployeeNames([...new Set(rows.map((r) => r.employeeId))]);
-    return rows.map((r) => this.map(r, { employeeName: names.get(r.employeeId) ?? null }));
+    const issuerIds = [...new Set(rows.map((r) => r.issuedById).filter(Boolean))] as string[];
+    const [names, issuers] = await Promise.all([
+      this.resolveEmployeeNames([...new Set(rows.map((r) => r.employeeId))]),
+      issuerIds.length
+        ? this.prisma.user.findMany({
+            where: { id: { in: issuerIds } },
+            select: { id: true, firstName: true, lastName: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const issuerName = new Map(
+      issuers.map((u) => [u.id, [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || null]),
+    );
+    return rows.map((r) =>
+      this.map(r, {
+        employeeName: names.get(r.employeeId) ?? null,
+        issuedByName: r.issuedById ? issuerName.get(r.issuedById) ?? null : null,
+      }),
+    );
   }
 
   async list(query: LearningCertificateQueryDto) {
@@ -120,6 +141,7 @@ export class LearningCertificatesService {
           OR: [
             { personalDetail: { firstName: { contains: search, mode: 'insensitive' } } },
             { personalDetail: { lastName: { contains: search, mode: 'insensitive' } } },
+            ...fullNameMatch(search).map((m) => ({ personalDetail: m })),
           ],
         },
         select: { id: true },

@@ -4,7 +4,7 @@ import { ServiceUsersService } from '../service-users/service-users.service';
 import { EmployeesService } from '../employees/employees.service';
 import { PoliciesService } from '../policies/policies.service';
 
-const actor = (permissions: string[]) => ({ id: 'u1', permissions, roles: ['Manager'], assignedLocationIds: ['loc-1'] }) as any;
+const actor = (permissions: string[]) => ({ id: 'u1', permissions, roles: ['Manager'], roleKeys: ['MANAGER'], assignedLocationIds: ['loc-1'] }) as any;
 
 function setup(opts: { serviceUsers?: (q: string) => any[]; policiesFail?: boolean } = {}) {
   const serviceUsers = {

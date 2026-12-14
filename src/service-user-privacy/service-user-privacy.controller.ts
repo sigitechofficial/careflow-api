@@ -15,11 +15,14 @@ import {
   SaveSharingAgreementDto,
   StopSharingDto,
 } from './dto/service-user-privacy.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 /** Profile → Privacy: communication needs, who we may share information with, and sharing without consent. */
 @ApiTags('Service User Privacy')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/privacy')
 export class ServiceUserPrivacyController {
   constructor(private readonly service: ServiceUserPrivacyService) {}

@@ -466,7 +466,7 @@ function applyCellStyle(cell: ExcelJS.Cell, marCell: MarChartCell): void {
   cell.font = { size: 9, bold: true };
   cell.border = THIN_BORDER;
 
-  if (marCell.cellState === 'recorded' && marCell.color) {
+  if ((marCell.cellState === 'recorded' || marCell.cellState === 'not_on_visit') && marCell.color) {
     const bg = hexToArgb(marCell.color);
     const fg = hexToArgb(marCell.textColor ?? '#FFFFFF');
     if (bg) {
@@ -583,7 +583,7 @@ function addMarWorksheet(
   row += 1;
 
   const sections = buildMarExportSections(chart.medications);
-  const todayDay = exportChartTodayDay(chart.month);
+  const todayDay = exportChartTodayDay(chart.month, ctx.timeZone);
   let firstSection = true;
 
   for (const section of sections) {

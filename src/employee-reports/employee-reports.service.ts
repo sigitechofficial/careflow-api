@@ -298,8 +298,10 @@ export class EmployeeReportsService {
         this.prisma.scheduledVisitTaskCompletion.groupBy({
           by: ['completedById'],
           where: {
+            supersededByResetId: null,
             completedById: { in: ids },
-            isCompleted: true,
+            // Delivered tasks only: partial or declined care is not "completed" (TK4).
+            outcome: 'COMPLETED',
             completedAt: { gte: range.from, lte: range.to },
           },
           _count: { _all: true },
@@ -307,6 +309,7 @@ export class EmployeeReportsService {
         this.prisma.scheduledVisitTaskCompletion.groupBy({
           by: ['completedById'],
           where: {
+            supersededByResetId: null,
             completedById: { in: ids },
             completedAt: { gte: range.from, lte: range.to },
             AND: [{ notes: { not: null } }, { notes: { not: '' } }],
@@ -379,6 +382,8 @@ export class EmployeeReportsService {
         employee: employeeOut(e),
         visits: mine.length,
         completed: status([ScheduledJobStatus.COMPLETED]),
+        // Closed after attendance but care did not happen (D1); not part of "completed".
+        notDelivered: status([ScheduledJobStatus.NOT_DELIVERED]),
         missed: status([ScheduledJobStatus.MISSED]),
         cancelled: status([
           ScheduledJobStatus.CANCELLED,

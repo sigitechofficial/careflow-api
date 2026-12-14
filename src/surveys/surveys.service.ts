@@ -32,7 +32,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { FcmPushService } from '../notifications/fcm-push.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { IDENTITY_ROLE, type OrgScope } from '../common/org-scope/org-scope.types';
+import { type OrgScope } from '../common/org-scope/org-scope.types';
 import { OrgScopeService, andWhereFragment } from '../common/org-scope/org-scope.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
@@ -232,6 +232,7 @@ import { managerCopyTeamProblemFor } from './survey-manager-copy-team';
 import { fastFlag } from './survey-quality.util';
 import { readScoring } from './survey-scoring.util';
 import { evidenceReadyForRetention, groupSummary, latestDate, isSkippedMonth, nextRunSkipping, readOptionGroups, rotatedOut } from './survey-platform.util';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 /**
  * Quality flags kept with an answer given by the person themselves (Phase 2 part 5): FAST from how long the answer
@@ -3949,8 +3950,8 @@ export class SurveysService {
         type: NotificationType.SYSTEM_MESSAGE,
         module: NotificationModule.SYSTEM,
         severity: NotificationSeverity.INFO,
-        title: 'Survey sent: some people need a call or a visit',
-        message: `"${survey.title}" was sent. ${count} of the chosen people ${count === 1 ? 'has' : 'have'} no portal account: phone, visit or post it, then use Record response.`,
+        title: `Survey sent: some people need a call or a visit — ${survey.title}`,
+        message: `${count} of the chosen people ${count === 1 ? 'has' : 'have'} no portal account: phone, visit or post it, then use Record response.`,
         recordType: 'Survey',
         recordId: surveyId,
         metadata: { href: `/surveys/${surveyId}`, surveyId, eventType: 'SURVEY_SENT_WITHOUT_PORTAL' },
@@ -4630,7 +4631,7 @@ export class SurveysService {
       await this.notifySchedulingProblem(
         survey,
         `Survey send keeps failing — ${survey.title}`,
-        `"${survey.title}" could not be sent after ${failures} attempts: ${reason} CareFlow keeps trying, at most once an hour. Nothing is sent twice. If this does not clear, cancel the schedule or contact support.`,
+        `It could not be sent after ${failures} attempts: ${reason} CareFlow keeps trying, at most once an hour. Nothing is sent twice. If this does not clear, cancel the schedule or contact support.`,
       );
     }
     if (delay === 0) return `next minute (attempt ${failures})`;
@@ -4672,7 +4673,7 @@ export class SurveysService {
         await this.notifySchedulingProblem(
           survey,
           `Survey period not sent — ${survey.title}`,
-          `The ${when} run of "${survey.title}" was not sent: ${reason} The next period is due ${formatSurveyDateTime(nextAt, tz)}.`,
+          `The ${when} run was not sent: ${reason} The next period is due ${formatSurveyDateTime(nextAt, tz)}.`,
         );
         return;
       }
@@ -4683,7 +4684,7 @@ export class SurveysService {
       await this.notifySchedulingProblem(
         survey,
         `Scheduled survey not sent — ${survey.title}`,
-        `"${survey.title}" was due to go out ${when} but was not sent: ${reason} Fix it and schedule it again.`,
+        `It was due to go out ${when} but was not sent: ${reason} Fix it and schedule it again.`,
       );
     } catch (err) {
       this.logger.error(
@@ -4782,11 +4783,11 @@ export class SurveysService {
         type: NotificationType.SYSTEM_MESSAGE,
         module: NotificationModule.SYSTEM,
         severity: NotificationSeverity.INFO,
-        title: one ? 'Survey closed' : 'Surveys closed',
+        title: one ? `Survey closed — ${one.title}` : 'Surveys closed',
         // Titles and the fact only: never names or answers.
         message: one
-          ? `${one.title} closed at its end date — results are ready`
-          : `${surveys.length} of your surveys closed at their end date — results are ready`,
+          ? 'It closed at its end date. The results are ready.'
+          : `${surveys.length} of your surveys closed at their end date. The results are ready.`,
         ...(one ? { recordType: 'Survey', recordId: one.id } : {}),
         metadata: one
           ? { href: `/surveys/${one.id}/responses`, surveyId: one.id, eventType: 'SURVEY_CLOSED_AT_END_DATE' }
@@ -6132,7 +6133,7 @@ export class SurveysService {
       recorderIds.length
         ? (
             await this.prisma.user.findMany({
-              where: { id: { in: recorderIds }, userRoles: { some: { role: { name: INDEPENDENT_REVIEWER_ROLE } } } },
+              where: { id: { in: recorderIds }, userRoles: { some: { role: { systemKey: SYSTEM_ROLE.INDEPENDENT_REVIEWER } } } },
               select: { id: true },
             })
           ).map((u) => u.id)
@@ -6357,16 +6358,56 @@ export class SurveysService {
   }
 
   /** People this survey can be recorded for (its target, within the user's branches). */
+  /**
+   * Families / outside people survey: the outside people it was sent to (only they can be chosen; the
+   * id is their outside contact). Their answer is linked to them as their own link's answer would be.
+   * On an anonymous survey whether they have answered is never shown.
+   */
+  private async outsideRecordCandidates(survey: Survey, words: string[]) {
+    const rows = await this.prisma.surveyRecipient.findMany({
+      where: {
+        surveyId: survey.id,
+        externalContactId: { not: null },
+        ...(words.length
+          ? { externalContact: { AND: words.map((w) => ({ name: { contains: w, mode: 'insensitive' as const } })) } }
+          : {}),
+      },
+      select: {
+        status: true,
+        externalContact: { select: { id: true, name: true, role: true, kind: true, deletedAt: true } },
+      },
+      take: 200,
+    });
+    const KIND: Record<string, string> = { FAMILY: 'Family member', PROFESSIONAL: 'Professional', COMMISSIONER: 'Commissioner' };
+    return rows
+      .filter((r) => r.externalContact && !r.externalContact.deletedAt)
+      .map((r) => {
+        const c = r.externalContact!;
+        const what = c.role?.trim() || KIND[c.kind] || null;
+        return {
+          id: c.id,
+          name: what ? `${c.name} (${what})` : c.name,
+          recipientStatus: survey.isAnonymous ? null : r.status,
+          hasResponse: survey.isAnonymous ? false : r.status === 'COMPLETED',
+          statusHidden: survey.isAnonymous,
+          hasPortal: null,
+          careEnded: null,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice(0, 25);
+  }
+
   async listRecordCandidates(actor: RequestUser, surveyId: string, search?: string) {
     const survey = await this.requireSurvey(actor, surveyId);
     const scope = this.scopeOf(actor);
     const q = search?.trim();
     const forServiceUsers = survey.targetKind === SurveyTargetKind.SERVICE_USER;
-    if (survey.targetKind === SurveyTargetKind.PUBLIC) {
-      return { message: 'Survey record candidates', data: [] };
-    }
     const contains = (value: string) => ({ contains: value, mode: 'insensitive' as const });
     const words = (q ?? '').split(/\s+/).filter(Boolean).slice(0, 5);
+    if (survey.targetKind === SurveyTargetKind.PUBLIC) {
+      return { message: 'Survey record candidates', data: await this.outsideRecordCandidates(survey, words) };
+    }
 
     let people: Array<{ id: string; name: string; hasPortal?: boolean; careEnded?: boolean }>;
     if (forServiceUsers) {
@@ -6598,7 +6639,7 @@ export class SurveysService {
    */
   private async respondentSegment(
     db: Db,
-    person: { employeeId?: string | null; serviceUserId?: string | null },
+    person: { employeeId?: string | null; serviceUserId?: string | null; externalContactId?: string | null },
     anonymous: boolean,
   ): Promise<{ locationId: string | null; jobTitleId: string | null }> {
     if (person.employeeId) {
@@ -6656,7 +6697,13 @@ export class SurveysService {
     }
     const scope = this.scopeOf(actor);
     const forServiceUsers = survey.targetKind === SurveyTargetKind.SERVICE_USER;
-    const anonymous = Boolean(dto.isAnonymous) || survey.targetKind === SurveyTargetKind.PUBLIC;
+    // Families / outside people survey: the person is one of the outside people it was sent to (their
+    // outside contact id). Without one the answer is linked to no one, as before.
+    const forOutside = survey.targetKind === SurveyTargetKind.PUBLIC;
+    const anonymous = Boolean(dto.isAnonymous) || (forOutside && !dto.personId);
+    /** The person's recipient row on this survey. */
+    const personWhere = (id: string) =>
+      forServiceUsers ? { serviceUserId: id } : forOutside ? { externalContactId: id } : { employeeId: id };
     if (!anonymous && !dto.personId) {
       throw new BadRequestException(
         `Choose the ${forServiceUsers ? 'service user' : 'employee'} or record the response as anonymous`,
@@ -6689,6 +6736,13 @@ export class SurveysService {
             'Answers cannot be recorded for this person: they have died, are inactive, or their care has not started.',
           );
         }
+      } else if (forOutside) {
+        // Only someone this survey was sent to (never a new outside person from here).
+        const sentTo = await this.prisma.surveyRecipient.findFirst({
+          where: { surveyId, externalContactId: personId, externalContact: { deletedAt: null } },
+          select: { id: true },
+        });
+        if (!sentTo) throw new BadRequestException('Choose someone this survey was sent to, or record the response as anonymous.');
       } else {
         const employee = await this.prisma.employee.findFirst({
           where: { id: personId, deletedAt: null },
@@ -6701,9 +6755,7 @@ export class SurveysService {
       // hide it too), so recording behaves the same either way — no "already answered" refusal.
       if (!survey.isAnonymous) {
         const existing = await this.prisma.surveyRecipient.findFirst({
-          where: forServiceUsers
-            ? { surveyId, serviceUserId: personId }
-            : { surveyId, employeeId: personId },
+          where: { surveyId, ...personWhere(personId) },
           select: { status: true },
         });
         if (existing?.status === 'COMPLETED') {
@@ -6726,15 +6778,11 @@ export class SurveysService {
     const contactedRaw = dto.contactedAt ? new Date(dto.contactedAt) : isTelephone ? now : null;
     const contactedAt =
       contactedRaw && unlinked ? await this.anonymousTimestamp(contactedRaw) : contactedRaw;
-    const person = personId
-      ? forServiceUsers
-        ? { serviceUserId: personId }
-        : { employeeId: personId }
-      : null;
+    const person = personId ? personWhere(personId) : null;
 
     /** Marks the person's survey Completed (creating their recipient row if needed). */
     const markCompleted = async (db: Db) => {
-      const where = forServiceUsers ? { surveyId, serviceUserId: personId! } : { surveyId, employeeId: personId! };
+      const where = { surveyId, ...personWhere(personId!) };
       const existing = await db.surveyRecipient.findFirst({ where, select: { id: true, status: true } });
       if (existing) {
         // Not while the person's own unlinked answer ("without my name") is being submitted.
@@ -6747,6 +6795,8 @@ export class SurveysService {
         }
         return { recipientId: existing.id };
       }
+      // An outside person always has their row (checked above); it is never made here.
+      if (forOutside) throw new BadRequestException('Choose someone this survey was sent to.');
       const created = await db.surveyRecipient.create({
         data: {
           surveyId,
@@ -6770,7 +6820,7 @@ export class SurveysService {
       if (!personId) return false;
       const row = await this.prisma.surveyRecipient
         .findFirst({
-          where: forServiceUsers ? { surveyId, serviceUserId: personId } : { surveyId, employeeId: personId },
+          where: { surveyId, ...personWhere(personId) },
           select: { status: true },
         })
         .catch(() => null);
@@ -8173,17 +8223,22 @@ export class SurveysService {
       const name = `${detail?.firstName ?? ''} ${detail?.lastName ?? ''}`.trim();
       if (name) who = name;
     }
-    const message = `${who} completed "${survey.title}". ${completed} of ${total} responded.`;
+    // One notice per survey per day that keeps its count up to date, not one per answer (NTF-026):
+    // a 200-person survey used to send each results user 200 notices.
+    const day = new Date().toISOString().slice(0, 10);
+    const message = `${completed} of ${total} have answered. Latest: ${who}.`;
 
     await this.notifications.notifyUsers({
       recipientUserIds,
       type: NotificationType.SYSTEM_MESSAGE,
       module: NotificationModule.EMPLOYEE,
       severity: NotificationSeverity.INFO,
-      title: `Survey response — ${survey.title}`,
+      title: `Survey answers — ${survey.title}`,
       message,
       recordType: 'Survey',
       recordId: surveyId,
+      dedupeKey: `survey-answers:${surveyId}:${day}`,
+      refreshOpen: true,
       metadata: {
         href: `/surveys/${surveyId}/responses`,
         surveyId,
@@ -8199,7 +8254,7 @@ export class SurveysService {
         select: { id: true },
       }),
       this.prisma.role.findMany({
-        where: { name: IDENTITY_ROLE.SUPER_ADMIN, deletedAt: null, isActive: true },
+        where: { systemKey: SYSTEM_ROLE.SUPER_ADMIN, deletedAt: null, isActive: true },
         select: { id: true },
       }),
     ]);
@@ -8245,7 +8300,7 @@ export class SurveysService {
    */
   private async claimForRecording(
     survey: Survey,
-    person: { employeeId: string } | { serviceUserId: string },
+    person: { employeeId: string } | { serviceUserId: string } | { externalContactId: string },
     actorId: string,
     now: Date,
     stamp: Date,
@@ -8258,6 +8313,8 @@ export class SurveysService {
       const claim = await claimRecipient(this.prisma, existing.id, { now, updatedAt: stamp });
       return claim ? { recipientId: existing.id, claim, created: false } : null;
     }
+    // An outside person's row is made only by sending the survey to them, never here.
+    if ('externalContactId' in person) return null;
     const claim = randomUUID();
     const created = await this.prisma.surveyRecipient.create({
       data: {

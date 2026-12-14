@@ -52,11 +52,11 @@ export function isWorryingArrival(a: {
   return a.welfareTone === 'bad' || a.welfareTone === 'warn' || a.personSeen === false || Boolean(a.requiresManagerReview);
 }
 
-/** "On arrival: Well and comfortable" + seen / key safe / review lines. Null when the carer answered nothing. */
+/** "On arrival: Well and comfortable" + not-seen / key safe / review lines. Null when the carer answered nothing. */
 export function arrivalEntry(employeeId: string, a: ArrivalAnswers): SafetyTimelineEntry | null {
   const label = a.welfareOutcomeLabel?.trim() || null;
   const lines: string[] = [];
-  if (a.personSeen === true) lines.push('Person seen: yes');
+  // "Person seen: yes" is not shown (7 Dec 2026): every welfare option now means the person was seen.
   if (a.personSeen === false) lines.push('Person seen: no');
   if (a.accessViaKeySafe === true) lines.push('Got in using the key safe');
   if (a.requiresManagerReview) lines.push('Needs a manager to review this visit');

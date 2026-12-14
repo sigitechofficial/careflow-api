@@ -5,12 +5,14 @@ import {
   IsBoolean,
   IsEnum,
   IsISO8601,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
   MaxLength,
   ValidateNested,
 } from 'class-validator';
+import { VisitDeliveryOutcome } from '@prisma/client';
 import { ScheduledVisitStatus } from '../../scheduled-visits/enums/scheduled-visit-status.enum';
 import { DeliveredCarePlanDetailDto } from './delivered-care-plan-detail.dto';
 
@@ -94,7 +96,8 @@ export class CompleteJobDto {
   carerActuals?: CompleteJobCarerActualDto[];
 
   @ApiPropertyOptional({
-    description: 'Required when actual duration exceeds planned duration — why the visit ran longer',
+    description:
+      'Why the visit ran longer. Required only when the overrun is past the ECM long-visit tolerance (RT8/RT9); a structured timingExceptionReasonCode also satisfies it.',
   })
   @IsOptional()
   @IsString()
@@ -160,4 +163,32 @@ export class CompleteJobDto {
   @IsString()
   @MaxLength(2000)
   careNotDeliveredNotes?: string;
+
+  @ApiPropertyOptional({
+    enum: VisitDeliveryOutcome,
+    description: "The carer's clock-out declaration (RC11): how the visit went.",
+  })
+  @IsOptional()
+  @IsEnum(VisitDeliveryOutcome)
+  deliveryOutcome?: VisitDeliveryOutcome;
+
+  @ApiPropertyOptional({ description: 'What was not delivered, for PARTIALLY_MET / NOT_MET.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  deliveryOutcomeNotes?: string;
+
+  @ApiPropertyOptional({
+    description: '"Before you leave" confirmations exactly as answered ({ key: boolean }).',
+    type: Object,
+  })
+  @IsOptional()
+  @IsObject()
+  leavingSafeChecks?: Record<string, boolean>;
+
+  /** Set by the carer-app flow: the note for each leaving check answered "No" (X18). */
+  leavingSafeCheckNotes?: Record<string, string>;
+
+  /** Set by the carer-app flow: who recorded care as not delivered (not a client field). */
+  notDeliveredByEmployeeId?: string;
 }

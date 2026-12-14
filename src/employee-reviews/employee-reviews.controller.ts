@@ -10,6 +10,8 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { EmployeeReviewsService } from './employee-reviews.service';
 import { CreateEmployeeReviewDto, NextDuePreviewQueryDto } from './dto/create-employee-review.dto';
 import { UpdateEmployeeReviewDto } from './dto/update-employee-review.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { EmployeeScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Employee Reviews')
 @ApiBearerAuth()
@@ -27,7 +29,8 @@ export class EmployeeReviewsOverviewController {
 
 @ApiTags('Employee Reviews')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@EmployeeScope('id')
 @Controller('employees/:id/reviews')
 export class EmployeeReviewsController {
   constructor(private readonly service: EmployeeReviewsService) {}

@@ -1,0 +1,817 @@
+{
+  "SAFE_LEARNING_CULTURE": {
+    "questions": [
+      "Are safety incidents reported and investigated?",
+      "Are lessons from incidents shared with carers?"
+    ],
+    "evidence": [
+      "Incident register",
+      "Investigations",
+      "Staff briefings"
+    ],
+    "sources": [
+      "safe",
+      "r17"
+    ],
+    "inCareFlow": [
+      "Incidents: open and closed incidents, actions and lessons",
+      "CQC evidence: incident learning entries"
+    ],
+    "policies": [
+      "POL-GOV-007",
+      "POL-GOV-008",
+      "POL-MED-014",
+      "POL-GOV-002"
+    ]
+  },
+  "SAFE_SYSTEMS_PATHWAYS_TRANSITIONS": {
+    "questions": [
+      "Is care safely arranged when people move between services?",
+      "Do carers receive updated instructions when people's needs change?"
+    ],
+    "evidence": [
+      "Referral and discharge handovers",
+      "Care plan updates"
+    ],
+    "sources": [
+      "safe",
+      "ng21",
+      "ng27"
+    ],
+    "inCareFlow": [
+      "Service users: assessments, reviews and communication notes",
+      "Visits: first visits after a discharge"
+    ],
+    "policies": [
+      "POL-CD-015",
+      "POL-MED-013",
+      "POL-GOV-016",
+      "POL-CD-002"
+    ]
+  },
+  "SAFE_SAFEGUARDING": {
+    "questions": [
+      "Can staff recognise and report abuse or neglect?",
+      "Are safeguarding concerns acted on promptly?"
+    ],
+    "evidence": [
+      "Safeguarding referrals",
+      "Training",
+      "Case records"
+    ],
+    "sources": [
+      "safe",
+      "reg"
+    ],
+    "inCareFlow": [
+      "Safeguarding: concerns, referrals and outcomes",
+      "Learning: safeguarding training compliance"
+    ],
+    "policies": [
+      "POL-SG-001",
+      "POL-SG-002",
+      "POL-SG-007",
+      "POL-SG-004",
+      "POL-SG-005",
+      "POL-SG-006"
+    ]
+  },
+  "SAFE_INVOLVING_PEOPLE_RISKS": {
+    "questions": [
+      "Are individual risks assessed and regularly reviewed?",
+      "Are people involved in decisions about their own safety?"
+    ],
+    "evidence": [
+      "Risk assessments",
+      "Reviews",
+      "People's feedback"
+    ],
+    "sources": [
+      "safe",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Service users: risk assessments and care plans",
+      "Body map records"
+    ],
+    "policies": [
+      "POL-CD-016",
+      "POL-HS-002",
+      "POL-CD-009",
+      "POL-CD-008",
+      "POL-GOV-004"
+    ]
+  },
+  "SAFE_ENVIRONMENTS": {
+    "questions": [
+      "Are risks in people's homes identified and managed?",
+      "Is equipment used for care safe and suitable?"
+    ],
+    "evidence": [
+      "Home risk assessments",
+      "Equipment checks within provider responsibility"
+    ],
+    "sources": [
+      "safe",
+      "report1"
+    ],
+    "inCareFlow": [
+      "Service users: home and access details",
+      "Incidents: equipment-related incidents"
+    ],
+    "policies": [
+      "POL-HS-001",
+      "POL-HS-002",
+      "POL-HS-006",
+      "POL-HS-010",
+      "POL-HS-013",
+      "POL-HS-003"
+    ]
+  },
+  "SAFE_STAFFING": {
+    "questions": [
+      "Are enough suitably trained carers available?",
+      "Are recruitment checks completed before staff work independently?"
+    ],
+    "evidence": [
+      "Rotas",
+      "Recruitment files",
+      "Competency records"
+    ],
+    "sources": [
+      "safe",
+      "staff"
+    ],
+    "inCareFlow": [
+      "Visits: punctuality, missed and late visits",
+      "Employees: compliance documents and recruitment",
+      "Learning: training compliance"
+    ],
+    "policies": [
+      "POL-HR-001",
+      "POL-HR-002",
+      "POL-HR-004",
+      "POL-HR-006",
+      "POL-HR-005",
+      "POL-CD-013"
+    ]
+  },
+  "SAFE_IPC": {
+    "questions": [
+      "Do carers follow appropriate hygiene and infection control procedures?",
+      "Are infection risks identified and managed during home visits?"
+    ],
+    "evidence": [
+      "IPC training",
+      "Spot checks",
+      "Infection records"
+    ],
+    "sources": [
+      "safe",
+      "ipc"
+    ],
+    "inCareFlow": [
+      "Learning: infection control training",
+      "Policies: IPC policy acknowledgements"
+    ],
+    "policies": [
+      "POL-IPC-001",
+      "POL-IPC-002",
+      "POL-IPC-003",
+      "POL-IPC-012",
+      "POL-IPC-009"
+    ]
+  },
+  "SAFE_MEDICINES": {
+    "questions": [
+      "Are medicines supported safely and as prescribed?",
+      "Are medicine errors, refusals and missing records followed up?"
+    ],
+    "evidence": [
+      "Medicines support plans",
+      "MAR",
+      "Error logs"
+    ],
+    "sources": [
+      "safe",
+      "ng67"
+    ],
+    "inCareFlow": [
+      "eMAR: missed, late and refused doses, PRN records",
+      "Incidents: medication errors"
+    ],
+    "policies": [
+      "POL-MED-001",
+      "POL-MED-002",
+      "POL-MED-005",
+      "POL-MED-014",
+      "POL-MED-016",
+      "POL-MED-007"
+    ]
+  },
+  "EFFECTIVE_ASSESSING_NEEDS": {
+    "questions": [
+      "Are people's needs assessed before care begins?",
+      "Are assessments updated when their needs change?"
+    ],
+    "evidence": [
+      "Initial assessments",
+      "Reviews"
+    ],
+    "sources": [
+      "effective",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Service users: initial assessments, care plans and review dates"
+    ],
+    "policies": [
+      "POL-CD-002",
+      "POL-CD-003",
+      "POL-CD-006",
+      "POL-CD-001"
+    ]
+  },
+  "EFFECTIVE_EVIDENCE_BASED_CARE": {
+    "questions": [
+      "Does care follow relevant professional guidance?",
+      "Are agreed care instructions followed during visits?"
+    ],
+    "evidence": [
+      "Care instructions",
+      "Daily notes",
+      "Professional advice"
+    ],
+    "sources": [
+      "effective",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Policies: review dates",
+      "Specialist care pathways",
+      "Learning: specialist training"
+    ],
+    "policies": [
+      "POL-CD-008",
+      "POL-CD-010",
+      "POL-IPC-010",
+      "POL-MED-015",
+      "POL-GOV-001"
+    ]
+  },
+  "EFFECTIVE_WORKING_TOGETHER": {
+    "questions": [
+      "Do carers share important information with colleagues?",
+      "Does the agency work effectively with healthcare professionals?"
+    ],
+    "evidence": [
+      "Handovers",
+      "Referral correspondence"
+    ],
+    "sources": [
+      "effective",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Service users: communication notes",
+      "Visit notes"
+    ],
+    "policies": [
+      "POL-CD-018",
+      "POL-GOV-016",
+      "POL-CD-015"
+    ]
+  },
+  "EFFECTIVE_HEALTHIER_LIVES": {
+    "questions": [
+      "Are people supported to maintain their health and independence?",
+      "Are changes in health reported and acted on?"
+    ],
+    "evidence": [
+      "Health goals",
+      "Daily notes",
+      "Referrals"
+    ],
+    "sources": [
+      "effective",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Service users: assessments and observations",
+      "Visit tasks: food and drink records"
+    ],
+    "policies": [
+      "POL-CD-007",
+      "POL-IPC-007",
+      "POL-CD-008"
+    ]
+  },
+  "EFFECTIVE_MONITORING_OUTCOMES": {
+    "questions": [
+      "Does the service review whether care achieves people's goals?",
+      "Are care arrangements changed when outcomes are poor?"
+    ],
+    "evidence": [
+      "Outcome reviews",
+      "Revised care plans"
+    ],
+    "sources": [
+      "effective",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Surveys: results and actions",
+      "Incidents and visits analytics"
+    ],
+    "policies": [
+      "POL-GOV-003",
+      "POL-GOV-002",
+      "POL-GOV-006"
+    ]
+  },
+  "EFFECTIVE_CONSENT": {
+    "questions": [
+      "Is consent obtained before care is provided?",
+      "Is the Mental Capacity Act followed when someone cannot make a particular decision?"
+    ],
+    "evidence": [
+      "Consent records",
+      "Decision-specific capacity and best-interest records"
+    ],
+    "sources": [
+      "effective",
+      "ng108"
+    ],
+    "inCareFlow": [
+      "Service users: consent and capacity records, representatives"
+    ],
+    "policies": [
+      "POL-CD-004",
+      "POL-SG-004",
+      "POL-MED-003",
+      "POL-MED-009",
+      "POL-SG-005"
+    ]
+  },
+  "CARING_KINDNESS_DIGNITY": {
+    "questions": [
+      "Are people treated kindly and respectfully?",
+      "Is privacy protected during personal care?"
+    ],
+    "evidence": [
+      "Feedback",
+      "Spot checks"
+    ],
+    "sources": [
+      "caring",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Complaints and compliments",
+      "Surveys: people we support"
+    ],
+    "policies": [
+      "POL-CD-001",
+      "POL-CD-010",
+      "POL-SG-009",
+      "POL-HR-007"
+    ]
+  },
+  "CARING_INDIVIDUALS": {
+    "questions": [
+      "Does care reflect people's preferences and routines?",
+      "Are cultural and religious needs respected?"
+    ],
+    "evidence": [
+      "Personal profiles",
+      "Care plans"
+    ],
+    "sources": [
+      "caring",
+      "report4"
+    ],
+    "inCareFlow": [
+      "Service users: personal profile and care plan"
+    ],
+    "policies": [
+      "POL-CD-001",
+      "POL-CD-005",
+      "POL-CD-006"
+    ]
+  },
+  "CARING_INDEPENDENCE_CHOICE": {
+    "questions": [
+      "Are people supported to remain independent?",
+      "Can people make choices about their daily care?"
+    ],
+    "evidence": [
+      "Independence goals",
+      "Daily notes",
+      "Interviews"
+    ],
+    "sources": [
+      "caring",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Service users: care plan goals",
+      "Visits: preferred carers and times"
+    ],
+    "policies": [
+      "POL-CD-016",
+      "POL-MED-004",
+      "POL-CD-014",
+      "POL-CD-019"
+    ]
+  },
+  "CARING_IMMEDIATE_NEEDS": {
+    "questions": [
+      "Do carers respond appropriately when people are distressed or uncomfortable?",
+      "Are urgent changes in needs acted on?"
+    ],
+    "evidence": [
+      "Visit notes",
+      "Escalation records"
+    ],
+    "sources": [
+      "caring",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "On-call: calls and responses",
+      "Incidents raised during visits"
+    ],
+    "policies": [
+      "POL-SG-013",
+      "POL-HS-008",
+      "POL-CD-009",
+      "POL-GOV-020"
+    ]
+  },
+  "CARING_WORKFORCE_WELLBEING": {
+    "questions": [
+      "Do carers receive appropriate support from managers?",
+      "Do carers have sufficient time and resources to provide good care?"
+    ],
+    "evidence": [
+      "Supervisions",
+      "Rotas",
+      "Staff feedback"
+    ],
+    "sources": [
+      "caring",
+      "staff",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Supervision: sessions and due dates",
+      "Surveys: staff results"
+    ],
+    "policies": [
+      "POL-HS-015",
+      "POL-HR-005",
+      "POL-HR-013",
+      "POL-HS-004"
+    ]
+  },
+  "RESPONSIVE_PERSON_CENTRED": {
+    "questions": [
+      "Are people involved in planning their care?",
+      "Is care adapted when their preferences or needs change?"
+    ],
+    "evidence": [
+      "Care plans",
+      "Review records"
+    ],
+    "sources": [
+      "responsive",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Service users: care plans and reviews"
+    ],
+    "policies": [
+      "POL-CD-001",
+      "POL-CD-002",
+      "POL-CD-003"
+    ]
+  },
+  "RESPONSIVE_CONTINUITY": {
+    "questions": [
+      "Do people receive reliable and consistent care?",
+      "Is care coordinated with other services?"
+    ],
+    "evidence": [
+      "Rotas",
+      "Visit logs",
+      "Handovers"
+    ],
+    "sources": [
+      "responsive",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Visits and scheduling: continuity and punctuality"
+    ],
+    "policies": [
+      "POL-CD-013",
+      "POL-CD-014",
+      "POL-CD-015"
+    ]
+  },
+  "RESPONSIVE_PROVIDING_INFORMATION": {
+    "questions": [
+      "Is care information clear and understandable?",
+      "Are individual communication needs met?"
+    ],
+    "evidence": [
+      "Welcome packs",
+      "Communication needs records"
+    ],
+    "sources": [
+      "responsive",
+      "ais"
+    ],
+    "inCareFlow": [
+      "Service users: communication needs",
+      "Service user portal"
+    ],
+    "policies": [
+      "POL-CD-006",
+      "POL-GOV-014",
+      "POL-GOV-012"
+    ]
+  },
+  "RESPONSIVE_LISTENING_INVOLVING": {
+    "questions": [
+      "Can people easily provide feedback or complain?",
+      "Does the service act on what people tell it?"
+    ],
+    "evidence": [
+      "Feedback",
+      "Complaints",
+      "Action logs"
+    ],
+    "sources": [
+      "responsive",
+      "reg"
+    ],
+    "inCareFlow": [
+      "Complaints and compliments",
+      "Surveys: actions and 'You said, we did'"
+    ],
+    "policies": [
+      "POL-GOV-005",
+      "POL-GOV-006",
+      "POL-GOV-008"
+    ]
+  },
+  "RESPONSIVE_EQUITY_ACCESS": {
+    "questions": [
+      "Are barriers to accessing care identified?",
+      "Are reasonable adjustments made when arranging care?"
+    ],
+    "evidence": [
+      "Referral and adjustment records"
+    ],
+    "sources": [
+      "responsive",
+      "ais"
+    ],
+    "inCareFlow": [
+      "Service users: language and communication needs"
+    ],
+    "policies": [
+      "POL-CD-005",
+      "POL-CD-006"
+    ]
+  },
+  "RESPONSIVE_EQUITY_EXPERIENCES": {
+    "questions": [
+      "Are people treated fairly and without discrimination?",
+      "Does the service address differences in people's care experiences?"
+    ],
+    "evidence": [
+      "Feedback",
+      "Equality-related concerns",
+      "Actions"
+    ],
+    "sources": [
+      "responsive",
+      "report3"
+    ],
+    "inCareFlow": [
+      "Surveys: results by group (where numbers allow)"
+    ],
+    "policies": [
+      "POL-CD-005",
+      "POL-CD-001"
+    ]
+  },
+  "RESPONSIVE_PLANNING_FUTURE": {
+    "questions": [
+      "Are people supported to discuss future care needs?",
+      "Are their future care wishes recorded and respected?"
+    ],
+    "evidence": [
+      "Advance care plans where appropriate",
+      "Reviews"
+    ],
+    "sources": [
+      "responsive",
+      "ng142"
+    ],
+    "inCareFlow": [
+      "Service users: advance wishes and documents",
+      "Learning: end of life training"
+    ],
+    "policies": [
+      "POL-CD-011",
+      "POL-CD-012"
+    ]
+  },
+  "WELL_LED_SHARED_DIRECTION": {
+    "questions": [
+      "Do staff understand the service's values?",
+      "Does the service promote an open and person-centred culture?"
+    ],
+    "evidence": [
+      "Values",
+      "Staff feedback",
+      "Team meetings"
+    ],
+    "sources": [
+      "well-led"
+    ],
+    "inCareFlow": [
+      "Policies: values and statement of purpose"
+    ],
+    "policies": [
+      "POL-GOV-012",
+      "POL-GOV-002",
+      "POL-HR-007"
+    ]
+  },
+  "WELL_LED_CAPABLE_LEADERS": {
+    "questions": [
+      "Do managers have the skills needed to run the service?",
+      "Are leaders approachable and supportive?"
+    ],
+    "evidence": [
+      "Management training",
+      "Staff feedback"
+    ],
+    "sources": [
+      "well-led",
+      "staff"
+    ],
+    "inCareFlow": [
+      "CQC notifications",
+      "Employees: management team"
+    ],
+    "policies": [
+      "POL-GOV-010",
+      "POL-GOV-011",
+      "POL-GOV-009"
+    ]
+  },
+  "WELL_LED_SPEAK_UP": {
+    "questions": [
+      "Can staff raise concerns without fear of unfair treatment?",
+      "Are concerns raised by staff acted on?"
+    ],
+    "evidence": [
+      "Whistleblowing procedure",
+      "Concern records"
+    ],
+    "sources": [
+      "well-led"
+    ],
+    "inCareFlow": [
+      "Policies: whistleblowing",
+      "Surveys: staff results"
+    ],
+    "policies": [
+      "POL-HR-018",
+      "POL-HR-009",
+      "POL-GOV-008"
+    ]
+  },
+  "WELL_LED_WORKFORCE_EDI": {
+    "questions": [
+      "Are staff treated fairly and without discrimination?",
+      "Are reasonable adjustments made to support staff?"
+    ],
+    "evidence": [
+      "Staff feedback",
+      "Adjustment records"
+    ],
+    "sources": [
+      "well-led"
+    ],
+    "inCareFlow": [
+      "Learning: equality training",
+      "Recruitment records"
+    ],
+    "policies": [
+      "POL-HR-012",
+      "POL-HR-013",
+      "POL-HR-015"
+    ]
+  },
+  "WELL_LED_GOVERNANCE": {
+    "questions": [
+      "Are regular audits completed to identify problems?",
+      "Are risks and improvement actions monitored by managers?"
+    ],
+    "evidence": [
+      "Audit logs",
+      "Risk register",
+      "Action tracker"
+    ],
+    "sources": [
+      "well-led",
+      "r17",
+      "report5"
+    ],
+    "inCareFlow": [
+      "Mock CQC inspection: open actions",
+      "CQC evidence: overview and gaps",
+      "Dashboards: visits, incidents, training"
+    ],
+    "policies": [
+      "POL-GOV-002",
+      "POL-GOV-003",
+      "POL-GOV-004",
+      "POL-GOV-001",
+      "POL-GOV-009",
+      "POL-GOV-017"
+    ]
+  },
+  "WELL_LED_PARTNERSHIPS": {
+    "questions": [
+      "Does the service work effectively with external professionals?",
+      "Are people supported to access relevant community services?"
+    ],
+    "evidence": [
+      "Partner feedback",
+      "Referral records"
+    ],
+    "sources": [
+      "well-led",
+      "ng21"
+    ],
+    "inCareFlow": [
+      "Surveys: professionals and partners",
+      "CRM: referrers and partners"
+    ],
+    "policies": [
+      "POL-GOV-016",
+      "POL-GOV-023",
+      "POL-CD-015"
+    ]
+  },
+  "WELL_LED_LEARNING_IMPROVEMENT": {
+    "questions": [
+      "Does the service learn from mistakes and feedback?",
+      "Are improvements reviewed to check whether they work?"
+    ],
+    "evidence": [
+      "Learning logs",
+      "Follow-up audits"
+    ],
+    "sources": [
+      "well-led",
+      "r17"
+    ],
+    "inCareFlow": [
+      "Mock CQC inspection: comparison with the previous inspection",
+      "CQC evidence: 'You said, we did'"
+    ],
+    "policies": [
+      "POL-GOV-007",
+      "POL-GOV-003",
+      "POL-GOV-006",
+      "POL-GOV-023"
+    ]
+  },
+  "WELL_LED_ENVIRONMENTAL_SUSTAINABILITY": {
+    "questions": [
+      "Does the service take reasonable steps to reduce environmental impact?",
+      "Are environmentally responsible practices encouraged without compromising care?"
+    ],
+    "evidence": [
+      "Optional travel and resource efficiency initiatives"
+    ],
+    "sources": [
+      "environment"
+    ],
+    "inCareFlow": [
+      "Scheduling: route and travel planning"
+    ],
+    "policies": [
+      "POL-HS-011",
+      "POL-IPC-005"
+    ]
+  }
+}

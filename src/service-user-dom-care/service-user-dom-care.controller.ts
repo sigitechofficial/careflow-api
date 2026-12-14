@@ -29,7 +29,11 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserDomCareService } from './service-user-dom-care.service';
 import { PatchServiceUserDomCareDto } from './dto/patch-service-user-dom-care.dto';
 import { DomCareEmployeeSearchQueryDto } from './dto/dom-care-employee-search-query.dto';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { Permissions } from '../common/decorators/permissions.decorator';
+import { KEY_SAFE_REVEAL_PERMISSION } from '../service-user-addresses/key-safe.util';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 function domContractUploadRoot() {
   return uploadPath('service-users', 'dom-care', 'contracts');
@@ -64,8 +68,7 @@ function domContractMulterOptions() {
         cb(null, ensureDomContractDir());
       },
       filename: (_req: unknown, file: Express.Multer.File, cb: (e: Error | null, name: string) => void) => {
-        const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-        cb(null, `dom-contract-${unique}${extname(file.originalname)}`);
+        cb(null, uuidUploadFileName(file.originalname));
       },
     }),
     limits: { fileSize: domMaxBytes() },
@@ -75,10 +78,19 @@ function domContractMulterOptions() {
 
 @ApiTags('Service User DOM Care')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/dom-care')
 export class ServiceUserDomCareController {
   constructor(private readonly service: ServiceUserDomCareService) {}
+
+  @Post('door-code/reveal')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(KEY_SAFE_REVEAL_PERMISSION)
+  @ApiOperation({ summary: 'Show the old DOM Care door code in plain text (key-safe reveal permission; logged)' })
+  revealDoorCode(@CurrentUser() user: RequestUser, @Param('id') serviceUserId: string, @Req() req: Request) {
+    return this.service.revealDoorCode(user, serviceUserId, getRequestAuditMeta(req));
+  }
 
   @Get()
   @AnyPermission('service_users.dom_care.read', 'service_users.read')

@@ -1,3 +1,4 @@
+import { VisitTimingThresholdsService, type VisitTimingThresholds } from '../scheduling/visit-timing-thresholds.service';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { AllocationStatus, Prisma } from '@prisma/client';
 import { DataAccessType } from '@prisma/client';
@@ -56,7 +57,14 @@ export class ScheduleTimelinesService {
     private readonly scheduleImpact: ScheduleLifecycleImpactService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
     private readonly drivingTravel: DrivingTravelService,
+    private readonly visitTimingThresholds: VisitTimingThresholdsService,
   ) {}
+
+  /** D53: the thresholds visits are judged by (the same as the clock-out gate). */
+  private visitTiming(): Promise<VisitTimingThresholds> {
+    return this.visitTimingThresholds.current();
+  }
+
 
   /** Board / timeline job window for a civil date in the organisation operational timezone. */
   private async opsDayBounds(dateStr: string) {
@@ -177,7 +185,8 @@ export class ScheduleTimelinesService {
         include: timelineJobInclude,
       }),
     ]);
-    let jobs = rows.map(mapTimelineJob);
+    const timing = await this.visitTiming();
+    let jobs = rows.map((r) => mapTimelineJob(r, timing));
     if (enrichDay) {
       jobs = await this.enrichTimelineJobs(jobs, enrichDay);
     }
@@ -222,6 +231,7 @@ export class ScheduleTimelinesService {
   }
 
   async employeesDayRuns(userId: string, query: JobsDayTimelineQueryDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const { start, end, date } = await this.opsDayBounds(query.date);
     const allocations = await this.prisma.jobAllocation.findMany({
       where: {
@@ -243,7 +253,7 @@ export class ScheduleTimelinesService {
       runs: Map<string, { run: unknown; jobs: ReturnType<typeof mapTimelineJob>[] }>;
     }>();
 
-    const mappedJobs = allocations.map((a) => mapTimelineJob(a.scheduledJob));
+    const mappedJobs = allocations.map((a) => mapTimelineJob(a.scheduledJob, timing));
     const enrichedJobs = await this.enrichTimelineJobs(mappedJobs, date);
     const jobById = new Map(enrichedJobs.map((j) => [j.id, j]));
 
@@ -253,7 +263,7 @@ export class ScheduleTimelinesService {
         byEmployee.set(empId, { employee: mapEmployeeBrief(a.employee), runs: new Map() });
       }
       const bucket = byEmployee.get(empId)!;
-      const job = jobById.get(a.scheduledJob.id) ?? mapTimelineJob(a.scheduledJob);
+      const job = jobById.get(a.scheduledJob.id) ?? mapTimelineJob(a.scheduledJob, timing);
       const runKey = job.scheduleRunId ?? '__none__';
       if (!bucket.runs.has(runKey)) {
         bucket.runs.set(runKey, { run: job.scheduleRun, jobs: [] });
@@ -274,6 +284,7 @@ export class ScheduleTimelinesService {
   }
 
   async jobCarerDayStarts(userId: string, query: JobsDayTimelineQueryDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const { start, end, date } = await this.opsDayBounds(query.date);
     const allocations = await this.prisma.jobAllocation.findMany({
       where: {
@@ -290,7 +301,7 @@ export class ScheduleTimelinesService {
       take: query.limit ?? 200,
     });
 
-    const mappedJobs = allocations.map((a) => mapTimelineJob(a.scheduledJob));
+    const mappedJobs = allocations.map((a) => mapTimelineJob(a.scheduledJob, timing));
     const enrichedJobs = await this.enrichTimelineJobs(mappedJobs, date);
     const jobById = new Map(enrichedJobs.map((j) => [j.id, j]));
 
@@ -303,7 +314,7 @@ export class ScheduleTimelinesService {
           allocationStatus: a.status,
           scheduledStartDateTime: a.scheduledJob.scheduledStartDateTime.toISOString(),
           employee: mapEmployeeBrief(a.employee),
-          job: jobById.get(a.scheduledJob.id) ?? mapTimelineJob(a.scheduledJob),
+          job: jobById.get(a.scheduledJob.id) ?? mapTimelineJob(a.scheduledJob, timing),
         })),
       },
     };
@@ -314,6 +325,7 @@ export class ScheduleTimelinesService {
     end: Date,
     query: EmployeeTimelineQueryDto,
   ) {
+    const timing = await this.visitTiming();
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
     const skip = (page - 1) * limit;
@@ -370,7 +382,7 @@ export class ScheduleTimelinesService {
           },
           include: { scheduledJob: { include: timelineJobInclude } },
         });
-        const jobs = allocations.map((a) => mapTimelineJob(a.scheduledJob));
+        const jobs = allocations.map((a) => mapTimelineJob(a.scheduledJob, timing));
         const totalMinutes = jobs.reduce((s, j) => s + j.durationMinutes, 0);
         const holidayEndDate = holidayEndByEmployeeId.get(emp.id);
         const row: {
@@ -385,7 +397,7 @@ export class ScheduleTimelinesService {
           allocations: allocations.map((a) => ({
             id: a.id,
             status: a.status,
-            job: mapTimelineJob(a.scheduledJob),
+            job: mapTimelineJob(a.scheduledJob, timing),
           })),
           totalMinutes,
           ...(holidayEndDate

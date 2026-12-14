@@ -1,3 +1,5 @@
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
+import { OfficeAlertDeliveryService } from '../ecm/office-alert-delivery.service';
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { ServiceUserVisitPlansModule } from '../service-user-visit-plans/service-user-visit-plans.module';
@@ -10,6 +12,8 @@ import { OverCareReviewJob } from '../service-user-visit-plans/over-care-review.
 import { LateVisitAlertJob } from '../visit-attendance/late-visit-alert.job';
 import { VisitStartReminderJob } from '../visit-attendance/visit-start-reminder.job';
 import { ServiceUserHoursModule } from '../service-user-hours/service-user-hours.module';
+import { ServiceUserCalendarModule } from '../service-user-calendar/service-user-calendar.module';
+import { OfficeRemindersJob } from '../notifications/office-reminders.job';
 
 @Module({
   imports: [
@@ -17,16 +21,23 @@ import { ServiceUserHoursModule } from '../service-user-hours/service-user-hours
     ServiceUserVisitPlansModule,
     NotificationsModule,
     OrganisationGeneralSettingsModule,
+    // A6: the late-visit alert reads ALERT_ORG_WIDE_ROLES.
+    CarePoliciesModule,
     EmployeeHoursApprovalsModule,
     ServiceUserHoursModule,
+    ServiceUserCalendarModule,
   ],
   providers: [
     VisitPlanScheduledEndJob,
     VisitPlanRollingRotaJob,
     LateVisitAlertJob,
+    // A6: stateless (Prisma, mail, texts); provided here to avoid importing all of ECM.
+    OfficeAlertDeliveryService,
     VisitStartReminderJob,
     // Over care reviews: its own daily job, after the rota job, whatever auto-extend rota says.
     OverCareReviewJob,
+    // Calendar reminders, visits with no carer, CQC notification deadlines (NTF-031/037/038).
+    OfficeRemindersJob,
   ],
 })
 export class VisitPlanJobsModule {}

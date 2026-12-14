@@ -347,6 +347,12 @@ export class ScheduledVisitsService {
       include: visitInclude,
     });
     if (!existing) throw new NotFoundException('Scheduled visit not found');
+    if (dto.status === ScheduledVisitStatus.NOT_DELIVERED) {
+      // D1: not delivered needs a reason and notes, which only Record visit captures.
+      throw new BadRequestException(
+        'Use Record visit to mark care as not delivered, so the reason is recorded.',
+      );
+    }
 
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.scheduledVisit.update({

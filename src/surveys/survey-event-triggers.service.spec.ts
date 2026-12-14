@@ -60,10 +60,10 @@ const occ = (over: Record<string, unknown> = {}) => ({
 
 /** Role holders: u9 company-wide; uL in Leeds; uY in York; uE with no account branches but employed in Leeds. */
 const USERS = [
-  { id: 'u9', email: 'u9@x', userRoles: [{ role: { name: 'Admin' } }], userLocations: [] },
-  { id: 'uL', email: 'ul@x', userRoles: [{ role: { name: 'Care Coordinator' } }], userLocations: [{ locationId: 'leeds' }] },
-  { id: 'uY', email: 'uy@x', userRoles: [{ role: { name: 'Care Coordinator' } }], userLocations: [{ locationId: 'york' }] },
-  { id: 'uE', email: 'ue@x', userRoles: [{ role: { name: 'Care Coordinator' } }], userLocations: [] },
+  { id: 'u9', email: 'u9@x', userRoles: [{ role: { name: 'Admin', systemKey: 'ADMIN' } }], userLocations: [] },
+  { id: 'uL', email: 'ul@x', userRoles: [{ role: { name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' } }], userLocations: [{ locationId: 'leeds' }] },
+  { id: 'uY', email: 'uy@x', userRoles: [{ role: { name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' } }], userLocations: [{ locationId: 'york' }] },
+  { id: 'uE', email: 'ue@x', userRoles: [{ role: { name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' } }], userLocations: [] },
 ];
 
 function setup(opts: { survey?: any; rows?: any[]; serviceUsers?: any[] } = {}) {
@@ -103,7 +103,7 @@ function setup(opts: { survey?: any; rows?: any[]; serviceUsers?: any[] } = {}) 
       ),
     },
     roleTask: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), create: jest.fn(), update: jest.fn() },
-    role: { findMany: jest.fn(async () => [{ id: 'r1', name: 'Care Coordinator' }]) },
+    role: { findMany: jest.fn(async () => [{ id: 'r1', name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' }]) },
     surveyAlertOwnerRole: { findUnique: jest.fn(async () => null) },
     userRole: { findMany: jest.fn(async () => [{ userId: 'u9' }]) },
     user: { findMany: jest.fn(async ({ where }: any) => USERS.filter((u) => where.id.in.includes(u.id))) },

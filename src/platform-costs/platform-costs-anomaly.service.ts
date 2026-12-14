@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { formatNotificationCalendarDay, loadNotificationDisplay } from '../common/utils/notification-display.util';
 import {
   NotificationModule,
   NotificationSeverity,
@@ -23,6 +24,7 @@ import {
   PLATFORM_COSTS_READ,
 } from './platform-costs.constants';
 import { escapeHtml, formatMoney } from './platform-costs-format.util';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 /** How many recent usage days are re-evaluated after each cost sync. */
 export const ANOMALY_LOOKBACK_DAYS = 14;
@@ -50,7 +52,7 @@ export class PlatformCostsAnomalyService {
               deletedAt: null,
               isActive: true,
               OR: [
-                { name: 'Super Admin' },
+                { systemKey: SYSTEM_ROLE.SUPER_ADMIN },
                 {
                   rolePermissions: {
                     some: {
@@ -129,9 +131,11 @@ export class PlatformCostsAnomalyService {
       );
       return;
     }
-    const title = `Azure cost spike on ${a.date}`;
+    // The organisation's date format, once (NTF-032): "2026-12-05" in both title and body before.
+    const day = formatNotificationCalendarDay(new Date(`${a.date}T00:00:00.000Z`), await loadNotificationDisplay(this.prisma));
+    const title = `Azure cost spike on ${day}`;
     const message =
-      `Azure spend was ${formatMoney(a.cost)} on ${a.date}, ${a.increasePercent}% above the ` +
+      `Spend was ${formatMoney(a.cost)}, ${a.increasePercent}% above the ` +
       `7-day average of ${formatMoney(a.baseline)}` +
       (a.topDriver ? ` (largest increase: ${a.topDriver}).` : '.');
     try {
@@ -144,10 +148,12 @@ export class PlatformCostsAnomalyService {
         message,
         recordType: 'AzureCostAnomaly',
         recordId: anomalyId,
+        kind: 'platform.cost_anomaly',
         metadata: {
           kind: 'azure_cost_anomaly',
           date: a.date,
-          route: '/azure-pricing',
+          // The bell opens links from href (route was never followed).
+          href: '/azure-pricing',
         },
       });
     } catch (err) {

@@ -82,7 +82,8 @@ export function unlinkedDaySummary(
   answers: number,
   progress: { completed: number; total: number } | null,
 ): { title: string; message: string } {
-  const head = `${answers} ${answers === 1 ? 'answer' : 'answers'} to "${title}" not linked to anyone came in on ${dayLabel(day)}.`;
+  // The survey is in the title; the body does not repeat it.
+  const head = `${answers} ${answers === 1 ? 'answer' : 'answers'} not linked to anyone came in on ${dayLabel(day)}.`;
   const tail = progress && progress.total ? ` ${progress.completed} of ${progress.total} have now answered.` : '';
   return { title: `Survey answers — ${title}`, message: head + tail };
 }

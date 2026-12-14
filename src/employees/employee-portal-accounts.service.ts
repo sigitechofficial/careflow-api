@@ -66,6 +66,30 @@ export class EmployeePortalAccountsService {
     });
   }
 
+  /**
+   * Care app account switched off (2 Dec 2026): login says why instead of "Invalid credentials" (only after the
+   * right password). `suspended` = the carer is under an active incident suspension; otherwise access is just off
+   * (e.g. still off after a suspension was lifted).
+   */
+  async findSwitchedOff(email: string) {
+    const e = email.trim().toLowerCase();
+    if (!e) return null;
+    const row = await this.prisma.employeePortalAccount.findFirst({
+      where: {
+        deletedAt: null,
+        isEnabled: false,
+        email: { equals: e, mode: 'insensitive' },
+        employee: { deletedAt: null },
+      },
+      select: { id: true, passwordHash: true, employeeId: true },
+    });
+    if (!row) return null;
+    const suspended = await this.prisma.incidentCarerSuspension.count({
+      where: { employeeId: row.employeeId, deletedAt: null, status: 'ACTIVE' },
+    });
+    return { ...row, suspended: suspended > 0 };
+  }
+
   async findForRefresh(id: string) {
     return this.prisma.employeePortalAccount.findFirst({
       where: { id, deletedAt: null },

@@ -1,3 +1,4 @@
+import type { CarerRotaConflict } from '../service-user-visit-plans/visit-carer-rota-conflict.util';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -60,6 +61,8 @@ export type AllocationWarning = {
   severity: AllocationWarningSeverity;
   /** Set when an allocation rule in Settings is "Don't allow": cannot be forced. */
   hardBlock?: boolean;
+  /** RT3: the clashing visit (client, time, still clocked in) so the office can open it. */
+  conflict?: CarerRotaConflict;
 };
 
 const RULE_WARNING_TYPE: Record<AllocationRuleKey, AllocationWarningType> = {
@@ -301,6 +304,7 @@ export class AllocationChecksService {
         message: hit.message,
         severity: hit.block ? 'blocking' : 'warning',
         ...(hit.block ? { hardBlock: true } : {}),
+        ...(hit.conflict ? { conflict: hit.conflict } : {}),
       });
     }
   }

@@ -5,6 +5,7 @@ import { VISIT_TIMING_EXCEPTION_REASONS } from '../scheduling/visit-timing-excep
 export const EMPLOYEE_APP_COMPLETION_STATUSES = [
   ScheduledVisitStatus.COMPLETED,
   ScheduledVisitStatus.PARTIALLY_COMPLETED,
+  ScheduledVisitStatus.NOT_DELIVERED,
   ScheduledVisitStatus.MISSED,
   ScheduledVisitStatus.NEEDS_ATTENTION,
 ] as const;
@@ -45,6 +46,14 @@ export const EMPLOYEE_APP_COMPLETION_OUTCOMES: EmployeeAppCompletionOutcomeMeta[
     label: 'Partially completed',
     shortLabel: 'Partial',
     description: 'Some care delivered but visit not fully completed',
+    requiresActualTimes: true,
+    requiresNotes: true,
+  },
+  {
+    status: ScheduledVisitStatus.NOT_DELIVERED,
+    label: 'Care not delivered',
+    shortLabel: 'Not delivered',
+    description: 'Carer attended but care was not delivered',
     requiresActualTimes: true,
     requiresNotes: true,
   },

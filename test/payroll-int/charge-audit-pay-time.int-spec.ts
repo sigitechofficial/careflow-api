@@ -38,6 +38,7 @@ describe('manual charge audit and payable-time edit outcomes (Sprint B4E)', () =
   let clock: ReturnType<typeof useControlledClock>;
   let office: { id: string };
   let manager: { id: string };
+  let checker: { id: string };
   let reader: { id: string };
 
   const at = (hm: string, day = '2026-11-03') => new Date(`${day}T${hm}:00Z`);
@@ -47,6 +48,16 @@ describe('manual charge audit and payable-time edit outcomes (Sprint B4E)', () =
     request(server()).post(path).set(as(user)).send(body);
   const patch = (user: { id: string }, path: string, body: Record<string, unknown>) =>
     request(server()).patch(path).set(as(user)).send(body);
+  /** The manager asks for a new charge; when it waits for approval (RP-37), the checker approves it. */
+  const setCharge = async (id: string, body: Record<string, unknown>) => {
+    const asked = await post(manager, path(id, 'billable-amount'), body);
+    expect(asked.status).toBe(201);
+    if (asked.body.approval?.outcome === 'PENDING') {
+      const approved = await post(checker, `/approvals/${asked.body.approval.requestId}/approve`);
+      expect(approved.status).toBe(201);
+    }
+    return asked;
+  };
   const path = (id: string, action = '') => `/billing/visit-reconciliations/${id}${action ? `/${action}` : ''}`;
   const entries = (recordId: string, action: string) =>
     t.prisma.auditLog.findMany({ where: { recordId, action: action as never }, orderBy: { createdAt: 'asc' } });
@@ -109,6 +120,8 @@ describe('manual charge audit and payable-time edit outcomes (Sprint B4E)', () =
     office = await createStaffUser(t.prisma, { roleName: 'Super Admin' });
     manager = await createStaffUser(t.prisma, { permissions: ['billing.visit_reconciliations.read', 'billing.visit_reconciliations.manage', ORG] });
     reader = await createStaffUser(t.prisma, { permissions: ['billing.visit_reconciliations.read', ORG] });
+    // RP-37: a charge change waits for a second person: a company-wide Admin with the override-approval permission.
+    checker = await createStaffUser(t.prisma, { roleName: 'Admin', permissions: ['billing.visit_reconciliations.override_approve'] });
   });
   afterEach(() => {
     jest.restoreAllMocks();
@@ -125,14 +138,26 @@ describe('manual charge audit and payable-time edit outcomes (Sprint B4E)', () =
     it('is saved with an audit entry: visit, old and new amount, user, reason and permission', async () => {
       const { id } = await workedVisit();
       const before = await state(id);
-      const res = await post(manager, path(id, 'billable-amount'), CHARGE);
-      expect(res.status).toBe(201);
+      // RP-37: the manager's change waits for a second person; the visit keeps its charge meanwhile.
+      const asked = await post(manager, path(id, 'billable-amount'), CHARGE);
+      expect(asked.status).toBe(201);
+      expect(asked.body.approval).toMatchObject({ outcome: 'PENDING', requestId: expect.any(String) });
+      expect(await state(id)).toEqual(before);
+      expect(await entries(id, 'visit_reconciliation_billable_amount_set')).toEqual([]);
+      expect((await post(checker, `/approvals/${asked.body.approval.requestId}/approve`)).status).toBe(201);
       expect(await state(id)).toMatchObject({ billableAmount: 32 });
       const [entry] = await entries(id, 'visit_reconciliation_billable_amount_set');
-      expect(entry).toMatchObject({ userId: manager.id, recordType: 'VisitReconciliation', description: CHARGE.notes, status: 'SUCCESS' });
+      // Recorded when it took effect: by the approver, naming who asked for it.
+      expect(entry).toMatchObject({ userId: checker.id, recordType: 'VisitReconciliation', description: CHARGE.notes, status: 'SUCCESS' });
       expect(entry.createdAt).toBeInstanceOf(Date);
       expect(entry.oldValues).toMatchObject({ billableAmount: before.billableAmount == null ? null : before.billableAmount.toFixed(2) });
-      expect(entry.newValues).toMatchObject({ billableAmount: '32.00', permission: 'billing.visit_reconciliations.manage' });
+      expect(entry.newValues).toMatchObject({
+        billableAmount: '32.00',
+        permission: 'billing.visit_reconciliations.manage',
+        changedById: manager.id,
+        approvedById: checker.id,
+        approvalRequestId: asked.body.approval.requestId,
+      });
       expect(entry.metadata).toMatchObject({ visitRef: expect.stringMatching(/^VIS-/) });
     });
 
@@ -152,13 +177,15 @@ describe('manual charge audit and payable-time edit outcomes (Sprint B4E)', () =
 
     it('sending the same charge again changes nothing and records nothing twice', async () => {
       const { id } = await workedVisit();
-      expect((await post(manager, path(id, 'billable-amount'), CHARGE)).status).toBe(201);
+      await setCharge(id, CHARGE);
       const once = await state(id);
-      expect((await post(manager, path(id, 'billable-amount'), CHARGE)).status).toBe(201);
+      const again = await post(manager, path(id, 'billable-amount'), CHARGE);
+      expect(again.status).toBe(201);
+      expect(again.body).not.toHaveProperty('approval'); // nothing to approve
       expect(await state(id)).toEqual(once); // the note is not added a second time
       expect(await entries(id, 'visit_reconciliation_billable_amount_set')).toHaveLength(1);
       // A different amount is a new change.
-      expect((await post(manager, path(id, 'billable-amount'), { billableAmount: 30 })).status).toBe(201);
+      await setCharge(id, { billableAmount: 30 });
       expect(await entries(id, 'visit_reconciliation_billable_amount_set')).toHaveLength(2);
     });
 
@@ -172,7 +199,7 @@ describe('manual charge audit and payable-time edit outcomes (Sprint B4E)', () =
       await t.prisma.user.delete({ where: { id: gone.id } });
       expect((await request(server()).post(path(id, 'billable-amount')).set(bearer(token)).send(CHARGE)).status).toBe(401);
       const service = t.app.get(VisitReconciliationsService, { strict: false });
-      await expect(service.setBillableAmount(uuid(), id, CHARGE as never)).rejects.toMatchObject({ status: 401 });
+      await expect(service.setBillableAmount({ id: uuid(), roles: [], roleKeys: [], permissions: [], assignedLocationIds: null } as never, id, CHARGE as never)).rejects.toMatchObject({ status: 401 });
       expect(await state(id)).toEqual(before);
     });
 
@@ -182,7 +209,7 @@ describe('manual charge audit and payable-time edit outcomes (Sprint B4E)', () =
       const lines = () => t.prisma.payrollRunLine.findMany({ where: { payrollRunId: run }, orderBy: { id: 'asc' }, select: { id: true, amount: true, claimKey: true } });
       const paidLines = await lines();
       const before = await state(id);
-      expect((await post(manager, path(id, 'billable-amount'), CHARGE)).status).toBe(201);
+      await setCharge(id, CHARGE);
       const after = await state(id);
       expect(after.billableAmount).toBe(32);
       expect({ ...after, billableAmount: null, approvalNotes: null, status: null, approvedById: null }).toEqual({
@@ -203,8 +230,9 @@ describe('manual charge audit and payable-time edit outcomes (Sprint B4E)', () =
       try {
         await t.prisma.visitReconciliation.update({ where: { id }, data: { includedInInvoiceRunId: invoiceRun.id } });
         const inRun = await post(manager, path(id, 'billable-amount'), CHARGE);
-        expect(inRun.status).toBe(400);
-        expect(inRun.body.message).toMatch(/already included in an invoice run/);
+        // A charge on an invoice is frozen (RP-37): 409, naming where to correct it.
+        expect(inRun.status).toBe(409);
+        expect(inRun.body.message).toMatch(/can no longer be changed in CareAdmin/);
         await t.prisma.visitReconciliation.update({ where: { id }, data: { includedInInvoiceRunId: null, status: 'LOCKED' } });
         expect((await post(manager, path(id, 'billable-amount'), CHARGE)).status).toBe(400);
         expect(await entries(id, 'visit_reconciliation_billable_amount_set')).toEqual([]);

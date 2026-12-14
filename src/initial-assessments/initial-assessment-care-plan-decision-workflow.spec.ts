@@ -135,7 +135,7 @@ describe('Phase 2B — manager decision workflow', () => {
         getClass: () => InitialAssessmentsController,
         switchToHttp: () => ({
           getRequest: () => ({
-            user: { roles: ['Care Coordinator'], permissions },
+            user: { roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'], permissions },
           }),
         }),
       } as unknown as ExecutionContext;

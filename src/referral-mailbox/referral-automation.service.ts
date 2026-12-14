@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { MessageDeliveryService } from '../message-delivery/message-delivery.service';
 import { MessageHeldError } from '../message-delivery/message-held.error';
 import { EnquiryLostReason, EnquiryStage, Prisma, ReferralEmailStatus } from '@prisma/client';
@@ -11,7 +12,14 @@ import { mayGetCopy, referralTestCopyAddresses } from './referral-test-copies.ut
 import { normaliseQuoteRates } from '../crm/quotations/quote-pricing.util';
 import { exampleVisitPrices, formatGbp, isCommissioned, standardRatesInWords, standardRatesList } from './referral-pricing.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { QuoteStandardRatesService } from '../crm/quotations/quote-standard-rates.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import {
+  CRM_MAILBOXES_MANAGE,
+  referralSettingsChangesOutsideScope,
+  type ReferralSettingsUpdate,
+} from './referral-settings-scope.util';
 import { CrmService } from '../crm/crm.service';
 import { ServiceUserVisitPlansService } from '../service-user-visit-plans/service-user-visit-plans.service';
 import { ReferralConnectorsService } from './connectors/referral-connectors.service';
@@ -43,6 +51,8 @@ import {
   type ReferralCheck,
   type ReferralDecision,
 } from './referral-checks.util';
+import { findOpenEnquiryMatches, formatDayInZone, openEnquiryNotice } from '../crm/open-enquiry-match.util';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 
 const t = (v: string | null | undefined) => (v ?? '').trim();
 
@@ -57,18 +67,16 @@ export class ReferralAutomationService {
     private readonly ai: ReferralExtractionService,
     private readonly quotations: QuotationsService,
     private readonly connectors: ReferralConnectorsService,
+    private readonly orgScope: OrgScopeService,
+    private readonly standardRates: QuoteStandardRatesService,
     @Optional() private readonly delivery?: MessageDeliveryService,
   ) {}
 
   /* ─── rates and quotations ───────────────────────────────────── */
 
-  /** The branch's standard private rates, else the all-branches row; null when none are set. */
+  /** The branch's standard private rates in force today, else the all-branches ones (RP-07 versions); null when none. */
   private async standardRateFor(locationId: string | null) {
-    const rows = await this.prisma.quoteStandardRate.findMany({
-      where: { isActive: true, OR: [{ locationId: null }, ...(locationId ? [{ locationId }] : [])] },
-      orderBy: { updatedAt: 'desc' },
-    });
-    const row = rows.find((r) => r.locationId && r.locationId === locationId) ?? rows.find((r) => !r.locationId);
+    const row = await this.standardRates.inForce(locationId);
     if (!row) return null;
     const branch = row.locationId
       ? await this.prisma.location.findUnique({ where: { id: row.locationId }, select: { name: true } })
@@ -159,7 +167,9 @@ export class ReferralAutomationService {
       select: { id: true, name: true },
     });
     const nameOf = new Map(locations.map((l) => [l.id, l.name]));
-    const rates = await this.prisma.quoteStandardRate.findMany({ where: { isActive: true }, orderBy: { createdAt: 'asc' } });
+    // RP-07: the versions in force today; changes waiting for approval and scheduled versions are shown too.
+    const overview = await this.standardRates.overview();
+    const rates = overview.inForce;
     return {
       data: {
         ...s,
@@ -175,39 +185,60 @@ export class ReferralAutomationService {
           hourlyRate: Number(r.hourlyRate),
           rates: r.rates,
           notes: r.notes,
+          version: r.version,
+          effectiveFrom: r.effectiveFrom.toISOString().slice(0, 10),
+        })),
+        standardRateChanges: [...overview.pending, ...overview.scheduled].map((r) => ({
+          id: r.id,
+          locationId: r.locationId,
+          branchName: r.locationId ? (nameOf.get(r.locationId) ?? 'Branch') : 'All branches',
+          hourlyRate: Number(r.hourlyRate),
+          rates: r.rates,
+          version: r.version,
+          effectiveFrom: r.effectiveFrom.toISOString().slice(0, 10),
+          status: r.status === 'PENDING_APPROVAL' ? 'WAITING_FOR_APPROVAL' : 'SCHEDULED',
         })),
       },
     };
   }
 
-  async updateSettings(
-    userId: string,
-    dto: {
-      autoCreateEnquiry?: boolean;
-      autoReply?: boolean;
-      autoReplyDecisions?: string[];
-      minNoticeDays?: number;
-      answerPriceQuestions?: boolean;
-      availabilityMode?: 'SAME_CARER' | 'ANY_CARER_EACH_DAY';
-      travelBufferMinutes?: number;
-      copyRepliesTo?: string[];
-      autoQuote?: boolean;
-      quoteValidDays?: number;
-      unplacedLocationId?: string | null;
-      rules?: ReferralRules;
-      screening?: unknown;
-      standardRates?: Array<{ locationId: string | null; hourlyRate: number | null; rates?: unknown; notes?: string | null }>;
-      coverage?: Array<{
-        locationId: string;
-        localAuthorities: string[];
-        replyManagerName?: string | null;
-        replyManagerTitle?: string | null;
-        replyPhone?: string | null;
-        isActive?: boolean;
-      }>;
-    },
-  ) {
+  /** Organisation-wide referral configuration: company-wide users, or holders of crm.mailboxes.manage. */
+  private actorSettingsScope(actor: RequestUser) {
+    const scope = this.orgScope.fromRequestUser(actor);
+    return {
+      locationIds: scope.locationIds,
+      organisationWide: scope.locationIds === null || (actor.permissions ?? []).includes(CRM_MAILBOXES_MANAGE),
+    };
+  }
+
+  /**
+   * The settings screen for a member of staff (RP-02): a branch-limited user sees the coverage and
+   * standard rates of their own branches, plus the all-branches default rate.
+   */
+  async settingsFor(actor: RequestUser) {
+    const full = await this.settings();
+    const { locationIds } = this.actorSettingsScope(actor);
+    if (locationIds === null) return full;
+    const held = new Set(locationIds);
+    return {
+      data: {
+        ...full.data,
+        coverage: full.data.coverage.filter((c) => held.has(c.locationId)),
+        standardRates: full.data.standardRates.filter((r) => r.locationId === null || held.has(r.locationId)),
+      },
+    };
+  }
+
+  async updateSettings(actor: RequestUser, dto: ReferralSettingsUpdate) {
+    const userId = actor.id;
     const current = await this.settings();
+    // RP-02: a branch user changes only their own branches' rates and coverage (403 for anything else).
+    const refused = referralSettingsChangesOutsideScope(current.data, dto, this.actorSettingsScope(actor));
+    if (refused.length) {
+      throw new ForbiddenException(
+        `Your access is limited to your own branches, so you cannot change: ${refused.join('; ')}.`,
+      );
+    }
     // A decline ("NO") is never sent automatically.
     const valid = new Set(['YES', 'POSSIBLY', 'NEED_INFO']);
     await this.prisma.$transaction(async (tx) => {
@@ -234,22 +265,9 @@ export class ReferralAutomationService {
           updatedById: userId,
         },
       });
-      // Standard private rates: one row per branch (or all branches); an empty rate removes the row.
-      for (const r of dto.standardRates ?? []) {
-        const existing = await tx.quoteStandardRate.findFirst({ where: { locationId: r.locationId ?? null, isActive: true } });
-        if (r.hourlyRate == null || !(r.hourlyRate > 0)) {
-          if (existing) await tx.quoteStandardRate.update({ where: { id: existing.id }, data: { isActive: false, updatedById: userId } });
-          continue;
-        }
-        const data = {
-          hourlyRate: new Prisma.Decimal(Math.round(r.hourlyRate * 100) / 100),
-          rates: (normaliseQuoteRates(r.rates) ?? Prisma.DbNull) as Prisma.InputJsonValue,
-          notes: r.notes?.trim() || null,
-          updatedById: userId,
-        };
-        if (existing) await tx.quoteStandardRate.update({ where: { id: existing.id }, data });
-        else await tx.quoteStandardRate.create({ data: { ...data, locationId: r.locationId ?? null } });
-      }
+      // RP-07: standard private rates are versions; a change is a new version that takes effect after
+      // approval (RP-37 RATE_CHANGE), an empty rate asks for the current version to be removed.
+      await this.standardRates.propose(tx, actor, dto.standardRates ?? []);
       for (const c of dto.coverage ?? []) {
         const data = {
           localAuthorities: [...new Set(c.localAuthorities.map((x) => x.trim()).filter(Boolean))],
@@ -266,7 +284,7 @@ export class ReferralAutomationService {
         });
       }
     });
-    return this.settings();
+    return this.settingsFor(actor);
   }
 
   /** The branch for emails whose area can't be worked out: the chosen one, else the first active covered branch. */
@@ -372,7 +390,8 @@ export class ReferralAutomationService {
             result: 'WARN',
             detail: dup.serviceUser
               ? `Matches existing service user ${dup.serviceUser.name}.`
-              : `Matches existing enquiry ${dup.enquiry!.referenceNumber}.`,
+              : `${dup.enquiry!.notice} Staff decide: add this email to it as a further referral, or confirm it is someone else.`,
+            ...(dup.enquiry ? { openEnquiry: dup.enquiry.check } : {}),
           }
         : dup.closedEnquiry
           ? {
@@ -478,7 +497,7 @@ export class ReferralAutomationService {
       ? matchFunder(
           t(e.funding.funderName),
           await this.prisma.funder.findMany({
-            where: { deletedAt: null, isActive: true },
+            where: { deletedAt: null, isActive: true, ...ORGANISATION_FUNDERS },
             select: { name: true, defaultChargeCard: { select: { rules: { select: { rateType: true, dayType: true, amount: true, label: true } } } } },
           }),
         )
@@ -518,36 +537,31 @@ export class ReferralAutomationService {
     // An existing service user is never turned into a new enquiry automatically: a person decides.
     let enquiryId = row.enquiryId;
     const actor = await this.systemActor(row.mailbox.connectedById);
-    if (!enquiryId && settings.autoCreateEnquiry && actor && !dup.serviceUser) {
-      if (dup.enquiry) {
-        enquiryId = dup.enquiry.id;
-        await this.prisma.enquiryEvent.create({
-          data: { enquiryId, action: 'Referral email received', note: `${row.subject ?? ''} — linked to this enquiry`, userId: null },
-        });
-      } else {
-        // The area couldn't be worked out (no or unknown postcode, e.g. "what do you charge?"): record it
-        // under the "no postcode" branch so it isn't lost. Out-of-area emails (area FAIL) still get no enquiry.
-        const areaUnknown = checks.find((c) => c.key === 'area')?.result === 'UNKNOWN';
-        const unplaced = !locationId && areaUnknown ? await this.unplacedBranch(settings, row.mailbox?.defaultLocationId ?? null) : null;
-        const enquiryLocation = locationId ?? unplaced?.id ?? null;
-        if (enquiryLocation) {
-          const dto = enquiryFromReferral(e, row, enquiryLocation);
-          dto.nextFollowUpAt = followUpDate(e.urgency);
-          dto.nextAction = unplaced
-            ? 'No postcode given: ask for the address and move this enquiry to the right branch'
-            : 'Check the referral details (created from email) and reply';
-          const created = await this.crm.create(actor, dto);
-          enquiryId = (created.data as { id: string }).id;
-          if (unplaced) {
-            await this.prisma.enquiryEvent.create({
-              data: {
-                enquiryId,
-                action: 'Branch not known yet',
-                note: `The email gave no usable postcode, so this enquiry was placed in ${unplaced.name} for now. Change the branch once the address is known.`,
-                userId: null,
-              },
-            });
-          }
+    // A4b: a new referral for someone whose enquiry is already open is never linked automatically: it
+    // waits ("Needs a decision") for staff to add it to that enquiry or confirm it is someone else.
+    if (!enquiryId && settings.autoCreateEnquiry && actor && !dup.serviceUser && !dup.enquiry) {
+      // The area couldn't be worked out (no or unknown postcode, e.g. "what do you charge?"): record it
+      // under the "no postcode" branch so it isn't lost. Out-of-area emails (area FAIL) still get no enquiry.
+      const areaUnknown = checks.find((c) => c.key === 'area')?.result === 'UNKNOWN';
+      const unplaced = !locationId && areaUnknown ? await this.unplacedBranch(settings, row.mailbox?.defaultLocationId ?? null) : null;
+      const enquiryLocation = locationId ?? unplaced?.id ?? null;
+      if (enquiryLocation) {
+        const dto = enquiryFromReferral(e, row, enquiryLocation);
+        dto.nextFollowUpAt = followUpDate(e.urgency);
+        dto.nextAction = unplaced
+          ? 'No postcode given: ask for the address and move this enquiry to the right branch'
+          : 'Check the referral details (created from email) and reply';
+        const created = await this.crm.create(actor, dto);
+        enquiryId = (created.data as { id: string }).id;
+        if (unplaced) {
+          await this.prisma.enquiryEvent.create({
+            data: {
+              enquiryId,
+              action: 'Branch not known yet',
+              note: `The email gave no usable postcode, so this enquiry was placed in ${unplaced.name} for now. Change the branch once the address is known.`,
+              userId: null,
+            },
+          });
         }
       }
     }
@@ -596,8 +610,20 @@ export class ReferralAutomationService {
       quotable.length === (e.visits ?? []).length
     ) {
       try {
-        quote = await this.createQuote(actor, enquiryId, locationId, e, quotable, standard, settings.quoteValidDays, row.subject);
-        checks.push({ key: 'quote', label: 'Quotation', result: 'PASS', detail: `${quote.quotationNumber}: ${formatGbp(quote.weeklyTotal)} a week, attached to the reply.` });
+        const made = await this.createQuote(actor, enquiryId, locationId, e, quotable, standard, settings.quoteValidDays, row.subject);
+        if (made.approved) {
+          quote = made;
+          checks.push({ key: 'quote', label: 'Quotation', result: 'PASS', detail: `${made.quotationNumber}: ${formatGbp(made.weeklyTotal)} a week, attached to the reply.` });
+        } else {
+          // RP-07: outside the approval policy's limits an automatic quote waits for a person to approve
+          // it, so it is not sent with the reply.
+          checks.push({
+            key: 'quote',
+            label: 'Quotation',
+            result: 'WARN',
+            detail: `${made.quotationNumber}: ${formatGbp(made.weeklyTotal)} a week, waiting for approval in Finance › Approvals; not attached to the reply.`,
+          });
+        }
       } catch (err) {
         checks.push({ key: 'quote', label: 'Quotation', result: 'WARN', detail: `No quotation made: ${(err as Error).message}` });
       }
@@ -682,8 +708,9 @@ export class ReferralAutomationService {
     // Sent automatically unless it's a decline (always a manager's call), a rule says a manager decides,
     // the kind of email is for staff, or the person is already one of ours.
     const specialCare = checks.some((c) => c.key.startsWith('rule:'));
-    // Linked to an enquiry staff were already handling: they reply, so two answers don't cross.
-    const linkedToExisting = Boolean(dup.enquiry && enquiryId === dup.enquiry.id);
+    // About an enquiry staff are already handling (linked, or waiting for their decision): they reply,
+    // so two answers don't cross.
+    const linkedToExisting = Boolean(dup.enquiry);
     if (
       replyText &&
       action === 'AUTO' &&
@@ -719,6 +746,7 @@ export class ReferralAutomationService {
       },
     ];
     if (dup.serviceUser) checks.push({ key: 'duplicate', label: 'Already known', result: 'WARN', detail: `About ${dup.serviceUser.name}, one of our service users.` });
+    // Follow-ups and withdrawals are not new referrals: they stay linked to the open enquiry they are about.
     else if (dup.enquiry) checks.push({ key: 'duplicate', label: 'Already known', result: 'WARN', detail: `Matches open enquiry ${dup.enquiry.referenceNumber}.` });
     if (e.risks.length) checks.push({ key: 'risks', label: 'Risks mentioned', result: 'PASS', detail: e.risks.join('; ') });
 
@@ -746,6 +774,18 @@ export class ReferralAutomationService {
   }
 
   /** Send the reply in the referral's email thread (testing: only to the mailbox itself). */
+  /** "Send" pressed by a member of staff: their branch scope first (RP-02), then {@link sendReply}. */
+  async sendReplyForUser(actor: RequestUser, emailId: string, edited?: { subject?: string; text?: string; html?: string }) {
+    await this.orgScope.assertReferralEmailInScope(this.orgScope.fromRequestUser(actor), emailId);
+    return this.sendReply(emailId, actor.id, edited);
+  }
+
+  /** "Check again" pressed by a member of staff: branch scope first (RP-02), then {@link process}. */
+  async processForUser(actor: RequestUser, emailId: string) {
+    await this.orgScope.assertReferralEmailInScope(this.orgScope.fromRequestUser(actor), emailId);
+    return this.process(emailId);
+  }
+
   async sendReply(emailId: string, sentById: string | null, edited?: { subject?: string; text?: string; html?: string }) {
     const row = await this.emailWithMailbox(emailId);
     if (!row) throw new NotFoundException('Referral email not found');
@@ -895,23 +935,38 @@ export class ReferralAutomationService {
         // A decline closes the enquiry as lost (out of area, or no capacity); anything else means we've made contact.
         // Only moves forward: an enquiry already further on (e.g. Quote sent, just set by the quote above) keeps its stage.
         const outOfArea = ((row.checks as unknown as ReferralCheck[] | null) ?? []).some((c) => c.key === 'area' && c.result === 'FAIL');
-        await this.prisma.enquiry
-          .updateMany({
-            where: {
-              id: row.enquiryId,
-              stage: row.decision === 'NO' ? { notIn: [EnquiryStage.WON, EnquiryStage.LOST] } : EnquiryStage.NEW,
-            },
-            data:
-              row.decision === 'NO'
-                ? {
-                    stage: EnquiryStage.LOST,
-                    lostReasonCode: outOfArea ? EnquiryLostReason.OUT_OF_AREA : EnquiryLostReason.NO_CAPACITY,
-                    lostReason: (row.decisionReasons[0] ?? 'Declined by email').slice(0, 500),
-                    stageChangedAt: new Date(),
-                  }
-                : { stage: EnquiryStage.CONTACTED, stageChangedAt: new Date() },
-          })
-          .catch(() => undefined);
+        // RP-05: through the stage service (event + audit). The reply is already sent, so a stage that
+        // cannot move is recorded on the timeline and logged, never retried as a second send.
+        const enquiryId = row.enquiryId;
+        const actor = sentById ? { id: sentById, permissions: [] as string[] } : null;
+        try {
+          await this.prisma.$transaction((tx) =>
+            row.decision === 'NO'
+              ? this.crm.stages
+                  .transition(tx, {
+                    enquiryId,
+                    to: EnquiryStage.LOST,
+                    cause: 'REFERRAL_DECLINED',
+                    actor,
+                    note: (row.decisionReasons[0] ?? 'Declined by email').slice(0, 500),
+                    lost: {
+                      code: outOfArea ? EnquiryLostReason.OUT_OF_AREA : EnquiryLostReason.NO_CAPACITY,
+                      detail: (row.decisionReasons[0] ?? 'Declined by email').slice(0, 500),
+                    },
+                  })
+                  .catch((e: { getStatus?: () => number }) => {
+                    // Already won or lost: a decline does not change a decided enquiry.
+                    if (e?.getStatus?.() === 409) return null;
+                    throw e;
+                  })
+              : this.crm.stages.milestone(tx, enquiryId, 'CONTACT_MADE', actor),
+          );
+        } catch (err) {
+          this.logger.warn(`Referral reply ${emailId}: enquiry stage not updated: ${(err as Error).message}`);
+          await this.prisma.enquiryEvent.create({
+            data: { enquiryId, action: 'Stage not updated after reply', note: (err as Error).message.slice(0, 1000), userId: sentById },
+          });
+        }
       }
       return { message: production ? `Reply sent to ${realTo}` : `Testing: reply sent to ${to} instead of ${realTo}` };
     } catch (err) {
@@ -941,10 +996,26 @@ export class ReferralAutomationService {
       take: 10,
     });
     const matching = enquiries.filter((r) => matches(r.dateOfBirth, r.postcode));
-    // Only an open enquiry is linked; someone referred again after a closed (won or lost) enquiry gets a new one.
-    const open = matching.find((r) => r.stage !== EnquiryStage.WON && r.stage !== EnquiryStage.LOST) ?? null;
-    const closed = open ? null : (matching[0] ?? null);
-    const enquiry = open;
+    // A4b: the open enquiry is found by the same rule as the enquiry form (name + date of birth, name +
+    // postcode, or NHS number); staff decide what to do with it. Someone referred again after a closed
+    // (won or lost) enquiry gets a new one.
+    const [open] = await findOpenEnquiryMatches(this.prisma, {
+      firstName: first,
+      lastName: last,
+      dateOfBirth: dob,
+      postcode: t(e.person.postcode),
+      nhsNumber: t(e.person.nhsNumber),
+    });
+    const closed = open ? null : (matching.find((r) => r.stage === EnquiryStage.WON || r.stage === EnquiryStage.LOST) ?? null);
+    const tz = open ? await loadOperationalTimeZone(this.prisma) : null;
+    const enquiry = open
+      ? {
+          id: open.id,
+          referenceNumber: open.referenceNumber,
+          notice: openEnquiryNotice(open, (iso) => formatDayInZone(iso, tz!)),
+          check: { id: open.id, referenceNumber: open.referenceNumber, stage: open.stage, openedAt: open.openedAt, match: open.match },
+        }
+      : null;
     const sus = await this.prisma.serviceUser.findMany({
       where: { ...name, deletedAt: null },
       select: { id: true, firstName: true, lastName: true, dateOfBirth: true, address: { select: { postcode: true } } },
@@ -952,7 +1023,7 @@ export class ReferralAutomationService {
     });
     const su = sus.find((r) => matches(r.dateOfBirth, r.address?.postcode)) ?? null;
     return {
-      enquiry: enquiry ? { id: enquiry.id, referenceNumber: enquiry.referenceNumber } : null,
+      enquiry,
       closedEnquiry: closed ? { referenceNumber: closed.referenceNumber, stage: closed.stage } : null,
       serviceUser: su ? { id: su.id, name: `${su.firstName} ${su.lastName}` } : null,
     };

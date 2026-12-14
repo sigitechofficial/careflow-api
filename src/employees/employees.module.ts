@@ -1,3 +1,4 @@
+import { VisitTimingThresholdsModule } from '../scheduling/visit-timing-thresholds.module';
 import { Module } from '@nestjs/common';
 import { EmployeesController } from './employees.controller';
 import { EmployeesService } from './employees.service';
@@ -9,7 +10,7 @@ import { OrganisationGeneralSettingsModule } from '../organisation-general-setti
 import { ComplianceReportsModule } from '../compliance-reports/compliance-reports.module';
 
 @Module({
-  imports: [AuditLogsModule, ScheduleLifecycleImpactModule, OrganisationGeneralSettingsModule, ComplianceReportsModule],
+  imports: [VisitTimingThresholdsModule, AuditLogsModule, ScheduleLifecycleImpactModule, OrganisationGeneralSettingsModule, ComplianceReportsModule],
   controllers: [EmployeesController],
   providers: [EmployeesService, EmployeePortalAccountsService, EmployeeVisitsService],
   exports: [EmployeesService, EmployeePortalAccountsService, EmployeeVisitsService],

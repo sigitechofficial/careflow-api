@@ -20,6 +20,7 @@ import {
   formatUkWeekdayShort,
 } from '../common/utils/uk-date-label.util';
 import { resolveAllocationWindow } from '../job-allocations/allocation-window.util';
+import { isNotDeliveredStatus } from '../scheduling/visit-status-groups.util';
 
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
@@ -167,8 +168,11 @@ export class EmployeeAppScheduleService {
         job.requiredCarers ?? 1,
         job.allocations.length,
       );
+      const notDelivered =
+        isNotDeliveredStatus(primaryVisit?.status) || isNotDeliveredStatus(job.status);
       const statusTag = buildStatusTag({
         status: uiStatus,
+        notDelivered,
         requiredCarers,
         careTypeName: su.careType?.name ?? null,
         scheduledStart,
@@ -193,6 +197,7 @@ export class EmployeeAppScheduleService {
         timeRange,
         subtitle: `${periodLabel} · ${timeRange}`,
         status: uiStatus,
+        deliveryStatus: notDelivered ? ('not_delivered' as const) : null,
         statusTag,
         requiredCarers,
         durationMinutes: durationMinutes(startAt, endAt, job.estimatedDurationMinutes),
@@ -322,8 +327,10 @@ function mapUiStatus(
   if (
     jobStatus === ScheduledJobStatus.COMPLETED ||
     jobStatus === ScheduledJobStatus.PARTIALLY_COMPLETED ||
+    jobStatus === ScheduledJobStatus.NOT_DELIVERED ||
     visitStatus === ScheduledVisitStatus.COMPLETED ||
-    visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED
+    visitStatus === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
+    visitStatus === ScheduledVisitStatus.NOT_DELIVERED
   ) {
     return 'completed';
   }
@@ -341,12 +348,17 @@ function mapUiStatus(
 
 function buildStatusTag(input: {
   status: ScheduleUiStatus;
+  /** Finished as NOT_DELIVERED (D1): still `completed`, labelled for what happened. */
+  notDelivered?: boolean;
   requiredCarers: number;
   careTypeName: string | null;
   scheduledStart: string;
 }): { id: string; label: string; tone: Tone } {
   if (input.status === 'in_progress') {
     return { id: 'in_progress', label: 'In progress', tone: 'warning' };
+  }
+  if (input.status === 'completed' && input.notDelivered) {
+    return { id: 'not_delivered', label: 'Not delivered', tone: 'danger' };
   }
   if (input.status === 'completed') {
     return { id: 'completed', label: 'Done', tone: 'success' };

@@ -146,6 +146,7 @@ export class PayItemsService {
       const from = new Date(at.getTime() - 52 * 7 * DAY_MS);
       const recons = await this.prisma.visitReconciliation.findMany({
         where: {
+          supersededByResetId: null,
           employeeId: query.employeeId,
           payableAmount: { not: null },
           payableMinutes: { gt: 0 },

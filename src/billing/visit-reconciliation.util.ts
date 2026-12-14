@@ -196,6 +196,8 @@ export function detectVisitExceptions(input: {
   const completing =
     visit.status === ScheduledVisitStatus.COMPLETED ||
     visit.status === ScheduledVisitStatus.PARTIALLY_COMPLETED ||
+    // Not delivered bills exactly as before D1, when it was saved as COMPLETED.
+    visit.status === ScheduledVisitStatus.NOT_DELIVERED ||
     Boolean(visit.actualStartDateTime && visit.actualEndDateTime);
 
   if (completing && !visit.actualStartDateTime) {
@@ -205,7 +207,11 @@ export function detectVisitExceptions(input: {
     });
   }
 
-  if (visit.status === ScheduledVisitStatus.COMPLETED && !visit.actualEndDateTime) {
+  if (
+    (visit.status === ScheduledVisitStatus.COMPLETED ||
+      visit.status === ScheduledVisitStatus.NOT_DELIVERED) &&
+    !visit.actualEndDateTime
+  ) {
     exceptions.push({
       code: FinanceExceptionCode.MISSING_CHECK_OUT,
       message: 'No check-out time recorded for this visit',
@@ -362,6 +368,30 @@ export function listPayBlockingCodes(exceptions: DetectedException[]): FinanceEx
  * pay and charge use the full planned window (fixed ≤60 and hourly/pro-rata >60).
  * UNDERRUN / early-leave flags stay independent of this snap.
  */
+/**
+ * PAY2 (D42): how short a visit may be and still be paid / charged its planned length. Separate
+ * for carer pay and client charge, each the smaller of a number of minutes and a % of the visit.
+ * Before, both reused the punctuality tolerance (late-alert minutes first), so a 30-minute visit
+ * with a 20-minute late alert was paid and charged in full after 14 minutes.
+ */
+export type ShortVisitTolerance = { pay: number; charge: number };
+
+/** Minutes allowed for one side; null minutes = off (actual time always), null % = no cap. */
+export function shortVisitToleranceMinutes(
+  plannedMinutes: number,
+  minutes: number | null,
+  percent: number | null,
+): number {
+  if (minutes == null || !(minutes > 0)) return 0;
+  if (percent == null) return Math.floor(minutes);
+  return Math.max(0, Math.min(Math.floor(minutes), Math.floor((plannedMinutes * percent) / 100)));
+}
+
+function toleranceOf(t: number | ShortVisitTolerance | null | undefined): ShortVisitTolerance {
+  if (t == null) return { pay: 0, charge: 0 };
+  return typeof t === 'number' ? { pay: t, charge: t } : t;
+}
+
 export function isDurationShortfallWithinTolerance(input: {
   plannedStartDateTime: Date;
   plannedEndDateTime: Date;
@@ -398,7 +428,7 @@ export function resolveDefaultApprovedWindows(input: {
    * Org/slot punctuality tolerance (minutes). Early leave / short duration within this
    * still pays and charges the full planned visit length. Defaults to 0 (no snap).
    */
-  durationToleranceMinutes?: number | null;
+  durationToleranceMinutes?: number | ShortVisitTolerance | null;
 }): {
   approvedPayStart: Date;
   approvedPayEnd: Date;
@@ -462,37 +492,28 @@ export function resolveDefaultApprovedWindows(input: {
     };
   }
 
-  // Early leave / short visit within tolerance → full planned pay + charge duration.
-  if (
+  // Early leave / short visit within tolerance → planned length, decided separately for pay and charge.
+  const tol = toleranceOf(durationToleranceMinutes);
+  const within = (minutes: number) =>
     isDurationShortfallWithinTolerance({
       plannedStartDateTime,
       plannedEndDateTime: plannedEnd,
       actualStartDateTime,
       actualEndDateTime,
-      durationToleranceMinutes: durationToleranceMinutes ?? 0,
-    })
-  ) {
-    return {
-      approvedPayStart: plannedStartDateTime,
-      approvedPayEnd: plannedEnd,
-      approvedBillStart: plannedStartDateTime,
-      approvedBillEnd: plannedEnd,
-    };
-  }
+      durationToleranceMinutes: minutes,
+    });
 
-  const payStart = actualStartDateTime ?? plannedStartDateTime;
-  const payEnd = actualEndDateTime ?? plannedEnd;
+  const pay = within(tol.pay)
+    ? { approvedPayStart: plannedStartDateTime, approvedPayEnd: plannedEnd }
+    : {
+        approvedPayStart: actualStartDateTime ?? plannedStartDateTime,
+        approvedPayEnd: actualEndDateTime ?? plannedEnd,
+      };
+  const bill = within(tol.charge)
+    ? { approvedBillStart: plannedStartDateTime, approvedBillEnd: plannedEnd }
+    : resolveBillWindow(plannedStartDateTime, plannedEnd, actualStartDateTime, actualEndDateTime ?? plannedEnd);
 
-  return {
-    approvedPayStart: payStart,
-    approvedPayEnd: payEnd,
-    ...resolveBillWindow(
-      plannedStartDateTime,
-      plannedEnd,
-      actualStartDateTime,
-      actualEndDateTime ?? plannedEnd,
-    ),
-  };
+  return { ...pay, ...bill };
 }
 
 /**

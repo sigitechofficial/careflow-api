@@ -1,3 +1,4 @@
+import { IsUkPhone } from '../../../common/validators/uk-phone.validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
@@ -33,6 +34,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 
@@ -441,6 +443,19 @@ export class CreateServiceUserFromQuoteDto {
   @IsOptional()
   @IsBoolean()
   createCarePackage?: boolean;
+
+  @ApiPropertyOptional({ description: 'A4: create a new person even though a likely duplicate exists' })
+  @IsOptional()
+  @IsBoolean()
+  confirmDuplicate?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'RP-12: a manager starting care before the care-start readiness checks are met gives the reason (needs service_users.care_start.override).',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  overrideReason?: string;
 }
 
 /** The funder's approval of an accepted quote: their funding reference and a short note. */
@@ -645,4 +660,61 @@ export class ReconcileLegacyQuoteDto {
   @IsString()
   @MaxLength(1000)
   note!: string;
+}
+
+/** Who pays the client share: the paying person or family, for invoices (never the referrer). */
+export class SetClientPayerDto {
+  @ApiProperty({ maxLength: 160 })
+  @IsString()
+  @MaxLength(160)
+  name!: string;
+
+  @ApiProperty({ maxLength: 80, description: 'Relationship to the person: Self, Daughter, Son, Deputy, Attorney…' })
+  @IsString()
+  @MaxLength(80)
+  relationship!: string;
+
+  @ApiPropertyOptional({ maxLength: 200 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  email?: string | null;
+
+  @ApiPropertyOptional({ maxLength: 40 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  @IsUkPhone()
+  phone?: string | null;
+
+  @ApiProperty({ maxLength: 200 })
+  @IsString()
+  @MaxLength(200)
+  addressLine1!: string;
+
+  @ApiPropertyOptional({ maxLength: 200 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  addressLine2?: string | null;
+
+  @ApiPropertyOptional({ maxLength: 100 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  town?: string | null;
+
+  @ApiProperty({ maxLength: 12 })
+  @IsString()
+  @MaxLength(12)
+  postcode!: string;
+}
+
+/** Why the client pays although the enquiry says a council / NHS / direct payment funds the care. */
+export class ClientPaysReasonDto {
+  @ApiProperty({ minLength: 10, maxLength: 1000 })
+  @IsString()
+  @MinLength(10)
+  @MaxLength(1000)
+  reason!: string;
 }

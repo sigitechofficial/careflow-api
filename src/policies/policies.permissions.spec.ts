@@ -4,6 +4,7 @@ import { ANY_PERMISSIONS_KEY, PERMISSIONS_KEY } from '../common/decorators/permi
 import { IS_PUBLIC_KEY } from '../common/decorators/public.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
+import { roleKeysForNames } from '../common/auth/system-roles.test-harness';
 
 function runGuard(required: string[], user: Partial<RequestUser> | undefined) {
   const reflector = {
@@ -27,6 +28,7 @@ const staffUser = (permissions: string[], roles: string[] = ['Manager']): Reques
   id: 'user-1',
   email: 'user@test',
   roles,
+  roleKeys: roleKeysForNames(roles),
   permissions,
   accountKind: 'user',
 });

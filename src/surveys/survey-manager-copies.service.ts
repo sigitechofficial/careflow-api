@@ -2,7 +2,6 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { Prisma, SurveyStatus, SurveyTargetKind, type Survey } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
-import { IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -30,6 +29,7 @@ import {
   type ManagerCopyPlan,
   type ManagerTeam,
 } from './survey-manager-copies.util';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 
 const fullName = (p: { firstName?: string | null; lastName?: string | null } | null | undefined) =>
@@ -178,7 +178,7 @@ export class SurveyManagerCopiesService {
         select: {
           userId: true,
           roleId: true,
-          role: { select: { name: true, rolePermissions: { select: { permission: { select: { key: true } } } } } },
+          role: { select: { name: true, systemKey: true, rolePermissions: { select: { permission: { select: { key: true } } } } } },
         },
       }),
       // When each staff record last named its supervisor (the supervision audit trail).
@@ -199,7 +199,7 @@ export class SurveyManagerCopiesService {
     // Each copy leaves out the manager it rates (accessPolicy.excludeUserIds), so only an admin, who
     // always keeps access, could see the answers to their own copy.
     const access = new Set(
-      roles.filter((r) => r.role.name === IDENTITY_ROLE.SUPER_ADMIN || r.role.name === IDENTITY_ROLE.ADMIN).map((r) => r.userId),
+      roles.filter((r) => r.role.systemKey === SYSTEM_ROLE.SUPER_ADMIN || r.role.systemKey === SYSTEM_ROLE.ADMIN).map((r) => r.userId),
     );
     return managers.map((m) => ({
       managerUserId: m.id,

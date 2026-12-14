@@ -34,6 +34,8 @@ export type InitialAssessmentPdfData = {
   reviewNotes: string | null;
   generatedAt: string;
   generatedBy: string | null;
+  /** Organisation IANA zone for every printed date and time (RC17). */
+  timeZone: string;
   includeSecureFields: boolean;
   sections: InitialAssessmentPdfSection[];
   consentSummary: string[];
@@ -108,6 +110,7 @@ export function buildInitialAssessmentPdfData(params: {
   submittedByName: string | null;
   reviewedByName: string | null;
   generatedByName: string | null;
+  timeZone: string;
   includeSecureFields: boolean;
   sectionRows: {
     sectionNumber: number;
@@ -279,6 +282,7 @@ export function buildInitialAssessmentPdfData(params: {
     reviewedBy: params.reviewedByName,
     reviewNotes: params.submission.reviewNotes,
     generatedAt: new Date().toISOString(),
+    timeZone: params.timeZone,
     generatedBy: params.generatedByName,
     includeSecureFields: params.includeSecureFields,
     sections,

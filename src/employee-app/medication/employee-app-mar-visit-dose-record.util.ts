@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client';
+import { MedicationAdministrationStatus, type Prisma } from '@prisma/client';
 import { formatHmInTimeZone } from '../../common/utils/operational-day.util';
 import {
   dueTimeFallsInHmWindow,
@@ -6,12 +6,13 @@ import {
 } from '../../service-user-visit-plans/visit-medication-window.util';
 
 /**
- * Finds the record a carer already saved for one dose on one visit, so a re-save
- * from the app ("Update") replaces it instead of adding a second record.
+ * Finds the current (not superseded) record a carer already saved for one scheduled dose on
+ * one visit. A different outcome saved for that dose is a correction: a new record that
+ * supersedes this one (see mar-record.util). PRN doses are never matched: every PRN dose given
+ * is its own record.
  *
  * Scheduled dose: same visit + medicine + administration time. The time is matched
  * by schedule id or due time, because editing a medicine recreates its schedule rows.
- * PRN: the app keeps one PRN entry per medicine per visit.
  */
 export function visitDoseRecordWhere(input: {
   serviceUserId: string;
@@ -26,6 +27,7 @@ export function visitDoseRecordWhere(input: {
     visitId: input.visitId,
     isPrn: input.isPrn,
     deletedAt: null,
+    supersededAt: null,
   };
   if (input.isPrn || !input.schedule) return base;
   return {
@@ -37,6 +39,14 @@ export function visitDoseRecordWhere(input: {
     ],
   };
 }
+
+/**
+ * RT6 (run 27): a record that gives a visit dose an outcome (given, refused, held, not given, missed).
+ * Pending and cancelled records do not. The MAR list and the clock-out check both use this.
+ */
+export const VISIT_DOSE_HAS_OUTCOME: Prisma.MedicationAdministrationEventWhereInput = {
+  status: { notIn: [MedicationAdministrationStatus.PENDING, MedicationAdministrationStatus.CANCELLED] },
+};
 
 /** Columns needed to decide which visit dose a saved record belongs to. */
 export const VISIT_DOSE_RECORD_SELECT = {

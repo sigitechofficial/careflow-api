@@ -9,9 +9,12 @@ import { EcmEvaluationService } from './ecm-evaluation.service';
 import { JobHandler } from '../jobs/job-handler.registry';
 import { JobRunner, runCronTick } from '../jobs/job-runner.service';
 import { jobSuccess, type JobOutcome } from '../jobs/job-run.types';
+import { SafeguardingMissedVisitAlertsService } from '../safeguarding/safeguarding-missed-visit-alerts.service';
+import { VisitAlertsService } from '../notifications/visit-alerts.service';
 
 const CLOSED: ScheduledJobStatus[] = [
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.CANCELLED,
   ScheduledJobStatus.CALLED_OFF,
   ScheduledJobStatus.MISSED,
@@ -30,6 +33,8 @@ export class EcmMissedVisitDetectionJob {
     private readonly prisma: PrismaService,
     private readonly evaluation: EcmEvaluationService,
     @Optional() private readonly jobRunner?: JobRunner,
+    @Optional() private readonly safeguardingAlerts?: SafeguardingMissedVisitAlertsService,
+    @Optional() private readonly visitAlerts?: VisitAlertsService,
   ) {}
 
   @Cron('*/5 * * * *', { timeZone: 'UTC' })
@@ -69,7 +74,7 @@ export class EcmMissedVisitDetectionJob {
     });
 
     if (candidates.length === 0) {
-      return jobSuccess({ candidates: 0, evaluated: 0 });
+      return jobSuccess({ candidates: 0, evaluated: 0, ...(await this.alertSafeguarding()), ...(await this.sweepAlerts()) });
     }
 
     let evaluated = 0;
@@ -81,6 +86,33 @@ export class EcmMissedVisitDetectionJob {
     this.logger.log(
       `ECM missed-visit scan: evaluated ${evaluated}/${candidates.length} candidate job(s)`,
     );
-    return jobSuccess({ candidates: candidates.length, evaluated });
+    return jobSuccess({ candidates: candidates.length, evaluated, ...(await this.alertSafeguarding()), ...(await this.sweepAlerts()) });
+  }
+
+  /**
+   * Safety net: resolve open visit alerts that stopped being true through a path that did not
+   * reconcile them itself (cancelled, called off, removed, checked in on another device).
+   */
+  private async sweepAlerts(): Promise<{ alertsResolved?: number }> {
+    if (!this.visitAlerts) return {};
+    try {
+      const { resolved } = await this.visitAlerts.sweepOpen();
+      return { alertsResolved: resolved };
+    } catch (err) {
+      this.logger.warn(`Visit alert sweep failed: ${String(err)}`);
+      return {};
+    }
+  }
+
+  /** Tell safeguarding managers about visits newly on the missed-visit review list (never fails the scan). */
+  private async alertSafeguarding(): Promise<{ safeguardingAlerted?: number }> {
+    if (!this.safeguardingAlerts) return {};
+    try {
+      const { alerted } = await this.safeguardingAlerts.alertNewMissedVisits();
+      return { safeguardingAlerted: alerted };
+    } catch (err) {
+      this.logger.warn(`Safeguarding missed-visit alerts failed: ${String(err)}`);
+      return {};
+    }
   }
 }

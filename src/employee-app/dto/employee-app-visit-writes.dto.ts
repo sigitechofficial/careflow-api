@@ -96,6 +96,21 @@ export class EmployeeAppTaskChecklistItemDto {
 }
 
 export class EmployeeAppSaveTaskDto {
+  @ApiPropertyOptional({
+    enum: ['GIVEN', 'DECLINED', 'NOT_ASKED'],
+    description: 'TK8: consent for a consent-flagged task, when the office asks per task',
+  })
+  @IsOptional()
+  @IsIn(['GIVEN', 'DECLINED', 'NOT_ASKED'])
+  consent?: 'GIVEN' | 'DECLINED' | 'NOT_ASKED';
+
+  @ApiPropertyOptional({
+    description: 'TK3: the carer confirmed a reading above the office\'s per-entry maximum',
+  })
+  @IsOptional()
+  @IsBoolean()
+  confirmedOutOfRange?: boolean;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -261,6 +276,33 @@ export class EmployeeAppMedicationAdminDto {
   witnessEmployeeId?: string;
 
   @ApiPropertyOptional({
+    description:
+      'Required when changing a scheduled dose already recorded on this visit (min 10 characters). The original record is kept and marked superseded.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  correctionReason?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'MD9: why a PRN dose is given inside its minimum gap or over its 24-hour maximum (min 10 characters). Only accepted when PRN_LIMIT_RULE is "Allow with a reason"; otherwise the dose gets 409 PRN_TOO_SOON / PRN_MAX_REACHED.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  prnOverrideReason?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Required when a scheduled dose is given outside its window and Settings › Medication recording asks for a reason (409 MAR_TIMING_REASON_REQUIRED). Min 10 characters; the office is told.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  timingExceptionReason?: string;
+
+  @ApiPropertyOptional({
     description: 'Required when a controlled drug is given with no witness',
     enum: ['SINGLE_CARER_VISIT', 'NO_ONE_ELSE_PRESENT', 'OTHER'],
   })
@@ -284,6 +326,13 @@ export class EmployeeAppMedicationAdminDto {
 }
 
 export class EmployeeAppObservationWriteDto {
+  @ApiPropertyOptional({
+    description: 'TK3: the carer confirmed a reading above the office\'s per-entry maximum',
+  })
+  @IsOptional()
+  @IsBoolean()
+  confirmedOutOfRange?: boolean;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -717,6 +766,14 @@ export class EmployeeAppIncidentInjuryDto {
 }
 
 export class EmployeeAppIncidentDto {
+  @ApiPropertyOptional({
+    description:
+      'BM5: the body-map entry this incident is reported from; the two are linked (clears its "missing incident link").',
+  })
+  @IsOptional()
+  @IsUUID()
+  bodyMapRecordId?: string;
+
   @ApiProperty()
   @IsString()
   @MaxLength(128)

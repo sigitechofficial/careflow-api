@@ -268,7 +268,7 @@ describe('Phase 3B — publication, version control & lifecycle', () => {
             getClass: () => ServiceUserCarePlansController,
             switchToHttp: () => ({
               getRequest: () => ({
-                user: { roles: ['Care Coordinator'], permissions },
+                user: { roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'], permissions },
               }),
             }),
           }) as unknown as ExecutionContext;

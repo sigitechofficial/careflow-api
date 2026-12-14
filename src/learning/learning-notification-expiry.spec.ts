@@ -47,7 +47,8 @@ describe('Certificate expiry warnings (once each)', () => {
       expect.objectContaining({
         recipientUserIds: ['manager-1'],
         title: 'Carer certificate expiring',
-        message: expect.stringContaining(`Grace Mensah's "Moving and handling" certificate (LC-1) expires on`),
+        // The course, not the internal certificate number (NTF-028).
+        message: expect.stringContaining(`Grace Mensah's "Moving and handling" certificate expires on`),
         metadata: expect.objectContaining({ eventType: 'CERTIFICATE_EXPIRING_MANAGER' }),
       }),
     );

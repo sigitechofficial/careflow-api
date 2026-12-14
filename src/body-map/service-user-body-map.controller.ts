@@ -6,10 +6,13 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { AnyPermission } from '../common/decorators/permissions.decorator';
 import { BodyMapService } from './body-map.service';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Body Map')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('serviceUserId')
 @Controller('service-users/:serviceUserId/body-map')
 export class ServiceUserBodyMapController {
   constructor(private readonly service: BodyMapService) {}
@@ -49,10 +52,11 @@ export class ServiceUserBodyMapController {
   @AnyPermission('service_users.body_map.review', 'service_users.body_map.close')
   @ApiOperation({ summary: 'Dismiss a body map governance alert' })
   dismissAlert(
+    @Param('serviceUserId') serviceUserId: string,
     @Param('alertId') alertId: string,
     @CurrentUser() user: RequestUser,
   ) {
-    return this.service.dismissAlert(user.id, alertId);
+    return this.service.dismissAlert(user.id, serviceUserId, alertId);
   }
 
   @Get('export')

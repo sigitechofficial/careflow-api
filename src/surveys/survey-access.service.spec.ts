@@ -31,7 +31,7 @@ function setup(row = survey()) {
   return { prisma, audit, alerts, service: new SurveyAccessService(prisma, audit as any, orgScope as any, alerts as any) };
 }
 
-const admin: any = { id: 'a1', roles: ['Admin'], permissions: ['surveys.manage'] };
+const admin: any = { id: 'a1', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: ['surveys.manage'] };
 const hr = { restricted: true, ownerKeys: ['HR_MANAGER'] };
 
 describe('SurveyAccessService.update', () => {
@@ -62,7 +62,7 @@ describe('SurveyAccessService.update', () => {
   it('refuses a threshold below 5 where answers are given without a name, and anyone but an admin or the maker', async () => {
     const { service } = setup();
     await expect(service.update(admin, 's1', { responses: hr, results: hr, reportingThreshold: 3 } as any)).rejects.toThrow(/at least 5/);
-    const other: any = { id: 'x', roles: ['Manager'], permissions: ['surveys.manage'] };
+    const other: any = { id: 'x', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: ['surveys.manage'] };
     await expect(service.update(other, 's1', { responses: hr, results: hr } as any)).rejects.toThrow(/Only an admin or the person who made/);
   });
 });
@@ -82,7 +82,7 @@ describe('SurveyAccessService.recordExport (results downloaded)', () => {
 
   it('is refused (so nothing is downloaded) for someone the results are not for', async () => {
     const { audit, service } = setup(survey({ accessPolicy: { responses: { restricted: true, ownerKeys: [], roleIds: [], userIds: [] }, results: { restricted: true, ownerKeys: [], roleIds: [], userIds: [] } } }));
-    const officeUser: any = { id: 'o1', roles: ['Care Coordinator'], permissions: ['surveys.read'] };
+    const officeUser: any = { id: 'o1', roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'], permissions: ['surveys.read'] };
     await expect(service.recordExport(officeUser, 's1', { kind: 'RESULTS_CSV' })).rejects.toThrow(/limited to particular people/);
     expect(audit.logAudit).not.toHaveBeenCalled();
   });

@@ -29,6 +29,10 @@ import {
 import { LearningMeService } from './learning-me.service';
 import { LearningCompletionService } from './learning-completion.service';
 import {
+  buildFailedAttemptFeedback,
+  resolveFailedAttemptFeedbackMode,
+} from './learning-failed-attempt-feedback.util';
+import {
   quizIsRequired,
   quizLockReason,
   quizOutOfTries,
@@ -690,7 +694,42 @@ export class LearningCarerAppService {
         quiz?.maximumAttempts == null
           ? null
           : Math.max(0, quiz.maximumAttempts - used),
+      feedback: result.passed
+        ? null
+        : await this.failedAttemptFeedback(assignmentId, quizId, result.attemptId),
     });
+  }
+
+  /** LN4: what the carer sees after this failed attempt (the course's setting, else Learning settings). */
+  private async failedAttemptFeedback(assignmentId: string, quizId: string, attemptId: string) {
+    const [assignment, settings] = await Promise.all([
+      this.prisma.learningAssignment.findUnique({
+        where: { id: assignmentId },
+        select: { course: { select: { failedAttemptFeedback: true } } },
+      }),
+      this.prisma.learningSettings.findFirst({ select: { defaultFailedAttemptFeedback: true } }),
+    ]);
+    const mode = resolveFailedAttemptFeedbackMode(
+      assignment?.course?.failedAttemptFeedback ?? null,
+      settings?.defaultFailedAttemptFeedback ?? null,
+    );
+    if (mode === 'SCORE_ONLY') return null;
+    const [questions, answers] = await Promise.all([
+      this.prisma.learningAssessmentQuestion.findMany({
+        where: { assessmentId: quizId },
+        orderBy: { displayOrder: 'asc' },
+        select: {
+          id: true,
+          questionType: true,
+          options: { select: { id: true, isCorrect: true }, orderBy: { displayOrder: 'asc' } },
+        },
+      }),
+      this.prisma.learningAssessmentAnswer.findMany({
+        where: { assessmentAttemptId: attemptId },
+        select: { questionId: true, isCorrect: true },
+      }),
+    ]);
+    return buildFailedAttemptFeedback({ mode, passed: false, questions, answers });
   }
 
   private async statusOf<T extends object>(

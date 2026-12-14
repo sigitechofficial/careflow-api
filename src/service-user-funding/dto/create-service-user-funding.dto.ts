@@ -1,3 +1,4 @@
+import { IsUkPhone } from '../../common/validators/uk-phone.validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
@@ -15,7 +16,6 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { FundingStatus } from '../enums/funding-status.enum';
 
 export class CreateServiceUserFundingDto {
   @ApiProperty()
@@ -33,10 +33,6 @@ export class CreateServiceUserFundingDto {
   @IsUUID()
   fundingRouteId?: string | null;
 
-  @ApiPropertyOptional({ enum: FundingStatus })
-  @IsOptional()
-  @IsEnum(FundingStatus)
-  status?: FundingStatus;
 
   @ApiPropertyOptional({ maxLength: 150 })
   @IsOptional()
@@ -137,6 +133,7 @@ export class CreateServiceUserFundingDto {
   @IsOptional()
   @IsString()
   @MaxLength(40)
+  @IsUkPhone()
   billingContactPhone?: string | null;
 
   @ApiPropertyOptional({ maxLength: 200, description: 'Invoice billing address line 1' })

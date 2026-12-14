@@ -177,6 +177,7 @@ export async function attachTimeSensitiveToTimelineJobs<T extends TimelineJobLik
       where: {
         serviceUserId: { in: suIds },
         deletedAt: null,
+        supersededAt: null,
         OR: [
           { scheduledDateTime: { gte: bounds.start, lte: bounds.end } },
           { actualDateTime: { gte: bounds.start, lte: bounds.end } },
@@ -191,11 +192,12 @@ export async function attachTimeSensitiveToTimelineJobs<T extends TimelineJobLik
       },
     }),
     prisma.scheduledVisitTaskCompletion.findMany({
-      where: { scheduledJobId: { in: jobIds } },
+      where: { supersededByResetId: null, scheduledJobId: { in: jobIds } },
       select: {
         scheduledJobId: true,
         assignmentId: true,
         isCompleted: true,
+        outcome: true,
         completedAt: true,
       },
     }),
@@ -298,7 +300,9 @@ export async function attachTimeSensitiveToTimelineJobs<T extends TimelineJobLik
       if (!placed.some((p) => p.assignmentId === assignment.id)) continue
       if (!visitTaskMatchesDay(assignment, dayDate, dayDate)) continue
       const completion = completionByJobAssignment.get(`${job.id}:${assignment.id}`)
-      const given = completion?.isCompleted ? (completion.completedAt ?? null) : null
+      // A declined time-sensitive task was not given (TK4).
+      const given =
+        completion?.isCompleted && completion.outcome !== 'DECLINED' ? (completion.completedAt ?? null) : null
       const taskDueHm = assignment.dueTime?.trim() || null
       const taskDue = taskDueHm
         ? combineOperationalDateAndHm(day, taskDueHm, timeZone)

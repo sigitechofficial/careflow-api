@@ -20,10 +20,13 @@ import { CreateMedicationReviewDto } from './dto/create-medication-review.dto';
 import { UpdateMedicationReviewDto } from './dto/update-medication-review.dto';
 import { ApiSimpleDeleteResultDto } from '../common/dto/api-error-response.dto';
 import { MedicationReviewDto } from './dto/medication-review-response.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Medication Reviews')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medication-reviews')
 export class MedicationReviewsController {
   constructor(private readonly service: MedicationReviewsService) {}

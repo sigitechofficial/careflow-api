@@ -13,6 +13,7 @@ const minimalData: InitialAssessmentPdfData = {
   submissionId: '00000000-0000-4000-8000-000000000001',
   status: 'REVIEWED',
   generatedAt: '2026-06-02T12:00:00.000Z',
+  timeZone: 'Europe/London',
   includeSecureFields: false,
   sections: [],
   consentSummary: [],

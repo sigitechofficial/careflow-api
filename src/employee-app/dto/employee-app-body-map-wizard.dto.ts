@@ -6,8 +6,10 @@ import {
   IsISO8601,
   IsNumber,
   IsObject,
+  IsIn,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
@@ -201,6 +203,19 @@ export class EmployeeAppBodyMapWizardActionDto {
 
 /** Admin-parity wizard submit — one POST after all steps (Type → Location → Observation → Cause → Action). */
 export class EmployeeAppBodyMapWizardSubmitDto {
+  @ApiPropertyOptional({
+    description:
+      'BM-R2: "Review existing concern": the record being reviewed (from wizard.existingConcerns). The entry is saved as an update on that record, not a new mark.',
+  })
+  @IsOptional()
+  @IsUUID()
+  existingRecordId?: string;
+
+  @ApiPropertyOptional({ enum: ['IMPROVING', 'UNCHANGED', 'WORSENING', 'RESOLVED'] })
+  @IsOptional()
+  @IsIn(['IMPROVING', 'UNCHANGED', 'WORSENING', 'RESOLVED'])
+  existingConditionStatus?: 'IMPROVING' | 'UNCHANGED' | 'WORSENING' | 'RESOLVED';
+
   @ApiProperty({ type: EmployeeAppBodyMapMarkerDto })
   @ValidateNested()
   @Type(() => EmployeeAppBodyMapMarkerDto)

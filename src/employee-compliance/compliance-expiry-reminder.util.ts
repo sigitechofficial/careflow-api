@@ -45,5 +45,5 @@ export function expiryText(daysLeft: number, expiryLabel: string): string {
   if (daysLeft < 0) return `expired on ${expiryLabel}`;
   if (daysLeft === 0) return 'expires today';
   if (daysLeft === 1) return 'expires tomorrow';
-  return `expires in ${daysLeft} days (${expiryLabel})`;
+  return `expires in ${daysLeft} days, on ${expiryLabel}`;
 }

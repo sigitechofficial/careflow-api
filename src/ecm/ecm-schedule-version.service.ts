@@ -5,6 +5,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { humaniseCode } from '../notifications/notification-kinds';
 import { EcmAuditService } from './ecm-audit.service';
 import {
   deriveScheduleTimingFlags,
@@ -182,7 +183,7 @@ export class EcmScheduleVersionService {
       eventType: EcmAuditEventType.SCHEDULE_VERSION_CREATED,
       scheduledJobId: input.scheduledJobId,
       actorUserId: input.changedById,
-      summary: `Schedule revision v${versionNumber} (${changeClass})`,
+      summary: `Schedule changed (version ${versionNumber}): ${humaniseCode(changeClass).toLowerCase()}`,
       detail: {
         versionNumber,
         changeClass,

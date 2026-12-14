@@ -1,4 +1,5 @@
 import { homeAccessMethodLabel } from '../service-user-addresses/home-access.constants';
+import { revealKeySafeCode } from '../service-user-addresses/key-safe.util';
 
 type AddressLike = {
   addressLine1?: string | null;
@@ -39,7 +40,8 @@ export type EmployeeAppKeySafePayload = {
 export function employeeAppKeySafePayload(addr?: AddressLike | null): EmployeeAppKeySafePayload | null {
   if (!addr || addr.deletedAt) return null;
   const address = formatEmployeeAppAddressLine(addr);
-  const code = trimOrNull(addr.keySafeNumber);
+  // The carer's visit-time access path (RP-41): the stored code is encrypted and read in plain text here.
+  const code = revealKeySafeCode(addr.keySafeNumber);
   const accessNote = trimOrNull(addr.accessInstructions);
   const accessMethod = trimOrNull(addr.accessMethod);
   const accessMethodLabel = homeAccessMethodLabel(accessMethod);

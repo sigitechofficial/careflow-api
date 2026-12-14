@@ -22,10 +22,13 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserPhotosService } from './service-user-photos.service';
 import { UploadServiceUserPhotoDto } from './dto/upload-service-user-photo.dto';
 import { serviceUserPhotoUploadOptions } from './photo-upload.config';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Photos')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/photo')
 export class ServiceUserPhotosController {
   constructor(private readonly service: ServiceUserPhotosService) {}

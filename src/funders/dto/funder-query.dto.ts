@@ -13,6 +13,14 @@ export class FunderQueryDto {
   @IsUUID()
   fundingTypeId?: string;
 
+  @ApiPropertyOptional({
+    description:
+      "Also include this person's own private payer account (their Funding tab). Private payer accounts are never listed otherwise.",
+  })
+  @IsOptional()
+  @IsUUID()
+  serviceUserId?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @Type(() => Boolean)

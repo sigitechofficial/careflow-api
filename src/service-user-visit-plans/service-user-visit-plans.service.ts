@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import {
   AllocationStatus,
   CarerVisitPushKind,
@@ -12,6 +12,8 @@ import {
 import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
 import { groupRotaGeneratedCarerPushes } from './visit-plan-rota-carer-push.util';
 import { PrismaService } from '../prisma/prisma.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -23,12 +25,7 @@ import { CreateVisitPlanDto } from './dto/create-visit-plan.dto';
 import { UpdateVisitPlanDto } from './dto/update-visit-plan.dto';
 import { GenerateVisitPlanScheduleDto } from './dto/generate-visit-plan-schedule.dto';
 import { VisitPlanSlotDto } from './dto/visit-plan-slot.dto';
-import {
-  defaultVisitPlanSlotsFromRounds,
-  normalizeVisitPlanSlotCode,
-  slotLabel,
-  type MedicationRoundCatalogRow,
-} from './visit-plan-slot-defaults';
+import { defaultVisitPlanSlotsFromRounds, normalizeVisitPlanSlotCode, type MedicationRoundCatalogRow, visitPlanSlotName } from './visit-plan-slot-defaults';
 import { mergeSlotSchedulingOptions } from './visit-plan-slot-options.defaults';
 import { buildSlotsFromPreferredVisitTimes } from './visit-plan-from-assessment.util';
 import { SuggestVisitPlanCarersDto } from './dto/suggest-visit-plan-carers.dto';
@@ -64,6 +61,7 @@ import {
   operationalDayBounds,
   operationalTodayIso,
 } from '../common/utils/operational-day.util';
+import { formatUkDayMonthInZone } from '../common/utils/uk-date-label.util';
 import { weekdayIndexInTimeZone } from '../scheduling/schedule-date-range.util';
 import {
   CARER_NO_CONTRACTED_HOURS_MESSAGE,
@@ -91,7 +89,8 @@ import {
 import { buildVisitPlanOccurrence } from './visit-plan-generate-occurrence.util';
 import { activeServiceUserAbsenceWhere, calendarDayUtcNoon } from '../service-user-absences/active-absence.util';
 import { computeGenerationStart, maxAllowedBackfillDays } from './visit-plan-slot-carer-resolve.util';
-import { CARER_ROTA_CONFLICT_MESSAGE } from './visit-carer-rota-conflict.util';
+import { CARER_ROTA_CONFLICT_MESSAGE, findRotaConflictsByEmployee } from './visit-carer-rota-conflict.util';
+import { loadCarerOccupiedWindows } from '../job-allocations/carer-occupied-windows.util';
 import {
   evaluateAllocationRuleHits,
   skillKeywordsForVisitPlanSlot,
@@ -112,7 +111,6 @@ import {
 } from './visit-plan-slot-carer-sync.util';
 import { collectCarerPatternConflicts, employmentToPatternContext, type EmployeePatternContext, type SlotCarerPatternInput } from './visit-plan-carer-job-fit.util';
 import { VisitPlanCarerSyncPatternPreviewDto } from './dto/visit-plan-carer-sync-pattern-preview.dto';
-import { clearServiceUserVisitPlansAndRota, clearVisitPlansAndRota } from './clear-visit-plans-and-rota.util';
 import {
   resolveGlobalAssignedEmployeeIds,
   slotAssignedEmployeeIds,
@@ -161,8 +159,13 @@ import type {
   VisitPlanReturnImpactPreviewQueryDto,
   VisitPlanSkipImpactPreviewQueryDto,
 } from './dto/visit-plan-impact-preview.dto';
+import { hoursAboveQuote, quotedWeeklyHours } from '../crm/quotations/quoted-hours.util';
+import { utcDayIso, visitPlanActivationStart, visitPlanCareStartsOn } from './visit-plan-care-start.util';
+import { personEnquiryOrder } from '../crm/person-enquiry.util';
 
 const planInclude = {
+  // Care starts on the later of the plan start and the person's Service Start Date.
+  serviceUser: { select: { serviceStartDate: true } },
   slots: {
     orderBy: { sortOrder: 'asc' as const },
     include: {
@@ -240,6 +243,7 @@ export class ServiceUserVisitPlansService {
     private readonly allocationCompliance: AllocationComplianceService,
     private readonly hoursApprovals: EmployeeHoursApprovalsService,
     private readonly carerHours: CarerWeeklyHoursService,
+    private readonly careStart: CareStartReadinessService,
     @Optional() private readonly carerPush?: CarerVisitPushHook,
   ) {}
 
@@ -297,6 +301,9 @@ export class ServiceUserVisitPlansService {
       status: row.status,
       effectiveFrom: row.effectiveFrom.toISOString(),
       effectiveTo: row.effectiveTo?.toISOString() ?? null,
+      /** YYYY-MM-DD: no visit is made or shown before this day (later of effectiveFrom and Service Start Date). */
+      careStartsOn: utcDayIso(visitPlanCareStartsOn(row.effectiveFrom, row.serviceUser?.serviceStartDate)),
+      serviceStartDate: row.serviceUser?.serviceStartDate ? utcDayIso(row.serviceUser.serviceStartDate) : null,
       weeklyContractedHours: row.weeklyContractedHours,
       numberOfCarers: row.numberOfCarers,
       sourceSubmissionId: row.sourceSubmissionId,
@@ -324,7 +331,8 @@ export class ServiceUserVisitPlansService {
       slots: (row.slots ?? []).map((s) => ({
         id: s.id,
         slotCode: s.slotCode,
-        label: slotLabel(s.medicationRoundCode ?? s.slotCode, roundNameByCode),
+        label: visitPlanSlotName(s, roundNameByCode),
+        visitName: s.visitName,
         daysOfWeek: s.daysOfWeek,
         plannedStartTime: s.plannedStartTime,
         plannedEndTime: s.plannedEndTime,
@@ -415,6 +423,7 @@ export class ServiceUserVisitPlansService {
         row.plannedEndTime <= row.plannedStartTime ? VisitPlanSlotKind.OVERNIGHT : VisitPlanSlotKind.STANDARD;
       return {
         ...row,
+        visitName: null,
         slotKind,
         nightDuty: resolveVisitPlanNightDuty({ ...row, slotKind }),
         slotEffectiveFrom: null,
@@ -474,6 +483,7 @@ export class ServiceUserVisitPlansService {
         requiredCarers: input?.requiredCarers ?? defaults.requiredCarers,
         isEnabled: input?.isEnabled ?? defaults.isEnabled,
         medicationRoundCode: input?.medicationRoundCode ?? defaults.medicationRoundCode,
+        visitName: input?.visitName?.trim() || null,
         notes: input?.notes?.trim() ?? '',
         sortOrder: defaults.sortOrder ?? index,
         linkedCarePlanFormIds: input?.linkedCarePlanFormIds ?? [],
@@ -512,6 +522,7 @@ export class ServiceUserVisitPlansService {
       requiredCarers: slot.requiredCarers,
       isEnabled: slot.isEnabled,
       medicationRoundCode: slot.medicationRoundCode,
+      visitName: slot.visitName,
       notes: slot.notes,
       scheduleFrequency: slot.scheduleFrequency,
       repeatEvery: slot.repeatEvery,
@@ -589,6 +600,7 @@ export class ServiceUserVisitPlansService {
       id: string;
       slotCode: string;
       medicationRoundCode: string | null;
+      visitName: string | null;
       plannedStartTime: string;
       plannedEndTime: string;
       durationMinutes: number | null;
@@ -617,7 +629,7 @@ export class ServiceUserVisitPlansService {
       if (toMinutes <= fromMinutes) continue;
       out.push({
         slotId: a.id,
-        slotLabel: slotLabel(b.medicationRoundCode ?? b.slotCode, roundNameByCode),
+        slotLabel: visitPlanSlotName(b, roundNameByCode),
         fromStart: b.plannedStartTime.slice(0, 5),
         fromEnd: b.plannedEndTime.slice(0, 5),
         fromMinutes,
@@ -1107,7 +1119,9 @@ export class ServiceUserVisitPlansService {
       }
       const parentalLeave = parentalLeaveByEmployee.get(emp.id);
       if (parentalLeave && !ruleHits.some((h) => h.key === 'carer_on_leave' && h.block)) {
-        const fmt = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+        // Leave dates in the organisation's zone, not the server's (RC17).
+        const leaveTimeZone = await this.orgSettings.getOperationalTimezone();
+        const fmt = (d: Date) => formatUkDayMonthInZone(d, leaveTimeZone);
         ruleHits.push({
           key: 'carer_on_leave',
           message: `On ${parentalLeave.absenceType.toLowerCase()} leave ${fmt(parentalLeave.fromDateTime)} – ${fmt(parentalLeave.toDateTime)}`,
@@ -1219,7 +1233,12 @@ export class ServiceUserVisitPlansService {
         scheduledJob: {
           deletedAt: null,
           scheduledStartDateTime: { gte: weekStart, lt: weekEnd },
-          visits: { some: { status: ScheduledVisitStatus.COMPLETED } },
+          // Worked time, as before D1 (not-delivered visits were saved as COMPLETED).
+          visits: {
+            some: {
+              status: { in: [ScheduledVisitStatus.COMPLETED, ScheduledVisitStatus.NOT_DELIVERED] },
+            },
+          },
         },
       },
       select: {
@@ -1255,11 +1274,6 @@ export class ServiceUserVisitPlansService {
     if (!employeeIds.length) return conflicts;
 
     const timeZone = await this.orgSettings.getOperationalTimezone();
-    const activeStatuses: AllocationStatus[] = [
-      AllocationStatus.PENDING_CONFIRMATION,
-      AllocationStatus.ALLOCATED,
-      AllocationStatus.CONFIRMED,
-    ];
 
     if (dto.scheduledDate) {
       const window = visitPlanSuggestJobWindow(
@@ -1269,43 +1283,14 @@ export class ServiceUserVisitPlansService {
         timeZone,
       );
       if (!window) return conflicts;
-
-      const { jobStart, jobEnd } = window;
-      const rows = await this.prisma.jobAllocation.findMany({
-        where: {
-          employeeId: { in: employeeIds },
-          deletedAt: null,
-          isActive: true,
-          status: { in: activeStatuses },
-          ...(dto.excludeScheduledJobId
-            ? { scheduledJobId: { not: dto.excludeScheduledJobId } }
-            : {}),
-          scheduledJob: {
-            deletedAt: null,
-            isActive: true,
-            AND: [
-              { scheduledStartDateTime: { lt: jobEnd } },
-              {
-                OR: [{ scheduledEndDateTime: { gt: jobStart } }, { scheduledEndDateTime: null }],
-              },
-            ],
-          },
-        },
-        select: {
-          employeeId: true,
-          scheduledJob: { select: { jobName: true } },
-        },
-        take: 500,
-      });
-
-      for (const row of rows) {
-        const jobName = row.scheduledJob.jobName;
-        const list = conflicts.get(row.employeeId) ?? [];
-        if (!list.includes(jobName)) list.push(jobName);
-        conflicts.set(row.employeeId, list);
-      }
-
-      return conflicts;
+      // Same occupancy rules as allocation (finished: actual times; cancelled/missed: free).
+      return findRotaConflictsByEmployee(
+        this.prisma,
+        employeeIds,
+        window.jobStart,
+        window.jobEnd,
+        dto.excludeScheduledJobId,
+      );
     }
 
     const slotDays = [...new Set(dto.daysOfWeek ?? [])];
@@ -1317,49 +1302,24 @@ export class ServiceUserVisitPlansService {
     ).start;
     const rangeEnd = visitPlanPatternRotaLookaheadEnd(rangeStart, timeZone);
 
-    const rows = await this.prisma.jobAllocation.findMany({
-      where: {
-        employeeId: { in: employeeIds },
-        deletedAt: null,
-        isActive: true,
-        status: { in: activeStatuses },
-        ...(dto.excludeScheduledJobId
-          ? { scheduledJobId: { not: dto.excludeScheduledJobId } }
-          : {}),
-        scheduledJob: {
-          deletedAt: null,
-          isActive: true,
-          scheduledStartDateTime: { gte: rangeStart, lt: rangeEnd },
-        },
-      },
-      select: {
-        employeeId: true,
-        scheduledJob: {
-          select: {
-            jobName: true,
-            scheduledStartDateTime: true,
-            scheduledEndDateTime: true,
-            serviceUserId: true,
-            visits: {
-              select: { visitPlanSlot: { select: { slotCode: true } } },
-            },
-          },
-        },
-      },
+    const windows = await loadCarerOccupiedWindows(this.prisma, {
+      employeeIds,
+      from: rangeStart,
+      to: rangeEnd,
+      excludeScheduledJobId: dto.excludeScheduledJobId,
       take: 500,
     });
 
-    for (const row of rows) {
-      const job = row.scheduledJob;
+    for (const window of windows) {
       // The visit being edited already has rota jobs for its carers — those are not a clash.
       const isThisVisit =
-        job.serviceUserId === serviceUserId &&
-        job.visits.some((v) => v.visitPlanSlot?.slotCode === dto.slotCode);
+        window.serviceUserId === serviceUserId &&
+        window.visitPlanSlotCodes.includes(dto.slotCode);
       if (isThisVisit) continue;
       if (
         !scheduledJobOverlapsVisitPlanSlot({
-          jobStart: job.scheduledStartDateTime,
-          jobEnd: job.scheduledEndDateTime,
+          jobStart: window.start,
+          jobEnd: window.end,
           slotDaysOfWeek: slotDays,
           plannedStartTime: dto.plannedStartTime,
           plannedEndTime: dto.plannedEndTime,
@@ -1369,9 +1329,9 @@ export class ServiceUserVisitPlansService {
         continue;
       }
 
-      const list = conflicts.get(row.employeeId) ?? [];
-      if (!list.includes(job.jobName)) list.push(job.jobName);
-      conflicts.set(row.employeeId, list);
+      const list = conflicts.get(window.employeeId) ?? [];
+      if (!list.includes(window.jobName)) list.push(window.jobName);
+      conflicts.set(window.employeeId, list);
     }
 
     return conflicts;
@@ -1571,6 +1531,18 @@ export class ServiceUserVisitPlansService {
     serviceUserId: string,
     dto: CreateVisitPlanDto,
     meta?: RequestAuditMeta,
+    /**
+     * RP-13 / RP-14 (internal callers only, never from the request body): where the plan comes from.
+     * `onboarding` marks the admission's one draft package (a partial unique index allows one);
+     * `hoursFromAgreement` means the weekly hours are the accepted quote's, so they become the
+     * person's hours (synced and audited) instead of having to match hours set before the agreement.
+     */
+    origin?: {
+      sourceEnquiryQuotationId?: string | null;
+      sourceEnquiryQuotationVersionId?: string | null;
+      onboarding?: boolean;
+      hoursFromAgreement?: boolean;
+    },
   ) {
     await this.ensureServiceUser(serviceUserId);
     const weeklyContractedHours = assertWeeklyContractedHoursForCreate(dto.weeklyContractedHours);
@@ -1582,7 +1554,7 @@ export class ServiceUserVisitPlansService {
     const created = await this.prisma.$transaction(async (tx) => {
       // A new plan starts from the service user's current weekly hours; changing them needs approval.
       const currentHours = await currentServiceUserWeeklyHours(tx, serviceUserId);
-      if (currentHours != null && !sameWeeklyHours(currentHours, weeklyContractedHours)) {
+      if (!origin?.hoursFromAgreement && currentHours != null && !sameWeeklyHours(currentHours, weeklyContractedHours)) {
         throw new BadRequestException(
           `Weekly contracted hours must match the service user's current hours (${currentHours}h). ${SERVICE_USER_HOURS_NEED_APPROVAL_MESSAGE}`,
         );
@@ -1595,6 +1567,9 @@ export class ServiceUserVisitPlansService {
           weeklyContractedHours,
           numberOfCarers: dto.numberOfCarers ?? 1,
           sourceSubmissionId: dto.sourceSubmissionId ?? null,
+          sourceEnquiryQuotationId: origin?.sourceEnquiryQuotationId ?? null,
+          sourceEnquiryQuotationVersionId: origin?.sourceEnquiryQuotationVersionId ?? null,
+          onboarding: origin?.onboarding === true,
           reviewDueAt: dto.reviewDueAt ? new Date(dto.reviewDueAt) : null,
           notes: dto.notes?.trim() ?? '',
           createdById: userId,
@@ -1854,6 +1829,7 @@ export class ServiceUserVisitPlansService {
       id: string;
       slotCode: string;
       medicationRoundCode: string | null;
+      visitName: string | null;
       plannedStartTime: string;
       plannedEndTime: string;
       durationMinutes: number | null;
@@ -1889,7 +1865,7 @@ export class ServiceUserVisitPlansService {
         return [
           {
             slotId: a.id,
-            slotLabel: slotLabel(a.medicationRoundCode ?? a.slotCode, roundNameByCode),
+            slotLabel: visitPlanSlotName(a, roundNameByCode),
             fromStart: b.plannedStartTime.slice(0, 5),
             fromEnd: b.plannedEndTime.slice(0, 5),
             toStart: a.plannedStartTime.slice(0, 5),
@@ -2079,6 +2055,7 @@ export class ServiceUserVisitPlansService {
             requiredCarers: slot.requiredCarers,
             isEnabled: slot.isEnabled,
             medicationRoundCode: slot.medicationRoundCode,
+            visitName: slot.visitName,
             assignedEmployeeIds: slot.assignedEmployeeIds,
             carerAssignments: slot.carerAssignments?.map((a) => ({
               employeeId: a.employeeId,
@@ -2095,7 +2072,7 @@ export class ServiceUserVisitPlansService {
       .filter((slot) => slot.isEnabled)
       .map((slot) => ({
         slotCode: slot.slotCode,
-        slotLabel: slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode),
+        slotLabel: visitPlanSlotName(slot, roundNameByCode),
         daysOfWeek: slot.daysOfWeek,
         plannedStartTime: slot.plannedStartTime,
         plannedEndTime: slot.plannedEndTime,
@@ -2224,6 +2201,20 @@ export class ServiceUserVisitPlansService {
 
   async previewActivateScheduleImpact(serviceUserId: string, planId: string) {
     await this.ensureServiceUser(serviceUserId);
+    // The day care would start if activated now (shown as "Care starts on …"; staff may change it).
+    const plan = await this.getPlanOrThrow(serviceUserId, planId);
+    const careStart =
+      plan.status === VisitPlanStatus.DRAFT
+        ? visitPlanActivationStart({
+            draftEffectiveFrom: plan.effectiveFrom,
+            serviceStartDate: plan.serviceUser.serviceStartDate,
+            today: await this.opsTodayUtc(),
+          }).start
+        : visitPlanCareStartsOn(plan.effectiveFrom, plan.serviceUser.serviceStartDate);
+    const careStartInfo = {
+      careStartsOn: utcDayIso(careStart),
+      serviceStartDate: plan.serviceUser.serviceStartDate ? utcDayIso(plan.serviceUser.serviceStartDate) : null,
+    };
     const otherActive = await this.prisma.serviceUserVisitPlan.findMany({
       where: {
         serviceUserId,
@@ -2236,6 +2227,7 @@ export class ServiceUserVisitPlansService {
     if (!otherActive.length) {
       return {
         data: {
+          ...careStartInfo,
           otherActivePlans: [],
           scheduleImpact: { jobsCancelled: 0, jobsUnallocated: 0, jobIds: [] },
         },
@@ -2249,6 +2241,7 @@ export class ServiceUserVisitPlansService {
     });
     return {
       data: {
+        ...careStartInfo,
         otherActivePlans: otherActive.map((p) => ({
           id: p.id,
           effectiveFrom: p.effectiveFrom.toISOString(),
@@ -2299,6 +2292,7 @@ export class ServiceUserVisitPlansService {
       enabledSlots: enabledSlots.map((s) => slotAsWithRelations(s)),
       scheduleAnchor: plan.effectiveFrom,
       planEffectiveTo: plan.effectiveTo,
+      serviceStartDate: plan.serviceUser.serviceStartDate,
       bankHolidayDates,
       absenceDays: new Set(),
       timeZone,
@@ -2337,7 +2331,7 @@ export class ServiceUserVisitPlansService {
       toDate: skipDay,
       scope: { visitPlanSlotId: slotId },
     });
-    return { data: { scheduleImpact, slotLabel: slotLabel(slot.medicationRoundCode ?? slot.slotCode) } };
+    return { data: { scheduleImpact, slotLabel: visitPlanSlotName(slot) } };
   }
 
   async previewReturnScheduleImpact(
@@ -2414,20 +2408,6 @@ export class ServiceUserVisitPlansService {
     };
   }
 
-  async clearAllVisitPlansAndRota(dryRun: boolean) {
-    const result = await clearVisitPlansAndRota(this.prisma, { dryRun });
-    return {
-      data: {
-        dryRun,
-        counts: result.counts,
-        deleted: result.deleted ?? null,
-      },
-      message: dryRun
-        ? 'Dry run — visit plans and rota counts only'
-        : 'Visit plans and rota cleared for all service users',
-    };
-  }
-
   /** Refuses a backfill over the organisation limit (Settings → Dom Care); returns that limit. */
   private async assertBackfillWithinOrgLimit(backfillDays: number): Promise<number> {
     const orgMax = await this.orgSettings.getMaxBackfillDays();
@@ -2442,37 +2422,6 @@ export class ServiceUserVisitPlansService {
       );
     }
     return orgMax;
-  }
-
-  /** One service user's visit plans and rota only (Reset rota → this service user). Others are not touched. */
-  async clearServiceUserVisitPlansAndRota(
-    userId: string,
-    serviceUserId: string,
-    dryRun: boolean,
-    meta?: RequestAuditMeta,
-  ) {
-    const su = await this.ensureServiceUser(serviceUserId);
-    const name = `${su.firstName} ${su.lastName}`.trim();
-    const result = await clearServiceUserVisitPlansAndRota(this.prisma, serviceUserId, { dryRun });
-    if (!dryRun) {
-      await this.audit.logAudit({
-        userId,
-        module: AuditModule.SERVICE_USER,
-        action: AuditAction.SERVICE_USER_VISIT_PLANS_AND_ROTA_CLEARED,
-        recordType: 'ServiceUser',
-        recordId: serviceUserId,
-        newValues: { deleted: result.deleted },
-        metadata: { serviceUserId, serviceUserName: name },
-        ipAddress: meta?.ipAddress,
-        userAgent: meta?.userAgent,
-      });
-    }
-    return {
-      data: { dryRun, serviceUserId, serviceUserName: name, counts: result.counts, deleted: result.deleted ?? null },
-      message: dryRun
-        ? `Dry run — ${name}'s visit plans and rota counts only`
-        : `Visit plans and rota cleared for ${name}`,
-    };
   }
 
   private async loadBankHolidayDateKeys(from: Date, to: Date, backfillDays: number): Promise<Set<string>> {
@@ -2529,12 +2478,89 @@ export class ServiceUserVisitPlansService {
     return ended;
   }
 
+  /**
+   * RP-14: the accepted quote that agrees this package's hours: the version the package was made
+   * from, else the person's source enquiry's accepted quote. Its weekly hours (quoted-hours.util)
+   * against the package's: the declared weekly contracted hours or, when higher, the enabled visits'
+   * weekly minutes. Above the quote → 409 QUOTED_HOURS_EXCEEDED, unless a manager with
+   * service_users.care_start.override gives a reason of the care-start policy length (audited).
+   */
+  private async assertWithinQuotedHours(
+    tx: Prisma.TransactionClient,
+    actor: RequestUser,
+    serviceUserId: string,
+    plan: { id: string; weeklyContractedHours: string | null; sourceEnquiryQuotationVersionId?: string | null; slots: Array<{ isEnabled: boolean; daysOfWeek: number[]; durationMinutes?: number | null; plannedStartTime: string; plannedEndTime: string; repeatEvery?: number | null; slotKind?: string | null }> },
+    reason: string | null | undefined,
+    meta?: RequestAuditMeta,
+  ) {
+    const versionId =
+      plan.sourceEnquiryQuotationVersionId ??
+      (await tx.enquiry.findFirst({
+        // A4: the latest enquiry of this person that has an accepted quote.
+        where: { convertedServiceUserId: serviceUserId, deletedAt: null, acceptedQuotationVersionId: { not: null } },
+        orderBy: personEnquiryOrder,
+        select: { acceptedQuotationVersionId: true },
+      }))
+        ?.acceptedQuotationVersionId ??
+      null;
+    if (!versionId) return;
+    const version = await tx.enquiryQuotationVersion.findFirst({
+      where: { id: versionId, status: 'ACCEPTED' },
+      select: { id: true, versionNumber: true, weeklyCoverageMinutes: true, patterns: { select: { durationMinutes: true, frequency: true, daysOfWeek: true } }, quotation: { select: { quotationNumber: true } } },
+    });
+    if (!version) return;
+    const quoted = quotedWeeklyHours(version);
+    const minutesOf = (sl: (typeof plan.slots)[number]) => {
+      if (sl.durationMinutes) return sl.durationMinutes;
+      const [sh, sm] = sl.plannedStartTime.split(':').map(Number);
+      const [eh, em] = sl.plannedEndTime.split(':').map(Number);
+      return (((eh * 60 + em) - (sh * 60 + sm)) + 1440) % 1440;
+    };
+    const slotHours =
+      plan.slots
+        .filter((sl) => sl.isEnabled && sl.slotKind !== 'ONE_OFF')
+        .reduce((sum, sl) => sum + (minutesOf(sl) * sl.daysOfWeek.length) / Math.max(1, sl.repeatEvery ?? 1), 0) / 60;
+    const planHours = Math.max(Number(plan.weeklyContractedHours) || 0, slotHours);
+    const over = hoursAboveQuote(planHours, quoted);
+    if (over == null) return;
+    const label = `${version.quotation.quotationNumber} V${version.versionNumber}`;
+    const detail = `This care package is ${Math.round(planHours * 100) / 100}h a week; the accepted quote ${label} agreed ${quoted}h (${over}h more).`;
+    const why = reason?.trim();
+    if (!why) {
+      throw new ConflictException({
+        code: 'QUOTED_HOURS_EXCEEDED',
+        message: `${detail} Bring the visits within the quote, revise the quote with the client, or (a manager) activate with a reason.`,
+        quotedHours: quoted,
+        planHours: Math.round(planHours * 100) / 100,
+        canOverride: actor.permissions?.includes('service_users.care_start.override') ?? false,
+      });
+    }
+    if (!actor.permissions?.includes('service_users.care_start.override')) {
+      throw new ForbiddenException('Only a manager with the care-start override permission can activate a package above the quoted hours');
+    }
+    const min = (await this.careStart.policy(tx)).overrideReasonMinLength;
+    if (why.length < min) throw new BadRequestException(`Give a reason of at least ${min} characters for going above the quoted hours`);
+    await this.audit.logAudit({
+      tx,
+      userId: actor.id,
+      module: AuditModule.SERVICE_USER,
+      action: AuditAction.VISIT_PLAN_QUOTED_HOURS_OVERRIDDEN,
+      recordType: 'ServiceUserVisitPlan',
+      recordId: plan.id,
+      description: `Care package activated above the quoted hours: ${detail}`,
+      metadata: { serviceUserId, quotationVersionId: version.id, quotedHours: quoted, planHours, reason: why },
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+    });
+  }
+
   async activate(
     userId: string,
     serviceUserId: string,
     planId: string,
     meta?: RequestAuditMeta,
     dto?: ActivateVisitPlanDto,
+    actor?: RequestUser,
   ) {
     const plan = await this.getPlanOrThrow(serviceUserId, planId);
     if (plan.status !== VisitPlanStatus.DRAFT && plan.status !== VisitPlanStatus.SUSPENDED) {
@@ -2546,6 +2572,19 @@ export class ServiceUserVisitPlansService {
     }
     const wasSuspended = plan.status === VisitPlanStatus.SUSPENDED;
     const reactivationNote = dto?.reactivationReason?.trim() || '';
+    // A draft keeps its planned start (e.g. the accepted quote's start date): activating it never
+    // brings care forward to today. Re-activating a suspended package keeps its original start.
+    let draftStart: Date | null = null;
+    if (!wasSuspended) {
+      const resolved = visitPlanActivationStart({
+        draftEffectiveFrom: plan.effectiveFrom,
+        serviceStartDate: plan.serviceUser.serviceStartDate,
+        today: await this.opsTodayUtc(),
+        chosen: dto?.careStartsOn ? this.parseDateOnly(dto.careStartsOn, 'careStartsOn') : null,
+      });
+      if (resolved.error) throw new BadRequestException(resolved.error);
+      draftStart = resolved.start;
+    }
 
     const otherActivePlans = await this.prisma.serviceUserVisitPlan.findMany({
       where: {
@@ -2559,6 +2598,37 @@ export class ServiceUserVisitPlansService {
 
     const activationWarnings: string[] = [];
     const result = await this.prisma.$transaction(async (tx) => {
+      // RP-12: activating a care package starts care. The person must be one who is rostered (never
+      // Pre-admission, Deceased, Discharged or Inactive) and care-start readiness must be met, or a
+      // manager overrides the unmet hard gates with a reason (recorded and audited in this transaction).
+      const locked = await this.careStart.lockServiceUser(tx, serviceUserId);
+      if (CareStartReadinessService.isNeverRosteredStatus(locked.statusCode)) {
+        throw new ConflictException({
+          code: 'CARE_START_STATUS',
+          // C5: the admin offers "Make active" for a Pre-admission person.
+          statusCode: locked.statusCode,
+          message:
+            locked.statusCode === 'PRE_ADMISSION'
+              ? 'Make the person active before activating their care package (Pre-admission people are not put on the rota).'
+              : 'This person is not receiving care (deceased, discharged or inactive); their care package cannot be activated.',
+        });
+      }
+      await this.careStart.assertCanStartCare(tx, actor ?? ({ id: userId, permissions: [] } as unknown as RequestUser), serviceUserId, {
+        context: 'VISIT_PLAN_ACTIVATION',
+        override: { reason: dto?.overrideReason },
+        meta,
+      });
+      // RP-14: the package may not go above the weekly hours the client agreed on the accepted quote
+      // unless a manager with the override permission gives a reason (audited in this transaction).
+      await this.assertWithinQuotedHours(tx, actor ?? ({ id: userId, permissions: [] } as unknown as RequestUser), serviceUserId, plan, dto?.quotedHoursOverrideReason, meta);
+      // Claim the plan in the state it was read in, so two activations (or an edit) cannot both win.
+      const claimed = await tx.serviceUserVisitPlan.updateMany({
+        where: { id: planId, status: plan.status, deletedAt: null },
+        data: { updatedById: userId },
+      });
+      if (!claimed.count) {
+        throw new ConflictException('This visit plan changed while you were activating it. Reload and try again.');
+      }
       await tx.serviceUserVisitPlan.updateMany({
         where: {
           serviceUserId,
@@ -2572,7 +2642,7 @@ export class ServiceUserVisitPlansService {
         where: { id: planId },
         data: {
           status: VisitPlanStatus.ACTIVE,
-          ...(plan.status === VisitPlanStatus.DRAFT ? { effectiveFrom: new Date() } : {}),
+          ...(draftStart ? { effectiveFrom: draftStart } : {}),
           effectiveTo: null,
           approvedById: userId,
           approvedAt: new Date(),
@@ -3024,6 +3094,50 @@ export class ServiceUserVisitPlansService {
     const preferred = submission.answers.find((a) =>
       isPreferredVisitTimesFieldKey(a.question.metadata as Prisma.JsonValue),
     );
+
+    // RP-14: one onboarding care package per admission. When the accepted quote already made it, the
+    // assessment does not make a second, contradicting draft: its preferred times and the hours on
+    // record are noted on the existing draft (and the timeline of the plan), for the manager to
+    // compare before activating. The quote stays the agreement for the hours.
+    const onboarding = await this.prisma.serviceUserVisitPlan.findFirst({
+      where: { serviceUserId, onboarding: true, status: VisitPlanStatus.DRAFT, deletedAt: null },
+      select: { id: true, notes: true, weeklyContractedHours: true, sourceSubmissionId: true },
+    });
+    if (onboarding) {
+      const seeds = buildSlotsFromPreferredVisitTimes(preferred?.selectedOptions ?? null, 1, rounds);
+      const times = seeds.map((x) => `${x.plannedStartTime}–${x.plannedEndTime} (${x.daysOfWeek.length} day${x.daysOfWeek.length === 1 ? '' : 's'})`);
+      const note = [
+        `Initial assessment ${submissionId.slice(0, 8)} reviewed ${new Date().toISOString().slice(0, 10)}:`,
+        times.length ? `preferred visit times ${times.join(', ')}` : 'no preferred visit times recorded',
+        `— compare with this package (${onboarding.weeklyContractedHours ?? '?'}h a week, from the agreement) before activating.`,
+      ].join(' ');
+      await this.prisma.$transaction(async (tx) => {
+        await tx.serviceUserVisitPlan.update({
+          where: { id: onboarding.id },
+          data: {
+            notes: [onboarding.notes?.trim(), note].filter(Boolean).join('\n'),
+            ...(onboarding.sourceSubmissionId ? {} : { sourceSubmissionId: submissionId }),
+            updatedById: userId,
+          },
+        });
+        await this.audit.logAudit({
+          tx,
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_VISIT_PLAN_UPDATED,
+          recordType: 'ServiceUserVisitPlan',
+          recordId: onboarding.id,
+          description: 'Initial assessment noted on the onboarding care package (no second draft made)',
+          metadata: { serviceUserId, submissionId, note },
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        });
+      });
+      const full = await this.getPlanOrThrow(serviceUserId, onboarding.id);
+      const roundNameByCode = await this.loadRoundNameMap();
+      return { message: 'Initial assessment noted on the onboarding care package', data: this.mapPlan(full, roundNameByCode), merged: true };
+    }
+
     const dom = await this.prisma.serviceUserDomCare.findUnique({ where: { serviceUserId } });
     const weeklyContractedHours = dom?.weeklyContractedHours?.trim() ?? '';
     if (!weeklyContractedHours) {
@@ -3063,6 +3177,7 @@ export class ServiceUserVisitPlansService {
         })),
       },
       meta,
+      { onboarding: true },
     );
   }
 
@@ -3092,6 +3207,9 @@ export class ServiceUserVisitPlansService {
     if (plan.status !== VisitPlanStatus.ACTIVE) {
       throw new BadRequestException('Only active visit plans can generate scheduled visits');
     }
+    // RP-12: never rostered while Pre-admission (or not receiving care), nor with an unmet hard
+    // care-start gate that no manager has overridden.
+    await this.careStart.assertCanRoster(this.prisma, serviceUserId);
 
     const from = this.parseDateOnly(dto.fromDate, 'fromDate');
     const to = this.parseDateOnly(dto.toDate, 'toDate');
@@ -3244,7 +3362,7 @@ export class ServiceUserVisitPlansService {
           endTime: slot.plannedEndTime,
           durationMinutes: visit.durationMinutes,
           requiredCarers: visit.requiredCarers,
-          slotLabel: slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode),
+          slotLabel: visitPlanSlotName(slot, roundNameByCode),
           weekStart,
           weekMinutes: after,
           limitWeeklyHours: hoursLimit,
@@ -3345,6 +3463,7 @@ export class ServiceUserVisitPlansService {
           const occurrence = buildVisitPlanOccurrence(slot, day, scheduleAnchor, planEffectiveTo, {
             extendBeforeEffectiveFromDays: extendBefore,
             timeZone,
+            serviceStartDate: plan.serviceUser.serviceStartDate,
           });
           if (!occurrence) continue;
 
@@ -3449,7 +3568,7 @@ export class ServiceUserVisitPlansService {
                 scheduleBatchId: batch.id,
                 scheduleAreaId: dto.scheduleAreaId ?? null,
                 serviceUserId,
-                jobName: `${slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
+                jobName: `${visitPlanSlotName(slot, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
                 scheduledStartDateTime: start,
                 scheduledEndDateTime: end,
                 estimatedDurationMinutes: durationMinutes,
@@ -3521,7 +3640,7 @@ export class ServiceUserVisitPlansService {
               scheduleBatchId: batch.id,
               scheduleAreaId: dto.scheduleAreaId ?? null,
               serviceUserId,
-              jobName: `${slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
+              jobName: `${visitPlanSlotName(slot, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
               scheduledStartDateTime: start,
               scheduledEndDateTime: end,
               estimatedDurationMinutes: durationMinutes,
@@ -3555,7 +3674,7 @@ export class ServiceUserVisitPlansService {
             data: {
               scheduledJobId: job.id,
               serviceUserId,
-              visitName: slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode),
+              visitName: visitPlanSlotName(slot, roundNameByCode),
               scheduledStartDateTime: start,
               scheduledEndDateTime: end,
               requiredCarers,
@@ -3956,6 +4075,12 @@ export class ServiceUserVisitPlansService {
     dto: RecordVisitPlanCalendarOutcomeDto,
     meta?: RequestAuditMeta,
   ) {
+    if (String(dto.status) === String(ScheduledVisitStatus.NOT_DELIVERED)) {
+      // D1: not delivered needs a reason and notes, which only Record visit captures.
+      throw new BadRequestException(
+        'Use Record visit to mark care as not delivered, so the reason is recorded.',
+      );
+    }
     const plan = await this.getPlanOrThrow(serviceUserId, planId);
     const slot = plan.slots.find((s) => s.id === dto.visitPlanSlotId);
     if (!slot) throw new BadRequestException('Visit plan slot not found on this plan');
@@ -3966,6 +4091,7 @@ export class ServiceUserVisitPlansService {
     const timeZone = await this.orgSettings.getOperationalTimezone();
     const occurrence = buildVisitPlanOccurrence(slot, day, scheduleAnchor, plan.effectiveTo, {
       timeZone,
+      serviceStartDate: plan.serviceUser.serviceStartDate,
     });
     if (!occurrence) {
       throw new BadRequestException('This visit is not scheduled on the selected date');
@@ -3980,6 +4106,8 @@ export class ServiceUserVisitPlansService {
       where: { id: serviceUserId },
       include: { address: true },
     });
+    // RP-12: a calendar outcome can put a visit on the rota.
+    await this.careStart.assertCanRoster(this.prisma, serviceUserId);
 
     const { start, end, requiredCarers, carerWindows, durationMinutes, isOvernight } = occurrence;
 
@@ -4013,7 +4141,7 @@ export class ServiceUserVisitPlansService {
           data: {
             scheduleBatchId: batch.id,
             serviceUserId,
-            jobName: `${slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
+            jobName: `${visitPlanSlotName(slot, roundNameByCode)} — ${su?.preferredName ?? su?.firstName ?? 'Client'}`,
             scheduledStartDateTime: start,
             scheduledEndDateTime: end,
             estimatedDurationMinutes: durationMinutes,
@@ -4040,7 +4168,7 @@ export class ServiceUserVisitPlansService {
           data: {
             scheduledJobId: job.id,
             serviceUserId,
-            visitName: slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode),
+            visitName: visitPlanSlotName(slot, roundNameByCode),
             scheduledStartDateTime: start,
             scheduledEndDateTime: end,
             requiredCarers,

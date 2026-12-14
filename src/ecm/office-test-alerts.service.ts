@@ -10,7 +10,9 @@ import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EcmAlertService } from './ecm-alert.service';
-import { ecmExceptionQueueHref } from './ecm-urgent-alert.util';
+import { VisitAlertsService, VISIT_SUBJECT } from '../notifications/visit-alerts.service';
+import { lateStartBody, visitAlertHref, visitAlertTitle } from '../notifications/visit-alert-text.util';
+import { VISIT_LATE_START_KIND, ecmKindLabel } from '../notifications/notification-kinds';
 
 type VisitAlert = {
   key: string;
@@ -26,17 +28,17 @@ type VisitAlert = {
 /** Every office alert that can be tried. Labels say what the office sees; each mirrors the real alert. */
 export const OFFICE_TEST_ALERTS: VisitAlert[] = [
   { key: 'CARER_SOS', group: 'Urgent', label: 'Carer SOS', description: 'A carer pressed SOS in the app (pops up for the office).', ecm: { kind: 'CARER_SOS', title: 'Carer SOS', criticality: 'TIME_CRITICAL', needsCarer: true, context: { message: 'Test SOS: please call me back.' } } },
-  { key: 'LEFT_VISIT_AREA', group: 'Urgent', label: 'Carer left the visit area', description: 'The carer moved away from the client’s home during a visit (pops up).', ecm: { kind: 'LEFT_VISIT_AREA', title: 'Carer left visit area', criticality: 'TIME_CRITICAL', needsCarer: true } },
+  { key: 'LEFT_VISIT_AREA', group: 'Urgent', label: 'Carer left the visit area', description: 'The carer moved away from the client’s home during a visit (pops up).', ecm: { kind: 'LEFT_VISIT_AREA', title: 'Carer left the visit area', criticality: 'TIME_CRITICAL', needsCarer: true } },
   { key: 'UNABLE_TO_START', group: 'Urgent', label: 'Unable to start visit', description: 'The carer can’t start the visit (no answer at the door, keys, etc.).', ecm: { kind: 'UNABLE_TO_START', title: 'Unable to start visit', criticality: 'PRIORITY', needsCarer: true, context: { reasonLabel: 'No answer at the door' } } },
   { key: 'WELFARE_ON_ARRIVAL', group: 'Urgent', label: 'Welfare concern on arrival', description: 'The carer found the person unwell, on the floor or not seen, or asked for a manager to review.', ecm: { kind: 'WELFARE_ON_ARRIVAL', title: 'Welfare concern on arrival — Found on the floor', criticality: 'TIME_CRITICAL', needsCarer: true, context: { reasonLabel: 'Found on the floor' } } },
-  { key: 'OUTSIDE_AREA_CHECK_IN_REQUEST', group: 'Urgent', label: 'Manual check-in needs approval', description: 'The carer asks to clock in from outside the visit area (pops up).', ecm: { kind: 'OUTSIDE_AREA_CHECK_IN_REQUEST', title: 'Manual check-in request', criticality: 'PRIORITY', needsCarer: true } },
+  { key: 'OUTSIDE_AREA_CHECK_IN_REQUEST', group: 'Urgent', label: 'Manual check-in needs approval', description: 'The carer asks to check in from outside the visit area (pops up).', ecm: { kind: 'OUTSIDE_AREA_CHECK_IN_REQUEST', title: 'Manual check-in needs approval', criticality: 'PRIORITY', needsCarer: true } },
   { key: 'NFC_TAG_MISMATCH', group: 'Urgent', label: 'Wrong NFC tag scanned', description: 'The carer scanned a tag that isn’t this client’s.', ecm: { kind: 'NFC_TAG_MISMATCH', title: 'Wrong NFC tag scanned', criticality: 'PRIORITY', needsCarer: true } },
-  { key: 'LATE_START', group: 'Visits', label: 'Late visit not started', description: 'A visit past its start time with nobody clocked in.', notification: 'LATE_START' },
-  { key: 'LATE_ARRIVAL', group: 'Visits', label: 'Late arrival', description: 'The carer arrived after the planned start.', ecm: { kind: 'LATE_ARRIVAL', title: 'Late arrival', criticality: 'STANDARD' } },
-  { key: 'VERY_LATE_ARRIVAL', group: 'Visits', label: 'Very late arrival', description: 'The carer arrived well after the planned start.', ecm: { kind: 'VERY_LATE_ARRIVAL', title: 'Very late arrival', criticality: 'PRIORITY' } },
-  { key: 'POTENTIAL_MISSED', group: 'Visits', label: 'Possible missed visit', description: 'Nobody has clocked in and the visit window is closing.', ecm: { kind: 'POTENTIAL_MISSED', title: 'Possible missed visit', criticality: 'PRIORITY' } },
-  { key: 'CONFIRMED_MISSED', group: 'Visits', label: 'Missed visit', description: 'The visit didn’t happen.', ecm: { kind: 'CONFIRMED_MISSED', title: 'Missed visit', criticality: 'TIME_CRITICAL' } },
-  { key: 'MISSING_CHECKOUT', group: 'Visits', label: 'No clock-out', description: 'The carer clocked in but never clocked out.', ecm: { kind: 'MISSING_CHECKOUT', title: 'Missing clock-out', criticality: 'STANDARD' } },
+  { key: 'LATE_START', group: 'Visits', label: 'Late visit not started', description: 'A visit past its start time with nobody checked in.', notification: 'LATE_START' },
+  { key: 'LATE_ARRIVAL', group: 'Visits', label: 'Late arrival', description: 'The carer checked in after the planned start.', ecm: { kind: 'LATE_ARRIVAL', title: 'Late arrival', criticality: 'STANDARD' } },
+  { key: 'VERY_LATE_ARRIVAL', group: 'Visits', label: 'Very late arrival', description: 'The carer checked in well after the planned start.', ecm: { kind: 'VERY_LATE_ARRIVAL', title: 'Very late arrival', criticality: 'PRIORITY' } },
+  { key: 'POTENTIAL_MISSED', group: 'Visits', label: 'Potential missed visit', description: 'Nobody has checked in and the visit window is closing.', ecm: { kind: 'POTENTIAL_MISSED', title: 'Potential missed visit', criticality: 'PRIORITY' } },
+  { key: 'CONFIRMED_MISSED', group: 'Visits', label: 'Confirmed missed visit', description: 'The visit didn’t happen.', ecm: { kind: 'CONFIRMED_MISSED', title: 'Confirmed missed visit', criticality: 'TIME_CRITICAL' } },
+  { key: 'MISSING_CHECKOUT', group: 'Visits', label: 'Missing check-out', description: 'The carer checked in but never checked out.', ecm: { kind: 'MISSING_CHECKOUT', title: 'Missing check-out', criticality: 'STANDARD' } },
   { key: 'SHORT_VISIT', group: 'Visits', label: 'Short visit', description: 'The visit was much shorter than planned.', ecm: { kind: 'SHORT_VISIT', title: 'Short visit', criticality: 'STANDARD' } },
   { key: 'MED_MISSED', group: 'Medication', label: 'Medication missed', description: 'A dose was recorded as missed on the MAR.', notification: 'MED_MISSED' },
   { key: 'MED_REFUSED', group: 'Medication', label: 'Medication refused', description: 'The client refused a dose.', notification: 'MED_REFUSED' },
@@ -57,6 +59,7 @@ export class OfficeTestAlertsService {
     private readonly prisma: PrismaService,
     private readonly alerts: EcmAlertService,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private readonly visitAlerts?: VisitAlertsService,
   ) {}
 
   /** The alerts, where a click on each one opens, the visit they would go on, and how many test alerts are live. */
@@ -139,7 +142,7 @@ export class OfficeTestAlertsService {
           data: {
             scheduledJobId: job.id,
             kind: a.ecm.kind,
-            title: `[TEST] ${a.ecm.title}`,
+            title: `[TEST] ${ecmKindLabel(a.ecm.kind)}`,
             detail: 'Test alert raised from Administration › Test office alerts. Close it or remove all test alerts when done.',
             context: { test: true, ...(a.ecm.needsCarer && carer ? { employeeId: carer.employeeId } : {}), ...(a.ecm.context ?? {}) },
           },
@@ -150,16 +153,22 @@ export class OfficeTestAlertsService {
       }
       if (!this.notifications) continue;
       if (a.notification === 'LATE_START') {
+        // Same words as the real late-start alert, marked as a test.
+        const visit = this.visitAlerts ? await this.visitAlerts.loadVisit(job.id) : null;
+        const display = this.visitAlerts ? await this.visitAlerts.display() : null;
+        if (!visit || !display) continue;
         await this.notifications.notifyUsers({
           recipientUserIds: [userId],
           type: NotificationType.SCHEDULE_UNALLOCATED_VISIT,
-          title: `[TEST] Late visit not started — ${suName}`,
-          message: `${job.jobName} (${fullName}) has not started. This is a test alert.`,
+          title: visitAlertTitle('Late visit not started', visit, true),
+          message: `${lateStartBody(visit, display, new Date())} This is a test alert.`,
           module: NotificationModule.SCHEDULING,
           severity: NotificationSeverity.WARNING,
           recordType: 'ScheduledJob',
           recordId: job.id,
-          metadata: { kind: 'LATE_START', test: true, scheduledJobId: job.id, href: ecmExceptionQueueHref(job.id) },
+          kind: VISIT_LATE_START_KIND,
+          subject: { type: VISIT_SUBJECT, id: job.id },
+          metadata: { kind: 'LATE_START', test: true, scheduledJobId: job.id, href: visitAlertHref(visit, display) },
         });
       } else {
         const med = {
@@ -191,12 +200,26 @@ export class OfficeTestAlertsService {
     };
   }
 
-  /** Removes every test alert: the [TEST] visit exceptions (everyone's) and this person's test notifications. */
+  /**
+   * Removes every test alert: the [TEST] visit exceptions (everyone's), every bell entry raised for
+   * those exceptions (so no one is left with an alert pointing at a deleted exception), and this
+   * person's other test notifications.
+   */
   async clear(userId: string) {
-    const exceptions = await this.prisma.ecmException.deleteMany({ where: { context: { path: ['test'], equals: true } } });
-    const notes = await this.prisma.notification.deleteMany({
-      where: { metadata: { path: ['test'], equals: true }, recipients: { some: { userId } } },
+    const testExceptions = await this.prisma.ecmException.findMany({
+      where: { context: { path: ['test'], equals: true } },
+      select: { id: true },
     });
+    const exceptionIds = testExceptions.map((e) => e.id);
+    const notes = await this.prisma.notification.deleteMany({
+      where: {
+        OR: [
+          ...(exceptionIds.length ? [{ recordType: 'EcmException', recordId: { in: exceptionIds } }] : []),
+          { metadata: { path: ['test'], equals: true }, recipients: { some: { userId } } },
+        ],
+      },
+    });
+    const exceptions = await this.prisma.ecmException.deleteMany({ where: { id: { in: exceptionIds } } });
     return { data: { removedExceptions: exceptions.count, removedNotifications: notes.count, message: `Removed ${exceptions.count} test exception(s) and ${notes.count} test notification(s).` } };
   }
 }

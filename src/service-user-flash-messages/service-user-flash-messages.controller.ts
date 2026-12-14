@@ -30,10 +30,13 @@ import { UpsertFlashMessageDto } from './dto/upsert-flash-message.dto';
 import { ClearFlashMessageDto } from './dto/clear-flash-message.dto';
 import { FlashMessageQueryDto } from './dto/flash-message-query.dto';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Flash Messages')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/flash-message')
 export class ServiceUserFlashMessagesController {
   constructor(private readonly service: ServiceUserFlashMessagesService) {}

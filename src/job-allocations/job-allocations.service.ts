@@ -93,7 +93,13 @@ const ACTIVE_STATUSES: PrismaAllocationStatus[] = [
 /** Lead-carer rules apply to visits that need 2+ carers (single-carer visits unchanged). */
 const MULTI_CARER_MIN = 2;
 
-type WarningView = { type: string; message: string; severity: string; hardBlock?: boolean };
+type WarningView = {
+  type: string;
+  message: string;
+  severity: string;
+  hardBlock?: boolean;
+  conflict?: AllocationWarning['conflict'];
+};
 
 export type TeamCarerCheck = {
   employeeId: string;
@@ -131,6 +137,7 @@ function warningViews(warnings: AllocationWarning[]): WarningView[] {
     message: w.message,
     severity: w.severity,
     ...(w.hardBlock ? { hardBlock: true } : {}),
+    ...(w.conflict ? { conflict: w.conflict } : {}),
   }));
 }
 
@@ -567,8 +574,11 @@ export class JobAllocationsService {
     );
 
     if (this.checks.hasNonOverridableBlockingWarnings(warnings)) {
+      const blocking = warnings.find((w) => w.severity === 'blocking');
       throw new BadRequestException({
-        message: warnings.find((w) => w.severity === 'blocking')?.message ?? CARER_ROTA_CONFLICT_MESSAGE,
+        message: blocking?.message ?? CARER_ROTA_CONFLICT_MESSAGE,
+        // RT3: the visit in the way (job id for a link, still clocked in or booked).
+        ...(blocking?.conflict ? { conflict: blocking.conflict } : {}),
         warnings: warningViews(warnings),
         requiresConfirmation: false,
       });
@@ -948,6 +958,7 @@ export class JobAllocationsService {
           serviceUserId: job.serviceUserId,
           scheduledStartDateTime: assignment.start,
           warningMessages,
+          allocatedById: userId,
         });
       }
 
@@ -1295,6 +1306,7 @@ export class JobAllocationsService {
           serviceUserId: job.serviceUserId,
           scheduledStartDateTime: assignment.start,
           warningMessages: carer.raw.map((w) => w.message),
+          allocatedById: userId,
         });
       }
     }
@@ -1353,7 +1365,7 @@ export class JobAllocationsService {
 
     const previousJobStatus = allocation.scheduledJob.status;
 
-    return this.prisma.$transaction(async (tx) => {
+    const confirmed = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.jobAllocation.update({
         where: { id: allocationId },
         data: {
@@ -1395,6 +1407,9 @@ export class JobAllocationsService {
         jobStatus: newJobStatus,
       };
     });
+    // Every manager's "needs confirmation" alert for this carer on this visit is answered.
+    await this.notifications.allocationSettled(scheduledJobId, allocation.employeeId, 'Allocation confirmed', userId);
+    return confirmed;
   }
 
   async unallocate(
@@ -1528,11 +1543,11 @@ export class JobAllocationsService {
       this.carerPush.notify({
         employeeIds: [dto.employeeId],
         kind: CarerVisitPushKind.VISIT_REMOVED,
-        title: 'Removed from visit',
-        body: `You have been taken off "${allocation.scheduledJob.jobName}".`,
+        template: 'REMOVED',
         scheduledJobId,
         serviceUserId: allocation.scheduledJob.serviceUserId,
       });
+      await this.notifications.allocationSettled(scheduledJobId, dto.employeeId, 'Carer taken off the visit', userId);
 
       return {
         message: promotedLeadCarer
@@ -1687,8 +1702,7 @@ export class JobAllocationsService {
         this.carerPush.notify({
           employeeIds: [allocation.employeeId],
           kind: CarerVisitPushKind.VISIT_CHANGE,
-          title: 'Visit updated',
-          body: `Time changed for "${job.jobName}".`,
+          template: 'TIME_CHANGED',
           scheduledJobId,
           serviceUserId: job.serviceUserId,
         });

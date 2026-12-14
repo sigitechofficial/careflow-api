@@ -35,10 +35,13 @@ import {
 } from './dto/save-care-plan-draft.dto';
 import { CarePlanTaskReconciliationService } from './care-plan-task-reconciliation.service';
 import { CarePlanRiskLinkService } from './care-plan-risk-link.service';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Care Plans')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('serviceUserId')
 @Controller('service-users/:serviceUserId/care-plans')
 export class ServiceUserCarePlansController {
   constructor(

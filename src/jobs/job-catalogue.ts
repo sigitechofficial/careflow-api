@@ -1,5 +1,5 @@
 /**
- * Scheduled jobs catalogue — the single list of the 18 background jobs.
+ * Scheduled jobs catalogue — the single list of the background jobs.
  * Names are the canonical IDs used everywhere (JobRun.jobName, POST /internal/jobs/:name,
  * the CLI, the Azure Functions and Container Apps Jobs, the admin System jobs screen).
  */
@@ -18,10 +18,17 @@ export const JOB_NAMES = [
   'supervision-reminders',
   'compliance-expiry-reminders',
   'assessment-review-reminders',
+  'medication-review-reminders',
   'policy-acknowledgement-reminders',
   'referral-mailbox-check',
   'over-care-review',
   'recruitment-application-summary',
+  'invoice-run-calculation-recovery',
+  'conversion-side-effects',
+  'office-reminders',
+  'sos-escalation',
+  'office-alert-digest',
+  'care-chart-checks',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -225,6 +232,20 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     retentionDays: MINUTE_JOB_RETENTION_DAYS,
   },
   {
+    name: 'medication-review-reminders',
+    label: 'Medication review reminders',
+    description:
+      'Hourly check; from the reminder time in Settings → Reviews & reminders (organisation time) tells key workers, named nurses and branch managers about medication reviews due soon or overdue (JRY-146). Each reminder is sent once.',
+    trigger: 'function',
+    schedule: {
+      cron: '30 * * * *',
+      human: 'Hourly at :30 (sends from the reminder time, organisation time)',
+    },
+    expectedIntervalMinutes: 60,
+    period: { kind: 'minutes', minutes: 60 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
     name: 'policy-acknowledgement-reminders',
     label: 'Policy acknowledgement reminders',
     description:
@@ -267,6 +288,72 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
       'Hourly check; at 08:00 (organisation time) emails each hiring manager the new applications for vacancies set to "one summary a day". Each application is in one summary only.',
     trigger: 'function',
     schedule: { cron: '40 * * * *', human: 'Hourly at :40 (sends in the 08:00 hour, organisation time)' },
+    expectedIntervalMinutes: 60,
+    period: { kind: 'minutes', minutes: 60 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'invoice-run-calculation-recovery',
+    label: 'Invoice run calculation recovery',
+    description:
+      'Puts back any invoice run left in Calculating after its calculation stopped without finishing (lease passed), to the status it had, with the reason recorded. Skipped when none is stuck.',
+    trigger: 'function',
+    schedule: { cron: '*/5 * * * *', human: 'Every 5 minutes' },
+    expectedIntervalMinutes: 5,
+    period: { kind: 'minutes', minutes: 5 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'conversion-side-effects',
+    label: 'Conversion follow-up steps',
+    description:
+      'Retries what converting an enquiry sets off and did not finish (the draft initial assessment, the draft care package from the accepted quote), with back-off; after 5 attempts the step is shown as failed on the person’s onboarding for a retry.',
+    trigger: 'function',
+    schedule: { cron: '*/2 * * * *', human: 'Every 2 minutes' },
+    expectedIntervalMinutes: 2,
+    period: { kind: 'minutes', minutes: 2 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'office-reminders',
+    label: 'Office reminders',
+    description:
+      'Client calendar reminders at their reminder time; "visit has no carer" before unallocated visits; CQC notifications coming due or overdue. Each once, and resolved when no longer true.',
+    trigger: 'function',
+    schedule: { cron: '*/5 * * * *', human: 'Every 5 minutes' },
+    expectedIntervalMinutes: 5,
+    period: { kind: 'minutes', minutes: 5 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'sos-escalation',
+    label: 'SOS escalation',
+    description:
+      'Re-alerts the branch office team and texts on-call when nobody has acknowledged a carer SOS within SOS_ESCALATION_MINUTES (D6, A12). Later escalations are logged in the visit audit.',
+    trigger: 'function',
+    schedule: { cron: '* * * * *', human: 'Every minute' },
+    expectedIntervalMinutes: 1,
+    period: { kind: 'minutes', minutes: 1 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'office-alert-digest',
+    label: 'Daily office alert digest',
+    description:
+      "Hourly check; in the ALERT_DIGEST_HOUR hour (organisation time) emails each branch office team yesterday's operational alerts and everything still open (D6, A6).",
+    trigger: 'function',
+    schedule: { cron: '50 * * * *', human: 'Hourly at :50 (sends in the digest hour, organisation time)' },
+    expectedIntervalMinutes: 60,
+    period: { kind: 'minutes', minutes: 60 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'care-chart-checks',
+    label: 'Fluid and bowel chart checks',
+    description:
+      'Hourly: clients below their daily fluid target after the check hour (FLUID_DAILY_TARGET_ML, FLUID_BELOW_TARGET_CHECK_HOUR), and bowels not opened for BOWEL_NOT_OPENED_DAYS. Each alert once per day / per run of days (D41).',
+    trigger: 'function',
+    schedule: { cron: '10 * * * *', human: 'Hourly at :10' },
     expectedIntervalMinutes: 60,
     period: { kind: 'minutes', minutes: 60 },
     retentionDays: MINUTE_JOB_RETENTION_DAYS,

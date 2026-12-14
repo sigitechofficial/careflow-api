@@ -34,10 +34,13 @@ import {
   MedicationScheduleDeleteResponseDto,
   MedicationScheduleDto,
 } from './dto/medication-schedule-response.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Medication Schedules')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medications/:medicationId/schedules')
 export class MedicationSchedulesController {
   constructor(private readonly service: MedicationSchedulesService) {}

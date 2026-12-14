@@ -92,7 +92,7 @@ export function createMarMonthStatsAccumulator(): MarMonthStatsAccumulator {
 }
 
 export type MarCompletionCell = {
-  cellState: 'due' | 'na' | 'prn' | 'recorded';
+  cellState: 'due' | 'na' | 'prn' | 'recorded' | 'not_on_visit';
   statusCode: string | null;
 };
 

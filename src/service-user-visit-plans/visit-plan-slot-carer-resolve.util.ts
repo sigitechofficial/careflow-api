@@ -1,6 +1,7 @@
 import { VisitPlanSlotCarerRole, VisitPlanSlotExceptionType, VisitPlanSlotKind } from '@prisma/client';
 import type { VisitPlanSlotScheduleShape } from './visit-plan-schedule-match.util';
 import { visitPlanSlotMatchesDay } from './visit-plan-schedule-match.util';
+import { isBeforeCareStart, visitPlanCareStartsOn } from './visit-plan-care-start.util';
 
 export type VisitPlanSlotLifecycleShape = {
   slotKind: VisitPlanSlotKind;
@@ -68,11 +69,18 @@ export function visitPlanSlotOccurrenceOnDay(params: {
   exceptions: VisitPlanSlotExceptionShape[];
   /** Allow N days before slotEffectiveFrom (backfill catch-up before call Start Date). */
   extendBeforeEffectiveFromDays?: number;
+  /**
+   * The person's Service Start Date. Nothing occurs before the later of it and the plan's start
+   * (`planAnchor` is the plan's effectiveFrom), backfill included: care that has not started has
+   * no visits (see visit-plan-care-start.util.ts).
+   */
+  serviceStartDate?: Date | null;
 }): boolean {
   const { slot, day, planEffectiveTo, exceptions } = params;
   const extendDays = Math.max(0, Math.floor(params.extendBeforeEffectiveFromDays ?? 0));
 
   if (!slot.isEnabled) return false;
+  if (isBeforeCareStart(day, visitPlanCareStartsOn(params.planAnchor, params.serviceStartDate))) return false;
 
   let effectiveFrom = slot.slotEffectiveFrom;
   if (extendDays > 0 && effectiveFrom) {

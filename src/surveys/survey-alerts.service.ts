@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { formatNotificationCalendarDay, loadNotificationDisplay } from '../common/utils/notification-display.util';
 import {
   NotificationModule,
   NotificationSeverity,
@@ -20,7 +21,6 @@ import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { NotificationsService } from '../notifications/notifications.service';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
-import { IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import {
@@ -64,6 +64,7 @@ import type {
   SaveSurveyAlertRuleDto,
   UpdateSurveyFollowUpDto,
 } from './dto/survey-alerts.dto';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 const OPEN_TASK: RoleTaskStatus[] = [RoleTaskStatus.OPEN, RoleTaskStatus.IN_PROGRESS];
 
@@ -1070,7 +1071,7 @@ export class SurveyAlertsService {
   private async surveyManagerIds(scope: { surveyLocationIds: string[]; locationId: string | null }): Promise<string[]> {
     const perm = await this.prisma.permission.findFirst({ where: { key: 'surveys.manage', deletedAt: null } });
     const roleIds = perm ? (await this.prisma.rolePermission.findMany({ where: { permissionId: perm.id }, select: { roleId: true } })).map((r) => r.roleId) : [];
-    const superAdmin = await this.prisma.role.findMany({ where: { name: IDENTITY_ROLE.SUPER_ADMIN, deletedAt: null }, select: { id: true } });
+    const superAdmin = await this.prisma.role.findMany({ where: { systemKey: SYSTEM_ROLE.SUPER_ADMIN, deletedAt: null }, select: { id: true } });
     const users = await this.prisma.userRole.findMany({
       where: { roleId: { in: [...roleIds, ...superAdmin.map((r) => r.id)] }, user: { deletedAt: null, isActive: true } },
       select: { userId: true, user: { select: { userLocations: { select: { locationId: true } } } } },
@@ -1108,7 +1109,7 @@ export class SurveyAlertsService {
     // Results limited to particular people: managers told instead must be among them.
     if (!holders.length && audience.roleIds) {
       const allowedRoles = [...audience.roleIds];
-      const admins = await this.prisma.role.findMany({ where: { name: { in: [IDENTITY_ROLE.SUPER_ADMIN, IDENTITY_ROLE.ADMIN] }, deletedAt: null }, select: { id: true } });
+      const admins = await this.prisma.role.findMany({ where: { systemKey: { in: [SYSTEM_ROLE.SUPER_ADMIN, SYSTEM_ROLE.ADMIN] }, deletedAt: null }, select: { id: true } });
       const links = await this.prisma.userRole.findMany({
         where: { userId: { in: recipients }, roleId: { in: [...allowedRoles, ...admins.map((r) => r.id)] } },
         select: { userId: true },
@@ -1132,7 +1133,7 @@ export class SurveyAlertsService {
         ? `No one has the ${roleName ?? 'chosen'} role, so "${what}" from "${survey.title}" came to you. Give the role to someone, or choose another role for the alert.`
       : alert.unlinked
         ? `${alert.matchCount} answers to "${survey.title}" need action: ${what}. The answers are not linked to anyone.`
-        : `${opts.reassigned ? 'Given to your role: ' : ''}${what}. Due ${toIso(alert.dueDate)}.`;
+        : `${opts.reassigned ? 'Given to your role: ' : ''}${what}. Due ${formatNotificationCalendarDay(alert.dueDate, await loadNotificationDisplay(this.prisma))}.`;
     await this.notifications.notifyUsers({
       recipientUserIds: recipients,
       type: NotificationType.SYSTEM_MESSAGE,
@@ -1146,6 +1147,20 @@ export class SurveyAlertsService {
       recordId: alert.id,
       metadata: { href: `/surveys/follow-ups?alert=${alert.id}`, surveyId: survey.id, eventType: 'SURVEY_ALERT_RAISED', roleName },
     });
+    // Given to another role: the previous role's notice is answered.
+    if (opts.reassigned) {
+      const earlier = await this.prisma.notification.findMany({
+        where: { recordType: 'SurveyAlert', recordId: alert.id, resolvedAt: null, createdAt: { lt: new Date(Date.now() - 1) } },
+        select: { id: true },
+      });
+      const keep = await this.prisma.notification.findFirst({
+        where: { recordType: 'SurveyAlert', recordId: alert.id, resolvedAt: null },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true },
+      });
+      const old = earlier.map((n) => n.id).filter((id) => id !== keep?.id);
+      if (old.length) await this.notifications.resolve({ ids: old, reason: 'Given to another role' });
+    }
   }
 
   /** A failed check is retried at most this many times; then it is reported and left. */

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ECM_KIND_LABEL } from '../notifications/notification-kinds';
 import {
   EcmArrivalClassification,
   EcmAttendanceConfidence,
@@ -84,27 +85,15 @@ const REASON_LABEL_BY_CODE = new Map(
   ECM_REASON_CODES.map((r) => [r.code.toUpperCase(), r.label]),
 );
 
-/** Operational / exception-kind codes that appear beside structured reason codes. */
+/**
+ * Operational / exception-kind codes that appear beside structured reason codes. Exception kinds use
+ * the same words as the bell and the ECM audit trail (ECM_KIND_LABEL), so a graph never names an
+ * event differently from the alert about it.
+ */
 const OPS_REASON_LABELS: Record<string, string> = {
-  MANUAL_ATTENDANCE: 'Admin completed visit',
-  OUTSIDE_GEOFENCE: 'Outside geofence',
-  LEFT_VISIT_AREA: 'Left visit area',
-  CARER_SOS: 'Carer SOS',
-  OUTSIDE_AREA_CHECK_IN_REQUEST: 'Outside area check-in request',
-  UNABLE_TO_START: 'Unable to start',
-  WELFARE_ON_ARRIVAL: 'Welfare concern on arrival',
-  NFC_TAG_MISMATCH: 'Wrong NFC tag',
-  MOCK_LOCATION: 'Mock location',
+  ...ECM_KIND_LABEL,
   LOW_GPS_ACCURACY: 'Low GPS accuracy',
   NO_ACCESS: 'No access',
-  LATE_ARRIVAL: 'Late arrival',
-  VERY_LATE_ARRIVAL: 'Very late arrival',
-  SHORT_VISIT: 'Short visit',
-  LONG_VISIT: 'Long visit',
-  EXCESSIVE_OVERRUN: 'Excessive overrun',
-  POTENTIAL_MISSED: 'Potentially missed',
-  CONFIRMED_MISSED: 'Confirmed missed',
-  MISSING_CHECKOUT: 'Missing checkout',
   UNSPECIFIED: 'Unspecified',
 };
 
@@ -218,7 +207,10 @@ function statusKey(row: {
   lifecycleStatus: EcmLifecycleStatus;
   arrivalClassification: EcmArrivalClassification;
   missedClassification: EcmMissedClassification;
+  scheduledJob?: { status?: string | null } | null;
 }): string {
+  // D1: care not delivered is its own count, never "completed on time".
+  if (row.scheduledJob?.status === 'NOT_DELIVERED') return 'notDelivered';
   if (
     row.missedClassification === EcmMissedClassification.POTENTIAL_MISSED ||
     row.missedClassification === EcmMissedClassification.ATTENDANCE_VERIFICATION_PENDING
@@ -347,6 +339,7 @@ export class EcmGraphAnalyticsService {
         scheduledJob: {
           select: {
             jobName: true,
+            status: true,
             scheduleArea: { select: { id: true, name: true } },
             serviceUser: {
               select: {
@@ -361,6 +354,8 @@ export class EcmGraphAnalyticsService {
         },
         // Analytics path: do not truncate exception rows (reason ranking).
         exceptions: {
+          // An exception of a delivery that "Reset to planned" superseded is not counted again (JRY-183).
+          where: { supersededByResetId: null },
           select: { reasonCode: true, kind: true },
         },
       },
@@ -397,6 +392,7 @@ export class EcmGraphAnalyticsService {
       'late',
       'potentialMissed',
       'missed',
+      'notDelivered',
       'unassigned',
       'other',
     ] as const;
@@ -407,6 +403,7 @@ export class EcmGraphAnalyticsService {
       late: HOUR_KEYS.map(() => 0),
       potentialMissed: HOUR_KEYS.map(() => 0),
       missed: HOUR_KEYS.map(() => 0),
+      notDelivered: HOUR_KEYS.map(() => 0),
       unassigned: HOUR_KEYS.map(() => 0),
       other: HOUR_KEYS.map(() => 0),
     };

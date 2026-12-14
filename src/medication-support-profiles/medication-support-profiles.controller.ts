@@ -17,10 +17,13 @@ import { ApiMedicationStandardResponses } from '../common/decorators/api-standar
 import { MedicationSupportProfilesService } from './medication-support-profiles.service';
 import { UpdateMedicationSupportProfileDto } from './dto/update-medication-support-profile.dto';
 import { MedicationSupportProfileDto } from './dto/medication-support-profile-response.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Medication Support Profile')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medication-support-profile')
 export class MedicationSupportProfilesController {
   constructor(private readonly service: MedicationSupportProfilesService) {}

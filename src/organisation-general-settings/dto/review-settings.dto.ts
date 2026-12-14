@@ -124,4 +124,16 @@ export class ReviewSettingsDto {
   @Min(1)
   @Max(180)
   medicationReviewDueSoonDays?: number;
+
+  @ApiPropertyOptional({ default: true, description: 'JRY-146: hourly reminders for medication reviews due soon or overdue.' })
+  @IsOptional()
+  @IsBoolean()
+  medicationReviewRemindersEnabled?: boolean;
+
+  @ApiPropertyOptional({ default: 180, minimum: 7, maximum: 730, description: 'JRY-146: default days to the next medication review.' })
+  @IsOptional()
+  @IsInt()
+  @Min(7)
+  @Max(730)
+  medicationReviewIntervalDays?: number;
 }

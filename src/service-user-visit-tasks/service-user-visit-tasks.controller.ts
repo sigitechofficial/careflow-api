@@ -10,10 +10,13 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserVisitTasksService } from './service-user-visit-tasks.service';
 import { ReplaceServiceUserVisitTasksDto } from './dto/replace-service-user-visit-tasks.dto';
 import { UpdateServiceUserVisitTaskSettingsDto } from './dto/update-visit-task-settings.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Visit Tasks')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/visit-tasks')
 export class ServiceUserVisitTasksController {
   constructor(private readonly service: ServiceUserVisitTasksService) {}

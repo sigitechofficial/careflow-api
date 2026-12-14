@@ -1,4 +1,6 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { ObservationEscalationService } from './observation-escalation.service';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { VisitTimelineService } from '../employee-app/visit-timeline.service';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
@@ -10,6 +12,7 @@ import { AuditEventType } from '@prisma/client';
 import { CreateServiceUserObservationDto } from './dto/create-service-user-observation.dto';
 import type { ObservationQueryDto } from './dto/observation-query.dto';
 import { validateObservationCreate } from './observation-payload.validation';
+import { isFluidType, normaliseFluidRecord } from './observation-fluid.util';
 
 type ObservationRow = Prisma.ServiceUserObservationGetPayload<{
   include: {
@@ -106,7 +109,39 @@ export class ServiceUserObservationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    @Optional() private readonly visitTimeline?: VisitTimelineService,
+    @Optional() private readonly escalation?: ObservationEscalationService,
   ) {}
+
+  /** Office observation recorded on a visit → office row in that visit Log (Office tag + who). */
+  private async logOfficeObservationOnVisit(input: {
+    userId: string;
+    serviceUserId: string;
+    scheduledJobId: string | undefined;
+    observationId: string;
+    typeName: string;
+    valueLabel: string | null;
+  }): Promise<void> {
+    if (!this.visitTimeline || !input.scheduledJobId) return;
+    const job = await this.prisma.scheduledJob.findFirst({
+      where: { id: input.scheduledJobId, serviceUserId: input.serviceUserId, deletedAt: null },
+      select: { id: true, visits: { where: { deletedAt: null }, select: { id: true }, take: 1 } },
+    });
+    if (!job) return;
+    await this.visitTimeline.upsertEvent({
+      scheduledJobId: job.id,
+      scheduledVisitId: job.visits[0]?.id ?? null,
+      eventType: 'observation',
+      sourceType: 'observation',
+      sourceId: input.observationId,
+      title: input.typeName,
+      detail: input.valueLabel,
+      tone: 'teal',
+      occurredAt: new Date(),
+      actorKind: 'office',
+      createdByUserId: input.userId,
+    });
+  }
 
   private async ensureServiceUser(serviceUserId: string) {
     const u = await this.prisma.serviceUser.findFirst({
@@ -182,16 +217,40 @@ export class ServiceUserObservationsService {
     }
     const dimensionByCode = new Map(dimensions.map((d) => [d.code, d]));
 
-    return this.prisma.$transaction(async (tx) => {
+    // OB-V1: a reading that isn't possible is refused, not stored (same rule as the carer app).
+    let adminPayload: Record<string, unknown> = dto.payload ?? {};
+    let adminNumeric = dto.numericValue ?? null;
+    if (isFluidType(type.code)) {
+      // FL1: one fluid contract (fluidInMl / fluidOutMl), the number mirrored for lists and charts.
+      ({ payload: adminPayload, numericValue: adminNumeric } = normaliseFluidRecord(
+        adminPayload,
+        adminNumeric,
+      ));
+    }
+    if (this.escalation && adminPayload.outcome !== 'unable') {
+      await this.escalation.assertReadingPossible({
+        observationTypeId: type.id,
+        typeCode: type.code,
+        serviceUserId,
+        unit: dto.unit ?? type.unitLabel,
+        numericValue: adminNumeric,
+        payload: adminPayload,
+      });
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
       const created = await tx.serviceUserObservation.create({
         data: {
           serviceUserId,
           observationTypeId: type.id,
           recordedAt,
           notes: dto.notes?.trim() || null,
-          numericValue: dto.numericValue != null ? dto.numericValue : null,
+          numericValue: adminNumeric,
           unit: dto.unit?.trim() || type.unitLabel,
-          payload: dto.payload != null ? (dto.payload as Prisma.InputJsonValue) : undefined,
+          payload:
+            dto.payload != null || isFluidType(type.code)
+              ? (adminPayload as Prisma.InputJsonValue)
+              : undefined,
           recordedByUserId: userId,
           createdById: userId,
           shares:
@@ -243,8 +302,43 @@ export class ServiceUserObservationsService {
         userAgent: meta?.userAgent ?? undefined,
       });
 
-      return { message: 'Observation recorded', data: mapped };
+      return {
+        message: 'Observation recorded',
+        data: mapped,
+        logInfo: { id: full.id, typeName, valueLabel: valueLabel || null },
+      };
     });
+
+    await this.logOfficeObservationOnVisit({
+      userId,
+      serviceUserId,
+      scheduledJobId: dto.scheduledJobId,
+      observationId: result.logInfo.id,
+      typeName: result.logInfo.typeName,
+      valueLabel: result.logInfo.valueLabel,
+    });
+
+    // Same server grading as the carer app (RC15): an office-entered critical reading
+    // alerts the branch too.
+    const escalation = this.escalation
+      ? await this.escalation.gradeAndEscalate({
+          observationId: result.logInfo.id,
+          observationTypeId: type.id,
+          typeCode: type.code,
+          typeName: type.name,
+          serviceUserId,
+          numericValue: adminNumeric,
+          unit: dto.unit?.trim() || type.unitLabel,
+          payload: adminPayload,
+          recorded: true,
+          scheduledJobId: dto.scheduledJobId ?? null,
+        })
+      : null;
+    return {
+      message: result.message,
+      data: escalation ? { ...result.data, severity: escalation.severity } : result.data,
+      escalation,
+    };
   }
 
   async remove(

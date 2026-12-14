@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import type { VisitTimelineApiItem, VisitTimelineUpsertInput } from './visit-timeline.types';
@@ -28,40 +29,34 @@ export class VisitTimelineService {
   ) {}
 
   /**
-   * Upsert a timeline event keyed by (jobId, sourceType, sourceId, eventType).
-   * Failures are logged but do not fail the parent write (audit trail is best-effort
-   * relative to clinical persistence — still enterprise-safe: no silent duplicate spam).
+   * RC12 (X20): the visit event recorder. Pass the caller's transaction so the visit write and its
+   * timeline event are saved together: if the event can't be written, the write is rolled back and
+   * the error reaches the caller (a visit change never goes unlogged). Every carer-app visit write is
+   * listed in VISIT_WRITE_TIMELINE_CONTRACT, and a test fails if a new one is not.
+   */
+  async record(
+    input: VisitTimelineUpsertInput,
+    tx: Prisma.TransactionClient,
+    timeZone?: string,
+  ): Promise<VisitTimelineApiItem> {
+    const tz = timeZone ?? (await this.orgSettings.getOperationalTimezone());
+    return this.write(tx, input, tz);
+  }
+
+  /** The organisation timezone, read before a transaction starts (keeps the transaction short). */
+  async timeZone(): Promise<string> {
+    return this.orgSettings.getOperationalTimezone();
+  }
+
+  /**
+   * Upsert a timeline event keyed by (jobId, sourceType, sourceId, eventType), after the visit write
+   * has been saved. Failures are logged but do not fail the parent write. Prefer `record(input, tx)`
+   * for new writes (RC12).
    */
   async upsertEvent(input: VisitTimelineUpsertInput): Promise<VisitTimelineApiItem | null> {
     try {
       const timeZone = await this.orgSettings.getOperationalTimezone();
-      const data = buildTimelineUpsertData(input, timeZone);
-      const row = await this.prisma.visitTimelineEvent.upsert({
-        where: {
-          scheduledJobId_sourceType_sourceId_eventType: {
-            scheduledJobId: data.scheduledJobId,
-            sourceType: data.sourceType,
-            sourceId: data.sourceId,
-            eventType: data.eventType,
-          },
-        },
-        create: {
-          ...data,
-        },
-        update: {
-          scheduledVisitId: data.scheduledVisitId,
-          title: data.title,
-          detail: data.detail,
-          tone: data.tone,
-          occurredAt: data.occurredAt,
-          timeLabel: data.timeLabel,
-          logEntryId: data.logEntryId,
-          isDraft: data.isDraft,
-          createdByEmployeeId: data.createdByEmployeeId,
-          idempotencyKey: data.idempotencyKey,
-        },
-      });
-      return mapRowToTimelineApiItem(row, timeZone);
+      return await this.write(this.prisma, input, timeZone);
     } catch (err) {
       this.logger.warn(
         `Failed to upsert visit timeline event job=${input.scheduledJobId} type=${input.eventType}: ${
@@ -72,15 +67,101 @@ export class VisitTimelineService {
     }
   }
 
-  /** Non-draft events for details → data.log.timeline, oldest → newest. */
-  async listForJob(scheduledJobId: string): Promise<VisitTimelineApiItem[]> {
+  private async write(
+    db: PrismaService | Prisma.TransactionClient,
+    input: VisitTimelineUpsertInput,
+    timeZone: string,
+  ): Promise<VisitTimelineApiItem> {
+    const data = buildTimelineUpsertData(input, timeZone);
+    // Keyed among the CURRENT delivery only: events superseded by "Reset to planned" (JRY-183) stay as
+    // history and are never overwritten by the next delivery's events.
+    const current = await db.visitTimelineEvent.findFirst({
+      where: {
+        scheduledJobId: data.scheduledJobId,
+        sourceType: data.sourceType,
+        sourceId: data.sourceId,
+        eventType: data.eventType,
+        supersededByResetId: null,
+      },
+      select: { id: true },
+    });
+    const row = await db.visitTimelineEvent.upsert({
+      where: { id: current?.id ?? '00000000-0000-0000-0000-000000000000' },
+      create: {
+        ...data,
+      },
+      update: {
+        scheduledVisitId: data.scheduledVisitId,
+        title: data.title,
+        detail: data.detail,
+        tone: data.tone,
+        occurredAt: data.occurredAt,
+        timeLabel: data.timeLabel,
+        logEntryId: data.logEntryId,
+        isDraft: data.isDraft,
+        createdByEmployeeId: data.createdByEmployeeId,
+        actorKind: data.actorKind,
+        createdByUserId: data.createdByUserId,
+        idempotencyKey: data.idempotencyKey,
+      },
+    });
+    return mapRowToTimelineApiItem(row, timeZone);
+  }
+
+  /**
+   * Non-draft events for details → data.log.timeline, oldest → newest. The current delivery only, unless
+   * `includeSuperseded` (the office visit history): then rows an earlier "Reset to planned" superseded are
+   * listed too, each marked `superseded` (JRY-183).
+   */
+  async listForJob(scheduledJobId: string, opts: { includeSuperseded?: boolean } = {}): Promise<VisitTimelineApiItem[]> {
     const timeZone = await this.orgSettings.getOperationalTimezone();
     const rows = await this.prisma.visitTimelineEvent.findMany({
-      where: { scheduledJobId, isDraft: false },
+      where: { scheduledJobId, isDraft: false, ...(opts.includeSuperseded ? {} : { supersededByResetId: null }) },
       orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
     });
-    const items = sortTimelineRows(rows).map((row) => mapRowToTimelineApiItem(row, timeZone));
+    const sorted = sortTimelineRows(rows);
+    const officeNames = await this.officeUserNames(sorted);
+    const items = sorted.map((row) => {
+      const mapped = mapRowToTimelineApiItem(row, timeZone);
+      const item = row.supersededByResetId
+        ? { ...mapped, superseded: { resetId: row.supersededByResetId, at: row.supersededAt?.toISOString() ?? null } }
+        : mapped;
+      if (row.actorKind !== 'office') return item;
+      const userId = row.createdByUserId ?? null;
+      return {
+        ...item,
+        actor: {
+          kind: 'office' as const,
+          userId,
+          name: (userId && officeNames.get(userId)) || 'Office',
+        },
+      };
+    });
     return this.enrichObservationDetails(items);
+  }
+
+  /** Display names of the office users on office rows (first + last, else email). */
+  private async officeUserNames(
+    rows: Array<{ actorKind: string | null; createdByUserId: string | null }>,
+  ): Promise<Map<string, string>> {
+    const ids = [
+      ...new Set(
+        rows
+          .filter((r) => r.actorKind === 'office' && r.createdByUserId)
+          .map((r) => r.createdByUserId as string),
+      ),
+    ];
+    if (ids.length === 0) return new Map();
+    const users = await this.prisma.user.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, firstName: true, lastName: true, email: true },
+    });
+    return new Map(
+      users.map((u) => [
+        u.id,
+        [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.email || 'Office',
+      ]),
+    );
   }
 
   /** Re-format observation rows from stored payload so BP shows systolic/diastolic. */
@@ -154,7 +235,7 @@ export class VisitTimelineService {
         scheduledStartDateTime: { lt: job.scheduledStartDateTime },
         OR: [
           { notes: { not: null } },
-          { timelineEvents: { some: { isDraft: false, eventType: { in: [...PREVIOUS_NOTE_TYPES] } } } },
+          { timelineEvents: { some: { supersededByResetId: null, isDraft: false, eventType: { in: [...PREVIOUS_NOTE_TYPES] } } } },
         ],
       },
       orderBy: { scheduledStartDateTime: 'desc' },
@@ -164,7 +245,7 @@ export class VisitTimelineService {
         scheduledStartDateTime: true,
         notes: true,
         timelineEvents: {
-          where: { isDraft: false, eventType: { in: [...PREVIOUS_NOTE_TYPES] } },
+          where: { supersededByResetId: null, isDraft: false, eventType: { in: [...PREVIOUS_NOTE_TYPES] } },
           orderBy: { occurredAt: 'asc' },
           select: { eventType: true, title: true, detail: true, occurredAt: true },
         },

@@ -13,5 +13,10 @@ export type NotificationNewSocketPayload = {
   createdAt: string;
   readAt: string | null;
   dismissedAt: string | null;
+  kind: string | null;
+  subjectType: string | null;
+  subjectId: string | null;
+  resolvedAt: string | null;
+  resolvedReason: string | null;
   playSound: boolean;
 };

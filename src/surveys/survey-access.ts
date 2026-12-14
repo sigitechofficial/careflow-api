@@ -1,6 +1,5 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
-import { IDENTITY_ROLE } from '../common/org-scope/org-scope.types';
 import {
   MAX_REPORTING_THRESHOLD,
   MIN_REPORTING_THRESHOLD_UNLINKED,
@@ -8,6 +7,7 @@ import {
 import { SURVEY_ALERT_OWNERS, SURVEY_ALERT_OWNER_KEYS, roleForOwner } from './survey-alert-rules.util';
 import { effectiveLibraryMeta } from './survey-library-variant.util';
 import { surveyVisibleInScope } from './survey-scope.util';
+import { SYSTEM_ROLE, holdsAnySystemRole } from '../common/auth/system-roles';
 
 export { MAX_REPORTING_THRESHOLD, MIN_REPORTING_THRESHOLD_UNLINKED };
 
@@ -136,8 +136,8 @@ export type SurveyAccess = {
   ownSurveyId: string;
 };
 
-export const isAdminActor = (actor: Pick<RequestUser, 'roles'>) =>
-  (actor.roles ?? []).some((r) => r === IDENTITY_ROLE.SUPER_ADMIN || r === IDENTITY_ROLE.ADMIN);
+export const isAdminActor = (actor: Pick<RequestUser, 'roleKeys'>) =>
+  holdsAnySystemRole(actor, [SYSTEM_ROLE.SUPER_ADMIN, SYSTEM_ROLE.ADMIN]);
 
 async function actorRoleIds(db: Db, actor: Pick<RequestUser, 'roles'>): Promise<string[]> {
   if (!actor.roles?.length) return [];

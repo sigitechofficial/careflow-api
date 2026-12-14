@@ -1,6 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { EmployeeLifecycleStatus, HrDocumentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -13,6 +15,7 @@ export class HrDocumentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    private readonly orgScope: OrgScopeService,
   ) {}
 
   async list(employeeId: string) {
@@ -145,7 +148,9 @@ export class HrDocumentsService {
    * HR documents that have expired or expire within `days` (soonest first), for the HR dashboard.
    * Rejected documents and people who have left are not included.
    */
-  async expiring(days = 30) {
+  /** Staff documents expired or expiring soon; a branch-limited user sees only staff of their branches. */
+  async expiring(days = 30, actor?: RequestUser) {
+    const staffScope = actor ? this.orgScope.employeeEmploymentScopeWhere(this.orgScope.fromRequestUser(actor)) : undefined;
     const now = new Date();
     const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
     const until = new Date(today.getTime() + (days + 1) * 86_400_000);
@@ -157,6 +162,7 @@ export class HrDocumentsService {
         OR: [{ status: null }, { status: { not: HrDocumentStatus.REJECTED } }],
         employee: {
           deletedAt: null,
+          ...(staffScope ? { AND: [staffScope] } : {}),
           OR: [
             { hrProfile: { is: null } },
             {

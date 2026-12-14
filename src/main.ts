@@ -7,7 +7,6 @@ import type { Server } from 'http';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import { posix } from 'path';
 import { json, raw } from 'express';
 import { AppModule } from './app.module';
 import { corsOrigin } from './config/cors-origins.util';
@@ -16,6 +15,8 @@ import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
 import { runInRequestContext } from './common/request-context/super-admin-context';
 import { uploadBasePath } from './common/utils/upload-path.util';
+import { publicUploadsOnly } from './common/media/public-uploads.middleware';
+import { PrivateMediaInterceptor } from './common/media/private-media.interceptor';
 
 async function bootstrap() {
   // rawBody: providers that post to CareFlow (text message replies) sign the exact bytes they send.
@@ -43,32 +44,10 @@ async function bootstrap() {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'public, max-age=86400');
   };
-  // Incident attachments, specialist-pathway documents, recorded assessment conversations and referral emails' attachments are only served through the permission-checked download endpoint —
-  // never as public static files. Path is decoded, normalised and lower-cased so encoding/case/`..` tricks can't bypass it.
-  app.use((req: { path: string }, res: { status: (c: number) => { json: (b: unknown) => void } }, next: () => void) => {
-    let p = req.path;
-    try {
-      p = decodeURIComponent(p);
-    } catch {
-      return res.status(400).json({ success: false, message: 'Bad request' });
-    }
-    p = posix.normalize(p.replace(/\\/g, '/')).toLowerCase();
-    if (
-      p.startsWith('/uploads/incidents/') ||
-      p.startsWith('/files/uploads/incidents/') ||
-      p.startsWith('/uploads/specialist-pathways/') ||
-      p.startsWith('/files/uploads/specialist-pathways/') ||
-      p.startsWith('/uploads/initial-assessment-conversations/') ||
-      p.startsWith('/files/uploads/initial-assessment-conversations/') ||
-      p.startsWith('/uploads/referral-mailbox/') ||
-      p.startsWith('/files/uploads/referral-mailbox/') ||
-      p.startsWith('/uploads/recruitment-mailbox/') ||
-      p.startsWith('/files/uploads/recruitment-mailbox/')
-    ) {
-      return res.status(404).json({ success: false, message: 'Not found' });
-    }
-    next();
-  });
+  // Uploads are private by default (RP-42): only the public allow-list (company logo, care plan icons and
+  // pictures; see private-media.util.ts) is served as static files. Service user files are reached through
+  // signed links that API responses issue; other private files through their permission-checked downloads.
+  app.use(publicUploadsOnly);
   // Emails posted by an email service (Brevo inbound parsing, raw emails) can carry attachments: larger bodies
   // for that one route only, and raw emails as bytes. Registered before Nest's own parsers, which then skip that
   // request. Wrapped in plain functions: Nest leaves out its own global JSON parser when it finds one by name.
@@ -121,7 +100,7 @@ async function bootstrap() {
     }),
   );
   app.useGlobalFilters(new HttpExceptionFilter());
-  app.useGlobalInterceptors(new ResponseInterceptor());
+  app.useGlobalInterceptors(new ResponseInterceptor(), new PrivateMediaInterceptor());
 
   const config = app.get(ConfigService);
   // Interactive API docs: on by default outside production, off in production unless SWAGGER_ENABLED=true.

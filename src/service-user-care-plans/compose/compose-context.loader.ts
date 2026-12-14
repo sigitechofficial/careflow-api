@@ -637,7 +637,8 @@ export async function loadCarePlanComposeContext(
             if (!a) return null;
             const parts = [
               a.accessInstructions?.trim() || null,
-              a.keySafeNumber?.trim() ? `Key safe: ${a.keySafeNumber.trim()}` : null,
+              // RP-41: the code itself is never printed in a care plan; carers get it at the visit in the Care app.
+              a.keySafeNumber?.trim() ? 'Key safe: code recorded in Home & access (shown to the carer at the visit)' : null,
             ].filter(Boolean);
             return parts.length > 0 ? parts.join('\n') : null;
           })(),

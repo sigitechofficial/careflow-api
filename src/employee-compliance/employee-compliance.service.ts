@@ -177,7 +177,7 @@ export class EmployeeComplianceService {
         metadata: { count: items.length },
       });
     }
-    return { data: items.map((r) => this.decorateRow(r)) };
+    return { data: await this.markCarerAppUploads(employeeId, items.map((r) => this.decorateRow(r))) };
   }
 
   async getOne(employeeId: string, complianceId: string, audit?: RequestAuditMeta & { actorUserId?: string }) {
@@ -198,7 +198,37 @@ export class EmployeeComplianceService {
         userAgent: audit.userAgent ?? undefined,
       });
     }
-    return { data: this.decorateRow(row) };
+    const [marked] = await this.markCarerAppUploads(employeeId, [this.decorateRow(row)]);
+    return { data: marked };
+  }
+
+  /**
+   * Files the carer uploaded from the app have no staff uploader (their login is not a staff user), which
+   * the office saw as "Unknown uploader" (1 Dec 2026). The same file is the carer's Documents entry tagged
+   * 'carer-app' with the same fileUrl, so mark those files `uploadedVia: 'CARER_APP'`. Read-only; no new column.
+   */
+  private async markCarerAppUploads<T extends { documents: Array<{ uploadedById: string | null; fileUrl: string }> }>(
+    employeeId: string,
+    rows: T[],
+  ): Promise<Array<T & { documents: Array<T['documents'][number] & { uploadedVia: 'CARER_APP' | null }> }>> {
+    const urls = rows.flatMap((r) => r.documents.filter((d) => !d.uploadedById).map((d) => d.fileUrl));
+    const appUrls = new Set(
+      urls.length
+        ? (
+            await this.prisma.employeeDocument.findMany({
+              where: { employeeId, fileUrl: { in: urls }, tags: { has: 'carer-app' } },
+              select: { fileUrl: true },
+            })
+          ).map((d) => d.fileUrl)
+        : [],
+    );
+    return rows.map((r) => ({
+      ...r,
+      documents: r.documents.map((d) => ({
+        ...d,
+        uploadedVia: !d.uploadedById && appUrls.has(d.fileUrl) ? ('CARER_APP' as const) : null,
+      })),
+    }));
   }
 
   async create(userId: string, employeeId: string, dto: CreateEmployeeComplianceDto, meta?: RequestAuditMeta) {
@@ -791,9 +821,9 @@ export class EmployeeComplianceService {
       where: { employeeId, deletedAt: null },
       include: complianceInclude,
     });
-    const recordByTypeId = new Map(
-      records.map((r) => [r.complianceTypeId, this.decorateRow(r)] as const),
-    );
+    // Mark files the carer uploaded from the app (shown as "Carer (app)", 1 Dec 2026).
+    const decorated = await this.markCarerAppUploads(employeeId, records.map((r) => this.decorateRow(r)));
+    const recordByTypeId = new Map(decorated.map((r) => [r.complianceTypeId, r] as const));
 
     const types = await this.prisma.complianceType.findMany({
       where: { deletedAt: null, isActive: true },
@@ -848,7 +878,8 @@ export class EmployeeComplianceService {
    * (created if missing) instead of sitting apart from it. It still needs checking like any upload.
    */
   async attachEvidence(input: {
-    userId: string;
+    /** Null for evidence the carer uploaded from the app (1 Dec 2026). */
+    userId: string | null;
     employeeId: string;
     complianceTypeId: string;
     issueDate?: Date | null;

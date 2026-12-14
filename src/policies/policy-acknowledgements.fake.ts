@@ -112,7 +112,7 @@ export function createFake() {
           .filter(
             (v) =>
               v.status === where.status &&
-              v.acknowledgementRequired === where.acknowledgementRequired &&
+              (where.acknowledgementRequired === undefined || v.acknowledgementRequired === where.acknowledgementRequired) &&
               (!where.documentId || v.documentId === where.documentId) &&
               docOk(v, where),
           )

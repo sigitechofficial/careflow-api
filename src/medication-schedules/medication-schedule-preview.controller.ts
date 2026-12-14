@@ -13,10 +13,13 @@ import { ApiMedicationStandardResponses } from '../common/decorators/api-standar
 import { MedicationSchedulesService } from './medication-schedules.service';
 import { MedicationSchedulePreviewDto } from './dto/medication-schedule-preview.dto';
 import { MedicationSchedulePreviewResponseDto } from './dto/medication-schedule-preview-response.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Medication Schedules')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medication-schedule-preview')
 export class MedicationSchedulePreviewController {
   constructor(private readonly service: MedicationSchedulesService) {}

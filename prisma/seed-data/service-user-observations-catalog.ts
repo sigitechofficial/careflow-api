@@ -16,15 +16,15 @@ export const OBSERVATION_SHARE_TARGETS = [
 
 /** Tabs shown on the service user observations page (reference UI). */
 export const OBSERVATION_TYPES: ObservationTypeSeed[] = [
-  { code: 'WEIGHT', name: 'Weight', sortOrder: 10, valueKind: 'NUMERIC', usesNews2: true, unitLabel: 'KG' },
+  { code: 'WEIGHT', name: 'Weight', sortOrder: 10, valueKind: 'NUMERIC', usesNews2: true, unitLabel: 'kg' },
   { code: 'WELLBEING', name: 'Wellbeing', sortOrder: 20, valueKind: 'WELLBEING', usesNews2: false },
   { code: 'SLEEP', name: 'Sleep', sortOrder: 21, valueKind: 'COMPOSITE', usesNews2: false },
-  { code: 'RESPIRATION', name: 'Respiration', sortOrder: 30, valueKind: 'NUMERIC', usesNews2: true, unitLabel: 'RPM' },
-  { code: 'BLOOD_SUGAR', name: 'Blood Sugar', sortOrder: 40, valueKind: 'NUMERIC', usesNews2: false, unitLabel: 'MMOL/L' },
-  { code: 'BLOOD_PRESSURE', name: 'Blood Pressure', sortOrder: 50, valueKind: 'COMPOSITE', usesNews2: true, unitLabel: 'MMHG' },
-  { code: 'TEMPERATURE', name: 'Temperature', sortOrder: 60, valueKind: 'NUMERIC', usesNews2: true, unitLabel: 'C' },
+  { code: 'RESPIRATION', name: 'Respiration', sortOrder: 30, valueKind: 'NUMERIC', usesNews2: true, unitLabel: 'breaths/min' },
+  { code: 'BLOOD_SUGAR', name: 'Blood Sugar', sortOrder: 40, valueKind: 'NUMERIC', usesNews2: false, unitLabel: 'mmol/L' },
+  { code: 'BLOOD_PRESSURE', name: 'Blood Pressure', sortOrder: 50, valueKind: 'COMPOSITE', usesNews2: true, unitLabel: 'mmHg' },
+  { code: 'TEMPERATURE', name: 'Temperature', sortOrder: 60, valueKind: 'NUMERIC', usesNews2: true, unitLabel: '°C' },
   { code: 'OXYGEN_SATURATION', name: 'Oxygen Saturation', sortOrder: 70, valueKind: 'NUMERIC', usesNews2: true, unitLabel: '%' },
-  { code: 'PULSE', name: 'Pulse', sortOrder: 80, valueKind: 'NUMERIC', usesNews2: true, unitLabel: 'BPM' },
+  { code: 'PULSE', name: 'Pulse', sortOrder: 80, valueKind: 'NUMERIC', usesNews2: true, unitLabel: 'bpm' },
   { code: 'NEWS2', name: 'NEWS2', sortOrder: 85, valueKind: 'COMPOSITE', usesNews2: false },
   { code: 'FLUID_MONITOR', name: 'Fluid Monitor', sortOrder: 90, valueKind: 'COMPOSITE', usesNews2: false },
   { code: 'FALLS', name: 'Falls', sortOrder: 100, valueKind: 'COMPOSITE', usesNews2: false },
@@ -39,7 +39,7 @@ export const OBSERVATION_TYPES: ObservationTypeSeed[] = [
   { code: 'INFECTION', name: 'Infection', sortOrder: 170, valueKind: 'COMPOSITE', usesNews2: false },
   { code: 'SKIN_INTEGRITY', name: 'Skin integrity', sortOrder: 172, valueKind: 'COMPOSITE', usesNews2: false },
   { code: 'BODY_MAP', name: 'Body map', sortOrder: 173, valueKind: 'COMPOSITE', usesNews2: false },
-  { code: 'PAIN', name: 'Pain score', sortOrder: 175, valueKind: 'NUMERIC', usesNews2: false, unitLabel: '0-10' },
+  { code: 'PAIN', name: 'Pain score', sortOrder: 175, valueKind: 'NUMERIC', usesNews2: false, unitLabel: '0–10' },
 ];
 
 export type WellbeingDimensionSeed = {

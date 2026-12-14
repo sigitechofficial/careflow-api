@@ -29,7 +29,7 @@ function setup(questions: any[], survey: Record<string, unknown> = {}, scope: st
   const orgScope = { fromRequestUser: () => ({ locationIds: scope }) };
   return { prisma, audit, service: new SurveySectionsService(prisma, audit as any, orgScope as any) };
 }
-const actor: any = { id: 'u1', roles: ['Admin'], permissions: ['surveys.manage'] };
+const actor: any = { id: 'u1', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: ['surveys.manage'] };
 /** The introductions saved (raw SQL, so updatedAt is untouched); undefined when none were saved. */
 const introsSaved = (prisma: any) => {
   const call = prisma.$executeRaw.mock.calls.find((c: any[]) => Array.isArray(c[0]) && c[0].join('').includes('sectionIntros'));

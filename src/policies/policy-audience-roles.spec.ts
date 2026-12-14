@@ -5,11 +5,11 @@ import type { AuditLogsService } from '../audit-logs/audit-logs.service';
 describe('PoliciesService.audienceRoles', () => {
   it('lists active sign-in roles (the ones saving and acknowledgement use), marking those that are not staff', async () => {
     const findMany = jest.fn().mockResolvedValue([
-      { id: 'r-cqc', name: 'CQC Inspector' },
-      { id: 'r-hr', name: 'HR' },
-      { id: 'r-ir', name: 'Independent reviewer' },
-      { id: 'r-carer', name: 'Carer/Domestic' },
-      { id: 'r-sa', name: 'Super Admin' },
+      { id: 'r-cqc', name: 'CQC Inspector', systemKey: 'CQC_INSPECTOR' },
+      { id: 'r-hr', name: 'HR', systemKey: 'HR' },
+      { id: 'r-ir', name: 'Independent reviewer', systemKey: 'INDEPENDENT_REVIEWER' },
+      { id: 'r-carer', name: 'Carer/Domestic', systemKey: 'CARER_DOMESTIC' },
+      { id: 'r-sa', name: 'Super Admin', systemKey: 'SUPER_ADMIN' },
     ]);
     const service = new PoliciesService({ role: { findMany } } as unknown as PrismaService, {} as AuditLogsService);
 

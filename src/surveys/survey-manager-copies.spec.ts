@@ -146,8 +146,8 @@ describe('fillManager', () => {
 });
 
 describe('SurveyManagerCopiesService', () => {
-  const admin = { id: 'admin-1', roles: ['Super Admin'], assignedLocationIds: null } as any;
-  const branchUser = { id: 'b-1', roles: ['Manager'], assignedLocationIds: ['loc-1'] } as any;
+  const admin = { id: 'admin-1', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], assignedLocationIds: null } as any;
+  const branchUser = { id: 'b-1', roles: ['Manager'], roleKeys: ['MANAGER'], assignedLocationIds: ['loc-1'] } as any;
   const template = {
     id: 'tpl-1',
     title: 'Feedback on your manager',
@@ -174,7 +174,7 @@ describe('SurveyManagerCopiesService', () => {
     );
     let copyN = 0;
     const prisma: any = {
-      role: { findMany: jest.fn(async () => [{ id: 'role-rm', name: 'Registered Manager' }, { id: 'role-cc', name: 'Care Coordinator' }]) },
+      role: { findMany: jest.fn(async () => [{ id: 'role-rm', name: 'Registered Manager', systemKey: 'REGISTERED_MANAGER' }, { id: 'role-cc', name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' }]) },
       surveyAlertOwnerRole: { findMany: jest.fn(async () => []) },
       survey: {
         findFirst: jest.fn(async (args: any) => (args?.where?.isCatalogue ? { libraryMeta: opts.catalogueMeta ?? null } : (opts.survey ?? template))),
@@ -215,9 +215,9 @@ describe('SurveyManagerCopiesService', () => {
       },
       userRole: {
         findMany: jest.fn(async () => [
-          ...teams.filter((t) => t.access).map((t) => ({ userId: `u-${t.manager}`, roleId: 'role-cc', role: { name: 'Care Coordinator', rolePermissions: [{ permission: { key: 'surveys.read' } }] } })),
-          ...teams.filter((t) => t.admin).map((t) => ({ userId: `u-${t.manager}`, roleId: 'role-admin', role: { name: 'Admin', rolePermissions: [] } })),
-          ...teams.filter((t) => t.rm).map((t) => ({ userId: `u-${t.manager}`, roleId: 'role-rm', role: { name: 'Registered Manager', rolePermissions: [] } })),
+          ...teams.filter((t) => t.access).map((t) => ({ userId: `u-${t.manager}`, roleId: 'role-cc', role: { name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR', rolePermissions: [{ permission: { key: 'surveys.read' } }] } })),
+          ...teams.filter((t) => t.admin).map((t) => ({ userId: `u-${t.manager}`, roleId: 'role-admin', role: { name: 'Admin', systemKey: 'ADMIN', rolePermissions: [] } })),
+          ...teams.filter((t) => t.rm).map((t) => ({ userId: `u-${t.manager}`, roleId: 'role-rm', role: { name: 'Registered Manager', systemKey: 'REGISTERED_MANAGER', rolePermissions: [] } })),
         ]),
       },
       auditLog: { findMany: jest.fn(async () => []) },
@@ -372,7 +372,7 @@ describe('SurveyManagerCopiesService', () => {
 
   it('says when no role stands for a left-out library role (its team cannot be found and would get a copy)', async () => {
     const lib = setup({ teams: [{ manager: 'Rm', n: 6 }, { manager: 'Sam', n: 5 }] });
-    lib.prisma.role.findMany.mockResolvedValue([{ id: 'role-cc', name: 'Care Coordinator' }]);
+    lib.prisma.role.findMany.mockResolvedValue([{ id: 'role-cc', name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' }]);
     // A setting that points at a role since deleted counts as not set.
     lib.prisma.surveyAlertOwnerRole.findMany.mockResolvedValue([{ ownerKey: 'REGISTERED_MANAGER', roleId: 'role-gone' }]);
     const { data } = await lib.service.plan(admin, 'tpl-1', ['REGISTERED_MANAGER']);

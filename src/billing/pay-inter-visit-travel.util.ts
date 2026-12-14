@@ -140,6 +140,41 @@ export function detectInterVisitTravel(
         continue;
       }
 
+      // PAY3 (D42): two visits at the same home (same client, or two clients at one address) have
+      // no journey between them. Before, a gap under the break limit was paid as travel (39–56 min
+      // "travel" between visits to the same house). The gap is waiting time when it is short; between
+      // the waiting and break limits it is counted as waiting (working time, conservative for minimum
+      // wage) and flagged for review; from the break limit it is the carer's own time.
+      const sameHome =
+        (!!from.serviceUserId && from.serviceUserId === to.serviceUserId) ||
+        (from.latitude != null &&
+          from.longitude != null &&
+          from.latitude === to.latitude &&
+          from.longitude === to.longitude);
+      if (sameHome && !((to.manualTravelMinutes ?? 0) > 0)) {
+        const own = gapMinutes >= longBreak;
+        const short = gapMinutes <= shortGap;
+        const waiting = own ? 0 : gapMinutes;
+        journeys.push({
+          fromReconciliationId: from.reconciliationId,
+          toReconciliationId: to.reconciliationId,
+          employeeId,
+          fromVisitRef: from.visitRef,
+          toVisitRef: to.visitRef,
+          gapMinutes,
+          classification: own ? 'UNPAID_PERSONAL' : short ? 'PAID_WAITING' : 'REQUIRES_MANAGER_REVIEW',
+          nmwMinutes: waiting,
+          payableTravelMinutes: 0,
+          payableWaitingMinutes: waiting,
+          unpaidNmwMinutes: Math.max(0, waiting - (to.manualUnpaidTravelMinutes ?? 0)),
+          explanation: own
+            ? `Gap ${gapMinutes}m at the same home: the carer's own time (not travel)`
+            : `Gap ${gapMinutes}m at the same home: waiting time, not travel${short ? '' : ' (check)'}`,
+          requiresManagerReview: !own && !short,
+        });
+        continue;
+      }
+
       const differentClients =
         !!from.serviceUserId &&
         !!to.serviceUserId &&

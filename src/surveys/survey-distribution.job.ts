@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { SurveyNoticesReconciler } from './survey-notices.reconciler';
 import { Cron } from '@nestjs/schedule';
 import { SurveysService } from './surveys.service';
 import { SurveyAlertsService } from './survey-alerts.service';
@@ -29,6 +30,7 @@ export class SurveyDistributionJob {
     @Optional() private readonly eventTriggers?: SurveyEventTriggersService,
     @Optional() private readonly platform?: SurveyPlatformService,
     @Optional() private readonly actions?: SurveyActionsService,
+    @Optional() private readonly notices?: SurveyNoticesReconciler,
   ) {}
 
   @Cron('* * * * *', { timeZone: 'UTC' })
@@ -50,6 +52,9 @@ export class SurveyDistributionJob {
       }
     }
     const surveysClosed = await this.surveys.closeSurveysPastEndDate(now);
+    // Survey notices whose alert, action, task or survey has moved on are resolved (NTF-026).
+    const noticesResolved = (await this.notices?.run().catch(() => 0)) ?? 0;
+    if (noticesResolved) this.logger.log(`Resolved ${noticesResolved} survey notice(s)`);
     if (surveysClosed > 0) this.logger.log(`Closed ${surveysClosed} survey(s) and period(s) at their end date`);
     // Answers not linked to anyone: written in shuffled batches (or all, once closed) — before the
     // CQC capture below, so closed surveys' evidence includes them. Late answers written to a survey

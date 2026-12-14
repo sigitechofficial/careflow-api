@@ -10,10 +10,13 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { EmployeeSkillsService } from './employee-skills.service';
 import { CreateEmployeeSkillDto } from './dto/create-employee-skill.dto';
 import { UpdateEmployeeSkillDto } from './dto/update-employee-skill.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { EmployeeScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Employee Skills')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@EmployeeScope('id')
 @Controller('employees/:id/skills')
 export class EmployeeSkillsController {
   constructor(private readonly service: EmployeeSkillsService) {}

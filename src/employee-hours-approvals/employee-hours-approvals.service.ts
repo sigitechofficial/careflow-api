@@ -35,7 +35,8 @@ import {
 } from './carer-weekly-hours.service';
 import { resolveEndFromStartAndTimes } from '../service-user-visit-plans/visit-plan-amendment-impact.util';
 import { visitPlanTodayUtc } from '../service-user-visit-plans/visit-plan-effective-dates.util';
-import { slotLabel } from '../service-user-visit-plans/visit-plan-slot-defaults';
+import { visitPlanSlotName } from '../service-user-visit-plans/visit-plan-slot-defaults';
+import { findInactiveCarerIds } from '../service-user-visit-plans/visit-plan-inactive-carers.util';
 
 /** One thing a carer-hours request waits on (Hours approvals). */
 type HoursRequestChange = {
@@ -1234,7 +1235,11 @@ export class EmployeeHoursApprovalsService {
       where: { visitPlanSlot: { visitPlanId: planId, isActive: true } },
       select: { employeeId: true, visitPlanSlotId: true },
     });
-    const employeeIds = [...new Set(assignments.map((a) => a.employeeId))];
+    const planEmployeeIds = [...new Set(assignments.map((a) => a.employeeId))];
+    // Suspended / switched-off carers are never put on the plan's visits (visit-plan-inactive-carers.util),
+    // so their hours are not checked and no approval is asked for them (7 Dec 2026).
+    const inactiveIds = await findInactiveCarerIds(client, planEmployeeIds);
+    const employeeIds = planEmployeeIds.filter((id) => !inactiveIds.has(id));
     const slotsOf = (employeeId: string) =>
       new Set(assignments.filter((a) => a.employeeId === employeeId).map((a) => a.visitPlanSlotId));
     const savedTimes = new Map((options.timeChanges ?? []).map((c) => [c.slotId, c]));
@@ -1278,12 +1283,25 @@ export class EmployeeHoursApprovalsService {
     const heldTimesBy = new Map<string, Set<string>>();
     // Carers no longer on the plan: their open requests no longer apply.
     const gone = existing.filter(
-      (r) => r.status === EmployeeHoursApprovalStatus.PENDING && !employeeIds.includes(r.employeeId ?? ''),
+      (r) => r.status === EmployeeHoursApprovalStatus.PENDING && !planEmployeeIds.includes(r.employeeId ?? ''),
     );
     if (gone.length) {
       await client.employeeHoursApproval.updateMany({
         where: { id: { in: gone.map((r) => r.id) } },
         data: { status: EmployeeHoursApprovalStatus.CANCELLED, decidedAt: new Date(), decisionNotes: 'Carer no longer on the plan' },
+      });
+    }
+    const notActive = existing.filter(
+      (r) => r.status === EmployeeHoursApprovalStatus.PENDING && inactiveIds.has(r.employeeId ?? ''),
+    );
+    if (notActive.length) {
+      await client.employeeHoursApproval.updateMany({
+        where: { id: { in: notActive.map((r) => r.id) } },
+        data: {
+          status: EmployeeHoursApprovalStatus.CANCELLED,
+          decidedAt: new Date(),
+          decisionNotes: 'Carer is not active (suspended or switched off)',
+        },
       });
     }
     if (!employeeIds.length) return withheld;
@@ -1557,7 +1575,7 @@ export class EmployeeHoursApprovalsService {
       (slotIds.size
         ? await this.prisma.visitPlanSlot.findMany({
             where: { id: { in: [...slotIds] } },
-            select: { id: true, slotCode: true, medicationRoundCode: true, plannedStartTime: true, plannedEndTime: true },
+            select: { id: true, slotCode: true, medicationRoundCode: true, visitName: true, plannedStartTime: true, plannedEndTime: true },
           })
         : []
       ).map((s) => [s.id, s]),
@@ -1582,7 +1600,7 @@ export class EmployeeHoursApprovalsService {
           list.push({
             kind: 'HELD_VISIT',
             date,
-            slotLabel: slot ? slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNames) : 'Visit',
+            slotLabel: slot ? visitPlanSlotName(slot, roundNames) : 'Visit',
             startTime: slot?.plannedStartTime.slice(0, 5),
             endTime: slot?.plannedEndTime.slice(0, 5),
           });
@@ -2920,7 +2938,7 @@ export class EmployeeHoursApprovalsService {
             scheduledJob: {
               deletedAt: null,
               scheduledStartDateTime: { gt: now },
-              status: { notIn: ['IN_PROGRESS', 'COMPLETED'] },
+              status: { notIn: ['IN_PROGRESS', 'COMPLETED', 'NOT_DELIVERED'] },
               metadata: { path: ['visitPlanId'], equals: visitPlanId },
             },
           },

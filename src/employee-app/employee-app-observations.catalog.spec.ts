@@ -95,16 +95,17 @@ describe('employee-app observations catalog', () => {
     );
   });
 
-  it('builds numeric bounds with normal range label and warning/critical bands', () => {
+  it('without office thresholds, gives the normal range and invents no critical band (OB-V2)', () => {
     const bounds = buildObsBounds({
       unit: 'mmol/L',
       minAccepted: 4,
       maxAccepted: 7,
     });
     expect(bounds.normalRangeLabel).toBe('4–7 mmol/L');
-    expect(bounds.warningMin).not.toBeNull();
-    expect(bounds.criticalMax).not.toBeNull();
-    expect(bounds.criticalMin!).toBeLessThan(bounds.warningMin!);
+    expect(bounds.warningMin).toBe(4);
+    expect(bounds.warningMax).toBe(7);
+    expect(bounds.criticalMin).toBeNull();
+    expect(bounds.criticalMax).toBeNull();
   });
 
   it('builds BP form with systolic/diastolic and situation select', () => {

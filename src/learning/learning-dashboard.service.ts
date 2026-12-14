@@ -1,5 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { LEARNING_TASK } from './learning-tasks.service';
+import {
+  AttentionIssue,
+  currentlyExpiredCertificates,
+  lowestCompletion,
+  rankAttentionCarers,
+} from './learning-dashboard.util';
+
+const OPEN_NOT_OVERDUE = ['ASSIGNED', 'NOT_STARTED', 'IN_PROGRESS', 'AWAITING_ASSESSMENT', 'AWAITING_APPROVAL'];
+const DONE_STATUSES = ['COMPLETED', 'PASSED'];
+const DAY_MS = 86_400_000;
 
 @Injectable()
 export class LearningDashboardService {
@@ -9,9 +20,14 @@ export class LearningDashboardService {
     let assignmentWhere: { employeeId: { not: null }; OR?: unknown[] } = {
       employeeId: { not: null },
     };
-    let overdueWhere: { status: 'OVERDUE'; OR?: unknown[] } = { status: 'OVERDUE' };
+    // Only carers' assignments (1 Dec 2026): role / location rows have no employeeId and were counted as overdue.
+    let overdueWhere: { status: 'OVERDUE'; employeeId: { not: null }; OR?: unknown[] } = {
+      status: 'OVERDUE',
+      employeeId: { not: null },
+    };
     // Certificates / external training belong to a carer: scope them by the carer's location (17 Nov 2026).
     let employeeScope: { employeeId?: { in: string[] } } = {};
+    let scopedEmployeeIds: string[] | null = null;
 
     if (locationId) {
       const employmentRows = await this.prisma.employeeEmployment.findMany({
@@ -30,8 +46,9 @@ export class LearningDashboardService {
         ...(employeeIds.length ? [{ employeeId: { in: employeeIds } }] : []),
       ];
       assignmentWhere = { employeeId: { not: null }, OR: locationScope };
-      overdueWhere = { status: 'OVERDUE', OR: locationScope };
+      overdueWhere = { status: 'OVERDUE', employeeId: { not: null }, OR: locationScope };
       employeeScope = { employeeId: { in: employeeIds } };
+      scopedEmployeeIds = employeeIds;
     }
 
     const now = new Date();
@@ -102,9 +119,11 @@ export class LearningDashboardService {
     const count = (...k: string[]) => k.reduce((n, key) => n + (assignmentsByStatus[key] ?? 0), 0);
 
     const extras = await this.dashboardExtras(assignmentWhere, now);
+    const redesign = await this.redesignExtras(assignmentWhere, scopedEmployeeIds, now);
 
     return {
       ...extras,
+      ...redesign,
       assignmentsByStatus,
       owedAssignments: assignments - count('CANCELLED', 'EXEMPT'),
       completedAssignments: count('COMPLETED', 'PASSED'),
@@ -151,8 +170,13 @@ export class LearningDashboardService {
           title: true,
           startAt: true,
           endAt: true,
+          trainerName: true,
+          location: true,
+          virtualMeetingUrl: true,
+          capacity: true,
           course: { select: { title: true } },
-          _count: { select: { attendees: { where: { attendanceStatus: 'BOOKED' } } } },
+          // Same rule as the booking capacity check (bookingStatus BOOKED), 1 Dec 2026.
+          _count: { select: { attendees: { where: { bookingStatus: 'BOOKED' } } } },
         },
       }),
       this.prisma.learningAssignment.groupBy({
@@ -196,6 +220,10 @@ export class LearningDashboardService {
         startAt: e.startAt,
         endAt: e.endAt,
         booked: e._count.attendees,
+        trainerName: e.trainerName,
+        location: e.location,
+        isOnline: !!e.virtualMeetingUrl,
+        capacity: e.capacity,
       })),
       mandatoryCoursesLowest: weakest.map(([courseId, v]) => ({
         courseId,
@@ -203,6 +231,175 @@ export class LearningDashboardService {
         owed: v.owed,
         completed: v.done,
       })),
+    };
+  }
+
+  /**
+   * Carers requiring attention (dashboard redesign 1 Dec 2026): carers with an overdue assignment or a
+   * certificate that has expired and not been replaced. Carers are counted once.
+   */
+  async attention(locationId?: string, issue: AttentionIssue = 'ALL', limit = 5) {
+    const scopedEmployeeIds = locationId ? await this.employeeIdsAt(locationId) : null;
+    const data = await this.attentionData(scopedEmployeeIds, new Date());
+    const ranked = rankAttentionCarers(data.carers, issue);
+    return {
+      total: ranked.length,
+      carers: ranked.slice(0, Math.min(Math.max(limit, 1), 50)),
+    };
+  }
+
+  private async employeeIdsAt(locationId: string): Promise<string[]> {
+    const rows = await this.prisma.employeeEmployment.findMany({
+      where: {
+        OR: [{ locationId }, { baseLocationId: locationId }, { floorLocations: { some: { locationId } } }],
+      },
+      select: { employeeId: true },
+    });
+    return [...new Set(rows.map((r) => r.employeeId))];
+  }
+
+  private async attentionData(scopedEmployeeIds: string[] | null, now: Date) {
+    const employeeFilter = scopedEmployeeIds ? { in: scopedEmployeeIds } : { not: null };
+    const [overdue, certs] = await Promise.all([
+      this.prisma.learningAssignment.findMany({
+        where: { status: 'OVERDUE', employeeId: employeeFilter as never },
+        select: { id: true, employeeId: true, dueAt: true, course: { select: { title: true } } },
+        orderBy: { dueAt: 'asc' },
+      }),
+      this.prisma.learningCertificate.findMany({
+        where: {
+          status: { in: ['ACTIVE', 'EXPIRED'] },
+          ...(scopedEmployeeIds ? { employeeId: { in: scopedEmployeeIds } } : {}),
+        },
+        select: {
+          id: true,
+          employeeId: true,
+          courseId: true,
+          status: true,
+          expiresAt: true,
+          course: { select: { title: true } },
+        },
+      }),
+    ]);
+    const expired = currentlyExpiredCertificates(certs, now);
+
+    const ids = [...new Set([...overdue.map((a) => a.employeeId as string), ...expired.map((c) => c.employeeId)])];
+    const employees = ids.length
+      ? await this.prisma.employee.findMany({
+          where: { id: { in: ids }, deletedAt: null },
+          select: {
+            id: true,
+            personalDetail: { select: { firstName: true, lastName: true } },
+            employment: { select: { location: { select: { name: true } }, baseLocation: { select: { name: true } } } },
+          },
+        })
+      : [];
+
+    type Item = { kind: 'OVERDUE' | 'EXPIRED'; id: string; courseTitle: string; date: Date | null };
+    const byId = new Map(
+      employees.map((e) => [
+        e.id,
+        {
+          employeeId: e.id,
+          name: [e.personalDetail?.firstName, e.personalDetail?.lastName].filter(Boolean).join(' ').trim() || 'Carer',
+          branch: e.employment?.location?.name ?? e.employment?.baseLocation?.name ?? null,
+          overdue: 0,
+          expired: 0,
+          items: [] as Item[],
+        },
+      ]),
+    );
+    let overdueAssignments = 0;
+    let expiredCertificates = 0;
+    for (const a of overdue) {
+      const c = byId.get(a.employeeId as string);
+      if (!c) continue;
+      c.overdue += 1;
+      overdueAssignments += 1;
+      c.items.push({ kind: 'OVERDUE', id: a.id, courseTitle: a.course?.title ?? 'Course', date: a.dueAt });
+    }
+    for (const cert of expired) {
+      const c = byId.get(cert.employeeId);
+      if (!c) continue;
+      c.expired += 1;
+      expiredCertificates += 1;
+      c.items.push({ kind: 'EXPIRED', id: cert.id, courseTitle: cert.course?.title ?? 'Course', date: cert.expiresAt });
+    }
+    const carers = [...byId.values()].filter((c) => c.overdue + c.expired > 0);
+    return { carers, overdueAssignments, expiredCertificates };
+  }
+
+  /** Extra numbers for the redesigned dashboard (1 Dec 2026). Existing fields are kept for Home. */
+  private async redesignExtras(assignmentWhere: object, scopedEmployeeIds: string[] | null, now: Date) {
+    const in7 = new Date(now.getTime() + 7 * DAY_MS);
+    const in30 = new Date(now.getTime() + 30 * DAY_MS);
+    const open = { ...assignmentWhere, status: { in: OPEN_NOT_OVERDUE } };
+
+    const [attention, dueNext7, dueDays8to30, lateReviewTasks, gapRows] = await Promise.all([
+      this.attentionData(scopedEmployeeIds, now),
+      this.prisma.learningAssignment.count({ where: { ...open, dueAt: { gte: now, lte: in7 } } as never }),
+      this.prisma.learningAssignment.count({ where: { ...open, dueAt: { gt: in7, lte: in30 } } as never }),
+      this.prisma.roleTask.findMany({
+        where: { sourceType: LEARNING_TASK.LATE_REVIEW, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+        select: { sourceId: true },
+      }),
+      this.prisma.learningAssignment.groupBy({
+        by: ['courseId', 'status'],
+        where: { ...assignmentWhere, isMandatory: true, status: { notIn: ['CANCELLED', 'EXEMPT'] } } as never,
+        orderBy: { courseId: 'asc' },
+        _count: { _all: true },
+      }),
+    ]);
+
+    // Late training to review = open My tasks items, kept to the selected branch.
+    let lateReviews = lateReviewTasks.length;
+    if (scopedEmployeeIds) {
+      const taskIds = lateReviewTasks.map((t) => t.sourceId).filter(Boolean) as string[];
+      lateReviews = taskIds.length
+        ? await this.prisma.learningAssignment.count({
+            where: { id: { in: taskIds }, employeeId: { in: scopedEmployeeIds } },
+          })
+        : 0;
+    }
+
+    // Course completion gaps, by course and by category. Unit = assignments for both.
+    const byCourse = new Map<string, { assigned: number; completed: number }>();
+    for (const r of gapRows as Array<{ courseId: string; status: string; _count: { _all?: number } }>) {
+      const row = byCourse.get(r.courseId) ?? { assigned: 0, completed: 0 };
+      const n = r._count?._all ?? 0;
+      row.assigned += n;
+      if (DONE_STATUSES.includes(r.status)) row.completed += n;
+      byCourse.set(r.courseId, row);
+    }
+    const courses = byCourse.size
+      ? await this.prisma.learningCourse.findMany({
+          where: { id: { in: [...byCourse.keys()] }, deletedAt: null },
+          select: { id: true, title: true, category: { select: { id: true, name: true } } },
+        })
+      : [];
+    const courseGroups = courses.map((c) => ({ id: c.id, title: c.title, ...byCourse.get(c.id)! }));
+    const byCategory = new Map<string, { id: string; title: string; assigned: number; completed: number }>();
+    for (const c of courses) {
+      const key = c.category?.id ?? 'none';
+      const g = byCategory.get(key) ?? { id: key, title: c.category?.name ?? 'No category', assigned: 0, completed: 0 };
+      const v = byCourse.get(c.id)!;
+      g.assigned += v.assigned;
+      g.completed += v.completed;
+      byCategory.set(key, g);
+    }
+
+    return {
+      carersNeedingAttention: attention.carers.length,
+      attentionOverdueAssignments: attention.overdueAssignments,
+      attentionExpiredCertificates: attention.expiredCertificates,
+      dueNext7,
+      dueDays8to30,
+      lateReviews,
+      courseGaps: {
+        hasAssignments: courseGroups.some((g) => g.assigned > 0),
+        byCourse: lowestCompletion(courseGroups),
+        byCategory: lowestCompletion([...byCategory.values()]),
+      },
     };
   }
 }

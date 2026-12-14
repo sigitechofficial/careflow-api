@@ -18,8 +18,10 @@ export function toAttendanceVerificationMethod(method: string): VisitAttendanceV
       return VisitAttendanceVerificationMethod.NFC;
     case 'QR':
       return VisitAttendanceVerificationMethod.QR;
+    case 'MANUAL':
+      // RC2 / A2: carer-app Manual has its own value (it was logged as MOBILE_GPS before).
+      return VisitAttendanceVerificationMethod.MOBILE_MANUAL;
     default:
-      // GPS and carer-app Manual have always been logged as MOBILE_GPS; unchanged.
       return VisitAttendanceVerificationMethod.MOBILE_GPS;
   }
 }

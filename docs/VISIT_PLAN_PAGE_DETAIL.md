@@ -356,13 +356,16 @@ Base path: `/service-users/:serviceUserId/visit-plans`
 | GET | `/:planId/slots/:slotId/skip-impact-preview` | SKIP exception impact |
 | GET | `/:planId/calendar-visits` | Calendar outcomes |
 | POST | `/:planId/calendar-visits/record-outcome` | Record outcome |
+| GET | `/rota-reset/preview` | RP-90: what a rota reset would remove and keep (`scheduling.rota.reset`) |
+| POST | `/rota-reset` | RP-90: reset this person's future, unworked rota — reason required; manager override while Settings › Dom Care has it off |
 
 **Governance** (`/visit-plans`)
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/suspension-reviews-overdue` | Overdue suspension reviews |
-| POST | `/dev/clear-visit-plans-and-rota` | Dev wipe (`dryRun` query) |
+
+RP-90: there is no organisation-wide rota delete over HTTP. Dev and test databases use `prisma/scripts/clear-visit-plans-and-rota.ts` (refuses production and non-local databases without `--i-understand-this-deletes-all-rota-data`).
 
 **Bulk** (`/visit-plan-bulk-schedule`) — scheduling tooling: candidates + bulk generate.
 

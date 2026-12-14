@@ -11,7 +11,13 @@ export type VisitTimelineEventType =
   | 'concern'
   | 'incident'
   | 'presence'
-  | 'body_map';
+  | 'body_map'
+  /** RC12: carer SOS sent, acknowledged, closed. */
+  | 'sos'
+  /** RC12: consent to care given or declined. */
+  | 'consent'
+  /** RC12: the person's identity confirmed, or a mismatch reported. */
+  | 'identity';
 
 export type VisitTimelineSourceType =
   | 'check_in'
@@ -24,7 +30,10 @@ export type VisitTimelineSourceType =
   | 'incident'
   | 'complete'
   | 'presence'
-  | 'body_map';
+  | 'body_map'
+  | 'sos'
+  | 'consent'
+  | 'identity';
 
 export type VisitTimelineTone =
   | 'primary'
@@ -51,8 +60,21 @@ export type VisitTimelineUpsertInput = {
   logEntryId?: string | null;
   isDraft?: boolean;
   createdByEmployeeId?: string | null;
+  /** Who did the action: the carer app (default) or office staff. */
+  actorKind?: VisitTimelineActorKind | null;
+  /** Office user who did the action (actorKind = office). */
+  createdByUserId?: string | null;
   /** Optional mobile write idempotency key (namespaced when stored). */
   writeIdempotencyKey?: string | null;
+};
+
+export type VisitTimelineActorKind = 'carer' | 'office';
+
+/** Set on rows the office recorded; carer rows have no actor. */
+export type VisitTimelineOfficeActor = {
+  kind: 'office';
+  userId: string | null;
+  name: string;
 };
 
 export type VisitTimelineApiItem = {
@@ -73,4 +95,11 @@ export type VisitTimelineApiItem = {
   photos?: Array<{ id: string; fileUrl: string; caption: string | null }>;
   /** Carer voice notes (max 3, recording order) on a note / handover / concern. */
   voiceNotes?: VisitVoiceNoteApiItem[];
+  /** Present only when the office recorded this row (Office tag + who). */
+  actor?: VisitTimelineOfficeActor;
+  /**
+   * JRY-183: set on rows of an earlier delivery that "Reset to planned" superseded. Only the office history
+   * (includeSuperseded) lists them; the carer app sees the current delivery only.
+   */
+  superseded?: { resetId: string; at: string | null };
 };

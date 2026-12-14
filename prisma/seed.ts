@@ -27,6 +27,8 @@ import { seedSupervisionForms } from './seeds/supervision-forms.seed';
 import { seedPolicyLibrary } from './seeds/policy-library.seed';
 import { seedSurveyLibrary } from './seeds/survey-library.seed';
 import { seedCqcFramework } from './seeds/cqc-framework.seed';
+import { seedMockInspectionLibrary } from './seeds/mock-inspection-library.seed';
+import { seedAuditLibrary } from './seeds/audit-library.seed';
 import {
   seedAllforCareOrganisation,
   summariseAllforCareChanges,
@@ -52,6 +54,7 @@ import { seedEcmThresholdLookups } from './seeds/ecm-threshold-lookups.seed';
 import { seedServiceUserFundingTypes } from './seeds/service-user-funding-types.seed';
 import { seedBillingCards } from './seeds/billing-cards.seed';
 import { ensureAdditionalRoles } from './seeds/additional-roles.seed';
+import { ensureSystemRoleKeys } from './seed-lib/system-role-keys';
 import { seedInvoiceTemplates } from './seeds/invoice-templates.seed';
 import { seedLearningCatalog } from './seeds/learning.seed';
 import { DEFAULT_MEDICATION_STATUS_CODES } from './seed-data/medication-status-codes.defaults';
@@ -288,12 +291,16 @@ async function main() {
     'service_users.update',
     'service_users.delete',
     'service_users.status.update',
+    // RP-12 / RP-63: start care before a readiness check is met (with a reason); make active and re-admit.
+    'service_users.care_start.override',
+    'service_users.care_start.activate',
     'service_users.contacts.read',
     'service_users.contacts.create',
     'service_users.contacts.update',
     'service_users.contacts.delete',
     'service_users.address.read',
     'service_users.address.update',
+    'service_users.key_safe.reveal',
     'service_users.assignments.read',
     'service_users.assignments.update',
     'service_users.photos.upload',
@@ -354,6 +361,14 @@ async function main() {
     'service_users.visit_tasks.read',
     'service_users.visit_tasks.write',
     'scheduling.generate_from_visit_plan',
+    // RP-90: reset one person's future rota (reason required; Settings > Dom Care), and the manager override.
+    'scheduling.rota.reset',
+    'scheduling.rota.reset.override',
+    // JRY-183: reset one visit to planned (earlier delivery kept as superseded) and its manager override.
+    'scheduling.visit.reset',
+    'scheduling.visit.reset.override',
+    // RP-94: void a visit's consent-to-care record (kept with who, when and why) so it is recorded again.
+    'scheduling.visit.consent.void',
     'service_users.initial_assessment.read',
     'service_users.initial_assessment.create',
     'service_users.initial_assessment.update',
@@ -389,11 +404,13 @@ async function main() {
     'billing.pay_cards.manage',
     'billing.charge_cards.read',
     'billing.charge_cards.manage',
+    'billing.rates.approve',
     'billing.funding_contracts.read',
     'billing.invoice_templates.read',
     'billing.invoice_templates.manage',
     'billing.visit_reconciliations.read',
     'billing.visit_reconciliations.manage',
+    'billing.visit_reconciliations.override_approve',
     'billing.payroll_runs.read',
     'billing.payroll_runs.manage',
     'billing.employee_payouts.read',
@@ -408,8 +425,14 @@ async function main() {
     'payroll.pay_agreements.approve',
     // WHERE, not WHAT: pay data for every branch, for a user who is otherwise limited to branches
     'payroll.scope.organisation',
+    // WHERE, not WHAT (RP-40): invoice runs, payments and organisation billing configuration for every
+    // branch, for a user who is otherwise limited to branches
+    'billing.scope.organisation',
     'billing.invoice_runs.read',
     'billing.invoice_runs.manage',
+    'billing.invoice_runs.approve',
+    'billing.invoices.correct',
+    'billing.invoices.credit_approve',
     'billing.payments.read',
     'billing.payments.manage',
     'ecm.read',
@@ -608,17 +631,22 @@ async function main() {
     'billing.pay_cards.manage',
     'billing.charge_cards.read',
     'billing.charge_cards.manage',
+    'billing.rates.approve',
     'billing.funding_contracts.read',
     'billing.invoice_templates.read',
     'billing.invoice_templates.manage',
     'billing.visit_reconciliations.read',
     'billing.visit_reconciliations.manage',
+    'billing.visit_reconciliations.override_approve',
     'billing.payroll_runs.read',
     'billing.payroll_runs.manage',
     'billing.employee_payouts.read',
     'billing.employee_payouts.manage',
     'billing.invoice_runs.read',
     'billing.invoice_runs.manage',
+    'billing.invoice_runs.approve',
+    'billing.invoices.correct',
+    'billing.invoices.credit_approve',
     'billing.payments.read',
     'billing.payments.manage',
     // Incident Management
@@ -649,6 +677,15 @@ async function main() {
     'cqc_evidence.read',
     'cqc_evidence.manage',
     'cqc_evidence.export',
+    // Mock CQC inspection (Governance → Mock CQC inspection)
+    'cqc_mock_inspection.read',
+    'cqc_mock_inspection.manage',
+    // Audits (Governance → Audits)
+    'quality_audits.read',
+    'quality_audits.manage',
+    // CQC statutory notifications (Governance → CQC notifications)
+    'cqc_notifications.read',
+    'cqc_notifications.manage',
     // Carer notifications (Settings › Carer notifications)
     'carer_notifications.send',
     // On-call rota and out-of-hours calls (Operations › On-call)
@@ -685,6 +722,11 @@ async function main() {
     // CRM / Enquiries
     'crm.read',
     'crm.manage',
+    'crm.quotes.approve',
+    // RP-05: reopen a lost enquiry (managers, with a reason)
+    'crm.enquiries.reopen',
+    // Organisation-level: connect/remove referral mailboxes, automation settings for every branch (RP-02)
+    'crm.mailboxes.manage',
     // Supervision & appraisals (CQC Reg 18)
     'supervision.read',
     'supervision.manage',
@@ -771,6 +813,18 @@ async function main() {
   await assignPermKeys('Senior Carer/Nurse', incidentFrontlineKeys);
   await assignPermKeys('Care Coordinator', [...incidentFrontlineKeys, 'incidents.manage_actions', 'incidents.view_analytics']);
   await assignPermKeys('Manager', incidentManagerKeys);
+  // Care start (RP-12, RP-63): managers decide when care starts — make active, re-admit, override a missing check.
+  for (const role of ['Admin', 'Manager', 'Registered Manager']) {
+    await assignPermKeys(role, ['service_users.care_start.activate', 'service_users.care_start.override', 'crm.enquiries.reopen']);
+  }
+  // RP-90: rota reset is a manager action (coordinators do not get it); Super Admin holds every permission.
+  for (const role of ['Admin', 'Manager', 'Registered Manager']) {
+    await assignPermKeys(role, ['scheduling.rota.reset', 'scheduling.rota.reset.override']);
+  }
+  // JRY-183: visit reset is a manager action too (Staff Allocation and coordinators do not get it).
+  for (const role of ['Admin', 'Manager', 'Registered Manager']) {
+    await assignPermKeys(role, ['scheduling.visit.reset', 'scheduling.visit.reset.override', 'scheduling.visit.consent.void']);
+  }
   // Complaints & compliments — coordinators see them, managers and admins record and manage them
   await assignPermKeys('Care Coordinator', ['complaints.read']);
   await assignPermKeys('Manager', ['complaints.read', 'complaints.manage']);
@@ -788,6 +842,24 @@ async function main() {
   await assignPermKeys('Manager', cqcEvidenceKeys);
   await assignPermKeys('Care Coordinator', ['cqc_evidence.read']);
   await assignPermKeys('CQC Inspector', ['cqc_evidence.read', 'cqc_evidence.export']);
+
+  // Mock CQC inspection — admins and managers run them, coordinators read. Not the CQC Inspector
+  // role: a mock inspection is the provider's own practice, not evidence for the regulator.
+  await assignPermKeys('Admin', ['cqc_mock_inspection.read', 'cqc_mock_inspection.manage']);
+  await assignPermKeys('Manager', ['cqc_mock_inspection.read', 'cqc_mock_inspection.manage']);
+  await assignPermKeys('Care Coordinator', ['cqc_mock_inspection.read']);
+
+  // Audits — admins and managers carry them out; coordinators read them.
+  await assignPermKeys('Admin', ['quality_audits.read', 'quality_audits.manage']);
+  await assignPermKeys('Manager', ['quality_audits.read', 'quality_audits.manage']);
+  await assignPermKeys('Care Coordinator', ['quality_audits.read']);
+
+  // CQC statutory notifications — admins and managers prepare and record them; coordinators and
+  // the CQC Inspector role read them.
+  await assignPermKeys('Admin', ['cqc_notifications.read', 'cqc_notifications.manage']);
+  await assignPermKeys('Manager', ['cqc_notifications.read', 'cqc_notifications.manage']);
+  await assignPermKeys('Care Coordinator', ['cqc_notifications.read']);
+  await assignPermKeys('CQC Inspector', ['cqc_notifications.read']);
 
   // Specialist care pathways — coordinators read, managers build/approve plans
   await assignPermKeys('Care Coordinator', ['specialist_pathways.read']);
@@ -809,8 +881,13 @@ async function main() {
 
   // CRM / Enquiries — coordinators read, managers & admins run the pipeline
   await assignPermKeys('Care Coordinator', ['crm.read']);
-  await assignPermKeys('Manager', ['crm.read', 'crm.manage']);
-  await assignPermKeys('Admin', ['crm.read', 'crm.manage']);
+  await assignPermKeys('Manager', ['crm.read', 'crm.manage', 'crm.quotes.approve']);
+  await assignPermKeys('Admin', ['crm.read', 'crm.manage', 'crm.mailboxes.manage', 'crm.quotes.approve']);
+
+  // Organisation-wide billing (RP-40): invoice runs, payments and organisation billing configuration
+  // cover every branch. Admin is company-wide already; the grant keeps the access explicit and visible
+  // in Roles & responsibilities. Branch roles get it only when an administrator gives them the job.
+  await assignPermKeys('Admin', ['billing.scope.organisation']);
 
   // Supervision: senior carers and coordinators run sessions; managers also see confidential notes;
   // admins configure agendas and settings; HR can read the records.
@@ -870,6 +947,7 @@ async function main() {
     'service_users.contacts.update',
     'service_users.address.read',
     'service_users.address.update',
+    'service_users.key_safe.reveal',
     'service_users.assignments.read',
     'service_users.assignments.update',
     'service_users.photos.upload',
@@ -980,17 +1058,22 @@ async function main() {
     'billing.pay_cards.manage',
     'billing.charge_cards.read',
     'billing.charge_cards.manage',
+    'billing.rates.approve',
     'billing.funding_contracts.read',
     'billing.invoice_templates.read',
     'billing.invoice_templates.manage',
     'billing.visit_reconciliations.read',
     'billing.visit_reconciliations.manage',
+    'billing.visit_reconciliations.override_approve',
     'billing.payroll_runs.read',
     'billing.payroll_runs.manage',
     'billing.employee_payouts.read',
     'billing.employee_payouts.manage',
     'billing.invoice_runs.read',
     'billing.invoice_runs.manage',
+    'billing.invoice_runs.approve',
+    'billing.invoices.correct',
+    'billing.invoices.credit_approve',
     'billing.payments.read',
     'billing.payments.manage',
 
@@ -2949,6 +3032,8 @@ async function main() {
   // The demo office logins for each hierarchy role are sample people.
   await ensureHierarchyRoles(prisma);
   await ensureAdditionalRoles(prisma);
+  // QA-V4-001: built-in roles carry their immutable system key (privilege never comes from a name).
+  await ensureSystemRoleKeys(prisma);
   await ensureSuperAdminAllPermissions(prisma);
   if (seedSamplePeople) {
     await seedDemoOfficeUsers(prisma);
@@ -2992,6 +3077,18 @@ async function main() {
     `[seed] CQC framework: active v${cqcFramework.activeVersion}, ${cqcFramework.versionsCreated} created, ` +
       `${cqcFramework.versionsUpdated} updated, ${cqcFramework.versionsUnchanged} unchanged, ` +
       `${cqcFramework.linksRemapped} evidence links re-mapped.`,
+  );
+  // Ready-made mock CQC inspections (Governance → Mock CQC inspection → Ready-made inspections).
+  const mockLibrary = await seedMockInspectionLibrary(prisma);
+  console.log(
+    `[seed] Mock inspection library: ${mockLibrary.created} created, ${mockLibrary.updated} updated, ` +
+      `${mockLibrary.unchanged} unchanged, ${mockLibrary.retired} retired.`,
+  );
+  // Ready-made audits (Governance → Audits → Audit library).
+  const auditLibrary = await seedAuditLibrary(prisma);
+  console.log(
+    `[seed] Audit library: ${auditLibrary.areas} areas, ${auditLibrary.created} created, ${auditLibrary.updated} updated, ` +
+      `${auditLibrary.unchanged} unchanged, ${auditLibrary.retired} retired.`,
   );
 }
 

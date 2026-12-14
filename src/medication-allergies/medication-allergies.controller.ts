@@ -20,10 +20,13 @@ import { CreateMedicationAllergyDto } from './dto/create-medication-allergy.dto'
 import { UpdateMedicationAllergyDto } from './dto/update-medication-allergy.dto';
 import { ApiSimpleDeleteResultDto } from '../common/dto/api-error-response.dto';
 import { MedicationAllergyDto } from './dto/medication-allergy-response.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Medication Allergies')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medication-allergies')
 export class MedicationAllergiesController {
   constructor(private readonly service: MedicationAllergiesService) {}

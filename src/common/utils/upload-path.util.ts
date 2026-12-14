@@ -1,4 +1,5 @@
-import { isAbsolute, join, relative, resolve, sep } from 'path';
+import { randomUUID } from 'crypto';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'path';
 
 /**
  * The uploads folder. UPLOAD_BASE_PATH may be relative ("uploads", the default: inside the working
@@ -33,4 +34,15 @@ export function safeUploadPath(stored: string | null | undefined, base: string =
   const inside = relative(root, absolute);
   if (!inside || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;
   return absolute;
+}
+
+/**
+ * The stored name for an uploaded private file (RP-42): a random UUID plus a cleaned, lower-case
+ * extension from the original name (at most 10 characters, letters and digits only), so names reveal
+ * nothing about the person, the time or the order of uploads. Existing files keep their names.
+ */
+export function uuidUploadFileName(originalName: string | null | undefined, fallbackExt = ''): string {
+  const ext = extname(originalName ?? '').toLowerCase();
+  const safe = /^\.[a-z0-9]{1,9}$/.test(ext) ? ext : fallbackExt;
+  return `${randomUUID()}${safe}`;
 }

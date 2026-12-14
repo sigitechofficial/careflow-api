@@ -25,7 +25,11 @@ import type {
   UpdateMedicalConditionCatalogDto,
   UpdateServiceUserMedicalConditionDto,
 } from './dto/medical.dto';
-import { buildRecommendationsFromMedicalConditions } from '../initial-assessments/medical-condition-care-plan-map.util';
+import {
+  buildRecommendationsFromMedicalConditions,
+  mergeMedicalConditionRecommendations,
+} from '../initial-assessments/medical-condition-care-plan-map.util';
+import { buildRecommendationsFromEnquiryCareNeeds } from '../initial-assessments/enquiry-care-needs-care-plan.util';
 
 function mapCondition(row: {
   id: string;
@@ -228,7 +232,7 @@ export class MedicalConditionsService {
    */
   async listCarePlanRecommendations(user: RequestUser, serviceUserId: string) {
     await assertServiceUserAccessible(this.prisma, this.orgScope, user, serviceUserId);
-    const [activeConditions, catalogue] = await Promise.all([
+    const [activeConditions, catalogue, enquiry] = await Promise.all([
       this.prisma.serviceUserMedicalCondition.findMany({
         where: {
           serviceUserId,
@@ -243,11 +247,20 @@ export class MedicalConditionsService {
       this.prisma.carePathwayForm.findMany({
         // Only forms a recommendation may target (same as the IA recommendation engine).
         where: { formType: CarePathwayFormType.CARE_PLAN, deletedAt: null, isActive: true },
-        select: { id: true, name: true },
+        select: { id: true, name: true, offeredAsCareNeed: true },
+      }),
+      // B5: the enquiry this person came from (converted, or linked as their source enquiry).
+      this.prisma.enquiry.findFirst({
+        where: {
+          deletedAt: null,
+          OR: [{ convertedServiceUserId: serviceUserId }, { convertedPerson: { id: serviceUserId } }],
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { referenceNumber: true, carePlanFormIds: true },
       }),
     ]);
 
-    const recommendations = buildRecommendationsFromMedicalConditions(
+    const fromConditions = buildRecommendationsFromMedicalConditions(
       activeConditions
         .map((row) => ({
           code: row.condition?.code ?? '',
@@ -255,6 +268,13 @@ export class MedicalConditionsService {
         }))
         .filter((c) => c.code),
       catalogue,
+    );
+    // One card per care plan form: a form both picked on the enquiry and triggered by a condition
+    // shows once, with both reasons.
+    const recommendations = mergeMedicalConditionRecommendations(
+      // C8: only forms that are a care need (Form builder › "Offered as a care need on enquiries").
+      buildRecommendationsFromEnquiryCareNeeds(enquiry, catalogue.filter((f) => f.offeredAsCareNeed)),
+      fromConditions,
     );
 
     return { data: recommendations };

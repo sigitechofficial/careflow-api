@@ -9,10 +9,13 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { ServiceUserAssessmentsService } from './service-user-assessments.service';
 import { CreateServiceUserAssessmentCompletionDto } from './dto/create-service-user-assessment-completion.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Assessments')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('serviceUserId')
 @Controller('service-users/:serviceUserId/assessments')
 export class ServiceUserAssessmentsController {
   constructor(private readonly service: ServiceUserAssessmentsService) {}

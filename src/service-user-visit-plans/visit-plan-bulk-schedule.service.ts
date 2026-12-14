@@ -12,6 +12,7 @@ import {
   resolveServiceUserBranch,
 } from '../location-management/service-user-branch.util';
 import { assessVisitPlanReadiness, type VisitPlanSlotReadinessInput } from './visit-plan-readiness.util';
+import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
 
 const BULK_READINESS_OPTIONS = { requireCarers: false } as const;
 
@@ -41,6 +42,8 @@ export type BulkVisitPlanScheduleCandidate = {
   ready: boolean;
   readinessIssues: string[];
   respectWorkingPatternOnSync: boolean;
+  /** RP-12: care-start gaps of a person Active since before the readiness policy (rostered, shown). */
+  careStartWarnings: string[];
 };
 
 export type BulkVisitPlanScheduleResultItem = {
@@ -93,11 +96,12 @@ function mapPlanToCandidate(
   },
   roundNameByCode: Map<string, string>,
   scheduleAreaByLocation: Map<string, ScheduleAreaBranchLookup>,
+  careStartBlockers: Map<string, string[]>,
+  careStartWarnings: Map<string, string[]> = new Map(),
 ): BulkVisitPlanScheduleCandidate {
-  const readiness = assessVisitPlanReadiness(
-    plan.slots as VisitPlanSlotReadinessInput[],
-    roundNameByCode,
-    BULK_READINESS_OPTIONS,
+  const readiness = withCareStart(
+    assessVisitPlanReadiness(plan.slots as VisitPlanSlotReadinessInput[], roundNameByCode, BULK_READINESS_OPTIONS),
+    careStartBlockers.get(plan.serviceUserId) ?? [],
   );
   const su = plan.serviceUser;
   const branch = resolveServiceUserBranch(su, scheduleAreaByLocation);
@@ -116,6 +120,22 @@ function mapPlanToCandidate(
     ready: readiness.ready,
     readinessIssues: readiness.issues,
     respectWorkingPatternOnSync: plan.respectWorkingPatternOnSync,
+    careStartWarnings: careStartWarnings.get(plan.serviceUserId) ?? [],
+  };
+}
+
+/**
+ * RP-12: a plan is ready for the rota only when its slots are ready and the person may be rostered
+ * (status, and no unmet hard care-start gate without an override). Care-start reasons come first.
+ */
+export function withCareStart(
+  readiness: { ready: boolean; issues: string[]; enabledSlotCount: number },
+  careStartBlockers: string[],
+) {
+  return {
+    ready: readiness.ready && careStartBlockers.length === 0,
+    issues: [...careStartBlockers, ...readiness.issues],
+    enabledSlotCount: readiness.enabledSlotCount,
   };
 }
 
@@ -170,6 +190,7 @@ export class VisitPlanBulkScheduleService {
     private readonly prisma: PrismaService,
     private readonly visitPlans: ServiceUserVisitPlansService,
     private readonly weeklyHours: VisitPlanWeeklyHoursService,
+    private readonly careStart: CareStartReadinessService,
   ) {}
 
   private async loadRoundNameMap(): Promise<Map<string, string>> {
@@ -230,9 +251,13 @@ export class VisitPlanBulkScheduleService {
     const roundNameByCode = await this.loadRoundNameMap();
     const scheduleAreaByLocation = await this.loadScheduleAreaByLocationMap();
     const allPlans = await this.loadActivePlans();
+    const { blockers: careStartBlockers, warnings: careStartWarnings } = await this.careStart.rosterCheck(
+      this.prisma,
+      allPlans.map((p) => p.serviceUserId),
+    );
 
     const allCandidates = allPlans.map((plan) =>
-      mapPlanToCandidate(plan, roundNameByCode, scheduleAreaByLocation),
+      mapPlanToCandidate(plan, roundNameByCode, scheduleAreaByLocation, careStartBlockers, careStartWarnings),
     );
     const locationSummaries = buildLocationSummaries(allCandidates);
 
@@ -242,7 +267,7 @@ export class VisitPlanBulkScheduleService {
         )
       : allPlans;
     const scopedCandidates = scopedPlans.map((plan) =>
-      mapPlanToCandidate(plan, roundNameByCode, scheduleAreaByLocation),
+      mapPlanToCandidate(plan, roundNameByCode, scheduleAreaByLocation, careStartBlockers, careStartWarnings),
     );
 
     const filtered = query.readyOnly
@@ -292,6 +317,7 @@ export class VisitPlanBulkScheduleService {
     if (!plans.length) {
       throw new BadRequestException('No active visit plans match the selected scope');
     }
+    const careStartBlockers = await this.careStart.rosterBlockers(this.prisma, plans.map((p) => p.serviceUserId));
 
     const generateParamsBase = {
       fromDate: dto.fromDate,
@@ -313,10 +339,9 @@ export class VisitPlanBulkScheduleService {
 
     for (const plan of plans) {
       const label = serviceUserDisplayName(plan.serviceUser);
-      const readiness = assessVisitPlanReadiness(
-        plan.slots as VisitPlanSlotReadinessInput[],
-        roundNameByCode,
-        BULK_READINESS_OPTIONS,
+      const readiness = withCareStart(
+        assessVisitPlanReadiness(plan.slots as VisitPlanSlotReadinessInput[], roundNameByCode, BULK_READINESS_OPTIONS),
+        careStartBlockers.get(plan.serviceUserId) ?? [],
       );
 
       if (readyOnly && !readiness.ready) {

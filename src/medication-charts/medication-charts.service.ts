@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { reconcileEmarPromptsAfterMedicationChange } from '../visit-tasks/visit-task-emar-prompt.sync';
 import {
   MedicationAdministrationStatus,
   MedicationKind,
@@ -18,6 +19,8 @@ import {
   legendFromStatusCodes,
   resolveEventMarStatusCode,
   type MarCellState,
+  FAMILY_OR_SELF_DISPLAY,
+  NOT_ON_VISIT_DISPLAY,
 } from './medication-chart-display.util';
 import {
   createMarMonthStatsAccumulator,
@@ -49,6 +52,12 @@ import {
 } from './medication-chart-rounds.util';
 import { groupMedicationsByName } from '../medications/medication-name-dedupe.util';
 import { scheduleAppliesOnDay } from '../medications/medication-schedule-applies.util';
+import { doseBeforeFirstDose } from '../medications/medication-visit-due.util';
+import {
+  doseOnAVisitOnDay,
+  loadActivePlanSlots,
+  loadVisitWindowsByDay,
+} from '../medication-schedules/medication-visit-coverage.util';
 import { MedicationSupplyService } from '../medication-supply/medication-supply.service';
 import type { MedicationSupplySummary } from '../medication-supply/medication-supply-summary.util';
 import {
@@ -91,6 +100,8 @@ type ChartEvent = {
   actualDateTime: Date | null;
   createdAt: Date;
   prnOverLimit: boolean;
+  prnOverLimitDetail: string | null;
+  prnOverrideReason: string | null;
   managerReviewedAt: Date | null;
   visitId: string | null;
 };
@@ -107,6 +118,9 @@ export type MarChartCell = {
   requiresReview: boolean;
   /** PRN dose given inside the minimum gap or over the 24-hour maximum. */
   prnOverLimit?: boolean;
+  /** MD9: what limit was passed, and the carer's reason (PRN_LIMIT_RULE "Allow with a reason"). */
+  prnOverLimitDetail?: string | null;
+  prnOverrideReason?: string | null;
 };
 
 export type RegularChartQuery = {
@@ -124,6 +138,8 @@ export type RegularChartQuery = {
 
 @Injectable()
 export class MedicationChartsService {
+  private readonly logger = new Logger(MedicationChartsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
@@ -185,6 +201,7 @@ export class MedicationChartsService {
     const autoEnded = await syncMedicationsPastEndDate(this.prisma, serviceUserId);
     if (autoEnded.length) {
       await auditAutoEndedMedications(this.audit, serviceUserId, autoEnded, meta);
+      await reconcileEmarPromptsAfterMedicationChange(this.prisma, serviceUserId, userId, this.logger);
     }
     await this.logChartAccess(userId, serviceUserId, meta, 'regular', {
       month,
@@ -312,6 +329,7 @@ export class MedicationChartsService {
             where: {
               serviceUserId,
               deletedAt: null,
+              supersededAt: null,
               serviceUserMedicationId: { in: allMedicationIds },
               OR: [
                 { scheduledDateTime: { gte: monthStart, lte: monthEnd } },
@@ -331,6 +349,8 @@ export class MedicationChartsService {
               managerReviewedAt: true,
               visitId: true,
               prnOverLimit: true,
+              prnOverLimitDetail: true,
+              prnOverrideReason: true,
             },
             orderBy: { createdAt: 'desc' },
           });
@@ -365,6 +385,12 @@ export class MedicationChartsService {
       }
     }
 
+    // JRY-144: a dose is only due on a day a visit covers its time.
+    const [visitWindows, planSlots] = await Promise.all([
+      loadVisitWindowsByDay(this.prisma, serviceUserId, daySpecs[0]!.date, lastSpec.date),
+      loadActivePlanSlots(this.prisma, serviceUserId),
+    ]);
+
     const todayKey = utcDayKey(new Date());
     const todaySpec = daySpecs.find(s => s.date === todayKey);
     const todayDay = todaySpec?.columnDay ?? null;
@@ -372,6 +398,7 @@ export class MedicationChartsService {
     let summaryDue = 0;
     let summaryRecorded = 0;
     let summaryMissed = 0;
+    let summaryNotOnVisit = 0;
     let summaryReview = 0;
 
     const rows: {
@@ -434,6 +461,8 @@ export class MedicationChartsService {
               textColor: display.textColor,
               requiresReview: eventPendingManagerReview(display, event),
               prnOverLimit: event.prnOverLimit,
+              prnOverLimitDetail: event.prnOverLimitDetail,
+              prnOverrideReason: event.prnOverrideReason,
             };
           } else {
             cell = {
@@ -567,7 +596,7 @@ export class MedicationChartsService {
               textColor: display.textColor,
               requiresReview: eventPendingManagerReview(display, event),
             };
-          } else if (!activeOnDay || !scheduleApplies) {
+          } else if (!activeOnDay || !scheduleApplies || doseBeforeFirstDose(med, date, slot.dueTime)) {
             const na = displayForCode('N/A', statusByCode);
             cell = {
               day: d,
@@ -578,6 +607,19 @@ export class MedicationChartsService {
               statusLabel: na.label,
               color: na.color,
               textColor: na.textColor,
+              requiresReview: false,
+            };
+          } else if (slot.dueTime && !doseOnAVisitOnDay(date, slot.dueTime, visitWindows, planSlots)) {
+            const shown = med.doseCoverageResolution === 'FAMILY_OR_SELF' ? FAMILY_OR_SELF_DISPLAY : NOT_ON_VISIT_DISPLAY;
+            cell = {
+              day: d,
+              date,
+              cellState: 'not_on_visit',
+              recordId: null,
+              statusCode: shown.code,
+              statusLabel: shown.label,
+              color: shown.color,
+              textColor: shown.textColor,
               requiresReview: false,
             };
           } else {
@@ -597,9 +639,13 @@ export class MedicationChartsService {
 
           days.push(cell);
 
+          if (cell.cellState === 'not_on_visit' && todayDay === d && med.doseCoverageResolution !== 'FAMILY_OR_SELF') {
+            summaryNotOnVisit += 1;
+          }
           if (
             activeOnDay &&
             scheduleApplies &&
+            cell.cellState !== 'not_on_visit' &&
             dateInMarCompletionWindow(date, periodStart, periodEnd, todayKey)
           ) {
             recordScheduledMarCompletion(monthStatsAcc, cell);
@@ -687,6 +733,8 @@ export class MedicationChartsService {
         recorded: summaryRecorded,
         missed: summaryMissed,
         reviewToday: summaryReview,
+        /** JRY-144: doses due today that no visit covers (not counted as due or missed). */
+        notOnVisit: summaryNotOnVisit,
       },
       monthStats,
       medications: rows.map(({ roundSortOrder: _sort, ...row }) => row),
@@ -706,6 +754,7 @@ export class MedicationChartsService {
       where: {
         serviceUserId,
         deletedAt: null,
+        supersededAt: null,
         isActive: true,
         AND: [
           {

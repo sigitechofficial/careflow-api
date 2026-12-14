@@ -47,7 +47,10 @@ export class RoleTasksController {
     @CurrentUser() user: RequestUser,
     @Query() query: ListRoleTasksQueryDto,
   ) {
-    return this.service.listAll(user, query.status, query.roleId);
+    return this.service.listAll(user, query.status, query.roleId, {
+      locationId: query.locationId,
+      userId: query.userId,
+    });
   }
 
   @Get('options')

@@ -67,7 +67,7 @@ describe('endStaffSignIns', () => {
   });
 
   it('never switches off a Super Admin, or the person making the change', async () => {
-    const superTx = fakeTx({ user: { id: 'u1', isActive: true, userRoles: [{ role: { name: 'Super Admin' } }] } });
+    const superTx = fakeTx({ user: { id: 'u1', isActive: true, userRoles: [{ role: { name: 'Super Admin', systemKey: 'SUPER_ADMIN' } }] } });
     expect((await endStaffSignIns(superTx as never, 'e1', 'LEFT', null)).website).toBe(false);
     expect(superTx.user.update).not.toHaveBeenCalled();
     const selfTx = fakeTx();

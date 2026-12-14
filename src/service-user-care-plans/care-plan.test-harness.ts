@@ -3,6 +3,7 @@ import { CarePlanTaskReconciliationService } from './care-plan-task-reconciliati
 import type { PrismaService } from '../prisma/prisma.service';
 import type { AuditLogsService } from '../audit-logs/audit-logs.service';
 import type { InitialAssessmentCarePlanRulesService } from '../initial-assessments/initial-assessment-care-plan-rules.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
 
 export const SU = 'su-1';
 export const FORM = 'form-falls';
@@ -399,6 +400,7 @@ export function setup(
     prisma as unknown as PrismaService,
     audit as unknown as AuditLogsService,
     {} as InitialAssessmentCarePlanRulesService,
+    new OrgScopeService(prisma as unknown as PrismaService),
   );
   const reconciliation = new CarePlanTaskReconciliationService(
     prisma as unknown as PrismaService,

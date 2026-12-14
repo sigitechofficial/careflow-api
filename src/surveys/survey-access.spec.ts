@@ -1,4 +1,5 @@
 import { effectiveThreshold, libraryAccess, readAccessPolicy, surveyAccessFor, surveysHiddenFromAudit, surveysWithoutResultsAccess, thresholdNote, withExcludedUsers } from './survey-access';
+import { roleKeysForNames } from '../common/auth/system-roles.test-harness';
 
 const survey = (over: Record<string, unknown> = {}) => ({
   id: 's1',
@@ -18,9 +19,9 @@ const db = (over: { catalogueMeta?: unknown; source?: unknown } = {}) =>
     role: {
       findMany: jest.fn(async (args: any) => {
         const all = [
-          { id: 'role-hr', name: 'HR' },
-          { id: 'role-rm', name: 'Registered Manager' },
-          { id: 'role-cc', name: 'Care Coordinator' },
+          { id: 'role-hr', name: 'HR', systemKey: 'HR' },
+          { id: 'role-rm', name: 'Registered Manager', systemKey: 'REGISTERED_MANAGER' },
+          { id: 'role-cc', name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' },
         ];
         return args?.where?.name?.in ? all.filter((r) => args.where.name.in.includes(r.name)) : all;
       }),
@@ -34,7 +35,7 @@ const db = (over: { catalogueMeta?: unknown; source?: unknown } = {}) =>
     user: { findMany: jest.fn().mockResolvedValue([]) },
   }) as any;
 
-const actor = (roles: string[], id = 'u1') => ({ id, roles, permissions: ['surveys.read'], accountKind: 'user' }) as any;
+const actor = (roles: string[], id = 'u1') => ({ id, roles, roleKeys: roleKeysForNames(roles), permissions: ['surveys.read'], accountKind: 'user' }) as any;
 
 const hrOnly = {
   responses: { restricted: true, ownerKeys: ['HR_MANAGER'], roleIds: [], userIds: [] },

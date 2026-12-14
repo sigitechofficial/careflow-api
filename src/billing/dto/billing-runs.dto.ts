@@ -28,6 +28,21 @@ export class CreateBillingRunDto {
   notes?: string;
 }
 
+/**
+ * RP-23: approving a run that has exception lines takes those lines off the run (their visits are
+ * left for the next run). A reason is required then, and recorded in the audit trail.
+ */
+export class ApproveInvoiceRunDto {
+  @ApiPropertyOptional({
+    description:
+      'Required when the run has exception lines: why it is approved without them. The lines are taken off the run and their visits go to the next run.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  exceptionsReason?: string;
+}
+
 export class BillingRunsQueryDto {
   @ApiPropertyOptional()
   @IsOptional()

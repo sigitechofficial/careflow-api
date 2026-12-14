@@ -655,8 +655,7 @@ export class ScheduleLifecycleImpactService {
         this.carerPush.notify({
           employeeIds: [params.employeeId],
           kind: CarerVisitPushKind.VISIT_REMOVED,
-          title: 'Removed from visit',
-          body: `You have been taken off "${row.scheduledJob.jobName}".`,
+          template: 'REMOVED',
           scheduledJobId: row.scheduledJobId,
           serviceUserId: row.scheduledJob.serviceUserId,
         });
@@ -738,10 +737,7 @@ export class ScheduleLifecycleImpactService {
     this.carerPush.notify({
       employeeIds: [...new Set(allocations.map((a) => a.employeeId))],
       kind: CarerVisitPushKind.VISIT_CALLED_OFF,
-      title: calledOff ? 'Visit called off' : 'Visit cancelled',
-      body: calledOff
-        ? `Your visit "${existing.jobName}" has been called off.`
-        : `Your visit "${existing.jobName}" has been cancelled.`,
+      template: calledOff ? 'CALLED_OFF' : 'CANCELLED',
       scheduledJobId: jobId,
       serviceUserId: existing.serviceUserId,
     });

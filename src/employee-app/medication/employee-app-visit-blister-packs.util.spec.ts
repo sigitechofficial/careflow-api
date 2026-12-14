@@ -5,7 +5,7 @@ describe('employee-app-visit-blister-packs.util', () => {
   it('groups pack medicines by visit round compartment', () => {
     const packs = buildVisitBlisterPacks({
       visitRound: { code: 'MORNING', name: 'Morning', dueTime: '08:00' },
-      allergyLower: [],
+      recordedAllergies: [],
       eventByMed: new Map(),
       packs: [
         {
@@ -65,7 +65,7 @@ describe('employee-app-visit-blister-packs.util', () => {
   it('echoes MAR admin fields on recorded blister medicines', () => {
     const packs = buildVisitBlisterPacks({
       visitRound: { code: 'MORNING', name: 'Morning', dueTime: '08:00' },
-      allergyLower: [],
+      recordedAllergies: [],
       eventByMed: new Map([
         [
           'med-1',
@@ -133,7 +133,7 @@ describe('employee-app-visit-blister-packs.util', () => {
   it('hides ended pack medicines unless already recorded today', () => {
     const packs = buildVisitBlisterPacks({
       visitRound: { code: 'MORNING', name: 'Morning', dueTime: '08:00' },
-      allergyLower: [],
+      recordedAllergies: [],
       eventByMed: new Map(),
       visitAt: new Date('2026-09-11T06:00:00.000Z'),
       packs: [
@@ -184,7 +184,7 @@ describe('employee-app-visit-blister-packs.util', () => {
         visitRound: null,
         visitWindow: { startHm: '07:30', endHm: '09:30' },
         visitDayKey,
-        allergyLower: [],
+        recordedAllergies: [],
         eventByMed: new Map(),
         packs: [
           {

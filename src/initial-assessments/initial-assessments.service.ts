@@ -18,6 +18,8 @@ import {
   ServiceUserClinicalDataSource,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
@@ -34,6 +36,30 @@ import { ReviewInitialAssessmentDto } from './dto/review-initial-assessment.dto'
 import { UpdateInitialAssessmentStatusDto } from './dto/update-initial-assessment-status.dto';
 import { InitialAssessmentNotificationHook } from './initial-assessment-notification.hook';
 import { expandAnswersWithCrossFieldSync } from './initial-assessment-cross-field-sync.util';
+import {
+  ABOUT_ME_REF_TYPE,
+  aboutMeAnswerText,
+  aboutMeKeyForQuestion,
+  applyAboutMeAnswers,
+  isAboutMeJsonEmpty,
+  parseAboutMeJson,
+  practicalCareAboutMeChanges,
+} from './initial-assessment-about-me-sync.util';
+import { domCareChangesFromAnswers } from './initial-assessment-dom-care-sync.util';
+import {
+  LPA_CONTACT_FIELD_KEY,
+  LPA_NAME_FIELD_KEY,
+  LPA_RELATIONSHIP_CODE,
+  fieldKeyOf,
+  lpaContactWrite,
+  parseLpaContactText,
+} from './initial-assessment-lpa-contact-sync.util';
+import {
+  MED_ADMINISTERED_BY_FIELD_KEY,
+  MED_LEVEL_FIELD_KEY,
+  firstOption,
+  medicationSupportChangesFromAnswers,
+} from './initial-assessment-medication-sync.util';
 import {
   partitionSubmitValidationBlocks,
   validateInitialAssessmentSubmission,
@@ -78,10 +104,12 @@ import { ServiceUserVisitPlansService } from '../service-user-visit-plans/servic
 import { CarePlanRecommendationDecision } from './dto/initial-assessment-care-plan-decision.dto';
 import type { InitialAssessmentReviewQueueQueryDto } from './dto/initial-assessment-review-queue-query.dto';
 import { comparableAnswerValue } from './initial-assessment-answer-format.util';
-import { getInitialAssessmentAgencySettings } from './initial-assessment-agency-settings.util';
+import { loadInitialAssessmentAgencySettings } from './initial-assessment-agency-settings.util';
 import { syncEmergencyContactAnswerFromProfile } from './initial-assessment-contacts-sync.util';
 import {
   careActivationBlockedFromValidation,
+  careActivationBlockReasons,
+  careActivationBlockerText,
   evaluateCareActivation,
 } from './initial-assessment-care-activation.util';
 import {
@@ -134,6 +162,7 @@ import {
   initialAssessmentPdfFilename,
 } from './initial-assessment-pdf.util';
 import { buildInitialAssessmentPdfData, type InitialAssessmentPdfData } from './initial-assessment-pdf-data.util';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 import { buildSignOffSnapshot } from './initial-assessment-sign-off.util';
 import { enrichWaterlowMetadata } from './initial-assessment-waterlow.util';
 import {
@@ -147,7 +176,10 @@ import {
 } from '../service-user-documents/legal-authority-coverage.util';
 import { promoteIaAssessmentsOnSubmit } from '../service-user-assessments/ia-assessment-promotion.util';
 import { decideKeySafeProposal } from './initial-assessment-key-safe.util';
+import { encryptKeySafeCode, revealKeySafeCode } from '../service-user-addresses/key-safe.util';
 import { buildLoneWorkerSystemFacts } from './initial-assessment-lone-worker-facts.util';
+import { EnquiryStageService } from '../crm/enquiry-stage.service';
+import { openEnquiryWhere, personEnquiryOrder } from '../crm/person-enquiry.util';
 
 const submissionUserSelect = {
   id: true,
@@ -190,6 +222,8 @@ const EDITABLE_STATUSES: PrismaStatus[] = [PrismaStatus.DRAFT, PrismaStatus.IN_P
 /** What happened to the visit-plan draft that approving an IA for care start tries to create. */
 export type VisitPlanDraftOutcome =
   | { status: 'created' | 'exists' }
+  /** RP-14: noted on the admission's onboarding care package instead of a second draft. */
+  | { status: 'merged'; message: string }
   | { status: 'skipped'; message: string };
 
 @Injectable()
@@ -203,8 +237,22 @@ export class InitialAssessmentsService {
     private readonly carePlanRules: InitialAssessmentCarePlanRulesService,
     private readonly visitPlans: ServiceUserVisitPlansService,
     private readonly carePlanCompose: CarePlanComposeService,
+    private readonly orgScope: OrgScopeService,
     @Optional() private readonly carePlanReassessment?: CarePlanReassessmentService,
-  ) {}
+  ) {
+    this.enquiryStages = new EnquiryStageService(audit);
+  }
+
+  /** RP-05: the enquiry stage writer, for the "assessment done" milestone. */
+  private readonly enquiryStages: EnquiryStageService;
+
+  /**
+   * Branch scope (RP-38), checked again here behind the route's RecordScopeGuard: a branch-limited
+   * actor may only work with assessments of service users in their branches (404 otherwise).
+   */
+  private async assertActorInScope(actor: RequestUser, serviceUserId: string) {
+    await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), serviceUserId);
+  }
 
   private async ensureServiceUser(serviceUserId: string) {
     const su = await this.prisma.serviceUser.findFirst({
@@ -238,7 +286,8 @@ export class InitialAssessmentsService {
     return row;
   }
 
-  async assertSubmissionExists(serviceUserId: string, submissionId: string) {
+  async assertSubmissionExists(actor: RequestUser, serviceUserId: string, submissionId: string) {
+    await this.assertActorInScope(actor, serviceUserId);
     const row = await this.prisma.initialAssessmentSubmission.findFirst({
       where: { id: submissionId, serviceUserId, deletedAt: null },
       select: { id: true },
@@ -321,11 +370,13 @@ export class InitialAssessmentsService {
   }
 
   async createSubmission(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     dto: CreateInitialAssessmentSubmissionDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureServiceUser(serviceUserId);
     const template = await this.resolveTemplate(dto.templateId);
 
@@ -375,11 +426,13 @@ export class InitialAssessmentsService {
   }
 
   async getSubmissions(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     query: InitialAssessmentQueryDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureServiceUser(serviceUserId);
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
@@ -433,7 +486,9 @@ export class InitialAssessmentsService {
     };
   }
 
-  async getLatestSubmission(userId: string, serviceUserId: string, meta?: RequestAuditMeta) {
+  async getLatestSubmission(actor: RequestUser, serviceUserId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureServiceUser(serviceUserId);
     const row = await this.prisma.initialAssessmentSubmission.findFirst({
       where: { serviceUserId, deletedAt: null },
@@ -456,11 +511,13 @@ export class InitialAssessmentsService {
   }
 
   async getSubmissionById(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const row = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.logDataAccess(
       userId,
@@ -477,21 +534,23 @@ export class InitialAssessmentsService {
   }
 
   async updateSubmission(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: UpdateInitialAssessmentSubmissionDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const existing = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (!EDITABLE_STATUSES.includes(existing.status)) {
       throw new ForbiddenException('Cannot update a submitted or reviewed assessment');
     }
-    return this.prisma.$transaction(async (tx) => {
-      const existingMeta =
-        existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
-          ? (existing.metadata as Record<string, unknown>)
-          : {};
+    const existingMeta =
+      existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
+        ? (existing.metadata as Record<string, unknown>)
+        : {};
+    const result = await this.prisma.$transaction(async (tx) => {
       let mergedMeta: Record<string, unknown> | undefined;
       if (dto.metadata !== undefined) {
         mergedMeta = { ...existingMeta, ...dto.metadata };
@@ -547,6 +606,18 @@ export class InitialAssessmentsService {
       });
       return { message: 'Submission updated', data: this.mapSubmission(updated) };
     });
+
+    // §12 Practical tasks (shopping, laundry, cleaning) are the About Me shopping / domestic support fields.
+    if (dto.metadata && 'practicalCare' in dto.metadata) {
+      await this.writeAboutMeProfile(
+        userId,
+        serviceUserId,
+        submissionId,
+        practicalCareAboutMeChanges(existingMeta.practicalCare, dto.metadata.practicalCare),
+        meta,
+      );
+    }
+    return result;
   }
 
   /**
@@ -590,11 +661,13 @@ export class InitialAssessmentsService {
   }
 
   async softDeleteSubmission(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const existing = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     return this.prisma.$transaction(async (tx) => {
       const deleted = await tx.initialAssessmentSubmission.update({
@@ -656,12 +729,14 @@ export class InitialAssessmentsService {
   }
 
   async saveAnswers(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: SaveInitialAssessmentAnswersDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (!EDITABLE_STATUSES.includes(submission.status)) {
       throw new ForbiddenException('Cannot save answers on a submitted or reviewed assessment');
@@ -833,53 +908,367 @@ export class InitialAssessmentsService {
       }
     });
 
-    const domSyncFields: Record<string, unknown> = {};
-
-    const genderPrefQuestion = questions.find(
-      (q) => q.questionText.toLowerCase().includes('gender preference'),
+    // DOM Care / Home & access fields linked to IA questions (changed answers only). The key-safe code is
+    // not copied here: the IA answer is a proposal applied to Home & access when the manager reviews it.
+    await this.syncDomCareFromAnswers(
+      userId,
+      serviceUserId,
+      submissionId,
+      questionMap,
+      expandedAnswers,
+      existingAnswerMap,
+      meta,
     );
-    if (genderPrefQuestion) {
-      const genderAnswer = expandedAnswers.find((a) => a.questionId === genderPrefQuestion.id);
-      if (genderAnswer?.selectedOptions) {
-        const opts = genderAnswer.selectedOptions as unknown;
-        const value = Array.isArray(opts) ? (opts[0] as string) ?? null : typeof opts === 'string' ? opts : null;
-        domSyncFields.staffGenderPreference = value || null;
-      }
-    }
 
-    const accommodationQuestion = questions.find(
-      (q) => q.questionText.toLowerCase().includes('living accommodation'),
+    await this.syncAboutMeProfileFromAnswers(
+      userId,
+      serviceUserId,
+      submissionId,
+      questionMap,
+      expandedAnswers,
+      existingAnswerMap,
+      meta,
     );
-    if (accommodationQuestion) {
-      const accomAnswer = expandedAnswers.find((a) => a.questionId === accommodationQuestion.id);
-      if (accomAnswer?.selectedOptions) {
-        const opts = accomAnswer.selectedOptions as unknown;
-        const value = Array.isArray(opts) && opts.length ? opts : null;
-        domSyncFields.accommodationType = value ?? Prisma.JsonNull;
-      }
-    }
 
-    // The key-safe code is no longer copied into DOM Care on every draft save: the IA answer is a
-    // proposal applied to Home & access when the manager reviews the assessment.
+    await this.syncLpaContactFromAnswers(
+      userId,
+      serviceUserId,
+      submissionId,
+      questionMap,
+      expandedAnswers,
+      existingAnswerMap,
+      meta,
+    );
 
-    if (Object.keys(domSyncFields).length) {
-      const existingDom = await this.prisma.serviceUserDomCare.findUnique({ where: { serviceUserId } });
-      if (existingDom) {
-        await this.prisma.serviceUserDomCare.update({
-          where: { id: existingDom.id },
-          data: domSyncFields,
-        });
-      } else {
-        await this.prisma.serviceUserDomCare.create({
-          data: { serviceUserId, numberOfCarers: 1, createdById: userId, ...domSyncFields },
-        });
-      }
-    }
+    await this.syncMedicationSupportFromAnswers(
+      userId,
+      serviceUserId,
+      submissionId,
+      questionMap,
+      expandedAnswers,
+      existingAnswerMap,
+      meta,
+    );
 
     return { message: 'Answers saved', data: { submissionId, savedCount: dto.answers.length } };
   }
 
-  async getAnswers(userId: string, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+  /**
+   * Changed answers linked to the DOM Care tab (care instructions, planned carers, gender preference,
+   * accommodation, access instructions) are copied there, so the two stay the same (DOM Care already
+   * prefills the assessment). A failure is logged and does not fail the save.
+   */
+  private async syncDomCareFromAnswers(
+    userId: string,
+    serviceUserId: string,
+    submissionId: string,
+    questionMap: Map<string, { metadata: Prisma.JsonValue; questionText?: string | null }>,
+    answers: Array<{ questionId: string; textValue?: string | null; numberValue?: number | null; selectedOptions?: unknown }>,
+    existingAnswerMap: Map<
+      string,
+      { textValue: string | null; numberValue: Prisma.Decimal | null; selectedOptions: Prisma.JsonValue }
+    >,
+    meta?: RequestAuditMeta,
+  ) {
+    const changes = domCareChangesFromAnswers(questionMap, answers, existingAnswerMap);
+    const dom = changes.domCare;
+    try {
+      if (Object.keys(dom).length) {
+        const data = {
+          ...(dom.careInstructions !== undefined ? { careInstructions: dom.careInstructions } : {}),
+          ...(dom.numberOfCarers !== undefined ? { numberOfCarers: dom.numberOfCarers } : {}),
+          ...(dom.staffGenderPreference !== undefined ? { staffGenderPreference: dom.staffGenderPreference } : {}),
+          ...(dom.accommodationType !== undefined
+            ? { accommodationType: dom.accommodationType ?? Prisma.JsonNull }
+            : {}),
+        };
+        const existingDom = await this.prisma.serviceUserDomCare.findUnique({ where: { serviceUserId } });
+        const saved = existingDom
+          ? await this.prisma.serviceUserDomCare.update({
+              where: { id: existingDom.id },
+              data: { ...data, updatedById: userId },
+            })
+          : await this.prisma.serviceUserDomCare.create({
+              data: { serviceUserId, numberOfCarers: 1, createdById: userId, ...data },
+            });
+        await this.audit.logAudit({
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_UPDATED,
+          recordType: 'ServiceUserDomCare',
+          recordId: saved.id,
+          description: 'DOM Care updated from the initial assessment',
+          metadata: { serviceUserId, submissionId, source: 'INITIAL_ASSESSMENT', fields: Object.keys(dom) },
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        });
+      }
+      if (changes.accessInstructions !== undefined) {
+        const accessInstructions = changes.accessInstructions || null;
+        const saved = await this.prisma.serviceUserAddress.upsert({
+          where: { serviceUserId },
+          create: { serviceUserId, accessInstructions, createdById: userId, updatedById: userId },
+          update: { accessInstructions, updatedById: userId },
+          select: { id: true },
+        });
+        await this.audit.logAudit({
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_ADDRESS_UPDATED,
+          recordType: 'ServiceUserAddress',
+          recordId: saved.id,
+          metadata: { serviceUserId, submissionId, field: 'accessInstructions', source: 'INITIAL_ASSESSMENT' },
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        });
+      }
+    } catch (err) {
+      this.logger.warn(
+        `DOM Care sync failed for service user ${serviceUserId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * IA "LPA name" / "LPA contact details" → the profile's Power of Attorney contact, when either answer
+   * changed. Like the GP contact, the profile is never overwritten: empty details are filled, or the
+   * contact is created. A failure is logged and does not fail the save.
+   */
+  private async syncLpaContactFromAnswers(
+    userId: string,
+    serviceUserId: string,
+    submissionId: string,
+    questionMap: Map<string, { metadata: Prisma.JsonValue }>,
+    answers: Array<{ questionId: string; textValue?: string | null }>,
+    existingAnswerMap: Map<string, { textValue: string | null }>,
+    meta?: RequestAuditMeta,
+  ) {
+    const lpaKeys = new Set([LPA_NAME_FIELD_KEY, LPA_CONTACT_FIELD_KEY]);
+    const changed = answers.some(a => {
+      const q = questionMap.get(a.questionId);
+      if (!q || a.textValue === undefined || !lpaKeys.has(fieldKeyOf(q.metadata) ?? '')) return false;
+      return aboutMeAnswerText(a.textValue) !== aboutMeAnswerText(existingAnswerMap.get(a.questionId)?.textValue);
+    });
+    if (!changed) return;
+
+    try {
+      // Both answers as saved now (either may live on more than one template question).
+      const stored = await this.prisma.initialAssessmentAnswer.findMany({
+        where: {
+          submissionId,
+          OR: [...lpaKeys].map(k => ({ question: { metadata: { path: ['fieldKey'], equals: k } } })),
+        },
+        select: { textValue: true, question: { select: { metadata: true } } },
+      });
+      const firstText = (key: string) =>
+        stored.map(r => (fieldKeyOf(r.question.metadata) === key ? r.textValue : null)).find(v => v?.trim()) ?? '';
+      const { contact, address } = parseLpaContactText(firstText(LPA_CONTACT_FIELD_KEY));
+      const lpa = { name: aboutMeAnswerText(firstText(LPA_NAME_FIELD_KEY)), contact, address };
+
+      const relationship = await this.prisma.relationshipType.findFirst({
+        where: { code: LPA_RELATIONSHIP_CODE, isActive: true },
+        select: { id: true },
+      });
+      if (!relationship) return;
+      const existing = await this.prisma.serviceUserContact.findFirst({
+        where: { serviceUserId, relationshipTypeId: relationship.id, deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+      });
+      const write = lpaContactWrite(lpa, existing);
+      if (!write) return;
+      if ('create' in write) {
+        const created = await this.prisma.serviceUserContact.create({
+          data: {
+            serviceUserId,
+            relationshipTypeId: relationship.id,
+            ...write.create,
+            createdById: userId,
+            updatedById: userId,
+          },
+          select: { id: true },
+        });
+        await this.audit.logAudit({
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_CONTACT_ADDED,
+          recordType: 'ServiceUserContact',
+          recordId: created.id,
+          description: 'Power of Attorney contact added from the initial assessment',
+          metadata: { serviceUserId, submissionId, source: 'INITIAL_ASSESSMENT' },
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        });
+      } else if (existing) {
+        await this.prisma.serviceUserContact.update({
+          where: { id: existing.id },
+          data: { ...write.update, updatedById: userId },
+        });
+        await this.audit.logAudit({
+          userId,
+          module: AuditModule.SERVICE_USER,
+          action: AuditAction.SERVICE_USER_CONTACT_UPDATED,
+          recordType: 'ServiceUserContact',
+          recordId: existing.id,
+          description: 'Power of Attorney contact details filled from the initial assessment',
+          metadata: { serviceUserId, submissionId, source: 'INITIAL_ASSESSMENT', fields: Object.keys(write.update) },
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+        });
+      }
+    } catch (err) {
+      this.logger.warn(
+        `LPA contact sync failed for service user ${serviceUserId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * IA §9 → the Meds tab medication support profile: support level / "administered by" set its support
+   * ticks, and storage details / medication safety notes its storage location and notes. Changed answers
+   * only. A failure is logged and does not fail the save.
+   */
+  private async syncMedicationSupportFromAnswers(
+    userId: string,
+    serviceUserId: string,
+    submissionId: string,
+    questionMap: Map<string, { metadata: Prisma.JsonValue }>,
+    answers: Array<{ questionId: string; textValue?: string | null; selectedOptions?: unknown }>,
+    existingAnswerMap: Map<string, { textValue: string | null; selectedOptions: Prisma.JsonValue }>,
+    meta?: RequestAuditMeta,
+  ) {
+    const linked = new Set([
+      MED_LEVEL_FIELD_KEY,
+      MED_ADMINISTERED_BY_FIELD_KEY,
+      'medicationStorageDetails',
+      'medicationSafetyNotes',
+    ]);
+    if (!answers.some(a => linked.has(fieldKeyOf(questionMap.get(a.questionId)?.metadata) ?? ''))) return;
+    try {
+      // Saved level / "administered by" (the ticks need both even when only one is in this save).
+      const selects = await this.prisma.initialAssessmentAnswer.findMany({
+        where: {
+          submissionId,
+          OR: [MED_LEVEL_FIELD_KEY, MED_ADMINISTERED_BY_FIELD_KEY].map(k => ({
+            question: { metadata: { path: ['fieldKey'], equals: k } },
+          })),
+        },
+        select: { selectedOptions: true, question: { select: { metadata: true } } },
+      });
+      const currentOption = (key: string) =>
+        selects.map(r => (fieldKeyOf(r.question.metadata) === key ? firstOption(r.selectedOptions) : null)).find(Boolean) ??
+        null;
+      const changes = medicationSupportChangesFromAnswers(questionMap, answers, existingAnswerMap, currentOption);
+      if (changes.storageLocation === undefined && changes.notes === undefined && !changes.flags) return;
+
+      let row = await this.prisma.medicationSupportProfile.findFirst({ where: { serviceUserId, deletedAt: null } });
+      const data = {
+        ...(changes.flags ?? {}),
+        ...(changes.storageLocation !== undefined ? { storageLocation: changes.storageLocation } : {}),
+        ...(changes.notes !== undefined ? { notes: changes.notes } : {}),
+        updatedById: userId,
+      };
+      const before = row;
+      row = row
+        ? await this.prisma.medicationSupportProfile.update({ where: { id: row.id }, data })
+        : await this.prisma.medicationSupportProfile.create({ data: { serviceUserId, createdById: userId, ...data } });
+      await this.audit.logAudit({
+        userId,
+        module: AuditModule.MEDICATION,
+        action: AuditAction.MEDICATION_SUPPORT_PROFILE_UPDATED,
+        recordType: 'MedicationSupportProfile',
+        recordId: row.id,
+        description: 'Medication support updated from the initial assessment',
+        oldValues: before ? auditSnapshot(before) : undefined,
+        newValues: auditSnapshot(row),
+        metadata: { serviceUserId, submissionId, source: 'INITIAL_ASSESSMENT' },
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Medication support sync failed for service user ${serviceUserId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * About Me answers changed in this save are copied to the service user's About Me profile, so the
+   * two stay the same (the profile already prefills the assessment). Answers re-sent unchanged with the
+   * rest of the tab are left alone, so a later edit on the profile is not undone. A failure is logged
+   * and does not fail the save: the answers are already stored.
+   */
+  private async syncAboutMeProfileFromAnswers(
+    userId: string,
+    serviceUserId: string,
+    submissionId: string,
+    questionMap: Map<string, { metadata: Prisma.JsonValue; questionText?: string | null }>,
+    answers: Array<{ questionId: string; textValue?: string | null }>,
+    existingAnswerMap: Map<string, { textValue: string | null }>,
+    meta?: RequestAuditMeta,
+  ) {
+    const changes: Array<{ prefillKey: string; text: string }> = [];
+    for (const item of answers) {
+      const q = questionMap.get(item.questionId);
+      if (!q || item.textValue === undefined || isSecureQuestionMetadata(q.metadata)) continue;
+      const prefillKey = aboutMeKeyForQuestion(q);
+      if (!prefillKey) continue;
+      const text = aboutMeAnswerText(item.textValue);
+      if (text === aboutMeAnswerText(existingAnswerMap.get(item.questionId)?.textValue)) continue;
+      changes.push({ prefillKey, text });
+    }
+    await this.writeAboutMeProfile(userId, serviceUserId, submissionId, changes, meta);
+  }
+
+  /** Writes About Me field changes to the service user's About Me profile (see syncAboutMeProfileFromAnswers). */
+  private async writeAboutMeProfile(
+    userId: string,
+    serviceUserId: string,
+    submissionId: string,
+    changes: Array<{ prefillKey: string; text: string }>,
+    meta?: RequestAuditMeta,
+  ) {
+    if (!changes.length) return;
+
+    try {
+      const row = await this.prisma.serviceUserReference.findFirst({
+        where: { serviceUserId, referenceType: ABOUT_ME_REF_TYPE, deletedAt: null },
+        orderBy: { updatedAt: 'desc' },
+      });
+      const about = parseAboutMeJson(row?.referenceValue);
+      if (!applyAboutMeAnswers(about, changes)) return;
+      if (!row && isAboutMeJsonEmpty(about)) return;
+      const referenceValue = JSON.stringify(about);
+      const saved = row
+        ? await this.prisma.serviceUserReference.update({ where: { id: row.id }, data: { referenceValue } })
+        : await this.prisma.serviceUserReference.create({
+            data: { serviceUserId, referenceType: ABOUT_ME_REF_TYPE, referenceValue },
+          });
+      await this.audit.logAudit({
+        userId,
+        module: AuditModule.SERVICE_USER,
+        action: AuditAction.SERVICE_USER_UPDATED,
+        recordType: 'ServiceUserReference',
+        recordId: saved.id,
+        description: 'About Me profile updated from the initial assessment',
+        metadata: {
+          serviceUserId,
+          submissionId,
+          source: 'INITIAL_ASSESSMENT',
+          fields: changes.map(c => c.prefillKey),
+        },
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `About Me profile sync failed for service user ${serviceUserId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  async getAnswers(actor: RequestUser, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const answers = await this.prisma.initialAssessmentAnswer.findMany({
       where: { submissionId },
@@ -933,12 +1322,14 @@ export class InitialAssessmentsService {
   }
 
   async revealSecureFieldAnswer(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     questionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const question = await this.prisma.initialAssessmentQuestion.findFirst({
       where: {
@@ -980,12 +1371,14 @@ export class InitialAssessmentsService {
   }
 
   async submitAssessment(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: SubmitInitialAssessmentDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (!EDITABLE_STATUSES.includes(submission.status)) {
       throw new BadRequestException('Assessment is not in a submittable state');
@@ -1018,7 +1411,7 @@ export class InitialAssessmentsService {
       submission.metadata,
     );
     const answers = await this.prisma.initialAssessmentAnswer.findMany({ where: { submissionId } });
-    const agencySettings = getInitialAssessmentAgencySettings();
+    const agencySettings = await loadInitialAssessmentAgencySettings(this.prisma);
     const validation = validateInitialAssessmentSubmission({
       status: submission.status,
       questions,
@@ -1027,7 +1420,9 @@ export class InitialAssessmentsService {
       agencySettings,
     });
     const skipIncomplete = dto.skipIncompleteValidation === true;
-    const { hardBlocks, skippableBlocks } = partitionSubmitValidationBlocks(validation.blocks);
+    const { hardBlocks, skippableBlocks } = partitionSubmitValidationBlocks(validation.blocks, {
+      allowWithoutConsentAndSignOff: agencySettings.allowSubmitWithoutConsentAndSignOff,
+    });
     const canSubmitIncomplete =
       validation.canSubmitIncomplete ??
       (hardBlocks.length === 0 && skippableBlocks.length > 0);
@@ -1057,6 +1452,8 @@ export class InitialAssessmentsService {
 
     const bodyMapNeed = bodyMapRequiredFromSubmission({ questions, answers });
     const careActivationBlocked = careActivationBlockedFromValidation(validation.blocks);
+    // A3: the rule(s) that block care, by name, for the review page and onboarding.
+    const careActivationBlockedReasons = careActivationBlockReasons(validation.blocks);
 
     const result = await this.prisma.$transaction(async (tx) => {
       let submissionMetadata: Prisma.InputJsonValue = {
@@ -1065,6 +1462,9 @@ export class InitialAssessmentsService {
           : {}),
         managerReviewRequired,
         careActivationBlocked,
+        careActivationBlockedReasons,
+        // A3: what was left out when "Submit incomplete" was used (shown on the review page).
+        incompleteItems: skipIncomplete ? skippableBlocks.map((b) => b.message) : [],
       } as Prisma.InputJsonValue;
 
       if (bodyMapNeed.required) {
@@ -1172,6 +1572,17 @@ export class InitialAssessmentsService {
         },
         include: submissionInclude,
       });
+      // RP-05 / RP-09 milestone: the assessment is done when the initial assessment is submitted;
+      // the person's source enquiry moves forward to Assessment (never back, never out of Won / Lost).
+      // A4: the person's open enquiry (a re-referral being assessed); won or lost ones never move.
+      const sourceEnquiry = await tx.enquiry.findFirst({
+        where: openEnquiryWhere(serviceUserId),
+        orderBy: personEnquiryOrder,
+        select: { id: true },
+      });
+      if (sourceEnquiry) {
+        await this.enquiryStages.milestone(tx, sourceEnquiry.id, 'ASSESSMENT_DONE', { id: userId, permissions: [] }, { meta });
+      }
       await this.audit.logAudit({
         tx,
         userId,
@@ -1239,7 +1650,8 @@ export class InitialAssessmentsService {
     return { message: 'Initial assessment submitted', data: this.mapSubmission(result) };
   }
 
-  async getLoneWorkerSystemFacts(serviceUserId: string) {
+  async getLoneWorkerSystemFacts(actor: RequestUser, serviceUserId: string) {
+    await this.assertActorInScope(actor, serviceUserId);
     const exists = await this.prisma.serviceUser.findFirst({
       where: { id: serviceUserId, deletedAt: null },
       select: { id: true },
@@ -1249,15 +1661,24 @@ export class InitialAssessmentsService {
   }
 
   async reviewAssessment(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: ReviewInitialAssessmentDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (submission.status !== PrismaStatus.SUBMITTED) {
       throw new BadRequestException('Only submitted assessments can be reviewed');
+    }
+    if (dto.status === PrismaStatus.REVIEWED) {
+      const check = await this.computeReviewCheck(actor, submission);
+      if (!check.canMarkReviewed) throw new ForbiddenException(check.markReviewedRefusal);
+      if (dto.approvedForCareStart === true && !check.canApproveCareStart) {
+        throw new BadRequestException(check.approveCareStartRefusal);
+      }
     }
 
     const result = await this.prisma.$transaction(async (tx) => {
@@ -1324,6 +1745,160 @@ export class InitialAssessmentsService {
   }
 
   /**
+   * A3: what the review page needs before a manager marks an assessment reviewed: what was left
+   * out, what blocks care from starting (by rule), and whether this person may review it.
+   * Computed live from the answers, so it is right for assessments submitted before this existed.
+   */
+  async reviewCheck(actor: RequestUser, serviceUserId: string, submissionId: string) {
+    await this.assertActorInScope(actor, serviceUserId);
+    const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
+    return { data: await this.computeReviewCheck(actor, submission) };
+  }
+
+  private async computeReviewCheck(
+    actor: RequestUser,
+    submission: { id: string; templateId: string; status: PrismaStatus; metadata: Prisma.JsonValue; submittedById: string | null },
+  ) {
+    const agencySettings = await loadInitialAssessmentAgencySettings(this.prisma);
+    const questions = await this.prisma.initialAssessmentQuestion.findMany({
+      where: { isActive: true, deletedAt: null, section: { templateId: submission.templateId, deletedAt: null } },
+      select: {
+        id: true,
+        questionText: true,
+        questionType: true,
+        isRequired: true,
+        metadata: true,
+        section: { select: { sectionNumber: true } },
+      },
+    });
+    const answers = await this.prisma.initialAssessmentAnswer.findMany({
+      where: { submissionId: submission.id },
+      select: {
+        questionId: true,
+        checked: true,
+        booleanValue: true,
+        textValue: true,
+        numberValue: true,
+        dateValue: true,
+        timeValue: true,
+        selectedOptions: true,
+      },
+    });
+    // Validate the answers as they stand (validation only runs on editable statuses).
+    const validation = validateInitialAssessmentSubmission({
+      status: PrismaStatus.IN_PROGRESS,
+      questions,
+      answers,
+      metadata: submission.metadata,
+      agencySettings,
+    });
+    const meta =
+      submission.metadata && typeof submission.metadata === 'object' && !Array.isArray(submission.metadata)
+        ? (submission.metadata as Record<string, unknown>)
+        : {};
+    const evaluation = evaluateCareActivation({ status: PrismaStatus.REVIEWED, metadata: { ...meta, approvedForCareStart: true } });
+    const careActivationBlockers = [
+      ...new Set([...careActivationBlockReasons(validation.blocks).map(careActivationBlockerText), ...evaluation.blockers]),
+    ];
+    const submitter = submission.submittedById
+      ? await this.prisma.user.findUnique({
+          where: { id: submission.submittedById },
+          select: { firstName: true, lastName: true, email: true },
+        })
+      : null;
+    const submittedByName = submitter
+      ? [submitter.firstName, submitter.lastName].filter(Boolean).join(' ').trim() || submitter.email
+      : null;
+    const youSubmittedIt = !!submission.submittedById && submission.submittedById === actor.id;
+    const sameReviewerBlocked = agencySettings.reviewerMustDifferFromAssessor && youSubmittedIt;
+    const canMarkReviewed = submission.status === PrismaStatus.SUBMITTED && !sameReviewerBlocked;
+    return {
+      submittedWithIncompleteFields: meta.submittedWithIncompleteFields === true,
+      incompleteItems: validation.blocks.map((b) => b.message),
+      careActivationBlockers,
+      submittedById: submission.submittedById,
+      submittedByName,
+      youSubmittedIt,
+      reviewerMustDifferFromAssessor: agencySettings.reviewerMustDifferFromAssessor,
+      canMarkReviewed,
+      markReviewedRefusal: sameReviewerBlocked
+        ? 'You submitted this assessment, so another person must review it (Settings › General › Pre-assessment: "Assessment reviewer must be a different person from the assessor").'
+        : submission.status !== PrismaStatus.SUBMITTED
+          ? 'Only submitted assessments can be reviewed'
+          : null,
+      canApproveCareStart: canMarkReviewed && careActivationBlockers.length === 0,
+      approveCareStartRefusal: careActivationBlockers.length
+        ? `Care start can't be approved while the assessment blocks it: ${careActivationBlockers.join('; ')}. Return it to the assessor to fix.`
+        : null,
+    };
+  }
+
+  /**
+   * A3: send a submitted assessment back to the assessor with a reason. It goes back to In progress
+   * (answers kept), the reason is stored and audited, and the assessor is told.
+   */
+  async returnToAssessor(
+    actor: RequestUser,
+    serviceUserId: string,
+    submissionId: string,
+    reason: string,
+    meta?: RequestAuditMeta,
+  ) {
+    await this.assertActorInScope(actor, serviceUserId);
+    const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
+    if (submission.status !== PrismaStatus.SUBMITTED) {
+      throw new BadRequestException('Only a submitted assessment can be returned to the assessor');
+    }
+    const text = reason.trim();
+    const prevMeta =
+      submission.metadata && typeof submission.metadata === 'object' && !Array.isArray(submission.metadata)
+        ? (submission.metadata as Record<string, unknown>)
+        : {};
+    const returnedAt = new Date();
+    const history = Array.isArray(prevMeta.returnsToAssessor) ? prevMeta.returnsToAssessor : [];
+    const returned = { reason: text, returnedAt: returnedAt.toISOString(), returnedById: actor.id };
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.initialAssessmentSubmission.updateMany({
+        where: { id: submissionId, status: PrismaStatus.SUBMITTED, deletedAt: null },
+        data: {
+          status: PrismaStatus.IN_PROGRESS,
+          reviewNotes: text,
+          updatedById: actor.id,
+          metadata: {
+            ...prevMeta,
+            returnedToAssessor: returned,
+            returnsToAssessor: [...history, returned],
+          } as Prisma.InputJsonValue,
+        },
+      });
+      if (!claimed.count) throw new ConflictException('This assessment changed while you were returning it. Reload and try again.');
+      const row = await tx.initialAssessmentSubmission.findUniqueOrThrow({ where: { id: submissionId }, include: submissionInclude });
+      await this.audit.logAudit({
+        tx,
+        userId: actor.id,
+        module: AuditModule.SERVICE_USER,
+        action: AuditAction.INITIAL_ASSESSMENT_RETURNED_TO_ASSESSOR,
+        recordType: 'InitialAssessmentSubmission',
+        recordId: submissionId,
+        oldValues: { status: submission.status },
+        newValues: { status: row.status },
+        metadata: { serviceUserId, templateId: submission.templateId, reason: text, assessorUserId: submission.submittedById },
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      });
+      return row;
+    });
+    await this.notifications.onReturnedToAssessor({
+      submissionId,
+      serviceUserId,
+      returnedById: actor.id,
+      assessorUserId: submission.submittedById,
+      reason: text,
+    });
+    return { message: 'Initial assessment returned to the assessor', data: this.mapSubmission(updated) };
+  }
+
+  /**
    * IA §3.5 key-safe code → Home & access (the master carers see). Fills an empty master only; a
    * different existing code is never overwritten — the office gets a task to confirm which is right.
    * Codes are never written to audit values.
@@ -1346,13 +1921,14 @@ export class InitialAssessmentsService {
       where: { serviceUserId },
       select: { id: true, keySafeNumber: true, deletedAt: true },
     });
-    const master = address && !address.deletedAt ? address.keySafeNumber : null;
+    const master = address && !address.deletedAt ? revealKeySafeCode(address.keySafeNumber) : null;
     const decision = decideKeySafeProposal(iaCode, master);
     if (decision === 'fill_master') {
       const saved = await tx.serviceUserAddress.upsert({
         where: { serviceUserId },
-        create: { serviceUserId, keySafeNumber: iaCode, createdById: userId, updatedById: userId },
-        update: { keySafeNumber: iaCode, updatedById: userId },
+        // RP-41: the master code is stored encrypted, like the assessment's own secure answer.
+        create: { serviceUserId, keySafeNumber: encryptKeySafeCode(iaCode), createdById: userId, updatedById: userId },
+        update: { keySafeNumber: encryptKeySafeCode(iaCode), updatedById: userId },
         select: { id: true },
       });
       await this.audit.logAudit({
@@ -1682,6 +2258,7 @@ export class InitialAssessmentsService {
   ): Promise<VisitPlanDraftOutcome> {
     try {
       const res = await this.visitPlans.createDraftFromAssessment(userId, serviceUserId, submissionId, meta);
+      if (res && 'merged' in res && res.merged) return { status: 'merged', message: res.message };
       return { status: res?.message === 'Visit plan already exists for this assessment' ? 'exists' : 'created' };
     } catch (err) {
       if (err instanceof HttpException) {
@@ -1696,12 +2273,14 @@ export class InitialAssessmentsService {
   }
 
   async updateStatus(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: UpdateInitialAssessmentStatusDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     // SUBMITTED / REVIEWED only through /submit and /review, so their checks and side effects always run.
     assertInitialAssessmentStatusTransition(submission.status, dto.status as PrismaStatus);
@@ -1799,11 +2378,13 @@ export class InitialAssessmentsService {
   }
 
   async getClinicalSnapshot(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const stored = parseStoredClinicalMetadata(submission.metadata);
     const isFrozen = submission.status === PrismaStatus.SUBMITTED || submission.status === PrismaStatus.REVIEWED;
@@ -1895,7 +2476,9 @@ export class InitialAssessmentsService {
     };
   }
 
-  async getAcceptedCarePlans(userId: string, serviceUserId: string, meta?: RequestAuditMeta) {
+  async getAcceptedCarePlans(actor: RequestUser, serviceUserId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureServiceUser(serviceUserId);
 
     const submissions = await this.prisma.initialAssessmentSubmission.findMany({
@@ -2007,7 +2590,9 @@ export class InitialAssessmentsService {
     };
   }
 
-  async getSummary(userId: string, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+  async getSummary(actor: RequestUser, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const [answeredCount, sectionCount, riskItems, triggerItems, openActionsCount] = await Promise.all([
       this.prisma.initialAssessmentAnswer.count({ where: { submissionId } }),
@@ -2040,7 +2625,7 @@ export class InitialAssessmentsService {
       submission.serviceUserId,
       carePlanRecommendations,
     );
-    const agencySettings = getInitialAssessmentAgencySettings();
+    const agencySettings = await loadInitialAssessmentAgencySettings(this.prisma);
     const careActivation = evaluateCareActivation({
       status: submission.status,
       metadata: submission.metadata,
@@ -2086,7 +2671,9 @@ export class InitialAssessmentsService {
     };
   }
 
-  async getRiskSummary(userId: string, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+  async getRiskSummary(actor: RequestUser, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const items = await this.getFlaggedAnswers(submissionId, 'risk');
     await this.logDataAccess(
@@ -2114,11 +2701,13 @@ export class InitialAssessmentsService {
   }
 
   async getCarePlanTriggers(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const items = await this.getFlaggedAnswers(submissionId, 'carePlan');
     await this.logDataAccess(
@@ -2146,11 +2735,13 @@ export class InitialAssessmentsService {
   }
 
   async validateSubmission(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.logDataAccess(
       userId,
@@ -2206,7 +2797,7 @@ export class InitialAssessmentsService {
       questions,
       answers,
       metadata: submission.metadata,
-      agencySettings: getInitialAssessmentAgencySettings(),
+      agencySettings: await loadInitialAssessmentAgencySettings(this.prisma),
     });
 
     const riskRows = await this.prisma.initialAssessmentRiskRecord.findMany({
@@ -2466,7 +3057,9 @@ export class InitialAssessmentsService {
     }
   }
 
-  async listActions(userId: string, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+  async listActions(actor: RequestUser, serviceUserId: string, submissionId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.logDataAccess(
       userId,
@@ -2490,12 +3083,14 @@ export class InitialAssessmentsService {
   }
 
   async createAction(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: CreateInitialAssessmentActionDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const row = await this.prisma.initialAssessmentAction.create({
       data: {
@@ -2531,13 +3126,15 @@ export class InitialAssessmentsService {
   }
 
   async updateAction(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     actionId: string,
     dto: UpdateInitialAssessmentActionDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const existing = await this.prisma.initialAssessmentAction.findFirst({
       where: { id: actionId, submissionId },
@@ -2573,11 +3170,13 @@ export class InitialAssessmentsService {
   }
 
   async regenerateActions(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.prisma.$transaction(async (tx) => {
       await this.syncAutoActions(tx, {
@@ -2588,7 +3187,7 @@ export class InitialAssessmentsService {
         userId,
       });
     });
-    return this.listActions(userId, serviceUserId, submissionId, meta);
+    return this.listActions(actor, serviceUserId, submissionId, meta);
   }
 
   private mapAttachment(row: {
@@ -2635,11 +3234,13 @@ export class InitialAssessmentsService {
   }
 
   async listAttachments(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.logDataAccess(
       userId,
@@ -2663,13 +3264,15 @@ export class InitialAssessmentsService {
   }
 
   async uploadAttachment(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: UploadInitialAssessmentAttachmentDto,
     file: Express.Multer.File,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (!EDITABLE_STATUSES.includes(submission.status)) {
       throw new ForbiddenException('Cannot add attachments to a submitted or reviewed assessment');
@@ -2718,12 +3321,14 @@ export class InitialAssessmentsService {
   }
 
   async deleteAttachment(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     attachmentId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (!EDITABLE_STATUSES.includes(submission.status)) {
       throw new ForbiddenException('Cannot remove attachments from a submitted or reviewed assessment');
@@ -2811,11 +3416,13 @@ export class InitialAssessmentsService {
   }
 
   async listRiskRecords(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.logDataAccess(
       userId,
@@ -2839,12 +3446,14 @@ export class InitialAssessmentsService {
   }
 
   async createRiskRecord(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     dto: CreateInitialAssessmentRiskRecordDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const riskLevel = calculateRiskLevel(dto.likelihood, dto.severity);
     const row = await this.prisma.initialAssessmentRiskRecord.create({
@@ -2887,13 +3496,15 @@ export class InitialAssessmentsService {
   }
 
   async updateRiskRecord(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     riskRecordId: string,
     dto: UpdateInitialAssessmentRiskRecordDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const existing = await this.prisma.initialAssessmentRiskRecord.findFirst({
       where: { id: riskRecordId, submissionId },
@@ -3087,6 +3698,7 @@ export class InitialAssessmentsService {
       submittedByName,
       reviewedByName,
       generatedByName,
+      timeZone: await loadOperationalTimeZone(this.prisma),
       includeSecureFields,
       sectionRows: sectionRows.map((s) => ({
         sectionNumber: s.sectionNumber,
@@ -3103,13 +3715,15 @@ export class InitialAssessmentsService {
   }
 
   async exportSubmissionPdf(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     includeSecureFields: boolean,
     meta?: RequestAuditMeta,
     publicOrigin?: string | null,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const { pdfData, templateId } = await this.buildSubmissionExportData(
       userId,
       serviceUserId,
@@ -3143,13 +3757,15 @@ export class InitialAssessmentsService {
   }
 
   async exportSubmissionHtml(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     includeSecureFields: boolean,
     meta?: RequestAuditMeta,
     publicOrigin?: string | null,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const { pdfData, templateId } = await this.buildSubmissionExportData(
       userId,
       serviceUserId,
@@ -3183,11 +3799,13 @@ export class InitialAssessmentsService {
   }
 
   async regenerateRiskRecords(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     await this.prisma.$transaction(async (tx) => {
       await this.syncAutoRiskRecords(tx, {
@@ -3198,23 +3816,34 @@ export class InitialAssessmentsService {
         userId,
       });
     });
-    return this.listRiskRecords(userId, serviceUserId, submissionId, meta);
+    return this.listRiskRecords(actor, serviceUserId, submissionId, meta);
   }
 
   async reviewQueue(
-    userId: string,
+    actor: RequestUser,
     query: InitialAssessmentReviewQueueQueryDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
     const now = new Date();
     const overdueActionsOnly = query.overdueActionsOnly === true;
+    // Branch scope (RP-38): the queue holds only people in the actor's branches (home or assignment),
+    // narrowed to the requested branch when one is given; no branches = an empty queue.
+    const locationIds = this.orgScope.resolveListLocationIds(this.orgScope.fromRequestUser(actor), query.locationId);
+    const serviceUserWhere: Prisma.ServiceUserWhereInput = { deletedAt: null };
+    if (locationIds) {
+      serviceUserWhere.OR = locationIds.length
+        ? [
+            { locationId: { in: locationIds } },
+            { assignments: { some: { deletedAt: null, locationId: { in: locationIds } } } },
+          ]
+        : [{ id: { in: [] } }];
+    }
 
     const rows = await this.prisma.initialAssessmentSubmission.findMany({
       where: {
         deletedAt: null,
-        ...(query.locationId
-          ? { serviceUser: { deletedAt: null, locationId: query.locationId } }
-          : { serviceUser: { deletedAt: null } }),
+        serviceUser: serviceUserWhere,
         ...(overdueActionsOnly
           ? {
               actions: {
@@ -3319,13 +3948,15 @@ export class InitialAssessmentsService {
   }
 
   async decideCarePlanRecommendation(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     recommendationId: string,
     dto: { decision: CarePlanRecommendationDecision; reason?: string },
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     if (submission.status !== PrismaStatus.REVIEWED) {
       throw new BadRequestException(
@@ -3667,11 +4298,13 @@ export class InitialAssessmentsService {
   }
 
   async exportCqcEvidence(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     submissionId: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     const submission = await this.getSubmissionOrThrow(serviceUserId, submissionId);
     const serviceUser = await this.ensureServiceUser(serviceUserId);
 

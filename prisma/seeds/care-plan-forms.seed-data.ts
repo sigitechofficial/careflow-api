@@ -56,6 +56,8 @@ export type CarePlanSectionSeed = {
 export type CarePlanFormSeed = {
   description: string;
   sections: CarePlanSectionSeed[];
+  /** C8: false for a care plan form that is not a care need (review form, advance care plan). Default true. */
+  offeredAsCareNeed?: boolean;
 };
 
 /** Full care plan templates: description shown above fields; sections/fields match clinical areas. */

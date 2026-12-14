@@ -3,9 +3,16 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  OnModuleInit,
+  Optional,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { ApprovalKind, Prisma } from '@prisma/client';
+import { ApprovalsService } from '../approvals/approvals.service';
+import { canonicalChargeRules, rateChangePercent } from './charge-card-version.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { employeeIdsForLocation, serviceUserIdsInBranches } from './billing-location-scope.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import {
   AssignChargeCardMatchingDto,
@@ -46,6 +53,8 @@ import {
   operationalDayBounds,
 } from '../common/utils/operational-day.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { MinimumWageRatesService, type PayCardForCheck } from './minimum-wage-rates.service';
+import type { PayRuleForCheck } from './minimum-wage-rates.util';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
@@ -70,7 +79,7 @@ import {
   buildChargeCardBulkAssignTarget,
   chargeCardListInclude,
   normalizeChargeCardAssignmentInput,
-  pickBestMatchingChargeCard,
+  resolveChargeCardForPayer,
   resolveChargeAssignmentLabel,
 } from './charge-card-assignment.util';
 
@@ -183,6 +192,37 @@ function mapChargeRules(rules?: ChargeCardRuleDto[]) {
   }));
 }
 
+/** RP-07: what a checker approves for a charge card rate change. */
+export type ChargeCardRateChangeSnapshot = {
+  chargeCardId: string;
+  fromVersion: number;
+  effectiveFrom: string;
+  changeNote: string | null;
+  rules: Array<{
+    label: string | null;
+    serviceType: string | null;
+    dayType: string;
+    startTime: string | null;
+    endTime: string | null;
+    chargeMethod: string;
+    rateType: string;
+    amount: string;
+    multiplier: string | null;
+    minimumMinutes: number | null;
+    roundingRule?: string | null;
+    chargeableFlag?: boolean;
+    priority?: number;
+    sortOrder?: number;
+  }>;
+};
+
+/** Charge card fields recorded in the audit log (rates are kept in the version history). */
+function chargeCardAuditValues(card: Record<string, unknown> | null | undefined) {
+  if (!card) return {};
+  const pick = ['name', 'code', 'assignmentLevel', 'assignmentTargetId', 'status', 'effectiveFrom', 'effectiveTo', 'billingFrequency', 'paymentTerms', 'defaultChargeMethod'];
+  return Object.fromEntries(pick.map((k) => [k, card[k] instanceof Date ? (card[k] as Date).toISOString() : (card[k] ?? null)]));
+}
+
 /** Card fields recorded in the audit log (rules are kept in the version history instead). */
 function payCardAuditValues(card: Record<string, unknown> | null | undefined) {
   if (!card) return {};
@@ -210,10 +250,45 @@ export class PayCardsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
+    private readonly orgScope: OrgScopeService,
+    @Optional() private readonly minimumWage?: MinimumWageRatesService,
   ) {}
 
-  async list(query: BillingCardQueryDto) {
+  /** PAY1 (D42): hourly rates below the minimum wage (warn, block or off by the PAY_RATE_MIN_WAGE_CHECK setting). */
+  private minimumWageCheck(card: PayCardForCheck, mayBlock = true): Promise<string[]> {
+    return this.minimumWage ? this.minimumWage.checkPayCardOnSave(card, { mayBlock }) : Promise.resolve([]);
+  }
+
+  /**
+   * RP-40: pay cards a branch-limited user may see: organisation pay configuration (role, employment
+   * type, worker type, client/funder, organisation default), their branches' cards and the individual
+   * cards of carers employed in their branches.
+   */
+  private async payCardScopeWhere(actor?: RequestUser): Promise<Prisma.PayCardWhereInput | undefined> {
+    if (!actor) return undefined;
+    const scope = this.orgScope.fromRequestUser(actor);
+    if (scope.locationIds === null) return undefined;
+    const employeeIds = new Set<string>();
+    for (const locationId of scope.locationIds) {
+      for (const id of await employeeIdsForLocation(this.prisma, locationId)) employeeIds.add(id);
+    }
+    return {
+      OR: [
+        { assignmentTargetId: null },
+        { assignmentLevel: { notIn: ['INDIVIDUAL', 'BRANCH'] } },
+        { assignmentLevel: 'BRANCH', assignmentTargetId: { in: scope.locationIds } },
+        { assignmentLevel: 'INDIVIDUAL', assignmentTargetId: { in: [...employeeIds] } },
+      ],
+    };
+  }
+
+  async list(query: BillingCardQueryDto, actor?: RequestUser) {
     const where: Prisma.PayCardWhereInput = { deletedAt: null };
+    const scoped = await this.payCardScopeWhere(actor);
+    if (scoped) where.AND = [scoped];
+    if (query.locationId && actor) {
+      this.orgScope.assertLocationAccess(this.orgScope.fromRequestUser(actor), query.locationId);
+    }
     if (query.status) where.status = query.status;
     if (query.search?.trim()) {
       const s = query.search.trim();
@@ -260,8 +335,22 @@ export class PayCardsService {
     if (clash) throw new ConflictException('A pay card with this code already exists');
   }
 
-  async create(userId: string, dto: CreatePayCardDto, _meta?: RequestAuditMeta) {
+  async create(userId: string, dto: CreatePayCardDto, _meta?: RequestAuditMeta, actor?: RequestUser) {
+    // RP-40: the card's owner (worker, branch or organisation) must be in the user's reach.
+    if (actor) {
+      await this.orgScope.assertPayCardAssignmentInScope(this.orgScope.fromRequestUser(actor), {
+        assignmentLevel: dto.assignmentLevel ?? 'ORGANISATION_DEFAULT',
+        assignmentTargetId: dto.assignmentTargetId ?? null,
+      });
+    }
     await this.assertPayCardCodeFree(dto.code.trim().toUpperCase());
+    const minimumWageWarnings = await this.minimumWageCheck({
+      assignmentLevel: dto.assignmentLevel ?? 'ORGANISATION_DEFAULT',
+      assignmentTargetId: dto.assignmentTargetId ?? null,
+      status: dto.status ?? 'DRAFT',
+      rules: mapPayRules(dto.rules),
+      appliesFrom: parseDateOnly(dto.effectiveFrom),
+    });
     try {
       const created = await this.prisma.$transaction(async (tx) => {
         const assignment = await buildPayCardAssignmentData(tx, dto);
@@ -316,7 +405,7 @@ export class PayCardsService {
         });
         return card;
       });
-      return { message: 'Pay card created', data: created };
+      return { message: 'Pay card created', data: created, warnings: minimumWageWarnings };
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException('A pay card with this code already exists');
@@ -325,12 +414,21 @@ export class PayCardsService {
     }
   }
 
-  async update(userId: string, id: string, dto: UpdatePayCardDto, _meta?: RequestAuditMeta) {
+  async update(userId: string, id: string, dto: UpdatePayCardDto, _meta?: RequestAuditMeta, actor?: RequestUser) {
     const existing = await this.prisma.payCard.findFirst({
       where: { id, deletedAt: null },
       include: { rules: { where: { supersededAt: null } } },
     });
     if (!existing) throw new NotFoundException('Pay card not found');
+    if (actor) {
+      // RP-40: the card as it is now, and as it would be attached after the change, must be in reach.
+      const scope = this.orgScope.fromRequestUser(actor);
+      await this.orgScope.assertPayCardAssignmentInScope(scope, existing);
+      await this.orgScope.assertPayCardAssignmentInScope(scope, {
+        assignmentLevel: dto.assignmentLevel ?? existing.assignmentLevel,
+        assignmentTargetId: dto.assignmentTargetId !== undefined ? (dto.assignmentTargetId ?? null) : existing.assignmentTargetId,
+      });
+    }
     if (dto.code !== undefined) await this.assertPayCardCodeFree(dto.code.trim().toUpperCase(), id);
 
     // Rates only change when the submitted rules differ from the current version's rules.
@@ -365,6 +463,23 @@ export class PayCardsService {
         throw new BadRequestException('New rates cannot start after the card ends.');
       }
     }
+
+    const nextStatus = dto.status ?? existing.status;
+    const nextLevel = dto.assignmentLevel ?? existing.assignmentLevel;
+    const nextTarget = dto.assignmentTargetId !== undefined ? (dto.assignmentTargetId ?? null) : existing.assignmentTargetId;
+    const minimumWageWarnings = await this.minimumWageCheck(
+      {
+        assignmentLevel: nextLevel,
+        assignmentTargetId: nextTarget,
+        status: nextStatus,
+        rules: (nextRules ?? existing.rules),
+        appliesFrom: versionEffectiveFrom ?? (dto.effectiveFrom ? parseDateOnly(dto.effectiveFrom) : existing.effectiveFrom),
+      },
+      rulesChanged ||
+        nextStatus !== existing.status ||
+        nextLevel !== existing.assignmentLevel ||
+        nextTarget !== existing.assignmentTargetId,
+    );
 
     try {
       const updated = await this.prisma.$transaction(async (tx) => {
@@ -495,6 +610,7 @@ export class PayCardsService {
       return {
         message: createsVersion ? `Pay card updated — rates saved as version ${nextVersion}` : 'Pay card updated',
         data: updated,
+        warnings: minimumWageWarnings,
       };
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
@@ -648,6 +764,18 @@ export class PayCardsService {
       }
     }
 
+    // PAY1 (D42): the carer's own band, for a personal card and for an existing card given to them.
+    const chosenRules = dto.personalCard
+      ? (mapPayRules(dto.personalCard.rules) as unknown as PayRuleForCheck[])
+      : await this.prisma.payCardRule.findMany({ where: { payCardId: dto.payCardId!, supersededAt: null } });
+    const minimumWageWarnings = await this.minimumWageCheck({
+      assignmentLevel: 'INDIVIDUAL',
+      assignmentTargetId: employeeId,
+      status: 'ACTIVE',
+      rules: chosenRules,
+      appliesFrom: from,
+    });
+
     const newCardId = await this.prisma.$transaction(async (tx) => {
       let cardId: string;
       if (dto.personalCard) {
@@ -734,6 +862,7 @@ export class PayCardsService {
     // Completed visits since the date that were already priced on the old card (not yet in a pay run).
     const affectedPricedVisitCount = await this.prisma.visitReconciliation.count({
       where: {
+        supersededByResetId: null,
         employeeId,
         plannedStartDateTime: { gte: operationalDayBounds(fromKey).start },
         payableAmount: { not: null },
@@ -752,6 +881,7 @@ export class PayCardsService {
         affectedPricedVisitCount,
         gradeName: gradeChange?.name ?? null,
       },
+      warnings: minimumWageWarnings,
     };
   }
 
@@ -1650,11 +1780,187 @@ export class PayCardsService {
 }
 
 @Injectable()
-export class ChargeCardsService {
-  constructor(private readonly prisma: PrismaService) {}
+export class ChargeCardsService implements OnModuleInit {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly orgScope: OrgScopeService,
+    private readonly approvals?: ApprovalsService,
+    private readonly audit?: AuditLogsService,
+  ) {}
 
-  async list(query: BillingCardQueryDto) {
+  /** RP-07 / RP-37: charge card rate changes are approved through the maker / checker mechanism. */
+  onModuleInit() {
+    this.approvals?.register({
+      kind: ApprovalKind.RATE_CHANGE,
+      subjectType: 'ChargeCard',
+      currentSnapshot: async (tx, request) => {
+        const asked = request.snapshot as ChargeCardRateChangeSnapshot;
+        const card = await tx.chargeCard.findFirst({ where: { id: request.subjectId, deletedAt: null } });
+        if (!card) return null;
+        const version = await this.currentVersion(tx, card.id);
+        if (version !== asked.fromVersion) return null;
+        return { ...asked, fromVersion: version };
+      },
+      apply: async (tx, request, ctx) => {
+        const asked = request.snapshot as ChargeCardRateChangeSnapshot;
+        await this.applyRateVersion(tx, request.subjectId, asked, {
+          makerId: request.requestedById,
+          approverId: ctx.approverId,
+          approvalRequestId: request.id,
+          at: ctx.at,
+        });
+      },
+      link: () => '/billing?tab=charge-cards',
+    });
+  }
+
+  /** Current rate version of a card (1 for a card with no recorded history). */
+  private async currentVersion(db: Prisma.TransactionClient | PrismaService, chargeCardId: string): Promise<number> {
+    const last = await db.chargeCardVersion.findFirst({ where: { chargeCardId }, orderBy: { version: 'desc' }, select: { version: true } });
+    return last?.version ?? 1;
+  }
+
+  /** RP-07: a card has priced something (a visit, a payer share or an invoice line): its rates are history. */
+  private async cardInUse(db: Prisma.TransactionClient | PrismaService, chargeCardId: string): Promise<boolean> {
+    const [visit, share, line] = await Promise.all([
+      db.visitReconciliation.findFirst({ where: { chargeCardId }, select: { id: true } }),
+      db.visitChargeShare.findFirst({ where: { chargeCardId }, select: { id: true } }),
+      db.invoiceRunLine.findFirst({ where: { chargeCardId }, select: { id: true } }),
+    ]);
+    return Boolean(visit || share || line);
+  }
+
+  /** RP-07: who a card belongs to, for the approval queue's branch scope. */
+  private async rateChangeScope(card: { assignmentLevel: string; assignmentTargetId: string | null }) {
+    if (card.assignmentLevel === 'SERVICE_USER' && card.assignmentTargetId) {
+      const su = await this.prisma.serviceUser.findUnique({ where: { id: card.assignmentTargetId }, select: { id: true, locationId: true } });
+      return { serviceUserId: su?.id ?? null, locationId: su?.locationId ?? null };
+    }
+    if (card.assignmentLevel === 'BRANCH' && card.assignmentTargetId) {
+      return { serviceUserId: null, locationId: card.assignmentTargetId };
+    }
+    return { serviceUserId: null, locationId: null };
+  }
+
+  /**
+   * The approved rate change itself (inside the decision's transaction): the current rates become
+   * history (superseded, kept for earlier visits), the new rates are the next version in force from its
+   * effective date, and the version records who made and who approved it.
+   */
+  private async applyRateVersion(
+    tx: Prisma.TransactionClient,
+    chargeCardId: string,
+    asked: ChargeCardRateChangeSnapshot,
+    who: { makerId: string; approverId: string | null; approvalRequestId: string; at: Date },
+  ) {
+    const version = await this.currentVersion(tx, chargeCardId);
+    if (version !== asked.fromVersion) {
+      throw new ConflictException('The card\'s rates changed while this change was waiting. Make the change again.');
+    }
+    const next = version + 1;
+    // A card with no recorded history gets its first version recorded now (its rates so far).
+    const hasV1 = await tx.chargeCardVersion.findFirst({ where: { chargeCardId, version }, select: { id: true } });
+    if (!hasV1) {
+      const card = await tx.chargeCard.findUniqueOrThrow({ where: { id: chargeCardId }, select: { effectiveFrom: true } });
+      await tx.chargeCardVersion.create({ data: { chargeCardId, version, effectiveFrom: card.effectiveFrom, changeNote: 'Rates before the first recorded change' } });
+    }
+    await tx.chargeCardRule.updateMany({ where: { chargeCardId, supersededAt: null }, data: { supersededAt: who.at } });
+    await tx.chargeCardRule.createMany({
+      data: asked.rules.map((r, index) => ({
+        chargeCardId,
+        version: next,
+        label: r.label,
+        serviceType: r.serviceType,
+        dayType: r.dayType as never,
+        startTime: r.startTime,
+        endTime: r.endTime,
+        chargeMethod: r.chargeMethod as never,
+        rateType: r.rateType as never,
+        amount: new Prisma.Decimal(r.amount),
+        multiplier: r.multiplier == null ? null : new Prisma.Decimal(r.multiplier),
+        minimumMinutes: r.minimumMinutes,
+        roundingRule: r.roundingRule ?? null,
+        chargeableFlag: r.chargeableFlag ?? true,
+        priority: r.priority ?? 0,
+        sortOrder: r.sortOrder ?? index,
+      })),
+    });
+    await tx.chargeCardVersion.create({
+      data: {
+        chargeCardId,
+        version: next,
+        effectiveFrom: parseDateOnly(asked.effectiveFrom),
+        changeNote: asked.changeNote,
+        createdById: who.makerId,
+        approvedById: who.approverId,
+        approvedAt: who.at,
+        approvalRequestId: who.approvalRequestId,
+      },
+    });
+    await tx.chargeCard.update({ where: { id: chargeCardId }, data: { updatedById: who.approverId ?? who.makerId } });
+  }
+
+  /** RP-07: a card's rate versions (newest first) with their rates, and any change waiting for approval. */
+  async versions(actor: RequestUser, id: string) {
+    const card = await this.prisma.chargeCard.findFirst({ where: { id, deletedAt: null }, select: { id: true, effectiveFrom: true } });
+    if (!card) throw new NotFoundException('Charge card not found');
+    const [versions, rules] = await Promise.all([
+      this.prisma.chargeCardVersion.findMany({ where: { chargeCardId: id }, orderBy: { version: 'desc' } }),
+      this.prisma.chargeCardRule.findMany({ where: { chargeCardId: id }, orderBy: { sortOrder: 'asc' } }),
+    ]);
+    const history = this.approvals ? await this.approvals.historyFor(actor, ApprovalKind.RATE_CHANGE, id) : [];
+    return {
+      data: {
+        versions: versions.map((v) => ({
+          ...v,
+          effectiveFrom: v.effectiveFrom.toISOString().slice(0, 10),
+          rules: rules.filter((r) => (r.version ?? 1) === v.version),
+        })),
+        pending: history.find((h) => h.status === 'PENDING') ?? null,
+        approvals: history,
+      },
+    };
+  }
+
+  /**
+   * RP-40: charge cards a branch-limited user may see: organisation configuration (organisation
+   * default, organisation funders, care package, service type, household), their branches' cards, and
+   * the cards of their branches' people (own card, funding line or private payer account).
+   */
+  private async chargeCardScopeWhere(actor?: RequestUser): Promise<Prisma.ChargeCardWhereInput | undefined> {
+    if (!actor) return undefined;
+    const scope = this.orgScope.fromRequestUser(actor);
+    if (scope.locationIds === null) return undefined;
+    const serviceUserIds = await serviceUserIdsInBranches(this.prisma, scope.locationIds);
+    const [fundingLines, funders] = await Promise.all([
+      this.prisma.serviceUserFunding.findMany({
+        where: { serviceUserId: { in: serviceUserIds } },
+        select: { id: true },
+      }),
+      this.prisma.funder.findMany({
+        where: { OR: [{ privateClientServiceUserId: null }, { privateClientServiceUserId: { in: serviceUserIds } }] },
+        select: { id: true },
+      }),
+    ]);
+    return {
+      OR: [
+        { assignmentTargetId: null },
+        { assignmentLevel: { in: ['CARE_PACKAGE', 'SERVICE_TYPE', 'GROUP_HOUSEHOLD', 'ORGANISATION_DEFAULT'] } },
+        { assignmentLevel: 'BRANCH_REGION', assignmentTargetId: { in: scope.locationIds } },
+        { assignmentLevel: 'SERVICE_USER', assignmentTargetId: { in: serviceUserIds } },
+        { assignmentLevel: 'FUNDING_CONTRACT', assignmentTargetId: { in: fundingLines.map((l) => l.id) } },
+        { assignmentLevel: 'FUNDER', assignmentTargetId: { in: funders.map((f) => f.id) } },
+      ],
+    };
+  }
+
+  async list(query: BillingCardQueryDto, actor?: RequestUser) {
     const where: Prisma.ChargeCardWhereInput = { deletedAt: null };
+    const scoped = await this.chargeCardScopeWhere(actor);
+    if (scoped) where.AND = [scoped];
+    if (query.locationId && actor) {
+      this.orgScope.assertLocationAccess(this.orgScope.fromRequestUser(actor), query.locationId);
+    }
     if (query.status) where.status = query.status;
     if (query.search?.trim()) {
       const s = query.search.trim();
@@ -1695,7 +2001,14 @@ export class ChargeCardsService {
     return { data: row };
   }
 
-  async create(userId: string, dto: CreateChargeCardDto, _meta?: RequestAuditMeta) {
+  async create(userId: string, dto: CreateChargeCardDto, _meta?: RequestAuditMeta, actor?: RequestUser) {
+    // RP-40: the card's owner (person, branch or organisation) must be in the user's reach.
+    if (actor) {
+      await this.orgScope.assertChargeCardAssignmentInScope(this.orgScope.fromRequestUser(actor), {
+        assignmentLevel: dto.assignmentLevel ?? 'ORGANISATION_DEFAULT',
+        assignmentTargetId: dto.assignmentTargetId ?? null,
+      });
+    }
     try {
       const created = await this.prisma.$transaction(async (tx) => {
         const assignment = await buildChargeCardAssignmentData(tx, dto);
@@ -1729,13 +2042,87 @@ export class ChargeCardsService {
     }
   }
 
-  async update(userId: string, id: string, dto: UpdateChargeCardDto, _meta?: RequestAuditMeta) {
+  async update(userId: string, id: string, dto: UpdateChargeCardDto, _meta?: RequestAuditMeta, actor?: RequestUser) {
     const existing = await this.prisma.chargeCard.findFirst({ where: { id, deletedAt: null } });
     if (!existing) throw new NotFoundException('Charge card not found');
+    if (actor) {
+      // RP-40: the card as it is now, and as it would be attached after the change, must be in reach.
+      const scope = this.orgScope.fromRequestUser(actor);
+      await this.orgScope.assertChargeCardAssignmentInScope(scope, existing);
+      await this.orgScope.assertChargeCardAssignmentInScope(scope, {
+        assignmentLevel: dto.assignmentLevel ?? existing.assignmentLevel,
+        assignmentTargetId: dto.assignmentTargetId !== undefined ? (dto.assignmentTargetId ?? null) : existing.assignmentTargetId,
+      });
+    }
+    // RP-07: rates that have priced anything are never edited in place. A change of rates on a card in
+    // use (or no longer a draft) is a new version with an effective date, approved through RP-37; only a
+    // draft card that has priced nothing has its rates replaced directly.
+    const proposedRules = dto.rules ? mapChargeRules(dto.rules) : null;
+    let rateChange: { fromVersion: number; effectiveFrom: string; changeNote: string | null; measure: Prisma.Decimal } | null = null;
+    let replaceRulesInPlace = false;
+    if (proposedRules) {
+      const currentRules = await this.prisma.chargeCardRule.findMany({ where: { chargeCardId: id, supersededAt: null } });
+      const changed =
+        JSON.stringify(canonicalChargeRules(currentRules)) !== JSON.stringify(canonicalChargeRules(proposedRules as never));
+      if (changed) {
+        if (existing.status === 'DRAFT' && !(await this.cardInUse(this.prisma, id))) {
+          replaceRulesInPlace = true;
+        } else {
+          const today = new Date().toISOString().slice(0, 10);
+          const effectiveFrom = dto.ratesEffectiveFrom?.slice(0, 10) || today;
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom)) throw new BadRequestException('ratesEffectiveFrom must be a date (YYYY-MM-DD)');
+          if (effectiveFrom < today) {
+            throw new BadRequestException(
+              'New rates take effect today or later. Visits already priced keep their rates; to correct an invoice, issue a credit note.',
+            );
+          }
+          const fromVersion = await this.currentVersion(this.prisma, id);
+          const last = await this.prisma.chargeCardVersion.findFirst({ where: { chargeCardId: id, version: fromVersion } });
+          if (last && effectiveFrom < last.effectiveFrom.toISOString().slice(0, 10)) {
+            throw new BadRequestException(`New rates cannot take effect before the current rates (${last.effectiveFrom.toISOString().slice(0, 10)}).`);
+          }
+          if (!this.approvals) throw new Error('Rate changes need the approval mechanism');
+          rateChange = {
+            fromVersion,
+            effectiveFrom,
+            changeNote: dto.rateChangeNote?.trim() || null,
+            measure: rateChangePercent(currentRules, proposedRules as never),
+          };
+        }
+      }
+    }
+    let approvalOutcome: { outcome: 'APPLIED' | 'PENDING'; requestId: string } | null = null;
     try {
       const updated = await this.prisma.$transaction(async (tx) => {
-        if (dto.rules) {
+        if (replaceRulesInPlace) {
           await tx.chargeCardRule.deleteMany({ where: { chargeCardId: id } });
+        }
+        if (rateChange && actor) {
+          const scope = await this.rateChangeScope(existing);
+          const out = await this.approvals!.request(tx, {
+            kind: ApprovalKind.RATE_CHANGE,
+            subjectType: 'ChargeCard',
+            subjectId: id,
+            title: `Charge card ${existing.name} (${existing.code}) · new rates from ${rateChange.effectiveFrom}`,
+            amount: null,
+            measure: rateChange.measure,
+            snapshot: {
+              chargeCardId: id,
+              fromVersion: rateChange.fromVersion,
+              effectiveFrom: rateChange.effectiveFrom,
+              changeNote: rateChange.changeNote,
+              rules: canonicalChargeRules(proposedRules as never).map((r, i) => ({ ...r, sortOrder: i })),
+            } satisfies ChargeCardRateChangeSnapshot,
+            locationId: scope.locationId,
+            serviceUserId: scope.serviceUserId,
+            actor,
+            preparedByIds: [actor.id],
+            reason: rateChange.changeNote,
+            actorApproves: false,
+          });
+          approvalOutcome = { outcome: out.outcome, requestId: out.request.id };
+        } else if (rateChange) {
+          throw new BadRequestException('A rate change needs a signed-in user');
         }
 
         const assignmentTouched =
@@ -1780,12 +2167,31 @@ export class ChargeCardsService {
               : {}),
             ...(dto.notes !== undefined ? { notes: dto.notes?.trim() || null } : {}),
             updatedById: userId,
-            ...(dto.rules ? { rules: { create: mapChargeRules(dto.rules) } } : {}),
+            ...(replaceRulesInPlace && proposedRules ? { rules: { create: proposedRules } } : {}),
           },
           include: chargeCardListInclude,
         });
       });
-      return { message: 'Charge card updated', data: updated };
+      await this.audit?.logAudit({
+        userId,
+        module: AuditModule.BILLING,
+        action: AuditAction.CHARGE_CARD_UPDATED,
+        recordType: 'ChargeCard',
+        recordId: id,
+        oldValues: chargeCardAuditValues(existing),
+        newValues: chargeCardAuditValues(updated),
+        metadata: { rates: replaceRulesInPlace ? 'replaced (draft card, never used)' : rateChange ? 'new version asked for' : 'unchanged' },
+        ipAddress: _meta?.ipAddress ?? undefined,
+        userAgent: _meta?.userAgent ?? undefined,
+      });
+      const pendingRates = (approvalOutcome as { outcome: string } | null)?.outcome === 'PENDING';
+      return {
+        message: pendingRates
+          ? 'Charge card saved. The new rates are waiting for approval by someone else and take effect only once approved.'
+          : 'Charge card updated',
+        data: updated,
+        approval: approvalOutcome,
+      };
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException('A charge card with this code already exists');
@@ -1881,96 +2287,66 @@ export class ChargeCardsService {
     };
   }
 
-  async resolveForServiceUser(serviceUserId: string) {
-    const serviceUser = await this.prisma.serviceUser.findFirst({
+  /**
+   * The charge card for a service user's care. RP-18: pass `fundingId` (the funding line in force on
+   * the visit's day) to resolve from that line instead of the client's current funding; `null`
+   * means no funding was in force, so only the service user's own card or a match applies.
+   */
+  async resolveForServiceUser(serviceUserId: string, options?: { fundingId?: string | null }) {
+    const fundingInclude = {
+      defaultChargeCard: { include: chargeCardListInclude },
+      funder: {
+        include: {
+          defaultChargeCard: { include: chargeCardListInclude },
+        },
+      },
+    } as const;
+    const found = await this.prisma.serviceUser.findFirst({
       where: { id: serviceUserId, deletedAt: null },
       include: {
         defaultChargeCard: { include: chargeCardListInclude },
-        currentFunding: {
-          include: {
-            defaultChargeCard: { include: chargeCardListInclude },
-            funder: {
-              include: {
-                defaultChargeCard: { include: chargeCardListInclude },
-              },
-            },
-          },
-        },
+        currentFunding: { include: fundingInclude },
       },
     });
-    if (!serviceUser) throw new NotFoundException('Service user not found');
-
-    if (serviceUser.currentFunding?.defaultChargeCard) {
-      return {
-        data: {
-          source: 'EXPLICIT_FUNDING' as const,
-          chargeCard: serviceUser.currentFunding.defaultChargeCard,
-          matchedLevel: null,
-        },
-      };
-    }
-
-    if (serviceUser.defaultChargeCard) {
-      return {
-        data: {
-          source: 'EXPLICIT_SERVICE_USER' as const,
-          chargeCard: serviceUser.defaultChargeCard,
-          matchedLevel: null,
-        },
-      };
-    }
-
-    if (serviceUser.currentFunding?.funder?.defaultChargeCard) {
-      return {
-        data: {
-          source: 'EXPLICIT_FUNDER' as const,
-          chargeCard: serviceUser.currentFunding.funder.defaultChargeCard,
-          matchedLevel: null,
-        },
-      };
-    }
-
-    const cards = await this.prisma.chargeCard.findMany({
-      where: { deletedAt: null },
-      include: chargeCardListInclude,
-    });
-    const matched = pickBestMatchingChargeCard(
-      {
-        serviceUserId: serviceUser.id,
-        locationId: serviceUser.locationId,
-        fundingId: serviceUser.currentFunding?.id ?? null,
-        funderId: serviceUser.currentFunding?.funderId ?? null,
-        packageName: serviceUser.currentFunding?.packageName ?? null,
-        householdKey: null,
-        // Care level drives a SERVICE_TYPE charge-card default: a Complex/Standard care
-        // card (assignmentTargetKey "Complex care" / "Standard care") applies when nothing
-        // more specific (funding / service user / funder) is set.
-        serviceTypeKey:
-          serviceUser.careLevel === 'COMPLEX'
-            ? 'Complex care'
-            : serviceUser.careLevel === 'STANDARD'
-              ? 'Standard care'
+    if (!found) throw new NotFoundException('Service user not found');
+    const serviceUser =
+      options && 'fundingId' in options
+        ? {
+            ...found,
+            currentFunding: options.fundingId
+              ? await this.prisma.serviceUserFunding.findFirst({
+                  where: { id: options.fundingId, serviceUserId, deletedAt: null },
+                  include: fundingInclude,
+                })
               : null,
-      },
-      cards,
-    );
+          }
+        : found;
 
-    if (!matched) {
-      return {
-        data: {
-          source: 'NONE' as const,
-          chargeCard: null,
-          matchedLevel: null,
-        },
-      };
-    }
-
+    // The one card-choice order (shared with care-start readiness): funding line → person → funder → best match.
+    const f = serviceUser.currentFunding;
+    const explicit = f?.defaultChargeCard ?? serviceUser.defaultChargeCard ?? f?.funder?.defaultChargeCard ?? null;
+    const cards = explicit
+      ? []
+      : await this.prisma.chargeCard.findMany({ where: { deletedAt: null }, include: chargeCardListInclude });
     return {
-      data: {
-        source: 'MATCHED' as const,
-        chargeCard: matched,
-        matchedLevel: matched.assignmentLevel,
-      },
+      data: resolveChargeCardForPayer({
+        serviceUser: {
+          id: serviceUser.id,
+          locationId: serviceUser.locationId,
+          careLevel: serviceUser.careLevel,
+          defaultChargeCard: serviceUser.defaultChargeCard,
+        },
+        funding: f
+          ? {
+              id: f.id,
+              funderId: f.funderId,
+              packageName: f.packageName,
+              defaultChargeCard: f.defaultChargeCard,
+              funderDefaultChargeCard: f.funder?.defaultChargeCard ?? null,
+            }
+          : null,
+        cards,
+      }),
     };
   }
 

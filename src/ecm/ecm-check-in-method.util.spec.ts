@@ -11,7 +11,7 @@ describe('ecm-check-in-method.util', () => {
         checkIn: { verificationMethod: 'NFC', employeeId: 'emp-1' },
         metadata: meta('NFC', 'Main tag'),
       }),
-    ).toEqual({ code: 'NFC', label: 'NFC tag · Main tag' });
+    ).toMatchObject({ code: 'NFC', label: 'NFC tag · Main tag', trust: { headline: 'NFC confirmed · Main tag' } });
   });
 
   it('tells carer Manual apart from GPS (both stored as MOBILE_GPS)', () => {

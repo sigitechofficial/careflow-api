@@ -123,8 +123,9 @@ export async function findAttendanceVerification(
   employeeId: string,
   legacyJobMetadata?: unknown,
 ): Promise<AttendanceVerification | undefined> {
-  const row = await db.visitAttendanceVerification.findUnique({
-    where: { scheduledJobId_employeeId: { scheduledJobId, employeeId } },
+  // RP-95: the current delivery's row; one superseded by "Reset to planned" is kept as history only.
+  const row = await db.visitAttendanceVerification.findFirst({
+    where: { scheduledJobId, employeeId, supersededByResetId: null },
   });
   if (row) return fromRow(row);
   const legacy = attendanceTimeTrustFor(legacyJobMetadata, employeeId);
@@ -165,7 +166,8 @@ async function changeInTransaction(
     employeeId: input.employeeId,
   };
 
-  // Make sure the row exists, without failing when another request creates it at the same moment.
+  // Make sure the current row exists, without failing when another request creates it at the same moment
+  // (the unique index covers current rows only: RP-95 keeps superseded rows from earlier deliveries).
   const created = await tx.visitAttendanceVerification.createMany({
     data: [{ ...where, jobAllocationId: input.jobAllocationId ?? null }],
     skipDuplicates: true,
@@ -174,6 +176,7 @@ async function changeInTransaction(
   const locked = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT "id" FROM "scheduling"."VisitAttendanceVerification"
     WHERE "scheduledJobId" = ${input.scheduledJobId}::uuid AND "employeeId" = ${input.employeeId}::uuid
+      AND "supersededByResetId" IS NULL
     FOR UPDATE`;
   const id = locked[0].id;
   let row = await tx.visitAttendanceVerification.findUniqueOrThrow({

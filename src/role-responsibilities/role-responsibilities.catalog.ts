@@ -28,6 +28,9 @@ export type RoleResponsibility = {
 /** Organisation-wide pay access (see PayrollScopeGuard). */
 const PAYROLL_ORGANISATION_SCOPE = 'payroll.scope.organisation';
 
+/** Organisation-wide billing access (RP-40: invoice runs, payments, organisation billing configuration). */
+const BILLING_ORGANISATION_SCOPE = 'billing.scope.organisation';
+
 export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
   {
     key: 'approve-pay',
@@ -105,7 +108,8 @@ export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
   {
     key: 'invoices',
     label: 'Invoices & funder billing',
-    description: 'Invoice runs, invoice templates, charge cards and payments.',
+    description:
+      'Invoice runs, invoice templates, charge cards and payments. An invoice run and a payment cover every branch, so the role sees billing across the organisation.',
     view: [
       'billing.invoice_runs.read',
       'billing.invoice_templates.read',
@@ -115,10 +119,12 @@ export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
     ],
     act: [
       'billing.invoice_runs.manage',
+      'billing.invoices.correct',
       'billing.invoice_templates.manage',
       'billing.charge_cards.manage',
       'billing.payments.manage',
     ],
+    scope: [BILLING_ORGANISATION_SCOPE],
   },
   {
     key: 'visit-reconciliation',
@@ -126,6 +132,14 @@ export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
     description: 'Review completed visits before pay and invoicing.',
     view: ['billing.visit_reconciliations.read'],
     act: ['billing.visit_reconciliations.manage'],
+  },
+  {
+    key: 'financial-approvals',
+    label: 'Approve money (second person)',
+    description:
+      'Approve invoice runs, changes to visit charges, quotes and rate changes that someone else prepared (maker / checker). Nobody approves their own work: the request waits in Approvals for another approver.',
+    view: [],
+    act: ['billing.invoice_runs.approve', 'billing.visit_reconciliations.override_approve', 'crm.quotes.approve', 'billing.rates.approve', 'billing.invoices.credit_approve'],
   },
   {
     key: 'visits-rota',
@@ -318,6 +332,22 @@ export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
     act: ['cqc_evidence.manage'],
   },
   {
+    key: 'cqc_mock_inspection',
+    label: 'Mock CQC inspection',
+    description:
+      'Run mock CQC inspections: score each quality statement against the evidence, see the key question and overall ratings, and track improvement actions.',
+    view: ['cqc_mock_inspection.read'],
+    act: ['cqc_mock_inspection.manage'],
+  },
+  {
+    key: 'quality_audits',
+    label: 'Audits',
+    description:
+      'Carry out audits from the audit library (infection control, medication, care records and more): mark each standard met or not met, and track the actions.',
+    view: ['quality_audits.read'],
+    act: ['quality_audits.manage'],
+  },
+  {
     key: 'specialist_pathways',
     label: 'Specialist care pathways',
     description:
@@ -340,6 +370,22 @@ export const ROLE_RESPONSIBILITIES: RoleResponsibility[] = [
       'Capture care enquiries, move them through the pipeline and convert them into service users.',
     view: ['crm.read'],
     act: ['crm.manage'],
+  },
+  {
+    key: 'key-safe-codes',
+    label: 'See key-safe codes',
+    description:
+      'See a service user’s key-safe (door) code in plain text in the office app. Every reveal is logged; carers get the code at the visit in the Care app.',
+    view: ['service_users.address.read'],
+    act: ['service_users.key_safe.reveal'],
+  },
+  {
+    key: 'referral-mailboxes',
+    label: 'Manage referral mailboxes',
+    description:
+      'Connect, change and remove the referral and recruitment mailboxes, and change the referral automation settings that apply to every branch. Branch managers can still edit the rates and coverage of their own branches.',
+    view: ['crm.read'],
+    act: ['crm.mailboxes.manage'],
   },
   {
     key: 'supervision',

@@ -6,7 +6,6 @@ import {
   csvRow,
   dayColumnHeader,
   dayOfWeekShort,
-  formatUkDateTime,
   groupMedicationRows,
   isoDateForDay,
   scheduleTypeLabel,
@@ -137,7 +136,7 @@ function matrixSection(chart: MarExportChartPayload): string[] {
   return lines;
 }
 
-function longFormatSection(chart: MarExportChartPayload): string[] {
+function longFormatSection(chart: MarExportChartPayload, exportedAt: string): string[] {
   const lines: string[] = [
     sectionBanner('ADMINISTRATION DETAIL (LONG FORMAT)'),
     csvRow([
@@ -197,7 +196,7 @@ function longFormatSection(chart: MarExportChartPayload): string[] {
   lines.push(
     csvRow([
       'Exported at',
-      formatUkDateTime(),
+      exportedAt,
     ]),
   );
 
@@ -216,7 +215,7 @@ export function buildMarExportCsv(
     ...monthSummarySection(ctx),
     ...legendSection(chart.legend),
     ...matrixSection(chart),
-    ...longFormatSection(chart),
+    ...longFormatSection(chart, ctx.generatedAt),
   ];
 
   return `\uFEFF${lines.join('\r\n')}\r\n`;

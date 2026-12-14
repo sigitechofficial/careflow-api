@@ -1,11 +1,15 @@
 import { DataAccessType, ServiceUserCarePlanInstanceStatus, type Prisma } from '@prisma/client';
-import { Injectable, Logger, NotFoundException, BadRequestException, OnModuleInit, Optional } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, ForbiddenException, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
-import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import { OrgScopeService, andWhereFragment } from '../common/org-scope/org-scope.service';
+import {
+  buildEmployeeEmploymentLocationWhere,
+  resolveServiceUserLocationIds,
+} from '../service-user-visit-plans/visit-plan-carer-suggest.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
@@ -22,6 +26,7 @@ import { carePlanListStatusByServiceUser } from '../service-user-care-plans/care
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import { DEFAULT_REVIEW_SETTINGS } from '../organisation-general-settings/review-settings.util';
 import { assertDefaultChargeCard } from '../billing/charge-card-assignment.util';
+import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
 import {
   inferBranchFromAddress,
   loadBranchAreasForInference,
@@ -50,8 +55,9 @@ import {
   deathStatusAction,
 } from './service-user-date-of-death.util';
 import { syncServiceUserActiveFlag } from './service-user-active-flag.util';
+import { assertNoServiceUserDuplicate } from './service-user-duplicates.util';
 
-export type ServiceUserAuditMeta = RequestAuditMeta & { actorUserId: string };
+export type ServiceUserAuditMeta = RequestAuditMeta & { actorUserId?: string };
 
 const detailInclude = {
   title: true,
@@ -108,6 +114,7 @@ export class ServiceUsersService implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly orgScope: OrgScopeService,
+    private readonly careStart: CareStartReadinessService,
     @Optional() private readonly orgSettings?: OrganisationGeneralSettingsService,
   ) {}
 
@@ -133,6 +140,29 @@ export class ServiceUsersService implements OnModuleInit {
     if (!loc) throw new BadRequestException(`Location ${id} not found or inactive`);
   }
 
+  /**
+   * Branch scope (RP-39), checked again behind the route's RecordScopeGuard: a branch-limited actor
+   * may only change people in their branches (404 otherwise, so other branches' records stay hidden).
+   */
+  private async assertActorInScope(actor: RequestUser, serviceUserId: string) {
+    await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), serviceUserId);
+  }
+
+  /**
+   * The branch a person is being placed in or moved to must be one of the actor's (404 otherwise), so
+   * a branch user cannot move another branch's person into theirs, nor theirs out of sight. A branch
+   * user may not leave a person with no branch at all: nobody but company-wide staff could see them.
+   */
+  private assertTargetBranchInScope(actor: RequestUser, locationId: string | null | undefined) {
+    if (locationId === undefined) return;
+    const scope = this.orgScope.fromRequestUser(actor);
+    if (scope.locationIds === null) return;
+    if (locationId === null) {
+      throw new ForbiddenException('Choose one of your branches for this person: your access is limited to your own branches.');
+    }
+    this.orgScope.assertLocationAccess(scope, locationId);
+  }
+
   /** When an area is set, derive the branch locationId from that area’s schedule area. */
   private async resolveLocationFromServiceUserArea(
     serviceUserAreaId: string | null | undefined,
@@ -153,6 +183,38 @@ export class ServiceUsersService implements OnModuleInit {
       );
     }
     return { serviceUserAreaId: area.id, locationId: area.scheduleArea.locationId };
+  }
+
+  /**
+   * RP-39: a key worker or named nurse must be allowed to work in the person's branch, by the same rule
+   * carer suggestions and allocation use (buildEmployeeEmploymentLocationWhere: all zones, home branch or
+   * a floor branch). A person with no branch yet has nothing to check against.
+   */
+  private async assertStaffServeBranches(
+    staff: Array<{ id: string | null | undefined; role: 'Key worker' | 'Named nurse' }>,
+    locationIds: string[],
+  ): Promise<void> {
+    const employment = buildEmployeeEmploymentLocationWhere(locationIds);
+    if (!employment) return;
+    for (const { id, role } of staff) {
+      if (!id) continue;
+      const ok = await this.prisma.employee.findFirst({
+        where: { id, deletedAt: null, employment: { is: employment as Prisma.EmployeeEmploymentWhereInput } },
+        select: { id: true },
+      });
+      if (!ok) {
+        throw new BadRequestException(`${role} does not work in this person's branch. Choose someone who covers the branch.`);
+      }
+    }
+  }
+
+  /** The person's branches (home and active assignments), for the key worker / named nurse rule. */
+  private async serviceUserBranchIds(serviceUserId: string): Promise<string[]> {
+    const su = await this.prisma.serviceUser.findFirst({
+      where: { id: serviceUserId, deletedAt: null },
+      select: { locationId: true, assignments: { where: { deletedAt: null }, select: { locationId: true } } },
+    });
+    return su ? resolveServiceUserLocationIds(su) : [];
   }
 
   async validateAssignments(dto: {
@@ -348,6 +410,12 @@ export class ServiceUsersService implements OnModuleInit {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const where: Prisma.ServiceUserWhereInput = {};
+    // A temporary inspector: their chosen service users only (all when none were chosen), current ones only.
+    if (actor?.accountKind === 'temporary_inspector') {
+      query = { ...query, showDeleted: false, showInactive: false };
+      const ids = actor.inspectorAccess?.serviceUserIds ?? [];
+      if (ids.length) where.id = { in: ids };
+    }
     if (query.showDeleted) {
       where.deletedAt = { not: null };
     } else {
@@ -686,18 +754,143 @@ export class ServiceUsersService implements OnModuleInit {
       });
     }
 
-    return { data: mapServiceUserDetail(user, scheduleAreaByLocation) };
+    const [originEnquiry, referralHistory] = await Promise.all([this.originEnquiry(id), this.referralHistory(id)]);
+    return { data: { ...mapServiceUserDetail(user, scheduleAreaByLocation), originEnquiry, referralHistory } };
   }
 
-  async create(userId: string, dto: CreateServiceUserDto, meta?: RequestAuditMeta) {
+  /**
+   * RP-10: the enquiry the person was converted from, with the accepted quote (or the commissioning
+   * confirmation) that agreed their care, for the record's "Origin" card.
+   */
+  private async originEnquiry(serviceUserId: string) {
+    // A4: a person can have several enquiries; the origin is the one they were made from (their
+    // source enquiry), else the earliest linked to them.
+    const e = await this.prisma.enquiry.findFirst({
+      where: { deletedAt: null, OR: [{ convertedPerson: { id: serviceUserId } }, { convertedServiceUserId: serviceUserId }] },
+      orderBy: [{ convertedPerson: { id: 'asc' } }, { createdAt: 'asc' }],
+      select: {
+        id: true,
+        referenceNumber: true,
+        kind: true,
+        stage: true,
+        referringOrganisation: true,
+        commissioningReference: true,
+        commissionedBy: true,
+        commissioningConfirmedOn: true,
+        quotations: {
+          where: { deletedAt: null },
+          select: {
+            id: true,
+            quotationNumber: true,
+            versions: {
+              where: { status: 'ACCEPTED' },
+              orderBy: { statusChangedAt: 'desc' },
+              take: 1,
+              select: { id: true, versionNumber: true, statusChangedAt: true, weeklyTotal: true },
+            },
+          },
+        },
+      },
+    });
+    if (!e) return null;
+    const accepted = e.quotations
+      .flatMap((q) => q.versions.map((v) => ({ q, v })))
+      .sort((a, b) => b.v.statusChangedAt.getTime() - a.v.statusChangedAt.getTime())[0];
+    return {
+      id: e.id,
+      reference: e.referenceNumber,
+      kind: e.kind,
+      stage: e.stage,
+      referringOrganisation: e.referringOrganisation,
+      acceptedQuote: accepted
+        ? {
+            quotationId: accepted.q.id,
+            versionId: accepted.v.id,
+            quotationNumber: accepted.q.quotationNumber,
+            versionNumber: accepted.v.versionNumber,
+            acceptedAt: accepted.v.statusChangedAt.toISOString(),
+            weeklyTotal: accepted.v.weeklyTotal == null ? null : Number(accepted.v.weeklyTotal),
+          }
+        : null,
+      commissioning: e.commissioningReference
+        ? {
+            reference: e.commissioningReference,
+            commissionedBy: e.commissionedBy,
+            confirmedOn: e.commissioningConfirmedOn?.toISOString() ?? null,
+          }
+        : null,
+    };
+  }
+
+  /**
+   * A4: every enquiry and referral for this person, newest first, for the record's referral
+   * history: who referred them, why (the needs recorded), the hours asked for, and where it stands.
+   */
+  private async referralHistory(serviceUserId: string) {
+    const rows = await this.prisma.enquiry.findMany({
+      where: { deletedAt: null, OR: [{ convertedPerson: { id: serviceUserId } }, { convertedServiceUserId: serviceUserId }] },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 50,
+      select: {
+        id: true,
+        referenceNumber: true,
+        kind: true,
+        stage: true,
+        source: true,
+        referringOrganisation: true,
+        referrerRole: true,
+        contactName: true,
+        contactRelationship: true,
+        needs: true,
+        hoursPerWeek: true,
+        visitsPerDay: true,
+        receivedAt: true,
+        referralDate: true,
+        createdAt: true,
+        convertedPerson: { select: { id: true } },
+      },
+    });
+    return rows.map((r) => ({
+      id: r.id,
+      reference: r.referenceNumber,
+      kind: r.kind,
+      stage: r.stage,
+      /** The enquiry this person was first made from. */
+      isOrigin: r.convertedPerson?.id === serviceUserId,
+      referredBy:
+        r.referringOrganisation ??
+        (r.contactName ? `${r.contactName}${r.contactRelationship ? ` (${r.contactRelationship})` : ''}` : null),
+      referrerRole: r.referrerRole,
+      source: r.source,
+      reason: r.needs,
+      hoursPerWeek: r.hoursPerWeek,
+      visitsPerDay: r.visitsPerDay,
+      receivedAt: (r.referralDate ?? r.receivedAt ?? r.createdAt).toISOString(),
+    }));
+  }
+
+  async create(actor: RequestUser, dto: CreateServiceUserDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
     const fromArea = await this.resolveLocationFromServiceUserArea(dto.serviceUserAreaId);
-    const locationId = fromArea?.locationId ?? dto.locationId;
+    const scope = this.orgScope.fromRequestUser(actor);
+    // A branch user with one branch places new people there by default; with several they must choose.
+    const locationId =
+      fromArea?.locationId ?? dto.locationId ?? (scope.locationIds?.length === 1 ? scope.locationIds[0] : dto.locationId);
+    this.assertTargetBranchInScope(actor, locationId ?? null);
+    await this.assertStaffServeBranches(
+      [
+        { id: dto.keyWorkerId, role: 'Key worker' },
+        { id: dto.namedNurseId, role: 'Named nurse' },
+      ],
+      locationId ? [locationId] : [],
+    );
     const serviceUserAreaId = fromArea?.serviceUserAreaId ?? null;
     await this.validateAssignments({
       keyWorkerId: dto.keyWorkerId,
       namedNurseId: dto.namedNurseId,
       locationId,
     });
+    await this.assertNoDuplicate(actor, dto);
     return this.prisma.$transaction(async (tx) => {
       const data: Prisma.ServiceUserCreateInput = {
         firstName: dto.firstName,
@@ -735,7 +928,16 @@ export class ServiceUsersService implements OnModuleInit {
         invoiceBillingFrequency: dto.invoiceBillingFrequency,
       };
 
+      // RP-12: a new person is created Active only when care-start readiness allows it (normally they
+      // are created Pre-admission and made Active once assessed, funded and priced).
       const created = await tx.serviceUser.create({ data });
+      await this.careStart.guardStatusChange(tx, actor, created.id, {
+        fromCode: null,
+        toStatusId: dto.statusId ?? null,
+        override: { reason: dto.overrideReason },
+        meta,
+        isNew: true,
+      });
       await syncServiceUserActiveFlag(tx, created.id);
 
       if (dto.references?.length) {
@@ -842,7 +1044,9 @@ export class ServiceUsersService implements OnModuleInit {
     });
   }
 
-  async update(userId: string, id: string, dto: UpdateServiceUserDto, meta?: RequestAuditMeta) {
+  async update(actor: RequestUser, id: string, dto: UpdateServiceUserDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, id);
     await this.ensureExists(id);
     const areaFieldProvided = dto.serviceUserAreaId !== undefined;
     const fromArea = areaFieldProvided
@@ -853,6 +1057,23 @@ export class ServiceUsersService implements OnModuleInit {
       : dto.locationId !== undefined
         ? dto.locationId
         : undefined;
+    this.assertTargetBranchInScope(actor, resolvedLocationId);
+    // Key worker / named nurse must cover the branch: checked when either of them or the branch changes.
+    if (dto.keyWorkerId !== undefined || dto.namedNurseId !== undefined || resolvedLocationId !== undefined) {
+      const current = await this.prisma.serviceUser.findFirst({
+        where: { id, deletedAt: null },
+        select: { keyWorkerId: true, namedNurseId: true },
+      });
+      const branches =
+        resolvedLocationId !== undefined ? (resolvedLocationId ? [resolvedLocationId] : []) : await this.serviceUserBranchIds(id);
+      await this.assertStaffServeBranches(
+        [
+          { id: dto.keyWorkerId !== undefined ? dto.keyWorkerId : current?.keyWorkerId, role: 'Key worker' },
+          { id: dto.namedNurseId !== undefined ? dto.namedNurseId : current?.namedNurseId, role: 'Named nurse' },
+        ],
+        branches,
+      );
+    }
     await this.validateAssignments({
       keyWorkerId: dto.keyWorkerId,
       namedNurseId: dto.namedNurseId,
@@ -866,6 +1087,15 @@ export class ServiceUsersService implements OnModuleInit {
         where: { id, deletedAt: null },
         include: { references: { where: { deletedAt: null } } },
       });
+      // RP-60: a status change is its own action (own permission, care-start checks, override, audit),
+      // so an edit of the person's details never changes it, and never fails because of it.
+      if (dto.statusId !== undefined && (dto.statusId || null) !== (before?.statusId ?? null)) {
+        throw new BadRequestException({
+          code: 'STATUS_CHANGE_SEPARATE',
+          message:
+            "The status is not changed by saving the person's details. Use Change status (or Make active / Re-admit) on their record.",
+        });
+      }
 
       const data: Prisma.ServiceUserUpdateInput = {
         updatedById: userId,
@@ -893,7 +1123,6 @@ export class ServiceUsersService implements OnModuleInit {
       if (dto.genderId !== undefined) data.gender = dto.genderId ? { connect: { id: dto.genderId } } : { disconnect: true };
       if (dto.maritalStatusId !== undefined)
         data.maritalStatus = dto.maritalStatusId ? { connect: { id: dto.maritalStatusId } } : { disconnect: true };
-      if (dto.statusId !== undefined) data.status = dto.statusId ? { connect: { id: dto.statusId } } : { disconnect: true };
       if (dto.careTypeId !== undefined) data.careType = dto.careTypeId ? { connect: { id: dto.careTypeId } } : { disconnect: true };
       if (dto.careLevel !== undefined) data.careLevel = dto.careLevel || null;
       // Once the main funding line has a funding route, the route is set there (Funding tab), not here.
@@ -1000,7 +1229,9 @@ export class ServiceUsersService implements OnModuleInit {
     });
   }
 
-  async softDelete(userId: string, id: string, meta?: RequestAuditMeta, reason?: string) {
+  async softDelete(actor: RequestUser, id: string, meta?: RequestAuditMeta, reason?: string) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, id);
     await this.ensureExists(id);
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {
@@ -1154,10 +1385,31 @@ export class ServiceUsersService implements OnModuleInit {
     await syncServiceUserActiveFlag(tx, id);
   }
 
-  async updateStatus(userId: string, id: string, dto: UpdateServiceUserStatusDto, meta?: RequestAuditMeta) {
+  /**
+   * RP-63: make the person Active — the care-start decision managers take (`service_users.care_start.activate`),
+   * separate from editing any status (`service_users.status.update`). Same checks as any change to Active.
+   */
+  async activate(actor: RequestUser, id: string, dto: { reason?: string; overrideReason?: string }, meta?: RequestAuditMeta) {
+    const active = await this.prisma.serviceUserStatus.findFirst({ where: { code: 'ACTIVE', isActive: true }, select: { id: true } });
+    if (!active) throw new BadRequestException('The Active status is not set up');
+    return this.updateStatus(actor, id, { statusId: active.id, reason: dto.reason, overrideReason: dto.overrideReason }, meta);
+  }
+
+  async updateStatus(actor: RequestUser, id: string, dto: UpdateServiceUserStatusDto, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, id);
     await this.ensureExists(id);
     return this.prisma.$transaction(async (tx) => {
+      const locked = await this.careStart.lockServiceUser(tx, id);
       const before = await tx.serviceUser.findFirst({ where: { id, deletedAt: null } });
+      // RP-12: Active only when care-start readiness is met (or a manager overrides with a reason);
+      // never Active from Deceased / Discharged; leaving Discharged is re-admission.
+      const readiness = await this.careStart.guardStatusChange(tx, actor, id, {
+        fromCode: locked.statusCode,
+        toStatusId: dto.statusId,
+        override: { reason: dto.overrideReason },
+        meta,
+      });
       await tx.serviceUser.update({
         where: { id },
         data: {
@@ -1180,7 +1432,67 @@ export class ServiceUsersService implements OnModuleInit {
         ipAddress: meta?.ipAddress ?? undefined,
         userAgent: meta?.userAgent ?? undefined,
       });
-      return { message: 'Status updated', data: { id } };
+      return { message: 'Status updated', data: { id, readiness } };
+    });
+  }
+
+  /**
+   * RP-12: re-admission. A discharged person starts a new admission as Pre-admission (reason
+   * required, audited). They become Active again only through the care-start readiness checks.
+   */
+  async readmit(
+    actor: RequestUser,
+    id: string,
+    dto: { reason: string; serviceStartDate?: string | null },
+    meta?: RequestAuditMeta,
+  ) {
+    await this.assertActorInScope(actor, id);
+    const reason = dto.reason?.trim() ?? '';
+    if (reason.length < 10) throw new BadRequestException('Give a reason of at least 10 characters for re-admitting this person');
+    const start = dto.serviceStartDate ? new Date(dto.serviceStartDate) : null;
+    if (start && Number.isNaN(start.getTime())) throw new BadRequestException('Invalid service start date');
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await this.careStart.lockServiceUser(tx, id);
+      if (locked.statusCode !== 'DISCHARGED') {
+        throw new ConflictException(
+          locked.statusCode === 'DECEASED'
+            ? 'A deceased person cannot be re-admitted. If the death was recorded in error, correct it in Personal Details.'
+            : 'Only a discharged person is re-admitted',
+        );
+      }
+      const pre = await tx.serviceUserStatus.findFirst({ where: { code: 'PRE_ADMISSION', isActive: true }, select: { id: true } });
+      if (!pre) throw new BadRequestException('The Pre-admission status is not set up');
+      const before = await tx.serviceUser.findFirst({
+        where: { id },
+        select: { statusId: true, serviceStartDate: true, serviceEndDate: true },
+      });
+      await tx.serviceUser.update({
+        where: { id },
+        data: { statusId: pre.id, serviceEndDate: null, ...(start ? { serviceStartDate: start } : {}), updatedById: actor.id },
+      });
+      await syncServiceUserActiveFlag(tx, id);
+      await this.audit.logAudit({
+        tx,
+        userId: actor.id,
+        module: AuditModule.SERVICE_USER,
+        action: AuditAction.SERVICE_USER_READMITTED,
+        recordType: 'ServiceUser',
+        recordId: id,
+        description: 'Discharged person re-admitted as Pre-admission',
+        oldValues: auditSnapshot({ statusId: before?.statusId, serviceEndDate: before?.serviceEndDate }),
+        newValues: auditSnapshot({ statusId: pre.id, serviceStartDate: start ?? before?.serviceStartDate }),
+        metadata: { reason },
+        ipAddress: meta?.ipAddress ?? undefined,
+        userAgent: meta?.userAgent ?? undefined,
+      });
+      return { message: 'Re-admitted as Pre-admission', data: { id } };
+    });
+  }
+
+  /** RP-12: server-side duplicate check on create (the same check every enquiry path uses, A4). */
+  private async assertNoDuplicate(actor: RequestUser, dto: CreateServiceUserDto) {
+    await assertNoServiceUserDuplicate(this.prisma, this.orgScope, actor, dto, {
+      confirmDuplicate: dto.confirmDuplicate,
     });
   }
 
@@ -1190,11 +1502,13 @@ export class ServiceUsersService implements OnModuleInit {
   }
 
   async patchFundingRefs(
-    userId: string,
+    actor: RequestUser,
     serviceUserId: string,
     dto: PatchServiceUserFundingRefsDto,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
+    await this.assertActorInScope(actor, serviceUserId);
     await this.ensureExists(serviceUserId);
     if (dto.socialServicesRef === undefined && dto.nhsNumber === undefined) {
       throw new BadRequestException('Provide socialServicesRef and/or nhsNumber to update');

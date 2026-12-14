@@ -3,8 +3,8 @@ import { Prisma } from '@prisma/client';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { SurveyLibraryService } from './survey-library.service';
 
-const admin: any = { id: 'admin-1', roles: ['Super Admin'], permissions: [], assignedLocationIds: null };
-const leedsManager: any = { id: 'mgr-leeds', roles: ['Manager'], permissions: [], assignedLocationIds: ['loc-leeds'] };
+const admin: any = { id: 'admin-1', roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [], assignedLocationIds: null };
+const leedsManager: any = { id: 'mgr-leeds', roles: ['Manager'], roleKeys: ['MANAGER'], permissions: [], assignedLocationIds: ['loc-leeds'] };
 
 const meta = (revisionNote: string | null = null) => ({
   type: 'survey-library',

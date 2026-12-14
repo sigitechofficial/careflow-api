@@ -1,3 +1,5 @@
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { EcmExceptionLifecycleService } from './ecm-exception-lifecycle.service';
 import {
   BadRequestException,
   ConflictException,
@@ -16,7 +18,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { EcmAuditService } from './ecm-audit.service';
 import { EcmAlertService } from './ecm-alert.service';
-import { slaTargetsForCriticality } from './ecm-sla.util';
+import { resolveSlaTargets } from './ecm-sla.util';
 import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
 import { composeManualAuthorisationOfficeNote } from './visit-check-in-method-grant.util';
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
@@ -38,7 +40,15 @@ export class VisitAreaLockService {
     private readonly alerts: EcmAlertService,
     private readonly carerPush: CarerVisitPushHook,
     @Optional() private readonly visitTimeline?: VisitTimelineService,
+    @Optional() private lifecycle?: EcmExceptionLifecycleService,
+    /** A10 / D19: response targets from the organisation's alert settings. */
+    @Optional() private readonly slaSource?: CarePolicyService,
   ) {}
+
+  /** A1: every alert state change goes through the lifecycle service (bell follows, D5). */
+  private get exceptionLifecycle(): EcmExceptionLifecycleService {
+    return (this.lifecycle ??= new EcmExceptionLifecycleService(this.prisma, undefined));
+  }
 
   /** The visit Log shows the lock and the office's allow, so the whole visit reads in one place. */
   private async logAreaLock(
@@ -63,11 +73,11 @@ export class VisitAreaLockService {
   async getState(scheduledJobId: string): Promise<VisitAreaLockState> {
     const [locked, allowed] = await Promise.all([
       this.prisma.visitAreaLock.findFirst({
-        where: { scheduledJobId, status: VisitAreaLockStatus.LOCKED },
+        where: { supersededByResetId: null, scheduledJobId, status: VisitAreaLockStatus.LOCKED },
         orderBy: { lockedAt: 'desc' },
       }),
       this.prisma.visitAreaLock.findFirst({
-        where: { scheduledJobId, status: VisitAreaLockStatus.ALLOWED },
+        where: { supersededByResetId: null, scheduledJobId, status: VisitAreaLockStatus.ALLOWED },
         orderBy: { allowedAt: 'desc' },
       }),
     ]);
@@ -104,6 +114,7 @@ export class VisitAreaLockService {
 
     const existing = await this.prisma.visitAreaLock.findFirst({
       where: {
+        supersededByResetId: null,
         scheduledJobId: input.scheduledJobId,
         status: VisitAreaLockStatus.LOCKED,
       },
@@ -122,6 +133,7 @@ export class VisitAreaLockService {
 
     const alreadyAllowed = await this.prisma.visitAreaLock.findFirst({
       where: {
+        supersededByResetId: null,
         scheduledJobId: input.scheduledJobId,
         status: VisitAreaLockStatus.ALLOWED,
       },
@@ -148,7 +160,9 @@ export class VisitAreaLockService {
     if (!job) throw new NotFoundException('Visit not found');
 
     const lockedAt = new Date();
-    const sla = slaTargetsForCriticality(job.ecmEvaluation?.criticality);
+    const sla = await resolveSlaTargets(this.slaSource, job.ecmEvaluation?.criticality, {
+      scheduledJobId: job.id,
+    });
     const exception = await this.prisma.ecmException.create({
       data: {
         scheduledJobId: input.scheduledJobId,
@@ -223,7 +237,7 @@ export class VisitAreaLockService {
     input: { reasonId: string; note?: string },
   ) {
     const lock = await this.prisma.visitAreaLock.findFirst({
-      where: { scheduledJobId, status: VisitAreaLockStatus.LOCKED },
+      where: { supersededByResetId: null, scheduledJobId, status: VisitAreaLockStatus.LOCKED },
       orderBy: { lockedAt: 'desc' },
     });
     if (!lock) {
@@ -270,15 +284,14 @@ export class VisitAreaLockService {
     });
 
     if (lock.ecmExceptionId) {
-      await this.prisma.ecmException.update({
-        where: { id: lock.ecmExceptionId },
+      await this.exceptionLifecycle.transition(lock.ecmExceptionId, EcmExceptionLifecycle.ACTION_TAKEN, { userId: adminUserId }, {
         data: {
-          lifecycle: EcmExceptionLifecycle.ACTION_TAKEN,
           resolutionNote: allowNote,
           firstActionAt: allowedAt,
           ownerUserId: adminUserId,
         },
       });
+      await this.alerts.resolveAlert(lock.ecmExceptionId, 'The office allowed the carer to continue', adminUserId);
     }
 
     await this.logAreaLock(scheduledJobId, lock.employeeId, areaAllowedEntry(updated), allowedAt);

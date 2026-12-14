@@ -6,7 +6,7 @@ import { UsersService } from '../../users/users.service';
 import { TemporaryInspectorsService } from '../../temporary-inspectors/temporary-inspectors.service';
 import { ServiceUserPortalAccountsService } from '../../service-user-portal/service-user-portal-accounts.service';
 import { EmployeePortalAccountsService } from '../../employees/employee-portal-accounts.service';
-import { SIGNED_OUT_MESSAGES, SignInSessionsService } from '../sign-in-sessions/sign-in-sessions.service';
+import { signedOutException, SignInSessionsService } from '../sign-in-sessions/sign-in-sessions.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
@@ -29,7 +29,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   private async assertSignedIn(sid?: string) {
     if (!sid) return;
     const ended = await this.sessions.endedReason(sid);
-    if (ended) throw new UnauthorizedException(SIGNED_OUT_MESSAGES[ended]);
+    if (ended) throw signedOutException(ended);
   }
 
   async validate(payload: { sub: string; typ?: string; sid?: string }) {

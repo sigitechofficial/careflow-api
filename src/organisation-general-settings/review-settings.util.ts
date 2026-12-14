@@ -75,6 +75,10 @@ export type ReviewSettings = {
   medicationDueSoonDays: number;
   /** Medication dashboard: medication reviews due within this many days count as due soon. */
   medicationReviewDueSoonDays: number;
+  /** JRY-146: hourly reminders for medication reviews due soon or overdue (job `medication-review-reminders`). */
+  medicationReviewRemindersEnabled: boolean;
+  /** JRY-146: next medication review this many days after a review when none is given. */
+  medicationReviewIntervalDays: number;
 };
 
 export const DEFAULT_REVIEW_SETTINGS: ReviewSettings = {
@@ -93,6 +97,8 @@ export const DEFAULT_REVIEW_SETTINGS: ReviewSettings = {
   visitPlanSuspensionReviewDays: 7,
   medicationDueSoonDays: 14,
   medicationReviewDueSoonDays: 30,
+  medicationReviewRemindersEnabled: true,
+  medicationReviewIntervalDays: 180,
 };
 
 export const MAX_REVIEW_INTERVAL_DAYS = 730;
@@ -164,6 +170,8 @@ export function parseReviewSettings(value: Prisma.JsonValue | null | undefined):
     ),
     medicationDueSoonDays: intInRange(raw.medicationDueSoonDays, 1, 90, d.medicationDueSoonDays),
     medicationReviewDueSoonDays: intInRange(raw.medicationReviewDueSoonDays, 1, 180, d.medicationReviewDueSoonDays),
+    medicationReviewRemindersEnabled: bool(raw.medicationReviewRemindersEnabled, d.medicationReviewRemindersEnabled),
+    medicationReviewIntervalDays: intInRange(raw.medicationReviewIntervalDays, 7, 730, d.medicationReviewIntervalDays),
   };
 }
 

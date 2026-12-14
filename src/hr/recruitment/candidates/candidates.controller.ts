@@ -32,6 +32,7 @@ import {
   ConvertCandidateDto,
   CreateInterviewDto,
   OfferResponseDto,
+  RequestReferenceDto,
   SaveOfferDto,
   UpdateCandidateDto,
   UpdateCheckDto,
@@ -44,6 +45,7 @@ import {
   CandidatesService,
 } from './candidates.service';
 import { CandidateDocumentsService } from './candidate-documents.service';
+import { uuidUploadFileName } from '../../../common/utils/upload-path.util';
 
 const UPLOAD_ROOT = join(process.cwd(), 'uploads', 'recruitment', 'candidates');
 
@@ -190,6 +192,17 @@ export class CandidatesController {
     return this.candidatesService.updateCheck(user, id, checkId, dto);
   }
 
+  @Post(':id/checks/:checkId/reference-request')
+  @Permissions('hr.candidates.update')
+  requestReference(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Param('checkId') checkId: string,
+    @Body() dto: RequestReferenceDto,
+  ) {
+    return this.candidatesService.requestReference(user, id, checkId, dto);
+  }
+
   /** Manager sign-off that the candidate is fit and proper to start (same permission as hiring). */
   @Post(':id/clear')
   @Permissions('hr.candidates.convert')
@@ -224,8 +237,7 @@ export class CandidatesController {
           cb(null, UPLOAD_ROOT);
         },
         filename: (_req, file, cb) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-          cb(null, `${unique}${extname(file.originalname)}`);
+          cb(null, uuidUploadFileName(file.originalname));
         },
       }),
       limits: { fileSize: 10 * 1024 * 1024 },

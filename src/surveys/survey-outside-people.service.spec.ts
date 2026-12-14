@@ -92,6 +92,10 @@ describe('outside people: contacts', () => {
 });
 
 describe('outside people: sending', () => {
+  // The 4-week rule is measured from the clock: pin it to NOW so the fixtures' dates stay inside the window.
+  beforeEach(() => jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask', 'clearTimeout', 'clearInterval', 'clearImmediate'] }));
+  afterEach(() => jest.useRealTimers());
+
   it('each person gets their own link by email; the audit holds counts only', async () => {
     const { svc, mail, audit, prisma } = setup();
     const res = await svc.sendOutside(actor, 's1', { contactIds: ['x1'] });

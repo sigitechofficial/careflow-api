@@ -25,6 +25,12 @@ export class EnquiryDuplicatesQueryDto {
   @MaxLength(60)
   phone?: string;
 
+  @ApiPropertyOptional({ description: 'NHS number: the same number is a strong match on its own.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  nhsNumber?: string;
+
   @ApiPropertyOptional({ format: 'uuid', description: 'Enquiry to leave out (when editing).' })
   @IsOptional()
   @IsUUID()

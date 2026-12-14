@@ -29,11 +29,14 @@ import { CreateMedicationAdministrationEventDto } from './dto/create-medication-
 import { UpdateMedicationAdministrationEventDto } from './dto/update-medication-administration-event.dto';
 import { ReviewMedicationAdministrationEventDto } from './dto/review-medication-administration-event.dto';
 import { MedicationAdministrationEventDto } from './dto/medication-administration-response.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Medication Administration')
 @ApiBearerAuth()
 @ApiExtraModels(MedicationAdministrationEventDto)
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/medication-events')
 export class MedicationAdministrationController {
   constructor(private readonly service: MedicationAdministrationService) {}

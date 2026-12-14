@@ -78,6 +78,7 @@ export class TravelIntervalsService {
     if (visit.employeeId && start && end) {
       const previous = await this.prisma.visitReconciliation.findFirst({
         where: {
+          supersededByResetId: null,
           employeeId: visit.employeeId,
           id: { not: visit.id },
           status: {

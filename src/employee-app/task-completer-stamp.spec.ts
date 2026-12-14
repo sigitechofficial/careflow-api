@@ -12,6 +12,7 @@ function serviceWith(
   }>,
 ) {
   const calls: UpdateManyArgs[] = [];
+  const logged: Array<{ sourceId: string; title: string; detail: string }> = [];
   const svc = Object.create(
     EmployeeAppVisitsService.prototype,
   ) as EmployeeAppVisitsService & Record<string, unknown>;
@@ -25,7 +26,24 @@ function serviceWith(
         },
       },
     },
-    housekeeping: { saveVisitJobTasks: async () => ({}) },
+    housekeeping: {
+      saveVisitJobTasks: () => Promise.resolve({}),
+      getVisitJobTasks: () =>
+        Promise.resolve({
+          data: {
+            tasks: [
+              { assignmentId: 'new-task', name: 'Help with breakfast' },
+              { taskCatalogueTaskId: 'extra-1', name: 'Water plants' },
+            ],
+          },
+        }),
+    },
+    visitTimeline: {
+      upsertEvent: (e: { sourceId: string; title: string; detail: string }) => {
+        logged.push(e);
+        return Promise.resolve(null);
+      },
+    },
     assertOperationsUnlocked: async () => undefined,
     loadJobForEmployee: async () => ({
       job: { requiredCarers: 1, allocations: [] },
@@ -33,7 +51,7 @@ function serviceWith(
     assertLeadMayWriteCareRecord: () => undefined,
     getTasks: async () => ({ data: {} }),
   });
-  return { svc, calls };
+  return { svc, calls, logged };
 }
 
 describe('task "completed by" stamping', () => {
@@ -55,6 +73,23 @@ describe('task "completed by" stamping', () => {
       { assignmentId: null, taskCatalogueTaskId: 'extra-1' },
     ]);
     expect(calls[0].data).toEqual({ completedById: 'lead-1' });
+  });
+
+  it('RC12 (X20): bulk save puts each task it completed in the visit log, by name', async () => {
+    const { svc, logged } = serviceWith([
+      { assignmentId: 'office-task', taskCatalogueTaskId: 'c1' },
+    ]);
+    await svc.saveTasks('lead-1', 'job-1', {
+      tasks: [
+        { assignmentId: 'office-task', isCompleted: true },
+        { assignmentId: 'new-task', isCompleted: true },
+        { taskCatalogueTaskId: 'extra-1', isExtra: true, isCompleted: true },
+      ],
+    });
+    expect(logged.map((e) => [e.sourceId, e.title, e.detail])).toEqual([
+      ['new-task', 'Help with breakfast', 'Completed'],
+      ['extra-1', 'Water plants', 'Completed'],
+    ]);
   });
 
   it('nothing newly completed → no update at all', async () => {

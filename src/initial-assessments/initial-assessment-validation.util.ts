@@ -35,6 +35,12 @@ export type ValidationIssue = {
   message: string;
   sectionNumber: number;
   blocking: boolean;
+  /**
+   * A3: consent answers and the assessor's sign-off. They can only be left out on an incomplete
+   * submit when Settings › Pre-assessment "Allow submitting an assessment without consent and
+   * assessor sign-off" is on (off by default).
+   */
+  kind?: 'consent' | 'sign_off';
 };
 
 /** Missing answers / worksheets — allowed when user confirms incomplete submit. */
@@ -67,10 +73,25 @@ export function hasAgreedGoal(metadata: Prisma.JsonValue | null | undefined): bo
   );
 }
 
-export function partitionSubmitValidationBlocks(blocks: ValidationIssue[]) {
-  const hardBlocks = blocks.filter((b) => !isSkippableIncompleteValidationMessage(b.message));
-  const skippableBlocks = blocks.filter((b) => isSkippableIncompleteValidationMessage(b.message));
+/**
+ * Blocks that stop an incomplete submit (hard) and those staff may skip by confirming an
+ * incomplete submit. Consent and sign-off are hard unless `allowWithoutConsentAndSignOff`
+ * (the organisation setting) is on.
+ */
+export function partitionSubmitValidationBlocks(
+  blocks: ValidationIssue[],
+  opts: { allowWithoutConsentAndSignOff?: boolean } = {},
+) {
+  const skippable = (b: ValidationIssue) =>
+    isSkippableIncompleteValidationMessage(b.message) && (!b.kind || opts.allowWithoutConsentAndSignOff === true);
+  const hardBlocks = blocks.filter((b) => !skippable(b));
+  const skippableBlocks = blocks.filter(skippable);
   return { hardBlocks, skippableBlocks };
+}
+
+/** A consent question: its field key or wording is about consent (section 2). */
+function isConsentQuestion(q: { questionText: string; metadata: Prisma.JsonValue }): boolean {
+  return /consent/i.test(fieldKeyOf(q) ?? '') || /consent/i.test(q.questionText);
 }
 
 type QuestionRow = {
@@ -464,6 +485,7 @@ export function validateInitialAssessmentSubmission(params: {
           message: `Assessor sign-off required: ${q.questionText}`,
           sectionNumber: q.section.sectionNumber,
           blocking: true,
+          kind: 'sign_off',
         });
       }
     }
@@ -496,6 +518,7 @@ export function validateInitialAssessmentSubmission(params: {
       message: `Required: ${q.questionText}`,
       sectionNumber: q.section.sectionNumber,
       blocking: true,
+      ...(isConsentQuestion(q) ? { kind: 'consent' as const } : {}),
     });
   }
 
@@ -603,7 +626,9 @@ export function validateInitialAssessmentSubmission(params: {
 
   const finalBlocks = dedupe(blocks);
   const finalWarnings = dedupe(warnings);
-  const { hardBlocks, skippableBlocks } = partitionSubmitValidationBlocks(finalBlocks);
+  const { hardBlocks, skippableBlocks } = partitionSubmitValidationBlocks(finalBlocks, {
+    allowWithoutConsentAndSignOff: agencySettings.allowSubmitWithoutConsentAndSignOff,
+  });
 
   return {
     blocks: finalBlocks,

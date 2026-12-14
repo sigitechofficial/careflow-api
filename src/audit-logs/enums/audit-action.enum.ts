@@ -15,6 +15,11 @@ export enum AuditAction {
   ROLE_DELETED = 'role_deleted',
   PERMISSION_ASSIGNED = 'permission_assigned',
   PERMISSION_REMOVED = 'permission_removed',
+  /**
+   * QA-V4-001: a refused attempt to give more access than the actor holds (rename/switch off a built-in role,
+   * grant a permission or role above their own, manage a user outside their branches). Security event.
+   */
+  PRIVILEGE_ESCALATION_REFUSED = 'permission_escalation_refused',
   USER_ROLE_CHANGED = 'user_role_changed',
   /** Office login roles aligned from a staff record's RBAC level (employment save). */
   USER_ROLE_SYNCED_FROM_EMPLOYMENT = 'user_role_synced_from_employment',
@@ -104,6 +109,8 @@ export enum AuditAction {
   SERVICE_USER_COMMUNICATION_NOTE_CREATED = 'service_user_communication_note_created',
   SERVICE_USER_COMMUNICATION_NOTE_DELETED = 'service_user_communication_note_deleted',
   SERVICE_USER_ADDRESS_UPDATED = 'service_user_address_updated',
+  SERVICE_USER_KEY_SAFE_REVEALED = 'service_user_key_safe_revealed',
+  SERVICE_USER_DOOR_CODE_REVEALED = 'service_user_door_code_revealed',
   SERVICE_USER_ASSIGNMENT_UPDATED = 'service_user_assignment_updated',
   SERVICE_USER_PHOTO_UPLOADED = 'service_user_photo_uploaded',
   SERVICE_USER_PHOTO_DELETED = 'service_user_photo_deleted',
@@ -170,7 +177,18 @@ export enum AuditAction {
   SERVICE_USER_VISIT_PLAN_REACTIVATED = 'service_user_visit_plan_reactivated',
   SERVICE_USER_VISIT_PLAN_ENDED = 'service_user_visit_plan_ended',
   SERVICE_USER_VISIT_PLAN_SCHEDULE_GENERATED = 'service_user_visit_plan_schedule_generated',
+  /** Historical: the removed developer reset (hard delete). Kept so older audit rows still read. */
   SERVICE_USER_VISIT_PLANS_AND_ROTA_CLEARED = 'service_user_visit_plans_and_rota_cleared',
+  /** RP-90: one person's future, unworked rota removed while Settings > Dom Care allows rota reset. */
+  SERVICE_USER_ROTA_RESET = 'service_user_rota_reset',
+  /** RP-90: the same reset by a manager while rota reset is turned off (override reason recorded). */
+  SERVICE_USER_ROTA_RESET_BY_OVERRIDE = 'service_user_rota_reset_by_override',
+  /** RP-90: Settings > Dom Care rota reset switch or notice window changed. */
+  ROTA_RESET_SETTINGS_CHANGED = 'rota_reset_settings_changed',
+  /** JRY-183: a visit reset to planned by the manager override (setting off, outside the window, or an open SOS / welfare alert). */
+  SCHEDULED_JOB_DELIVERY_RESET_BY_OVERRIDE = 'scheduled_job_delivery_reset_by_override',
+  /** JRY-183: Settings > Dom Care visit reset switched on/off or its window changed. */
+  VISIT_RESET_SETTINGS_CHANGED = 'visit_reset_settings_changed',
   SERVICE_USER_INITIAL_ASSESSMENT_UPDATED = 'service_user_initial_assessment_updated',
   INITIAL_ASSESSMENT_TEMPLATE_CREATED = 'initial_assessment_template_created',
   INITIAL_ASSESSMENT_TEMPLATE_UPDATED = 'initial_assessment_template_updated',
@@ -187,6 +205,7 @@ export enum AuditAction {
   INITIAL_ASSESSMENT_ANSWERS_SAVED = 'initial_assessment_answers_saved',
   INITIAL_ASSESSMENT_SUBMITTED = 'initial_assessment_submitted',
   INITIAL_ASSESSMENT_REVIEWED = 'initial_assessment_reviewed',
+  INITIAL_ASSESSMENT_RETURNED_TO_ASSESSOR = 'initial_assessment_returned_to_assessor',
   INITIAL_ASSESSMENT_STATUS_CHANGED = 'initial_assessment_status_changed',
   INITIAL_ASSESSMENT_SUMMARY_VIEWED = 'initial_assessment_summary_viewed',
   INITIAL_ASSESSMENT_RISK_SUMMARY_VIEWED = 'initial_assessment_risk_summary_viewed',
@@ -212,6 +231,10 @@ export enum AuditAction {
   SERVICE_USER_FUNDING_APPROVED = 'service_user_funding_approved',
   SERVICE_USER_FUNDING_ENDED = 'service_user_funding_ended',
   SERVICE_USER_FUNDING_SET_PRIMARY = 'service_user_funding_set_primary',
+  /** Several lines' split percentages changed together (RP-21). */
+  SERVICE_USER_FUNDING_SPLITS_UPDATED = 'service_user_funding_splits_updated',
+  /** An accepted quote's payers, rates and extras were carried into billing (RP-19). */
+  QUOTE_BILLING_CARRIED_OVER = 'quote_billing_carried_over',
 
   SERVICE_USER_OBSERVATION_CREATED = 'service_user_observation_created',
   SERVICE_USER_OBSERVATION_UPDATED = 'service_user_observation_updated',
@@ -258,6 +281,8 @@ export enum AuditAction {
   MEDICATION_PACK_DELIVERY_LOGGED = 'medication_pack_delivery_logged',
   MEDICATION_PACK_DELIVERY_RECONCILED = 'medication_pack_delivery_reconciled',
   MEDICATION_PACK_DELIVERY_COUNTERSIGNED = 'medication_pack_delivery_countersigned',
+  /** Manual stock-ledger movement: returned, destroyed or count correction (JRY-81). */
+  MEDICATION_STOCK_MOVEMENT_RECORDED = 'medication_stock_movement_recorded',
   MEDICATION_PACK_COMPARTMENT_ADDED = 'medication_pack_compartment_added',
   MEDICATION_PACK_COMPARTMENT_UPDATED = 'medication_pack_compartment_updated',
   MEDICATION_PACK_COMPARTMENT_REMOVED = 'medication_pack_compartment_removed',
@@ -294,6 +319,8 @@ export enum AuditAction {
   ON_CALL_CALL_CLOSED = 'on_call_call_closed',
   NOTIFICATION_SOCKET_CONNECTED = 'notification_socket_connected',
   NOTIFICATION_SOCKET_DISCONNECTED = 'notification_socket_disconnected',
+  /** Organisation switched a notification kind on or off (Settings › Notifications). */
+  NOTIFICATION_KIND_SETTING_UPDATED = 'notification_kind_setting_updated',
 
   SCHEDULE_BATCH_CREATED = 'schedule_batch_created',
   SCHEDULE_BATCH_UPDATED = 'schedule_batch_updated',
@@ -353,6 +380,12 @@ export enum AuditAction {
   SCHEDULED_JOB_REINSTATED = 'scheduled_job_reinstated',
   SCHEDULED_JOB_DELIVERY_RESET = 'scheduled_job_delivery_reset',
   SCHEDULED_JOB_TASK_RESET = 'scheduled_job_task_reset',
+  /** RP-93: one visit task reset by the manager override (setting off or outside the window). */
+  SCHEDULED_JOB_TASK_RESET_BY_OVERRIDE = 'scheduled_job_task_reset_by_override',
+  /** RP-94: a visit's consent-to-care record voided so consent is recorded again (kept, never deleted). */
+  VISIT_CARE_CONSENT_VOIDED = 'visit_care_consent_voided',
+  /** RP-94: the same by the manager override (setting off or outside the window). */
+  VISIT_CARE_CONSENT_VOIDED_BY_OVERRIDE = 'visit_care_consent_voided_by_override',
   CALL_OFF_VISIT_CREATED = 'call_off_visit_created',
   CALL_OFF_VISIT_UPDATED = 'call_off_visit_updated',
   CALL_OFF_VISIT_DELETED = 'call_off_visit_deleted',
@@ -596,7 +629,20 @@ export enum AuditAction {
   ENQUIRY_CREATED = 'enquiry_created',
   ENQUIRY_UPDATED = 'enquiry_updated',
   ENQUIRY_STAGE_CHANGED = 'enquiry_stage_changed',
+  ENQUIRY_REOPENED = 'enquiry_reopened',
+  CONVERSION_SIDE_EFFECT_FAILED = 'conversion_side_effect_failed',
+  VISIT_PLAN_QUOTED_HOURS_OVERRIDDEN = 'visit_plan_quoted_hours_overridden',
+  ENQUIRY_ASSESSMENT_OUTCOME_RECORDED = 'enquiry_assessment_outcome_recorded',
+  ENQUIRY_CONVERSION_REQUESTED = 'enquiry_conversion_requested',
   ENQUIRY_CONVERTED = 'enquiry_converted',
+  ENQUIRY_LINKED_TO_SERVICE_USER = 'enquiry_linked_to_service_user',
+  ENQUIRY_MERGED = 'enquiry_merged',
+  ENQUIRY_FURTHER_REFERRAL_ADDED = 'enquiry_further_referral_added',
+  CARE_START_READINESS_POLICY_UPDATED = 'care_start_readiness_policy_updated',
+  CARE_START_READINESS_OVERRIDDEN = 'care_start_readiness_overridden',
+  CARE_START_READINESS_OVERRIDE_REVOKED = 'care_start_readiness_override_revoked',
+  SERVICE_USER_CARE_AGREEMENT_RECORDED = 'service_user_care_agreement_recorded',
+  SERVICE_USER_READMITTED = 'service_user_readmitted',
   ENQUIRY_NOTE_ADDED = 'enquiry_note_added',
   ENQUIRY_DELETED = 'enquiry_deleted',
   ENQUIRY_QUOTE_CREATED = 'enquiry_quote_created',
@@ -627,6 +673,7 @@ export enum AuditAction {
   PAY_CARD_UPDATED = 'pay_card_updated',
   PAY_CARD_RATES_VERSIONED = 'pay_card_rates_versioned',
   PAY_CARD_DELETED = 'pay_card_deleted',
+  MINIMUM_WAGE_RATE_CHANGED = 'minimum_wage_rate_changed',
   EMPLOYEE_PAY_CARD_CHANGED = 'employee_pay_card_changed',
   WAGE_TYPE_UPDATED = 'wage_type_updated',
   BANK_HOLIDAY_CREATED = 'bank_holiday_created',
@@ -710,6 +757,69 @@ export enum AuditAction {
   CQC_EVIDENCE_EXPORTED = 'cqc_evidence_exported',
   CQC_EVIDENCE_CAPTURED_FROM_SURVEY = 'cqc_evidence_captured_from_survey',
 
+  CQC_MOCK_INSPECTION_CREATED = 'cqc_mock_inspection_created',
+  CQC_MOCK_INSPECTION_UPDATED = 'cqc_mock_inspection_updated',
+  CQC_MOCK_INSPECTION_STATEMENT_SCORED = 'cqc_mock_inspection_statement_scored',
+  CQC_MOCK_INSPECTION_EVIDENCE_REFRESHED = 'cqc_mock_inspection_evidence_refreshed',
+  CQC_MOCK_INSPECTION_COMPLETED = 'cqc_mock_inspection_completed',
+  CQC_MOCK_INSPECTION_CANCELLED = 'cqc_mock_inspection_cancelled',
+  CQC_MOCK_INSPECTION_ACTION_CREATED = 'cqc_mock_inspection_action_created',
+  CQC_MOCK_INSPECTION_ACTION_UPDATED = 'cqc_mock_inspection_action_updated',
+  CQC_MOCK_INSPECTION_ACTION_DELETED = 'cqc_mock_inspection_action_deleted',
+  CQC_MOCK_INSPECTION_EXPORTED = 'cqc_mock_inspection_exported',
+  CQC_MOCK_INSPECTION_SETTINGS_UPDATED = 'cqc_mock_inspection_settings_updated',
+
+  QUALITY_AUDIT_STARTED = 'quality_audit_started',
+  QUALITY_AUDIT_UPDATED = 'quality_audit_updated',
+  QUALITY_AUDIT_ANSWERED = 'quality_audit_answered',
+  QUALITY_AUDIT_COMPLETED = 'quality_audit_completed',
+  QUALITY_AUDIT_CANCELLED = 'quality_audit_cancelled',
+  QUALITY_AUDIT_ACTION_CREATED = 'quality_audit_action_created',
+  QUALITY_AUDIT_ACTION_UPDATED = 'quality_audit_action_updated',
+  QUALITY_AUDIT_AREA_CREATED = 'quality_audit_area_created',
+  QUALITY_AUDIT_TEMPLATE_CREATED = 'quality_audit_template_created',
+  QUALITY_AUDIT_TEMPLATE_UPDATED = 'quality_audit_template_updated',
+  QUALITY_AUDIT_TEMPLATE_RETIRED = 'quality_audit_template_retired',
+  QUALITY_AUDIT_SCHEDULE_CREATED = 'quality_audit_schedule_created',
+  QUALITY_AUDIT_SCHEDULE_UPDATED = 'quality_audit_schedule_updated',
+  QUALITY_AUDIT_SCHEDULE_STOPPED = 'quality_audit_schedule_stopped',
+
+  CQC_NOTIFICATION_CREATED = 'cqc_notification_created',
+  CQC_NOTIFICATION_UPDATED = 'cqc_notification_updated',
+  CQC_NOTIFICATION_READY = 'cqc_notification_ready',
+  CQC_NOTIFICATION_REOPENED = 'cqc_notification_reopened',
+  CQC_NOTIFICATION_SUBMITTED = 'cqc_notification_submitted',
+  CQC_NOTIFICATION_ACKNOWLEDGED = 'cqc_notification_acknowledged',
+  CQC_NOTIFICATION_NOT_REQUIRED = 'cqc_notification_not_required',
+  CQC_NOTIFICATION_CANCELLED = 'cqc_notification_cancelled',
+  CQC_NOTIFICATION_POLICY_ADDED = 'cqc_notification_policy_added',
+  CQC_NOTIFICATION_POLICY_REMOVED = 'cqc_notification_policy_removed',
+
   VISIT_CREATION_SCRIPT_STARTED = 'visit_creation_script_started',
   VISIT_CREATION_SCRIPT_FINISHED = 'visit_creation_script_finished',
+
+  // RP-37: financial approvals (maker / checker)
+  FINANCIAL_APPROVAL_REQUESTED = 'financial_approval_requested',
+  FINANCIAL_APPROVAL_APPROVED = 'financial_approval_approved',
+  FINANCIAL_APPROVAL_REJECTED = 'financial_approval_rejected',
+  FINANCIAL_APPROVAL_CANCELLED = 'financial_approval_cancelled',
+  FINANCIAL_APPROVAL_SUPERSEDED = 'financial_approval_superseded',
+  FINANCIAL_APPROVAL_POLICY_UPDATED = 'financial_approval_policy_updated',
+  // RP-07: charge card and standard quote rate changes
+  CHARGE_CARD_UPDATED = 'charge_card_updated',
+  // RP-35: payment allocations (central audit log)
+  PAYMENT_ALLOCATED = 'payment_allocated',
+  PAYMENT_ALLOCATION_REVERSED = 'payment_allocation_reversed',
+  // RP-27: invoice corrections
+  INVOICE_VOIDED = 'invoice_voided',
+  CREDIT_NOTE_ISSUED = 'credit_note_issued',
+  INVOICE_ADJUSTED = 'invoice_adjusted',
+  INVOICE_DISPUTED = 'invoice_disputed',
+  INVOICE_DISPUTE_RESOLVED = 'invoice_dispute_resolved',
+  QUOTE_STANDARD_RATE_VERSION = 'quote_standard_rate_version',
+  // OB-V1 / OB-V2 (D40): observation ranges set by the office.
+  OBSERVATION_RANGE_UPDATED = 'observation_range_updated',
+  OBSERVATION_RANGE_REMOVED = 'observation_range_removed',
+  // A5 one-off: a time typed in an old admin form (saved as UTC) moved to the real time.
+  BST_FORM_TIME_CORRECTED = 'bst_form_time_corrected',
 }

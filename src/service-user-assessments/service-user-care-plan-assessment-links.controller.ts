@@ -20,10 +20,13 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { CreateCarePlanAssessmentLinkDto } from './dto/create-care-plan-assessment-link.dto';
 import { ServiceUserAssessmentsService } from './service-user-assessments.service';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Assessments')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('serviceUserId')
 @Controller('service-users/:serviceUserId/care-plans/:carePlanFormId/assessment-links')
 export class ServiceUserCarePlanAssessmentLinksController {
   constructor(private readonly service: ServiceUserAssessmentsService) {}

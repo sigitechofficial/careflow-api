@@ -418,7 +418,7 @@ describe('Phase 2A — persisted IA care plan recommendations', () => {
         getClass: () => InitialAssessmentsController,
         switchToHttp: () => ({
           getRequest: () => ({
-            user: { roles: ['Care Coordinator'], permissions },
+            user: { roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'], permissions },
           }),
         }),
       } as unknown as ExecutionContext;

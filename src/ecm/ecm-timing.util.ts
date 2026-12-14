@@ -81,6 +81,12 @@ export type EcmTimingInput = {
   falseEcmAlert?: boolean;
   /** Conflicting evidence. */
   disputed?: boolean;
+  /**
+   * The visit was closed as NOT_DELIVERED (D1): the carer attended or tried to, and care did
+   * not happen. Its length says nothing about care, so duration is NOT_ASSESSED (no
+   * SHORT_VISIT, A7), and a recorded outcome is never a potential missed visit.
+   */
+  careNotDelivered?: boolean;
 };
 
 export type EcmTimingResult = {
@@ -204,10 +210,12 @@ export function classifyMissed(input: {
   attendanceClaimedWithoutEvidence?: boolean;
   falseEcmAlert?: boolean;
   disputed?: boolean;
+  careNotDelivered?: boolean;
 }): EcmMissedClassificationCode {
   if (input.disputed) return 'DISPUTED';
   if (input.falseEcmAlert) return 'FALSE_ECM_ALERT';
   if (input.confirmedMissed) return 'CONFIRMED_MISSED';
+  if (input.careNotDelivered) return 'NONE';
   if (input.attendanceClaimedWithoutEvidence) {
     return 'ATTENDANCE_VERIFICATION_PENDING';
   }
@@ -269,7 +277,7 @@ export function evaluateEcmTiming(input: EcmTimingInput): EcmTimingResult {
     lateArrivalToleranceMinutes: t.lateArrivalToleranceMinutes,
   });
 
-  const durationClassification = classifyDuration({
+  const assessedDuration = classifyDuration({
     plannedDurationMinutes: planned,
     actualDurationMinutes: actual,
     durationVarianceMinutes: durationVariance,
@@ -281,8 +289,13 @@ export function evaluateEcmTiming(input: EcmTimingInput): EcmTimingResult {
     excessiveOverrunMinutes: t.excessiveOverrunMinutes,
   });
 
+  const durationClassification: EcmDurationClassificationCode = input.careNotDelivered
+    ? 'NOT_ASSESSED'
+    : assessedDuration;
+
   const missedClassification = classifyMissed({
     actualStart: input.actualStart,
+    careNotDelivered: input.careNotDelivered,
     plannedStart: input.plannedStart,
     missedVisitThresholdMinutes: t.missedVisitThresholdMinutes,
     now,

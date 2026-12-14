@@ -4,14 +4,13 @@ import { Prisma } from '@prisma/client';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
-import { INDEPENDENT_REVIEWER_ROLE } from '../common/auth/independent-reviewer';
+import { SYSTEM_ROLE, isSystemRoleKey, systemKeysOf } from '../common/auth/system-roles';
+import { assertCanAssignRoles, PrivilegeEscalationError } from '../roles/role-privilege.util';
 import {
-  ADMIN_LEVEL_IDENTITY_ROLE_NAMES,
-  IDENTITY_ROLES_MANAGED_BY_EMPLOYMENT_RBAC,
-  RBAC_LEVEL_TO_IDENTITY_ROLE_NAME,
+  ADMIN_LEVEL_SYSTEM_ROLES,
+  RBAC_LEVEL_TO_SYSTEM_ROLE,
+  SYSTEM_ROLES_MANAGED_BY_EMPLOYMENT_RBAC,
 } from './rbac-employment-sync.config';
-
-const SUPER_ADMIN_ROLE_NAME = 'Super Admin';
 
 export type RbacSyncOutcome =
   | { kind: 'skipped'; reason: string; userId?: string }
@@ -32,9 +31,12 @@ export class RbacEmploymentSyncService {
    *   set) or already holding at least one role an administrator gave them. A login nobody in the
    *   office made or approved is never given roles from a staff record.
    * - Super Admins and independent-reviewer accounts are never modified.
-   * - Admin-level roles ({@link ADMIN_LEVEL_IDENTITY_ROLE_NAMES}) are never granted silently: if the
-   *   RBAC level maps to one the login does not already hold, nothing changes and the skip is
-   *   audited, so an administrator must give that role on purpose in Office users.
+   * - Admin-level and company-wide roles ({@link ADMIN_LEVEL_SYSTEM_ROLES}) and custom roles are never
+   *   granted silently: if the RBAC level maps to one the login does not already hold, nothing changes
+   *   and the skip is audited, so an administrator must give that role on purpose in Office users.
+   * - No escalation (QA-V4-001): the person saving the staff record must be allowed to give the role
+   *   themselves (same rule as Office users: rank and permissions within their own).
+   * - Roles are recognised by system key, never by display name.
    * - With no access level on the staff record (new starter, employment not filled in) roles are left
    *   as they are; the sync never strips access just because the level is blank.
    * Every change or deliberate skip is written to the audit log.
@@ -65,14 +67,34 @@ export class RbacEmploymentSyncService {
       select: {
         id: true,
         createdById: true,
-        userRoles: { select: { role: { select: { id: true, name: true } } } },
+        userRoles: { select: { role: { select: { id: true, name: true, systemKey: true } } } },
       },
     });
     if (!user) return { kind: 'skipped', reason: 'no_matching_login' };
 
     const heldRoleNames = new Set(user.userRoles.map((ur) => ur.role.name));
+    const heldRoleIds = new Set(user.userRoles.map((ur) => ur.role.id));
+    const heldKeys = systemKeysOf(user.userRoles.map((ur) => ur.role));
     const rbacLevelName = employee.employment?.rbacLevel?.name?.trim() ?? null;
-    const targetRoleName = this.resolveTargetIdentityRoleName(rbacLevelName);
+    const targetKey = rbacLevelName ? (RBAC_LEVEL_TO_SYSTEM_ROLE[rbacLevelName] ?? null) : null;
+    // A level that is not mapped falls through to a role with exactly that name.
+    const targetRole = rbacLevelName
+      ? await tx.role.findFirst({
+          where: targetKey
+            ? { systemKey: targetKey, deletedAt: null, isActive: true }
+            : { name: rbacLevelName, deletedAt: null, isActive: true },
+          select: {
+            id: true,
+            name: true,
+            systemKey: true,
+            rolePermissions: {
+              where: { permission: { deletedAt: null, isActive: true } },
+              select: { permission: { select: { key: true } } },
+            },
+          },
+        })
+      : null;
+    const targetRoleName = targetRole?.name ?? rbacLevelName;
 
     const skip = async (reason: string, description: string): Promise<RbacSyncOutcome> => {
       this.logger.warn(`RBAC sync skipped (${reason}) for user ${user.id}, employee ${employeeId}.`);
@@ -89,16 +111,16 @@ export class RbacEmploymentSyncService {
       return { kind: 'skipped', reason, userId: user.id };
     };
 
-    if (heldRoleNames.has(SUPER_ADMIN_ROLE_NAME)) {
+    if (heldKeys.includes(SYSTEM_ROLE.SUPER_ADMIN)) {
       return { kind: 'skipped', reason: 'super_admin', userId: user.id };
     }
-    if (heldRoleNames.has(INDEPENDENT_REVIEWER_ROLE)) {
+    if (heldKeys.includes(SYSTEM_ROLE.INDEPENDENT_REVIEWER)) {
       return { kind: 'skipped', reason: 'independent_reviewer', userId: user.id };
     }
 
     // No access level on the staff record (e.g. a new starter whose employment is not filled in yet):
     // leave the login's roles alone rather than stripping access an administrator gave.
-    if (!targetRoleName) {
+    if (!rbacLevelName) {
       return { kind: 'skipped', reason: 'no_access_level', userId: user.id };
     }
 
@@ -110,35 +132,45 @@ export class RbacEmploymentSyncService {
       );
     }
 
-    if (
-      targetRoleName &&
-      ADMIN_LEVEL_IDENTITY_ROLE_NAMES.has(targetRoleName) &&
-      !heldRoleNames.has(targetRoleName)
-    ) {
+    if (!targetRole) {
+      this.logger.warn(
+        `RBAC sync could not assign role "${targetRoleName}" — no active identity Role for level "${rbacLevelName}" (employee ${employeeId}).`,
+      );
+      return { kind: 'skipped', reason: 'target_role_missing', userId: user.id };
+    }
+
+    const alreadyHeld = heldRoleIds.has(targetRole.id);
+    const manualOnly =
+      !isSystemRoleKey(targetRole.systemKey) || ADMIN_LEVEL_SYSTEM_ROLES.includes(targetRole.systemKey);
+    if (manualOnly && !alreadyHeld) {
       return skip(
         'admin_level_role_needs_manual_grant',
-        `Staff record access level "${rbacLevelName}" maps to the admin-level role "${targetRoleName}". It was not given automatically; an administrator must give it in Office users.`,
+        `Staff record access level "${rbacLevelName}" maps to the role "${targetRole.name}", which is never given automatically. An administrator must give it in Office users.`,
       );
     }
 
-    const managedRoleNames = Array.from(IDENTITY_ROLES_MANAGED_BY_EMPLOYMENT_RBAC);
+    // The person saving the staff record must be allowed to give this role themselves.
+    if (!alreadyHeld) {
+      const refusal = await this.actorRefusal(tx, actorUserId, {
+        id: targetRole.id,
+        name: targetRole.name,
+        systemKey: targetRole.systemKey,
+        permissionKeys: targetRole.rolePermissions.map((rp) => rp.permission.key),
+      });
+      if (refusal) {
+        return skip(
+          'actor_cannot_assign_role',
+          `Staff record access level "${rbacLevelName}" not applied: ${refusal}`,
+        );
+      }
+    }
+
     const managedRoles = await tx.role.findMany({
-      where: { name: { in: managedRoleNames }, deletedAt: null, isActive: true },
+      where: { systemKey: { in: [...SYSTEM_ROLES_MANAGED_BY_EMPLOYMENT_RBAC] }, deletedAt: null, isActive: true },
       select: { id: true },
     });
     const managedRoleIds = managedRoles.map((r) => r.id);
     const before = Array.from(heldRoleNames).sort();
-
-    const targetRole = await tx.role.findFirst({
-      where: { name: targetRoleName, deletedAt: null, isActive: true },
-      select: { id: true },
-    });
-    if (!targetRole) {
-      this.logger.warn(
-        `RBAC sync could not assign role "${targetRoleName}" — no active identity Role with that name (employee ${employeeId}).`,
-      );
-      return { kind: 'skipped', reason: 'target_role_missing', userId: user.id };
-    }
 
     const otherManagedRoleIds = managedRoleIds.filter((id) => id !== targetRole.id);
     if (otherManagedRoleIds.length > 0) {
@@ -172,15 +204,54 @@ export class RbacEmploymentSyncService {
       });
     }
     this.logger.log(
-      `RBAC sync set identity role "${targetRoleName}" for user ${user.id} from employee ${employeeId}.`,
+      `RBAC sync set identity role "${targetRole.name}" for user ${user.id} from employee ${employeeId}.`,
     );
-    return { kind: 'assigned', userId: user.id, roleName: targetRoleName };
+    return { kind: 'assigned', userId: user.id, roleName: targetRole.name };
   }
 
-  private resolveTargetIdentityRoleName(rbacLevelName: string | null): string | null {
-    if (!rbacLevelName) return null;
-    const mapped = RBAC_LEVEL_TO_IDENTITY_ROLE_NAME[rbacLevelName];
-    if (mapped) return mapped;
-    return rbacLevelName;
+  /** Why the person saving the staff record may not give this role (null = they may). No actor = system job. */
+  private async actorRefusal(
+    tx: Prisma.TransactionClient,
+    actorUserId: string | null | undefined,
+    role: { id: string; name: string; systemKey: string | null; permissionKeys: string[] },
+  ): Promise<string | null> {
+    if (!actorUserId) return null;
+    const actor = await tx.user.findFirst({
+      where: { id: actorUserId, deletedAt: null },
+      select: {
+        id: true,
+        userRoles: {
+          where: { role: { deletedAt: null, isActive: true } },
+          select: {
+            role: {
+              select: {
+                systemKey: true,
+                rolePermissions: {
+                  where: { permission: { deletedAt: null, isActive: true } },
+                  select: { permission: { select: { key: true } } },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!actor) return 'the person saving the staff record could not be found.';
+    try {
+      assertCanAssignRoles(
+        {
+          id: actor.id,
+          roleKeys: systemKeysOf(actor.userRoles.map((ur) => ur.role)),
+          permissions: actor.userRoles.flatMap((ur) => ur.role.rolePermissions.map((rp) => rp.permission.key)),
+        },
+        [role],
+      );
+      return null;
+    } catch (e) {
+      if (e instanceof PrivilegeEscalationError) return e.message;
+      throw e;
+    }
   }
+
+
 }

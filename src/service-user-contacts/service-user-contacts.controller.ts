@@ -10,10 +10,13 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserContactsService } from './service-user-contacts.service';
 import { CreateServiceUserContactDto } from './dto/create-service-user-contact.dto';
 import { UpdateServiceUserContactDto } from './dto/update-service-user-contact.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Contacts')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/contacts')
 export class ServiceUserContactsController {
   constructor(private readonly service: ServiceUserContactsService) {}

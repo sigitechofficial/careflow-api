@@ -22,6 +22,9 @@ type MarkerLike = {
   side: string | null;
   bodyPart: string;
   specificLocation: string | null;
+  /** RC16: stored region id and the server label (absent on older shapes). */
+  regionId?: string | null;
+  locationDisplay?: string;
   xCoordinate: number;
   yCoordinate: number;
 };
@@ -102,8 +105,11 @@ export function bodyMapRecordToMobileMarker(record: RecordLike): BodyMapMobileMa
     y: normalized.y,
     bodyPart: marker.bodyPart,
     side: apiSideToMobile(marker.side),
-    regionId: typeof obs?.regionId === 'string' && obs.regionId.trim() ? obs.regionId.trim() : null,
-    summaryLabel: marker.specificLocation?.trim() || null,
+    regionId:
+      marker.regionId?.trim() ||
+      (typeof obs?.regionId === 'string' && obs.regionId.trim() ? obs.regionId.trim() : null),
+    // BM2: the plain-words label, never a raw region id.
+    summaryLabel: marker.locationDisplay ?? (marker.specificLocation?.trim() || null),
     source: resolveSource(obs),
     canvasDisplayNumber: record.canvasDisplayNumber ?? null,
   };

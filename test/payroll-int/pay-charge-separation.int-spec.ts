@@ -6,6 +6,7 @@ import { VisitOverrunDecision } from '@prisma/client';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { PayrollRunsService } from '../../src/billing/payroll-runs.service';
 import { VisitReconciliationsService } from '../../src/billing/visit-reconciliations.service';
+import { ApprovalsService } from '../../src/approvals/approvals.service';
 import {
   buildPayrollRunsService,
   buildReconciliationService,
@@ -21,6 +22,7 @@ describe('pay and client charge are decided separately', () => {
   let prisma: PrismaService;
   let runs: PayrollRunsService;
   let recons: VisitReconciliationsService;
+  let approvals: ApprovalsService;
   let payCardId: string;
   const audit = createAuditSpy();
   const maker = uuid();
@@ -66,6 +68,7 @@ describe('pay and client charge are decided separately', () => {
     await resetPayData(prisma);
     const built = await buildReconciliationService(prisma, { audit });
     recons = built.service;
+    approvals = built.approvals;
     payCardId = built.card.id;
   });
   afterAll(() => prisma.$disconnect());
@@ -137,7 +140,17 @@ describe('pay and client charge are decided separately', () => {
     expect(shorter.charge.minutes).toBe(45);
     expect(shorter.pay).toEqual(before.pay);
 
-    await recons.setBillableAmount(checker, visit.id, { billableAmount: 30, notes: 'Agreed with funder' } as never);
+    // RP-37: the charge change is asked for by one person and approved by another.
+    const officeUser = { id: checker, roles: [], roleKeys: [], permissions: [], assignedLocationIds: null } as never;
+    const approver = { id: maker, roles: [], roleKeys: [], permissions: ['billing.visit_reconciliations.override_approve'], assignedLocationIds: null } as never;
+    const asked = await recons.setBillableAmount(
+      officeUser,
+      visit.id,
+      { billableAmount: 30, notes: 'Agreed with funder' } as never,
+    );
+    if (!('approval' in asked)) throw new Error('A new charge must ask for approval');
+    expect(asked.approval.outcome).toBe('PENDING');
+    await approvals.approve(approver, asked.approval.requestId, undefined);
     const manual = await snapshot(visit.id);
     expect(manual.charge.amount).toBe(30);
     // Setting the charge also approves it for invoicing: the pay approval is kept alongside it.

@@ -1,3 +1,4 @@
+import { chargeRulesInForce } from './charge-card-version.util';
 import { FundingStatus, Prisma } from '@prisma/client';
 import { type FundingSplitLine, buildFundingSplits } from './billing-run.util';
 import { calculateBillableAmount } from './visit-reconciliation.util';
@@ -43,6 +44,7 @@ export function shouldUsePerFunderChargeCards(splits: FundingSplitLine[]): boole
 
 export function calculatePerFunderChargeAmounts(
   inputs: MultiFunderChargeInput[],
+  options?: { inForce?: boolean },
 ): MultiFunderChargeResult | null {
   const splits = buildFundingSplits(
     inputs.map((row) => ({
@@ -55,6 +57,7 @@ export function calculatePerFunderChargeAmounts(
       status: row.status,
       funder: row.funderName ? { name: row.funderName } : null,
     })),
+    options,
   );
   if (!shouldUsePerFunderChargeCards(splits)) return null;
 
@@ -122,7 +125,12 @@ export function calculatePerFunderChargeAmounts(
       return { ...base, reason: 'No split % on this funding — receives £0.' };
     }
 
-    const amount = Math.round(row.cardGrossAmount * (row.splitPercent / 100) * 100) / 100;
+    // RP-28: exact — the card price × split %, rounded once to the penny (half up).
+    const amount = new Prisma.Decimal(row.cardGrossAmount)
+      .times(row.splitPercent)
+      .div(100)
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+      .toNumber();
     return {
       ...base,
       amount,
@@ -131,7 +139,10 @@ export function calculatePerFunderChargeAmounts(
     };
   });
 
-  const totalAmount = Math.round(lines.reduce((sum, line) => sum + line.amount, 0) * 100) / 100;
+  // Summed exactly (each line is already whole pennies).
+  const totalAmount = lines
+    .reduce((sum, line) => sum.plus(new Prisma.Decimal(line.amount)), new Prisma.Decimal(0))
+    .toNumber();
   const primaryLine =
     lines.find((line) => line.isPrimary && line.chargeCardId) ??
     lines.find((line) => line.included && line.chargeCardId) ??
@@ -158,12 +169,22 @@ export async function loadPerFunderChargeCalculation(
     isBankHolidayFn: (date: Date) => boolean;
     nightDuty?: string | null;
     timeZone?: string;
+    /**
+     * RP-18: the funding lines in force on the visit's day (from `invoiceFundingOn`). When given,
+     * only these lines are priced and split, whatever their status today.
+     */
+    fundingLineIds?: string[];
   },
 ): Promise<MultiFunderChargeResult | null> {
   if (params.billMinutes <= 0) return null;
+  if (params.fundingLineIds && !params.fundingLineIds.length) return null;
 
   const fundingRows = await db.serviceUserFunding.findMany({
-    where: { serviceUserId: params.serviceUserId, deletedAt: null },
+    where: {
+      serviceUserId: params.serviceUserId,
+      deletedAt: null,
+      ...(params.fundingLineIds ? { id: { in: params.fundingLineIds } } : {}),
+    },
     include: {
       funder: {
         select: {
@@ -186,6 +207,7 @@ export async function loadPerFunderChargeCalculation(
       status: funding.status,
       funder: funding.funder ? { name: funding.funder.name } : null,
     })),
+    { inForce: Boolean(params.fundingLineIds) },
   );
   if (!shouldUsePerFunderChargeCards(splits)) return null;
 
@@ -196,7 +218,8 @@ export async function loadPerFunderChargeCalculation(
     let cardGrossAmount: number | null = null;
     if (chargeCardId) {
       const [rules, card] = await Promise.all([
-        db.chargeCardRule.findMany({ where: { chargeCardId } }),
+        // RP-07: the rates in force on the visit's day.
+        chargeRulesInForce(db as never, chargeCardId, params.approvedBillStart ?? params.billRateAnchor, params.timeZone),
         db.chargeCard.findUnique({
           where: { id: chargeCardId },
           select: { defaultChargeMethod: true },
@@ -234,5 +257,5 @@ export async function loadPerFunderChargeCalculation(
     });
   }
 
-  return calculatePerFunderChargeAmounts(inputs);
+  return calculatePerFunderChargeAmounts(inputs, { inForce: Boolean(params.fundingLineIds) });
 }

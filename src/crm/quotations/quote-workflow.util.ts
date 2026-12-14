@@ -5,7 +5,8 @@ export const QUOTE_TRANSITIONS: Record<
   EnquiryQuoteStatus,
   EnquiryQuoteStatus[]
 > = {
-  DRAFT: ['PENDING_APPROVAL', 'APPROVED', 'CANCELLED'],
+  // RP-07: a draft is never approved directly; it is submitted, and approved by someone else (RP-37).
+  DRAFT: ['PENDING_APPROVAL', 'CANCELLED'],
   PENDING_APPROVAL: ['APPROVED', 'DRAFT', 'CANCELLED'],
   APPROVED: ['SENT', 'SUPERSEDED', 'CANCELLED'],
   SENT: [
@@ -27,7 +28,8 @@ export const QUOTE_TRANSITIONS: Record<
   ],
   CHANGES_REQUESTED: ['ACCEPTED', 'DECLINED', 'SUPERSEDED', 'CANCELLED'],
   EXPIRED: ['SUPERSEDED', 'CANCELLED'],
-  ACCEPTED: [],
+  // RP-06: a later accepted quote (an amendment or another quotation) replaces it.
+  ACCEPTED: ['SUPERSEDED'],
   DECLINED: [],
   SUPERSEDED: [],
   CANCELLED: [],

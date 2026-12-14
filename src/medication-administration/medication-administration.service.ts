@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { medicineIsTimeSensitive } from '../scheduling/time-sensitive-visit.util';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import {
   MedicationAdministrationStatus,
   MedicationKind,
@@ -14,6 +15,8 @@ import { USER_DISPLAY_SELECT } from '../common/security/secret-fields';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { buildPaginationMeta } from '../common/utils/pagination.util';
 import { assertActiveEmployee, assertServiceUserExists } from '../medications/medication.asserts';
+import { supersedeMarEvent } from '../medications/mar-record.util';
+import { recordDoseUsed, reverseDoseUsed } from '../medications/medication-stock-ledger.util';
 import { validateMedicationAdministrationPayload } from '../medications/medication-administration.validation';
 import { MedicationNotificationHook } from '../medications/medication-notification.hook';
 import { MedicationAdministrationQueryDto, MedicationEventReportTypeFilter } from './dto/medication-administration-query.dto';
@@ -26,6 +29,8 @@ import {
   type StatusCodeResolution,
 } from '../medication-status-codes/medication-status-code-resolution.util';
 import { resolveMedicationWitnessColumns } from '../medications/medication-witness.util';
+import { VisitTimelineService } from '../employee-app/visit-timeline.service';
+import { medicationOutcomeLabel, medicationTimelineTone } from '../employee-app/visit-timeline.util';
 
 const eventInclude = {
   medication: {
@@ -72,7 +77,51 @@ export class MedicationAdministrationService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly medNotifications: MedicationNotificationHook,
+    @Optional() private readonly visitTimeline?: VisitTimelineService,
   ) {}
+
+  /**
+   * Visit Log row for a record the office made or corrected on a visit (needs the record's visitId).
+   * Marked as an office action so the Log shows the Office tag and who. Records made outside a visit
+   * (service user medication page without a visit) do not go to any visit Log.
+   */
+  private async logOfficeMedicationOnVisit(input: {
+    userId: string;
+    serviceUserId: string;
+    visitId: string | null | undefined;
+    sourceId: string;
+    medicationName: string | null;
+    dose: string | null;
+    status: string;
+    extraDetail?: string | null;
+    titleSuffix?: string;
+    occurredAt: Date;
+  }): Promise<void> {
+    if (!this.visitTimeline || !input.visitId) return;
+    const visit = await this.prisma.scheduledVisit.findFirst({
+      where: { id: input.visitId, deletedAt: null },
+      select: { id: true, scheduledJobId: true, scheduledJob: { select: { serviceUserId: true } } },
+    });
+    if (!visit || visit.scheduledJob?.serviceUserId !== input.serviceUserId) return;
+    let statusLabel = medicationOutcomeLabel(null, input.status);
+    if (statusLabel === input.status) {
+      statusLabel = statusLabel.charAt(0) + statusLabel.slice(1).toLowerCase().replace(/_/g, ' ');
+    }
+    const name = [input.medicationName, input.dose].filter(Boolean).join(' · ') || 'Medication';
+    await this.visitTimeline.upsertEvent({
+      scheduledJobId: visit.scheduledJobId,
+      scheduledVisitId: visit.id,
+      eventType: 'medication',
+      sourceType: 'medication',
+      sourceId: input.sourceId,
+      title: input.titleSuffix ? `${name} — ${input.titleSuffix}` : name,
+      detail: [statusLabel, input.extraDetail].filter(Boolean).join(' · '),
+      tone: medicationTimelineTone(input.status),
+      occurredAt: input.occurredAt,
+      actorKind: 'office',
+      createdByUserId: input.userId,
+    });
+  }
 
   private async logData(userId: string, serviceUserId: string, meta: RequestAuditMeta, detail: string) {
     await this.audit.logDataAccess({
@@ -103,6 +152,8 @@ export class MedicationAdministrationService {
       serviceUserId,
       deletedAt: null,
       isActive: true,
+      // The MAR shows the current record for each dose; corrections replace, never erase.
+      ...(query.includeSuperseded ? {} : { supersededAt: null }),
     };
 
     if (query.medicationIds) {
@@ -130,9 +181,10 @@ export class MedicationAdministrationService {
     }
 
     if (query.needsReview) {
-      // Missed/refused-type outcomes, plus PRN doses given over their limits.
+      // Missed/refused-type outcomes, PRN doses over their limits, and (MD4 / MD5, MED_TIMING_REVIEW)
+      // doses outside their window, before clock-in, or corrected by the carer.
       delete where.status;
-      where.OR = [{ status: { in: REVIEWABLE_STATUSES } }, { prnOverLimit: true }];
+      where.OR = [{ status: { in: REVIEWABLE_STATUSES } }, { prnOverLimit: true }, { timingNeedsReview: true }];
       where.managerReviewedAt = null;
     }
 
@@ -184,7 +236,7 @@ export class MedicationAdministrationService {
     await assertServiceUserExists(this.prisma, serviceUserId);
     const med = await this.prisma.serviceUserMedication.findFirst({
       where: { id: dto.serviceUserMedicationId, serviceUserId, deletedAt: null },
-      include: { route: true },
+      include: { route: true, medicationPack: { select: { adminRules: true } } },
     });
     if (!med) throw new BadRequestException('Medication does not belong to this service user');
 
@@ -210,6 +262,7 @@ export class MedicationAdministrationService {
           medicationScheduleId: dto.medicationScheduleId,
           scheduledDateTime: new Date(dto.scheduledDateTime),
           deletedAt: null,
+          supersededAt: null,
         },
       });
       if (dup) {
@@ -261,6 +314,18 @@ export class MedicationAdministrationService {
       },
       include: eventInclude,
     });
+    // Stock ledger (JRY-81): a dose the office records as given uses stock.
+    if (created.status === MedicationAdministrationStatus.GIVEN) {
+      await this.prisma.$transaction((tx) =>
+        recordDoseUsed(tx, {
+          eventId: created.id,
+          medicationId: med.id,
+          dose: created.doseGiven ?? scheduleDose ?? med.dose,
+          at: created.actualDateTime ?? created.createdAt,
+          userId,
+        }),
+      );
+    }
 
     const action = auditActionForStatus(resolved.status);
     await this.audit.logAudit({
@@ -285,7 +350,21 @@ export class MedicationAdministrationService {
       controlled: Boolean(med.isControlledMedication),
       occurredAt: created.actualDateTime ?? created.scheduledDateTime ?? created.createdAt,
       actorUserId: userId,
+      isPrn: created.isPrn,
+      timeCritical: medicineIsTimeSensitive({ timeCritical: med.timeCritical, adminRules: med.medicationPack?.adminRules }),
       metadata: { medicationId: med.id },
+    });
+
+    await this.logOfficeMedicationOnVisit({
+      userId,
+      serviceUserId,
+      visitId: created.visitId,
+      sourceId: created.id,
+      medicationName: created.medicationNameSnapshot ?? med.medicationName,
+      dose: created.doseSnapshot ?? med.dose,
+      status: resolved.status,
+      extraDetail: dto.recordOnBehalfOfCarer ? 'Recorded on behalf of the carer' : null,
+      occurredAt: new Date(),
     });
 
     return created;
@@ -303,6 +382,13 @@ export class MedicationAdministrationService {
       include: { medication: true },
     });
     if (!existing) throw new NotFoundException('Medication administration event not found');
+    if (existing.supersededAt) {
+      throw new ConflictException({
+        code: 'MAR_RECORD_SUPERSEDED',
+        message: 'This MAR record was already corrected. Correct the current record instead.',
+        currentEventId: existing.supersededByEventId,
+      });
+    }
 
     if (!dto.correctionNotes?.trim()) {
       throw new BadRequestException('correctionNotes is required when correcting a record');
@@ -332,32 +418,84 @@ export class MedicationAdministrationService {
     };
     validateMedicationAdministrationPayload(payload, existing.medication.medicationKind);
 
-    const updated = await this.prisma.medicationAdministrationEvent.update({
-      where: { id: eventId },
-      data: {
-        status: resolved.status,
-        statusCode: resolved.statusCode,
-        statusCodeId: resolved.statusCodeId ?? undefined,
-        reason: dto.reason ?? existing.reason,
-        notes: dto.notes ?? existing.notes,
-        doseGiven: dto.doseGiven ?? existing.doseGiven,
-        correctionReason: dto.correctionReason ?? 'Correction',
-        correctionNotes: dto.correctionNotes,
-        updatedById: userId,
-      },
-      include: eventInclude,
+    // The MAR is append-only (JRY-78): the correction is a new record that supersedes this one;
+    // the original stays on file, read-only (enforced by a DB trigger), for the legal history.
+    const {
+      id: _id,
+      createdAt: _createdAt,
+      updatedAt: _updatedAt,
+      supersededAt: _supersededAt,
+      supersededByEventId: _supersededBy,
+      managerReviewedAt: _reviewedAt,
+      managerReviewedById: _reviewedBy,
+      managerReviewNotes: _reviewNotes,
+      medication: _medication,
+      ...carried
+    } = existing;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const replacement = await tx.medicationAdministrationEvent.create({
+        data: {
+          ...carried,
+          status: resolved.status,
+          statusCode: resolved.statusCode,
+          statusCodeId: resolved.statusCodeId ?? existing.statusCodeId,
+          reason: dto.reason ?? existing.reason,
+          notes: dto.notes ?? existing.notes,
+          doseGiven: dto.doseGiven ?? existing.doseGiven,
+          correctionReason: dto.correctionReason?.trim() || 'Correction',
+          correctionNotes: dto.correctionNotes,
+          createdById: userId,
+          updatedById: userId,
+        },
+        include: eventInclude,
+      });
+      await supersedeMarEvent(tx, existing.id, replacement.id, new Date(), userId);
+      // Stock ledger (JRY-81): put back what the corrected dose used, then count the new one.
+      if (existing.status === MedicationAdministrationStatus.GIVEN) {
+        await reverseDoseUsed(tx, {
+          supersededEventId: existing.id,
+          at: new Date(),
+          reason: dto.correctionNotes?.trim() || dto.correctionReason?.trim() || 'corrected',
+          userId,
+        });
+      }
+      if (replacement.status === MedicationAdministrationStatus.GIVEN) {
+        await recordDoseUsed(tx, {
+          eventId: replacement.id,
+          medicationId: replacement.serviceUserMedicationId,
+          dose: replacement.doseGiven ?? replacement.doseSnapshot,
+          at: replacement.actualDateTime ?? new Date(),
+          userId,
+        });
+      }
+      await this.audit.logAudit({
+        tx,
+        userId,
+        module: AuditModule.MEDICATION,
+        action: AuditAction.MEDICATION_ADMINISTERED,
+        recordType: 'MedicationAdministrationEvent',
+        recordId: replacement.id,
+        oldValues: auditSnapshot(existing),
+        newValues: auditSnapshot(replacement),
+        metadata: { serviceUserId, correction: true, supersedesEventId: existing.id },
+        ...meta,
+      });
+      return replacement;
     });
 
-    await this.audit.logAudit({
+    // New Log row (the original record's row stays as history).
+    const correctedAt = new Date();
+    await this.logOfficeMedicationOnVisit({
       userId,
-      module: AuditModule.MEDICATION,
-      action: AuditAction.MEDICATION_ADMINISTERED,
-      recordType: 'MedicationAdministrationEvent',
-      recordId: eventId,
-      oldValues: auditSnapshot(existing),
-      newValues: auditSnapshot(updated),
-      metadata: { serviceUserId, correction: true },
-      ...meta,
+      serviceUserId,
+      visitId: existing.visitId,
+      sourceId: `office_correction:${eventId}:${correctedAt.getTime()}`,
+      medicationName: existing.medicationNameSnapshot ?? existing.medication.medicationName,
+      dose: existing.doseSnapshot ?? existing.medication.dose,
+      status: resolved.status,
+      extraDetail: dto.correctionNotes?.trim() || null,
+      titleSuffix: 'corrected',
+      occurredAt: correctedAt,
     });
 
     return updated;
@@ -376,7 +514,7 @@ export class MedicationAdministrationService {
     });
     if (!existing) throw new NotFoundException('Medication administration event not found');
 
-    if (!REVIEWABLE_STATUSES.includes(existing.status) && !existing.prnOverLimit) {
+    if (!REVIEWABLE_STATUSES.includes(existing.status) && !existing.prnOverLimit && !existing.timingNeedsReview) {
       throw new BadRequestException('This administration status does not require manager review');
     }
     if (existing.managerReviewedAt) {

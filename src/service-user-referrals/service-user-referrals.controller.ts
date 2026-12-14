@@ -32,10 +32,13 @@ import {
   UpdateQuotationDto,
   UpdateReferralDto,
 } from './dto/referral.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Referrals & Quotations')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id')
 export class ServiceUserReferralsController {
   constructor(private readonly service: ServiceUserReferralsService) {}

@@ -47,17 +47,25 @@ export function buildUnableToStartBlock(input: {
   isCheckedIn: boolean;
   visitClosed: boolean;
   existing: UnableToStartSummary | null;
+  /** RC1 / D2: the UNABLE_TO_START_BEFORE_CLOCK_IN policy (ALLOW, AT_ADDRESS, CLOCK_IN_FIRST). */
+  beforeClockIn?: string;
 }): {
   canReport: boolean;
   alreadyReported: boolean;
+  /** RC1: whether it can be reported without clocking in, and if so where. */
+  beforeClockIn: { allowed: boolean; atAddressOnly: boolean };
   summary: UnableToStartSummary | null;
   reasons: EmployeeAppUnableToStartReason[];
 } {
   const alreadyReported = Boolean(input.existing);
-  const canReport = input.isCheckedIn && !input.visitClosed && !alreadyReported;
+  const policy = input.beforeClockIn ?? 'ALLOW';
+  const allowedBeforeClockIn = policy !== 'CLOCK_IN_FIRST';
+  const canReport =
+    (input.isCheckedIn || allowedBeforeClockIn) && !input.visitClosed && !alreadyReported;
   return {
     canReport,
     alreadyReported,
+    beforeClockIn: { allowed: allowedBeforeClockIn, atAddressOnly: policy === 'AT_ADDRESS' },
     summary: input.existing,
     reasons: employeeAppUnableToStartReasons(),
   };

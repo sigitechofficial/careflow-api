@@ -1,10 +1,13 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
-import { AnyPermission } from '../common/decorators/permissions.decorator';
+import { AnyPermission, Permissions } from '../common/decorators/permissions.decorator';
+import { ROTA_RESET_PERMISSION } from '../organisation-general-settings/rota-reset-settings.util';
+import { RotaResetService } from './rota-reset.service';
+import { RotaResetDto } from './dto/rota-reset.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
@@ -25,29 +28,51 @@ import { VisitPlanCalendarVisitsQueryDto } from './dto/visit-plan-calendar-visit
 import { RecordVisitPlanCalendarOutcomeDto } from './dto/record-visit-plan-calendar-outcome.dto';
 import { VisitPlanCarerSyncPatternPreviewDto } from './dto/visit-plan-carer-sync-pattern-preview.dto';
 import { PreviewVisitPlanWeeklyHoursDto } from './dto/preview-visit-plan-weekly-hours.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Visit Plans')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/visit-plans')
 export class ServiceUserVisitPlansController {
   constructor(
     private readonly service: ServiceUserVisitPlansService,
     private readonly orgScope: OrgScopeService,
+    private readonly rotaReset: RotaResetService,
   ) {}
 
-  @Post('dev/clear-visit-plans-and-rota')
-  @AnyPermission('service_users.visit_plan.write', 'service_users.update', 'scheduling.write')
-  @ApiOperation({ summary: "Delete this service user's visit plans and rota only (Reset rota → this service user)" })
-  async clearServiceUserVisitPlansAndRota(
+  @Get('rota-reset/preview')
+  @Permissions(ROTA_RESET_PERMISSION)
+  @ApiOperation({
+    summary: "RP-90: what resetting this person's rota would remove and keep, and whether you may run it (changes nothing)",
+  })
+  async previewRotaReset(
     @CurrentUser() user: RequestUser,
     @Param('id', new ParseUUIDPipe()) serviceUserId: string,
-    @Query('dryRun') dryRun: string | undefined,
+  ) {
+    await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(user), serviceUserId);
+    return this.rotaReset.preview(user, serviceUserId);
+  }
+
+  @Post('rota-reset')
+  @HttpCode(200)
+  @Permissions(ROTA_RESET_PERMISSION)
+  @ApiOperation({
+    summary:
+      "RP-90: reset this person's rota — removes future, unworked visits and draft or unstarted plans (soft delete). " +
+      'Keeps past, started, checked-in, worked, priced, charge-locked, invoiced and paid visits. Reason required; ' +
+      'while Settings > Dom Care has rota reset off, a manager override reason is required (scheduling.rota.reset.override).',
+  })
+  async resetRota(
+    @CurrentUser() user: RequestUser,
+    @Param('id', new ParseUUIDPipe()) serviceUserId: string,
+    @Body() dto: RotaResetDto,
     @Req() req: Request,
   ) {
     await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(user), serviceUserId);
-    const isDryRun = dryRun === 'true' || dryRun === '1';
-    return this.service.clearServiceUserVisitPlansAndRota(user.id, serviceUserId, isDryRun, getRequestAuditMeta(req));
+    return this.rotaReset.reset(user, serviceUserId, dto, getRequestAuditMeta(req));
   }
 
   @Get()
@@ -195,7 +220,7 @@ export class ServiceUserVisitPlansController {
     @Body() dto: ActivateVisitPlanDto,
     @Req() req: Request,
   ) {
-    return this.service.activate(user.id, serviceUserId, planId, getRequestAuditMeta(req), dto);
+    return this.service.activate(user.id, serviceUserId, planId, getRequestAuditMeta(req), dto, user);
   }
 
   @Post(':planId/suspend')

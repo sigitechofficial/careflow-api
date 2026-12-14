@@ -417,6 +417,7 @@ export class ServiceUserTimebankService {
       }),
       this.prisma.visitReconciliation.findMany({
         where: {
+          supersededByResetId: null,
           serviceUserId: { in: ids },
           plannedStartDateTime: { gte: from },
           status: {
@@ -476,7 +477,7 @@ export class ServiceUserTimebankService {
           status: j.status,
           special:
             ((j.metadata ?? {}) as { special?: boolean }).special === true,
-          careNotDelivered: timebankCareNotDelivered(j.metadata),
+          careNotDelivered: timebankCareNotDelivered(j.metadata, j.status),
           clockedIn: j.visits.length > 0,
           cancellation: j.cancellation
             ? {

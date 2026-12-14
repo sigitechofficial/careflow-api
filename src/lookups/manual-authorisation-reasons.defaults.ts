@@ -37,6 +37,13 @@ export const DEFAULT_MANUAL_AUTHORISATION_REASONS = [
     requiresNotes: false,
     sortOrder: 60,
   },
+  // RC2 / U10: the carer app's old NFC / QR reasons now map here (one catalogue for office and carer).
+  {
+    code: 'NFC_OR_QR_NOT_WORKING',
+    label: 'NFC tag or QR code not working',
+    requiresNotes: false,
+    sortOrder: 65,
+  },
   {
     code: OTHER_MANUAL_AUTHORISATION_REASON_CODE,
     label: 'Other reason',

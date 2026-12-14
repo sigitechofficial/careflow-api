@@ -15,6 +15,7 @@ const baseCtx: MarExportContext = {
   periodStart: '2026-05-01',
   periodEnd: '2026-05-31',
   generatedAt: '26 May 2026, 10:00',
+  timeZone: 'Europe/London',
   generatedBy: 'Admin User',
   medicationCount: 1,
   administrationRowCount: 1,

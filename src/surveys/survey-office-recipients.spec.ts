@@ -1,4 +1,5 @@
 import { usersWithResultsAccess } from './survey-office-recipients';
+import { roleKeysForNames } from '../common/auth/system-roles.test-harness';
 
 jest.mock('./survey-access', () => ({
   ACCESS_SELECT: {},
@@ -10,7 +11,7 @@ describe('usersWithResultsAccess', () => {
   const user = (id: string, roles: string[], locations: string[] = []) => ({
     id,
     email: `${id}@example.org`,
-    userRoles: roles.map((name) => ({ role: { name } })),
+    userRoles: roles.map((name) => ({ role: { name, systemKey: roleKeysForNames([name])[0] ?? null } })),
     userLocations: locations.map((locationId) => ({ locationId })),
   });
 

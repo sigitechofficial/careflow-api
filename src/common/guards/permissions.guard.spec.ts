@@ -5,7 +5,7 @@ import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { EXPLICIT_GRANT_PERMISSIONS } from './explicit-grant-permissions';
 import { PermissionsGuard } from './permissions.guard';
 
-type User = { roles?: string[]; permissions?: string[]; accountKind?: string };
+type User = { roles?: string[]; roleKeys?: string[]; permissions?: string[]; accountKind?: string };
 
 function run(required: { all?: string[]; any?: string[] }, user?: User): boolean {
   const reflector = {
@@ -20,7 +20,7 @@ function run(required: { all?: string[]; any?: string[] }, user?: User): boolean
   return new PermissionsGuard(reflector).canActivate(context);
 }
 
-const superAdmin: User = { roles: ['Super Admin'], permissions: [] };
+const superAdmin: User = { roles: ['Super Admin'], roleKeys: ['SUPER_ADMIN'], permissions: [] };
 const payrollOfficer: User = { roles: ['Payroll Officer'], permissions: ['billing.payroll_runs.manage'] };
 const payrollApprover: User = {
   roles: ['Finance Manager'],

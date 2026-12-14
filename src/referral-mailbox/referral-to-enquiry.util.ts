@@ -1,6 +1,7 @@
 import { EnquiryFundingType, EnquiryKind, EnquiryReceivedVia, EnquirySource, EnquiryType } from '@prisma/client';
 import type { CreateEnquiryDto } from '../crm/dto/create-enquiry.dto';
 import type { ReferralExtraction } from './referral-extraction.service';
+import { normaliseNhsNumber } from '../service-users/service-user-duplicates.util';
 
 const t = (v: string | null | undefined) => (v ?? '').trim() || undefined;
 const isoDate = (v: string | null | undefined) => {
@@ -113,6 +114,8 @@ export function enquiryFromReferral(
     sentAt: email.receivedAt.toISOString(),
     addressLine: t(e.person.addressLine),
     postcode: t(e.person.postcode)?.toUpperCase(),
+    // A4: kept when it is a valid NHS number (it is a strong match in the duplicate checks).
+    nhsNumber: normaliseNhsNumber(e.person.nhsNumber) ?? undefined,
     ...fundingFor(e),
     funderName: t(e.funding.funderName),
     hoursPerWeek: num(e.care.hoursPerWeek),

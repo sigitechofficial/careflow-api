@@ -19,6 +19,7 @@ const baseData: InitialAssessmentPdfData = {
   reviewedBy: 'Manager Two',
   reviewNotes: 'Approved with conditions',
   generatedAt: '2026-06-02T12:00:00.000Z',
+  timeZone: 'Europe/London',
   generatedBy: 'Exporter',
   includeSecureFields: false,
   sections: [

@@ -1,3 +1,4 @@
+import { DEFAULT_OPERATIONAL_TIMEZONE } from '../common/utils/operational-day.util';
 import type { SurveyQuestionType } from '@prisma/client';
 import { MIN_ANONYMOUS_GROUP_SIZE } from '../surveys/survey-breakdown.util';
 import {
@@ -170,6 +171,8 @@ export function questionResult(q: MetricsQuestion, answers: readonly MetricsAnsw
 }
 
 export type BuildSurveyMetricsInput = {
+  /** Organisation zone for printed dates (RC17); the platform default when missing. */
+  timeZone?: string;
   survey: {
     id: string;
     title: string;
@@ -235,7 +238,7 @@ export function buildSurveyMetrics(input: BuildSurveyMetricsInput): CqcSurveyMet
     note:
       [
         suppressed ? `Fewer than ${threshold} responses, so results are not broken down to protect the people who answered.` : null,
-        input.answersDeletedBefore ? answersFromNote(input.answersDeletedBefore) : null,
+        input.answersDeletedBefore ? answersFromNote(input.answersDeletedBefore, input.timeZone) : null,
       ]
         .filter(Boolean)
         .join(' ') || null,
@@ -247,13 +250,13 @@ export function buildSurveyMetrics(input: BuildSurveyMetricsInput): CqcSurveyMet
 }
 
 /** The figures cover only answers given from a day: earlier ones were deleted under the retention period. */
-export function answersFromNote(d: Date): string {
-  const day = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/London' });
+export function answersFromNote(d: Date, timeZone: string = DEFAULT_OPERATIONAL_TIMEZONE): string {
+  const day = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone });
   return `Covers answers given from ${day} only: earlier answers had been deleted under the retention period.`;
 }
 
 /** One-line summary for the evidence list: "42 responses (38% of 110 asked). 86% said Very good or Good overall." */
-export function surveyMetricsSummary(m: CqcSurveyMetrics): string {
+export function surveyMetricsSummary(m: CqcSurveyMetrics, timeZone?: string): string {
   const parts: string[] = [];
   const responses = `${m.responses} response${m.responses === 1 ? '' : 's'}`;
   parts.push(
@@ -264,7 +267,7 @@ export function surveyMetricsSummary(m: CqcSurveyMetrics): string {
   if (m.answeredWithoutName && m.answeredWithoutNamePercent !== null && m.answeredWithoutNamePercent !== undefined) {
     parts.push(`${m.answeredWithoutName} (${m.answeredWithoutNamePercent}%) answered without their name.`);
   }
-  if (m.answersFrom) parts.push(answersFromNote(new Date(m.answersFrom)));
+  if (m.answersFrom) parts.push(answersFromNote(new Date(m.answersFrom), timeZone));
   if (m.suppressed) parts.push(`Fewer than ${m.threshold} responses, so no breakdown is kept.`);
   else if (m.headline?.percent !== null && m.headline?.percent !== undefined) {
     parts.push(`${m.headline.percent}% said ${m.headline.positiveLabels.join(' or ')} overall.`);

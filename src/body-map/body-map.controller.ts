@@ -43,7 +43,9 @@ import {
   PatchBodyMapMedicationSiteAdministrationDto,
   UpsertBodyMapMedicationSiteDto,
 } from './dto/body-map-medication-site.dto';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { RecordScope, ScopedInService } from '../common/scope/record-scope.decorator';
 
 class UploadBodyMapPhotoDto {
   consentStatus!: BodyMapPhotoConsentStatus;
@@ -62,12 +64,13 @@ function ensureBodyMapPhotoDir() {
 
 @ApiTags('Body Map')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
 @Controller('body-map')
 export class BodyMapController {
   constructor(private readonly service: BodyMapService) {}
 
   @Post('records')
+  @RecordScope({ kind: 'serviceUser', source: 'body', key: 'serviceUserId' })
   @HttpCode(HttpStatus.CREATED)
   @AnyPermission('service_users.body_map.create', 'service_users.update')
   @ApiOperation({ summary: 'Create a body map record with initial marker' })
@@ -85,12 +88,14 @@ export class BodyMapController {
   @Get('review-queue')
   @AnyPermission('service_users.body_map.review', 'service_users.body_map.read', 'service_users.read')
   @ApiOperation({ summary: 'Manager review queue — safeguarding, overdue, awaiting review' })
+  @ScopedInService('BodyMapService.reviewQueue limits records to the user\'s branches')
   reviewQueue(
+    @CurrentUser() user: RequestUser,
     @Query('overdueOnly') overdueOnly?: string,
     @Query('serviceUserId') serviceUserId?: string,
     @Query('locationId') locationId?: string,
   ) {
-    return this.service.reviewQueue({
+    return this.service.reviewQueue(user, {
       overdueOnly: overdueOnly === 'true',
       serviceUserId: serviceUserId || undefined,
       locationId: locationId?.trim() || undefined,
@@ -98,6 +103,7 @@ export class BodyMapController {
   }
 
   @Get('records/:recordId')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @AnyPermission('service_users.body_map.read', 'service_users.read')
   @ApiOperation({ summary: 'Get full body map record detail' })
   getRecord(@Param('recordId') recordId: string) {
@@ -105,6 +111,7 @@ export class BodyMapController {
   }
 
   @Get('records/:recordId/cqc-evidence')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @AnyPermission(
     'service_users.body_map.export',
     'service_users.body_map.read',
@@ -118,18 +125,21 @@ export class BodyMapController {
   @Get('analytics')
   @AnyPermission('service_users.body_map.review', 'service_users.body_map.read', 'service_users.read')
   @ApiOperation({ summary: 'Branch-level body map analytics aggregates (§22)' })
-  analytics() {
-    return this.service.analytics();
+  @ScopedInService("BodyMapService.analytics counts only the user's branches")
+  analytics(@CurrentUser() user: RequestUser) {
+    return this.service.analytics(user);
   }
 
   @Get('governance-alerts')
   @AnyPermission('service_users.body_map.review', 'service_users.body_map.read', 'service_users.read')
   @ApiOperation({ summary: 'Branch governance alerts synced from outstanding gaps (§15.3)' })
-  governanceAlerts() {
-    return this.service.branchGovernanceAlerts();
+  @ScopedInService("BodyMapService.branchGovernanceAlerts lists only the user's branches")
+  governanceAlerts(@CurrentUser() user: RequestUser) {
+    return this.service.branchGovernanceAlerts(user);
   }
 
   @Patch('records/:recordId')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @AnyPermission('service_users.body_map.update', 'service_users.update')
   @ApiOperation({ summary: 'Update body map record' })
   updateRecord(
@@ -141,6 +151,7 @@ export class BodyMapController {
   }
 
   @Post('records/:recordId/markers')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @HttpCode(HttpStatus.CREATED)
   @AnyPermission('service_users.body_map.create', 'service_users.update')
   @ApiOperation({ summary: 'Add marker to existing record' })
@@ -153,6 +164,7 @@ export class BodyMapController {
   }
 
   @Patch('markers/:markerId')
+  @RecordScope({ kind: 'bodyMapMarker', key: 'markerId' })
   @AnyPermission('service_users.body_map.update', 'service_users.update')
   @ApiOperation({ summary: 'Update marker position or visibility' })
   updateMarker(
@@ -164,6 +176,7 @@ export class BodyMapController {
   }
 
   @Post('records/:recordId/reviews')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @HttpCode(HttpStatus.CREATED)
   @AnyPermission(
     'service_users.body_map.review',
@@ -180,6 +193,7 @@ export class BodyMapController {
   }
 
   @Post('records/:recordId/close')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @AnyPermission('service_users.body_map.close', 'service_users.body_map.update', 'service_users.update')
   @ApiOperation({ summary: 'Close body map record' })
   closeRecord(
@@ -191,6 +205,7 @@ export class BodyMapController {
   }
 
   @Post('records/:recordId/wound-assessment')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @HttpCode(HttpStatus.CREATED)
   @AnyPermission('service_users.body_map.update', 'service_users.body_map.create', 'service_users.update')
   @ApiOperation({ summary: 'Save or update wound assessment' })
@@ -203,6 +218,7 @@ export class BodyMapController {
   }
 
   @Post('records/:recordId/medication-site')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @HttpCode(HttpStatus.CREATED)
   @AnyPermission('service_users.body_map.update', 'service_users.body_map.create', 'service_users.update')
   @ApiOperation({ summary: 'Create or update medication site (MAR-linked) on MEDICATION record' })
@@ -215,6 +231,7 @@ export class BodyMapController {
   }
 
   @Patch('records/:recordId/medication-site/administration')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @AnyPermission('service_users.body_map.update', 'service_users.update')
   @ApiOperation({
     summary: 'Link or clear MAR administration event on medication site',
@@ -229,6 +246,7 @@ export class BodyMapController {
   }
 
   @Post('records/:recordId/pressure-assessment')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @HttpCode(HttpStatus.CREATED)
   @AnyPermission('service_users.body_map.update', 'service_users.body_map.create', 'service_users.update')
   @ApiOperation({ summary: 'Save or update pressure area assessment' })
@@ -241,6 +259,7 @@ export class BodyMapController {
   }
 
   @Post('records/:recordId/link')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @HttpCode(HttpStatus.CREATED)
   @AnyPermission('service_users.body_map.update', 'service_users.body_map.create', 'service_users.update')
   @ApiOperation({ summary: 'Link record to care plan, MAR, incident, etc.' })
@@ -253,6 +272,7 @@ export class BodyMapController {
   }
 
   @Post('records/:recordId/safeguarding-check')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @HttpCode(HttpStatus.CREATED)
   @AnyPermission('service_users.body_map.review', 'service_users.body_map.update', 'service_users.update')
   @ApiOperation({ summary: 'Complete safeguarding checklist for an existing record' })
@@ -265,6 +285,7 @@ export class BodyMapController {
   }
 
   @Post('records/:recordId/photos')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @HttpCode(HttpStatus.CREATED)
   @AnyPermission('service_users.body_map.update', 'service_users.body_map.create', 'service_users.update')
   @ApiConsumes('multipart/form-data')
@@ -287,8 +308,7 @@ export class BodyMapController {
           cb(null, ensureBodyMapPhotoDir());
         },
         filename: (_req, file, cb) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-          cb(null, `${unique}${extname(file.originalname)}`);
+          cb(null, uuidUploadFileName(file.originalname));
         },
       }),
       limits: { fileSize: 10_485_760 },
@@ -319,6 +339,7 @@ export class BodyMapController {
   }
 
   @Get('audit/:recordId')
+  @RecordScope({ kind: 'bodyMapRecord', key: 'recordId' })
   @AnyPermission('service_users.body_map.read', 'service_users.read')
   @ApiOperation({ summary: 'Audit trail for a body map record' })
   audit(@Param('recordId') recordId: string) {

@@ -23,6 +23,7 @@ import {
   type AuditLogContext,
 } from './audit-log-context.util';
 import { resolveAuditEventType } from './audit-event-type.util';
+import { isInspectorId } from '../temporary-inspectors/inspector-ids';
 import { AuditEventType } from '@prisma/client';
 import { AuditModule } from './enums/audit-module.enum';
 import { AuditAction } from './enums/audit-action.enum';
@@ -246,13 +247,52 @@ export class AuditLogsService {
     return tx ?? this.prisma;
   }
 
-  async logAudit(params: LogAuditParams) {
+  /**
+   * Views already written in the last minute, by user + action + record + route (NTF-035). A page
+   * that loads the same record several times in a second ("Schedule Timeline Viewed" ×8) is one
+   * access, not eight: the first is written, repeats within the window are not. Every other event
+   * is always written.
+   */
+  private readonly recentViews = new Map<string, number>();
+  static readonly VIEW_WINDOW_MS = 60_000;
+
+  private isRepeatView(params: LogAuditParams, eventType: AuditEventType): boolean {
+    if (eventType !== AuditEventType.VIEW || !params.userId || params.tx) return false;
+    const meta = params.metadata && typeof params.metadata === 'object' ? (params.metadata as Record<string, unknown>) : {};
+    const key = [params.userId, params.action, params.recordType ?? '', params.recordId ?? '', String(meta.route ?? '')].join('|');
+    const now = Date.now();
+    const last = this.recentViews.get(key);
+    if (last && now - last < AuditLogsService.VIEW_WINDOW_MS) return true;
+    this.recentViews.set(key, now);
+    if (this.recentViews.size > 5000) {
+      for (const [k, t] of this.recentViews) if (now - t >= AuditLogsService.VIEW_WINDOW_MS) this.recentViews.delete(k);
+    }
+    return false;
+  }
+
+  /**
+   * A temporary inspector is not an office user: rows written "as" them link no user and name the inspector in
+   * their metadata (otherwise the user link fails and the read they were doing fails with it).
+   */
+  private asInspector<T extends { userId?: string | null; metadata?: unknown }>(params: T): T {
+    const inspectorId = params.userId;
+    if (!inspectorId || !isInspectorId(inspectorId)) return params;
+    const metadata =
+      params.metadata && typeof params.metadata === 'object' && !Array.isArray(params.metadata)
+        ? { ...(params.metadata as Record<string, unknown>), temporaryInspectorId: inspectorId }
+        : { temporaryInspectorId: inspectorId, ...(params.metadata !== undefined ? { detail: params.metadata } : {}) };
+    return { ...params, userId: null, metadata };
+  }
+
+  async logAudit(input: LogAuditParams) {
+    const params = this.asInspector(input);
     const client = this.db(params.tx);
     const eventType = resolveAuditEventType(
       params.action,
       params.metadata,
       params.eventType,
     );
+    if (this.isRepeatView(params, eventType)) return null;
     return client.auditLog
       .create({
       data: {
@@ -410,7 +450,8 @@ export class AuditLogsService {
     }
   }
 
-  async logDataAccess(params: LogDataAccessParams) {
+  async logDataAccess(input: LogDataAccessParams) {
+    const params = this.asInspector(input);
     const client = this.db(params.tx);
     return client.dataAccessLog.create({
       data: {

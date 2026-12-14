@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagg
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
-import { Permissions } from '../common/decorators/permissions.decorator';
+import { AnyPermission, Permissions } from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
@@ -20,7 +20,8 @@ export class ScheduleAreasController {
   constructor(private readonly service: ScheduleAreasService) {}
 
   @Get()
-  @Permissions('schedule_areas.read')
+  // B3: the visit plan's "Schedule area" picker needs them: anyone who can edit a visit plan can read them.
+  @AnyPermission('schedule_areas.read', 'service_users.visit_plan.write')
   @ApiOperation({ summary: 'List schedule areas (zones/groups)' })
   @ApiResponse({ status: 200 })
   list(@CurrentUser() user: RequestUser, @Query() query: ScheduleAreaQueryDto) {
@@ -28,7 +29,8 @@ export class ScheduleAreasController {
   }
 
   @Get(':id')
-  @Permissions('schedule_areas.read')
+  // B3: the visit plan's "Schedule area" picker needs them: anyone who can edit a visit plan can read them.
+  @AnyPermission('schedule_areas.read', 'service_users.visit_plan.write')
   @ApiOperation({ summary: 'Get schedule area by id' })
   getById(@CurrentUser() user: RequestUser, @Param('id') id: string) {
     return this.service.getById(id, user);

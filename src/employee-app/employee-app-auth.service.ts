@@ -1,5 +1,9 @@
 import { ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import {
+  ACCOUNT_SUSPENDED_CODE,
+  ACCOUNT_SUSPENDED_MESSAGE,
+  APP_ACCESS_BLOCKED_CODE,
+  APP_ACCESS_BLOCKED_MESSAGE,
   SIGNUP_DECLINED_CODE,
   SIGNUP_DECLINED_MESSAGE,
   SIGNUP_PENDING_CODE,
@@ -21,7 +25,7 @@ import { burnPasswordCompare } from '../common/utils/password.util';
 import type { EmployeeAppLoginDto, EmployeeAppRefreshDto } from './dto/employee-app-auth.dto';
 import { FcmPushService } from '../notifications/fcm-push.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { SignInSessionsService } from '../auth/sign-in-sessions/sign-in-sessions.service';
+import { SignInSessionsService, signedOutException } from '../auth/sign-in-sessions/sign-in-sessions.service';
 
 @Injectable()
 export class EmployeeAppAuthService {
@@ -51,7 +55,30 @@ export class EmployeeAppAuthService {
           message: declined ? SIGNUP_DECLINED_MESSAGE : SIGNUP_PENDING_MESSAGE,
         });
       }
-      if (!awaiting) await burnPasswordCompare(dto.password);
+      // App access switched off (under an active incident suspension, or still off after one): with the right
+      // password, say so instead of "Invalid credentials".
+      const switchedOff = awaiting ? null : await this.portalAccounts.findSwitchedOff(dto.email);
+      if (switchedOff && (await this.portalAccounts.verifyPassword(switchedOff, dto.password))) {
+        await this.auditLogs.logFailedLogin({
+          channel: 'employee_app',
+          reason: 'inactive',
+          identifier: dto.email.trim().toLowerCase(),
+          recordType: 'EmployeePortalAccount',
+          recordId: switchedOff.id,
+          description: switchedOff.suspended
+            ? 'Failed employee app login — carer suspended'
+            : 'Failed employee app login — app access switched off',
+          ipAddress: meta.ipAddress,
+          userAgent: meta.userAgent,
+          metadata: { portalAccountId: switchedOff.id, suspended: switchedOff.suspended },
+        });
+        throw new ForbiddenException({
+          statusCode: 403,
+          code: switchedOff.suspended ? ACCOUNT_SUSPENDED_CODE : APP_ACCESS_BLOCKED_CODE,
+          message: switchedOff.suspended ? ACCOUNT_SUSPENDED_MESSAGE : APP_ACCESS_BLOCKED_MESSAGE,
+        });
+      }
+      if (!awaiting && !switchedOff) await burnPasswordCompare(dto.password);
       await this.auditLogs.logFailedLogin({
         channel: 'employee_app',
         reason: 'unknown_user',
@@ -155,6 +182,12 @@ export class EmployeeAppAuthService {
 
     if (payload.typ !== 'emp') {
       throw new UnauthorizedException('Invalid refresh token');
+    }
+
+    // A phone signed out by the office (suspension, app access off…) is told why, with a code (3 Dec 2026).
+    if (payload.sid) {
+      const ended = await this.sessions.endedReason(payload.sid);
+      if (ended) throw signedOutException(ended);
     }
 
     const row = await this.portalAccounts.findForRefresh(payload.sub);

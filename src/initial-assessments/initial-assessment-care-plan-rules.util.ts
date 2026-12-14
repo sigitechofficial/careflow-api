@@ -307,6 +307,7 @@ const SOURCE_PRIORITY: Record<NonNullable<CarePlanRecommendation['source']>, num
   rule: 0,
   legacy: 1,
   medical_condition: 2,
+  enquiry: 3,
 };
 
 /**

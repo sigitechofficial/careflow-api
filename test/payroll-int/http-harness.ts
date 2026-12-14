@@ -20,6 +20,7 @@ import { ResponseInterceptor } from '../../src/common/interceptors/response.inte
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { CarerVisitPushHook } from '../../src/notifications/carer-visit-push.hook';
 import { createTestPrisma, uuid } from './harness';
+import { ALL_SYSTEM_ROLE_KEYS, SYSTEM_ROLE_NAME } from '../../src/common/auth/system-roles';
 
 export type TestApp = {
   app: INestApplication;
@@ -93,7 +94,13 @@ export async function createStaffUser(
 ): Promise<{ id: string; email: string }> {
   const tag = uuid().slice(0, 8);
   const roleName = input.roleName ?? `TEST role ${tag}`;
-  const role = await prisma.role.upsert({ where: { name: roleName }, update: {}, create: { name: roleName } });
+  // Built-in roles are recognised by their system key, never their name (RP-91): give a built-in role its key.
+  const systemKey = ALL_SYSTEM_ROLE_KEYS.find((k) => SYSTEM_ROLE_NAME[k] === roleName) ?? null;
+  const role = await prisma.role.upsert({
+    where: { name: roleName },
+    update: systemKey ? { systemKey } : {},
+    create: { name: roleName, systemKey },
+  });
   for (const key of input.permissions ?? []) {
     const permission = await prisma.permission.upsert({ where: { key }, update: {}, create: { key } });
     await prisma.rolePermission.upsert({

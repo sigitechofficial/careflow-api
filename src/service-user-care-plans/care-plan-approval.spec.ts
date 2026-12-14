@@ -159,7 +159,7 @@ describe('Phase 3A — care plan review & approval', () => {
         getClass: () => ServiceUserCarePlansController,
         switchToHttp: () => ({
           getRequest: () => ({
-            user: { roles: ['Care Coordinator'], permissions },
+            user: { roles: ['Care Coordinator'], roleKeys: ['CARE_COORDINATOR'], permissions },
           }),
         }),
       } as unknown as ExecutionContext;

@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { ScheduleModule } from '@nestjs/schedule';
 import { appConfig } from './config/app.config';
@@ -46,6 +46,7 @@ import { ComplianceRequirementsModule } from './compliance-requirements/complian
 import { ComplianceReportsModule } from './compliance-reports/compliance-reports.module';
 import { FilesModule } from './files/files.module';
 import { AuditLogsModule } from './audit-logs/audit-logs.module';
+import { InspectorViewAuditInterceptor } from './temporary-inspectors/inspector-view-audit.interceptor';
 import { LookupsModule } from './lookups/lookups.module';
 import { EmployeeHolidaysModule } from './employee-holidays/employee-holidays.module';
 import { EmployeeLeavingRecordsModule } from './employee-leaving-records/employee-leaving-records.module';
@@ -116,6 +117,7 @@ import { ScheduleReportsModule } from './schedule-reports/schedule-reports.modul
 import { AddressLookupModule } from './address-lookup/address-lookup.module';
 import { CompanyProfileModule } from './company-profile/company-profile.module';
 import { OrganisationGeneralSettingsModule } from './organisation-general-settings/organisation-general-settings.module';
+import { CarePoliciesModule } from './care-policies/care-policies.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { LocationManagementModule } from './location-management/location-management.module';
 import { CarePathwayModule } from './care-pathway/care-pathway.module';
@@ -129,6 +131,11 @@ import { BodyMapModule } from './body-map/body-map.module';
 import { IncidentsModule } from './incidents/incidents.module';
 import { SurveysModule } from './surveys/surveys.module';
 import { CqcEvidenceModule } from './cqc-evidence/cqc-evidence.module';
+import { CqcMockInspectionModule } from './cqc-mock-inspection/cqc-mock-inspection.module';
+import { QualityAuditsModule } from './quality-audits/quality-audits.module';
+import { CqcDashboardModule } from './cqc-dashboard/cqc-dashboard.module';
+import { CqcEvidencePackModule } from './cqc-evidence-pack/cqc-evidence-pack.module';
+import { CqcNotificationsModule } from './cqc-notifications/cqc-notifications.module';
 import { SpecialistPathwaysModule } from './specialist-pathways/specialist-pathways.module';
 import { SafeguardingModule } from './safeguarding/safeguarding.module';
 import { CrmModule } from './crm/crm.module';
@@ -138,6 +145,9 @@ import { OnCallModule } from './on-call/on-call.module';
 import { EmployeeHoursApprovalsModule } from './employee-hours-approvals/employee-hours-approvals.module';
 import { DevToolsModule } from './dev-tools/dev-tools.module';
 import { BillingModule } from './billing/billing.module';
+import { ServiceUserBillingSetupModule } from './billing/service-user-billing-setup.module';
+import { CareStartReadinessModule } from './care-start-readiness/care-start-readiness.module';
+import { ApprovalsModule } from './approvals/approvals.module';
 import { EmployeeAppModule } from './employee-app/employee-app.module';
 import { EcmModule } from './ecm/ecm.module';
 import { PayrollModule } from './payroll/payroll.module';
@@ -286,6 +296,7 @@ import { JobsModule } from './jobs/jobs.module';
     CompanyProfileModule,
     AddressLookupModule,
     OrganisationGeneralSettingsModule,
+    CarePoliciesModule,
     DashboardModule,
     LocationManagementModule,
     CarePathwayModule,
@@ -299,6 +310,11 @@ import { JobsModule } from './jobs/jobs.module';
     IncidentsModule,
     SurveysModule,
     CqcEvidenceModule,
+    CqcMockInspectionModule,
+    QualityAuditsModule,
+    CqcDashboardModule,
+    CqcEvidencePackModule,
+    CqcNotificationsModule,
     SpecialistPathwaysModule,
     SafeguardingModule,
     CrmModule,
@@ -308,6 +324,9 @@ import { JobsModule } from './jobs/jobs.module';
     EmployeeHoursApprovalsModule,
     DevToolsModule,
     BillingModule,
+    ServiceUserBillingSetupModule,
+    CareStartReadinessModule,
+    ApprovalsModule,
     EmployeeAppModule,
     EcmModule,
     PayrollModule,
@@ -329,6 +348,8 @@ import { JobsModule } from './jobs/jobs.module';
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
     },
+    // Logs each service user record a temporary inspector opens (data access log, VIEW).
+    { provide: APP_INTERCEPTOR, useClass: InspectorViewAuditInterceptor },
   ],
 })
 export class AppModule {}

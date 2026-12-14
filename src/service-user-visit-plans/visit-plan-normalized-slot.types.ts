@@ -10,6 +10,8 @@ export type NormalizedVisitPlanSlot = {
   requiredCarers: number;
   isEnabled: boolean;
   medicationRoundCode: string | null;
+  /** The visit's own name (e.g. "Morning call" from the quote); null = the time slot's name. */
+  visitName: string | null;
   notes: string;
   sortOrder: number;
   slotKind: VisitPlanSlotKind;

@@ -67,6 +67,9 @@ export type VisitCheckInMethodGrantDto = {
   carerNote: string | null;
   officeNote: string | null;
   officeReasonId: string | null;
+  /** RC2 / U10: the office reason, from the one manual-reason catalogue (null when none was given). */
+  officeReasonCode: string | null;
+  officeReasonLabel: string | null;
   latitude: number | null;
   longitude: number | null;
   accuracyMeters: number | null;
@@ -93,6 +96,7 @@ export function mapVisitCheckInMethodGrant(
     carerNote: string | null;
     officeNote: string | null;
     officeReasonId?: string | null;
+    officeReason?: { code: string; label: string } | null;
     latitude: unknown;
     longitude: unknown;
     accuracyMeters: unknown;
@@ -120,6 +124,8 @@ export function mapVisitCheckInMethodGrant(
     carerNote: row.carerNote,
     officeNote: row.officeNote,
     officeReasonId: row.officeReasonId ?? null,
+    officeReasonCode: row.officeReason?.code ?? null,
+    officeReasonLabel: row.officeReason?.label ?? null,
     latitude: toNullableNumber(row.latitude),
     longitude: toNullableNumber(row.longitude),
     accuracyMeters: toNullableNumber(row.accuracyMeters),

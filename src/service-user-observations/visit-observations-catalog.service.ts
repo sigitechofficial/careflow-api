@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { ObservationThresholdsService } from './observation-thresholds.service';
+import type { ThresholdRow } from './observation-classifier';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { formatHmUtc } from '../common/utils/operational-day.util';
@@ -8,6 +10,7 @@ import {
   VITAL_RANGE_TO_OBS_CODE,
   buildCatalogSections,
   buildObsBounds,
+  buildObsBoundsFromThresholds,
   buildObsFormForType,
   mobileTypeCode,
 } from '../employee-app/employee-app-observations.catalog';
@@ -18,6 +21,8 @@ import {
 import { formatSleepObservationValue } from './observation-sleep.catalog';
 import { formatAlignedCareValue } from './observation-align.catalog';
 import { formatClinicalObservationValue } from './observation-clinical.catalog';
+import { CareChartSummaryService } from './care-chart-summary.service';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 
 export type VisitObservationPhoto = {
   id: string;
@@ -45,6 +50,10 @@ export type VisitObservationRecordedRow = {
   unableReasonLabel: string | null;
   abnormal: boolean;
   critical: boolean;
+  /** OB1: true only when the server actually alerted the office about this reading. */
+  officeAlerted: boolean;
+  /** The server's words for the carer (what was flagged, what to do); null when normal. */
+  escalationMessage: string | null;
   recordedAt: string;
   deviceRecordedAt: string | null;
   time: string;
@@ -372,6 +381,9 @@ function mapObservationRow(
     unableReasonLabel: unableReasonLabel(resolvedUnable),
     abnormal: Boolean(payload.abnormal),
     critical: Boolean(payload.critical),
+    officeAlerted: payload.officeAlerted === true,
+    escalationMessage:
+      typeof payload.escalationMessage === 'string' ? payload.escalationMessage : null,
     recordedAt: row.recordedAt.toISOString(),
     deviceRecordedAt,
     time: clock,
@@ -399,6 +411,9 @@ function mapObservationRow(
             'unableReasonCode',
             'abnormal',
             'critical',
+            'serverSeverity',
+            'officeAlerted',
+            'escalationMessage',
             'deviceRecordedAt',
             'idempotencyKey',
             'scheduledJobId',
@@ -433,6 +448,8 @@ function mergeRecordingIntoDefinition(
     deviceRecordedAt: recording.deviceRecordedAt,
     abnormal: recording.abnormal,
     critical: recording.critical,
+    officeAlerted: recording.officeAlerted,
+    escalationMessage: recording.escalationMessage,
     observationId: recording.id,
   };
 }
@@ -441,11 +458,29 @@ function mergeRecordingIntoDefinition(
  * Shared Obs catalog + recorded-this-visit payload used by carer details API
  * and admin visit workspace Observations tab.
  */
+/** OB-V4: blood sugar timing choices (payload.timing). */
+export const GLUCOSE_TIMING_OPTIONS = [
+  { value: 'before_food', label: 'Before food' },
+  { value: 'after_food', label: 'After food' },
+  { value: 'fasting', label: 'Fasting' },
+  { value: 'random', label: 'Random' },
+];
+
 @Injectable()
 export class VisitObservationsCatalogService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly thresholds?: ObservationThresholdsService,
+    @Optional() private readonly charts?: CareChartSummaryService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
+  ) {}
 
   async buildCatalogPayload(serviceUserId: string) {
+    // OB-V4: whether blood sugar needs its timing (OBS_GLUCOSE_TIMING, per client), sent with the definition.
+    const glucoseTimingRequired =
+      (this.carePolicies
+        ? await this.carePolicies.value<string>('OBS_GLUCOSE_TIMING', { serviceUserId })
+        : 'REQUIRED') === 'REQUIRED';
     const [types, vitalRanges, wellbeingDimensions, previousByType] = await Promise.all([
       this.prisma.observationType.findMany({
         where: { isActive: true },
@@ -501,12 +536,44 @@ export class VisitObservationsCatalogService {
     const definitionsByTypeCode: Record<string, Record<string, unknown>> = {};
     const optional: Array<Record<string, unknown>> = [];
 
+    // OB-V2: the same ranges that grade the reading on the server (client over organisation).
+    const thresholdsByType = new Map<string, ThresholdRow[]>(
+      this.thresholds
+        ? await Promise.all(
+            types.map(
+              async (t) =>
+                [t.code.toUpperCase(), await this.thresholds!.thresholdsFor(t.id, serviceUserId)] as const,
+            ),
+          )
+        : [],
+    );
+
+    // FL3 / BW2: the day's fluid total and target, and days since the bowels were opened.
+    const [dailyFluid, bowelSummary] = this.charts
+      ? await Promise.all([
+          this.charts.dailyFluid(serviceUserId),
+          this.charts.bowel(serviceUserId),
+        ])
+      : [null, null];
+
     for (const type of types) {
       const code = type.code.toUpperCase();
       const typeCode = mobileTypeCode(code);
       const range = rangeByObsCode.get(code);
       const unit = range?.unit ?? type.unitLabel ?? null;
-      const bounds = buildObsBounds({
+      const ranges = thresholdsByType.get(code) ?? [];
+      const primaryRow = ranges.find((r) => r.field === (code === 'BLOOD_PRESSURE' ? 'systolic' : 'value'));
+      const diastolicRow = ranges.find((r) => r.field === 'diastolic');
+      const bounds = primaryRow
+        ? buildObsBoundsFromThresholds({
+            unit,
+            primary: primaryRow,
+            secondary:
+              code === 'BLOOD_PRESSURE' && diastolicRow
+                ? { key: 'diastolic', label: 'Diastolic', unit: range?.diastolic?.unit ?? unit, row: diastolicRow }
+                : null,
+          })
+        : buildObsBounds({
         unit,
         minAccepted: range?.min ?? null,
         maxAccepted: range?.max ?? null,
@@ -544,6 +611,17 @@ export class VisitObservationsCatalogService {
         bounds,
         wellbeingDimensions: code === 'WELLBEING' ? wellbeingForForm : undefined,
       });
+      const isGlucose = code === 'BLOOD_SUGAR' || code === 'BLOOD_GLUCOSE';
+      if (isGlucose && !form.fields.some((f) => f.key === 'timing')) {
+        form.fields.push({
+          key: 'timing',
+          label: 'Timing',
+          inputType: 'select',
+          required: glucoseTimingRequired,
+          options: GLUCOSE_TIMING_OPTIONS,
+          payloadPath: 'timing',
+        });
+      }
 
       const previous = previousByType.get(code);
       const definition = {
@@ -570,7 +648,12 @@ export class VisitObservationsCatalogService {
         previousRecordedAt: previous?.recordedAt ?? null,
         previousNotes: previous?.notes ?? null,
         allowsUnableToRecord: true,
-        allowsMultipleReadings: Boolean(type.usesNews2),
+        // FL2: per type (each drink, each turn); office-editable in Settings › Observation ranges.
+        allowsMultipleReadings: type.allowsMultipleReadings,
+        dailySummary:
+          code === 'FLUID_MONITOR' ? dailyFluid : code === 'BOWEL_MOVEMENT' ? bowelSummary : null,
+        /** OB-V4: blood sugar timing; required when OBS_GLUCOSE_TIMING says so (the server refuses a missing one). */
+        glucoseTiming: isGlucose ? { required: glucoseTimingRequired, options: GLUCOSE_TIMING_OPTIONS } : null,
         requiresNotesWhenAbnormal: form.requiresNotesWhenAbnormal,
         requiresNotesWhenCritical: form.requiresNotesWhenCritical,
         isOutstanding: false,
@@ -613,7 +696,7 @@ export class VisitObservationsCatalogService {
         criticalMin: bounds.criticalMin,
         criticalMax: bounds.criticalMax,
         allowsUnableToRecord: true,
-        allowsMultipleReadings: Boolean(type.usesNews2),
+        allowsMultipleReadings: type.allowsMultipleReadings,
         done: false,
         outcomeCode: null,
         currentValue: null,

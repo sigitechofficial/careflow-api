@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { reconcileEmarPromptsAfterMedicationChange } from '../visit-tasks/visit-task-emar-prompt.sync';
 import { MedicationKind, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -10,6 +11,7 @@ import { assertServiceUserExists } from '../medications/medication.asserts';
 import { CreateMedicationScheduleDto } from './dto/create-medication-schedule.dto';
 import { UpdateMedicationScheduleDto } from './dto/update-medication-schedule.dto';
 import { MedicationSchedulePreviewDto } from './dto/medication-schedule-preview.dto';
+import { assertDosesCovered, assessVisitCoverage } from './medication-visit-coverage.util';
 import {
   computeSchedulePreview,
   defaultPreviewEndDate,
@@ -22,6 +24,8 @@ const scheduleInclude = {
 
 @Injectable()
 export class MedicationSchedulesService {
+  private readonly logger = new Logger(MedicationSchedulesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
@@ -36,6 +40,40 @@ export class MedicationSchedulesService {
       throw new BadRequestException('Schedules apply to regular medications only');
     }
     return med;
+  }
+
+  /**
+   * JRY-144: a dose time added or moved here must fall in a visit, or the user says how it will be
+   * given. The resolution is kept on the medicine, as when the medicine is saved with its times.
+   */
+  private async gateDoseCoverage(
+    serviceUserId: string,
+    med: { id: string; medicationKind: MedicationKind },
+    dueTime: string | undefined,
+    daysOfWeek: string[] | undefined,
+    dto: { doseCoverageResolution?: string; doseCoverageNote?: string },
+  ) {
+    if (!dueTime) return null;
+    const coverage = await assertDosesCovered(this.prisma, {
+      serviceUserId,
+      medicationKind: med.medicationKind,
+      doses: [{ dueTime, daysOfWeek }],
+      resolution: dto.doseCoverageResolution,
+      note: dto.doseCoverageNote,
+    });
+    if (coverage.resolution) {
+      await this.prisma.serviceUserMedication.update({
+        where: { id: med.id },
+        data: { doseCoverageResolution: coverage.resolution, doseCoverageNote: coverage.note },
+      });
+    }
+    return coverage;
+  }
+
+  private coverageAudit(coverage: Awaited<ReturnType<typeof assertDosesCovered>> | null) {
+    return coverage?.uncoveredCount
+      ? { notOnAVisit: coverage.uncoveredSummary, resolution: coverage.resolution, note: coverage.note }
+      : undefined;
   }
 
   private validateDates(start?: string | null, end?: string | null) {
@@ -68,6 +106,15 @@ export class MedicationSchedulesService {
         daysOfWeek: s.daysOfWeek ?? [],
       };
     });
+    // JRY-144: which visit each dose attaches to, from the person's active visit plan.
+    const visitCoverage =
+      (dto.medicationKind ?? MedicationKind.REGULAR) === MedicationKind.PRN
+        ? null
+        : await assessVisitCoverage(
+            this.prisma,
+            serviceUserId,
+            dto.schedules.map((s) => ({ dueTime: s.dueTime, daysOfWeek: s.daysOfWeek })),
+          );
     const data = computeSchedulePreview({
       startDate: dto.startDate,
       endDate,
@@ -78,7 +125,7 @@ export class MedicationSchedulesService {
       monthlyAnchorToStartDate: dto.monthlyAnchorToStartDate,
       schedules,
     });
-    return { data };
+    return { data: { ...data, visitCoverage } };
   }
 
   async list(serviceUserId: string, medicationId: string) {
@@ -99,8 +146,9 @@ export class MedicationSchedulesService {
     meta: RequestAuditMeta,
   ) {
     await assertServiceUserExists(this.prisma, serviceUserId);
-    await this.ensureMedication(serviceUserId, medicationId);
+    const med = await this.ensureMedication(serviceUserId, medicationId);
     this.validateDates(dto.startDate, dto.endDate);
+    const coverage = await this.gateDoseCoverage(serviceUserId, med, dto.dueTime, dto.daysOfWeek, dto);
     const created = await this.prisma.medicationSchedule.create({
       data: {
         serviceUserMedicationId: medicationId,
@@ -125,9 +173,10 @@ export class MedicationSchedulesService {
       recordType: 'MedicationSchedule',
       recordId: created.id,
       newValues: auditSnapshot(created),
-      metadata: { serviceUserId, medicationId },
+      metadata: { serviceUserId, medicationId, doseCoverage: this.coverageAudit(coverage) },
       ...meta,
     });
+    await reconcileEmarPromptsAfterMedicationChange(this.prisma, serviceUserId, userId, this.logger);
     return created;
   }
 
@@ -146,6 +195,16 @@ export class MedicationSchedulesService {
     });
     if (!existing) throw new NotFoundException('Schedule not found');
     this.validateDates(dto.startDate ?? existing.startDate?.toISOString(), dto.endDate ?? existing.endDate?.toISOString());
+    const coverage =
+      dto.dueTime !== undefined || dto.daysOfWeek !== undefined
+        ? await this.gateDoseCoverage(
+            serviceUserId,
+            await this.ensureMedication(serviceUserId, medicationId),
+            dto.dueTime ?? (existing.dueTime ? String(existing.dueTime) : undefined),
+            dto.daysOfWeek ?? existing.daysOfWeek,
+            dto,
+          )
+        : null;
     const updated = await this.prisma.medicationSchedule.update({
       where: { id: scheduleId },
       data: {
@@ -170,8 +229,10 @@ export class MedicationSchedulesService {
       recordId: scheduleId,
       oldValues: auditSnapshot(existing),
       newValues: auditSnapshot(updated),
+      metadata: { serviceUserId, medicationId, doseCoverage: this.coverageAudit(coverage) },
       ...meta,
     });
+    await reconcileEmarPromptsAfterMedicationChange(this.prisma, serviceUserId, userId, this.logger);
     return updated;
   }
 
@@ -195,6 +256,7 @@ export class MedicationSchedulesService {
       oldValues: auditSnapshot(existing),
       ...meta,
     });
+    await reconcileEmarPromptsAfterMedicationChange(this.prisma, serviceUserId, userId, this.logger);
     return { id: scheduleId, deleted: true };
   }
 }

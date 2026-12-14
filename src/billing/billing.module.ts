@@ -1,3 +1,4 @@
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
 import { ServiceUserHoursModule } from '../service-user-hours/service-user-hours.module';
 import { InvoiceTimebankService } from './invoice-timebank.service';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module';
@@ -14,6 +15,8 @@ import { VisitReconciliationsController } from './visit-reconciliations.controll
 import { PayrollRunsController } from './payroll-runs.controller';
 import { InvoiceRunsController } from './invoice-runs.controller';
 import { PaymentsController } from './payments.controller';
+import { InvoiceCorrectionsController } from './invoice-corrections.controller';
+import { InvoiceCorrectionsService } from './invoice-corrections.service';
 import { EmployeePayoutsController } from './employee-payouts.controller';
 import { PayCardsService, ChargeCardsService } from './billing-cards.service';
 import { FundingContractsService } from './funding-contracts.service';
@@ -23,9 +26,12 @@ import { InvoiceRunsService } from './invoice-runs.service';
 import { PaymentsService } from './payments.service';
 import { EmployeePayoutsService } from './employee-payouts.service';
 import { EmployeePayoutAutoJob } from './employee-payout-auto.job';
+import { InvoiceRunCalculationRecoveryJob } from './invoice-run-calculation-recovery.job';
 
 import { BankHolidaysController, WageTypesController } from './wage-types.controller';
 import { WageTypesService } from './wage-types.service';
+import { MinimumWageRatesController } from './minimum-wage-rates.controller';
+import { MinimumWageRatesService } from './minimum-wage-rates.service';
 import { PayItemsService } from './pay-items.service';
 import { PayItemsController } from './pay-items.controller';
 import { TravelIntervalsService } from './travel-intervals.service';
@@ -49,6 +55,7 @@ import { MileageRatesService } from './mileage-rates.service';
     AuditLogsModule,
     TravelRoutesModule,
     ServiceUserHoursModule,
+    CarePoliciesModule,
   ],
   controllers: [
     PayCardsController,
@@ -59,8 +66,10 @@ import { MileageRatesService } from './mileage-rates.service';
     PayrollRunsController,
     InvoiceRunsController,
     PaymentsController,
+    InvoiceCorrectionsController,
     EmployeePayoutsController,
     WageTypesController,
+    MinimumWageRatesController,
     BankHolidaysController,
     MileageRatesController,
     PayItemsController,
@@ -78,9 +87,12 @@ import { MileageRatesService } from './mileage-rates.service';
     InvoiceRunsService,
     InvoiceTimebankService,
     PaymentsService,
+    InvoiceCorrectionsService,
     EmployeePayoutsService,
     EmployeePayoutAutoJob,
+    InvoiceRunCalculationRecoveryJob,
     WageTypesService,
+    MinimumWageRatesService,
     BankHolidaysService,
     MileageRatesService,
     PayItemsService,

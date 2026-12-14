@@ -6,6 +6,7 @@ import {
   validatePattern,
   type QuotePatternInput,
   type QuotePricingContext,
+  calendarMonthEstimateLabel,
 } from './quote-pricing.util';
 
 /** £30 per carer per hour, typed on the quote. */
@@ -598,5 +599,18 @@ describe('total amount quotes (typed weekly total)', () => {
       null,
     );
     expect(funded.clientWeeklyLiability).toBe(150);
+  });
+});
+
+describe('C10: the quote email names the month it estimates', () => {
+  it('a mid-month start is priced on the first full month, and says so', () => {
+    expect(calendarMonthEstimateLabel('2027-02', '2027-01-05')).toBe(
+      'Calendar month estimate: February 2027, the first full month of care (care starts 5 January 2027)',
+    );
+  });
+  it('a start on the 1st is that month', () => {
+    expect(calendarMonthEstimateLabel('2027-03', '2027-03-01')).toBe(
+      'Calendar month estimate: March 2027, the first full month of care',
+    );
   });
 });

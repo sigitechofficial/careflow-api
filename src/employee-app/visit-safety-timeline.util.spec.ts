@@ -22,7 +22,7 @@ describe('visit safety Log rows', () => {
       sourceType: 'check_in',
       sourceId: 'arrival:e1',
       title: 'On arrival: Found on the floor',
-      detail: 'Person seen: yes\nGot in using the key safe\nNeeds a manager to review this visit',
+      detail: 'Got in using the key safe\nNeeds a manager to review this visit',
       tone: 'danger',
     });
   });

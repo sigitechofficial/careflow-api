@@ -11,6 +11,6 @@ import { ServiceUserCalendarNotificationHook } from './service-user-calendar-not
   imports: [PrismaModule, AuditLogsModule, NotificationsModule],
   controllers: [ServiceUserGlobalCalendarController, ServiceUserCalendarController],
   providers: [ServiceUserCalendarService, ServiceUserCalendarNotificationHook],
-  exports: [ServiceUserCalendarService],
+  exports: [ServiceUserCalendarService, ServiceUserCalendarNotificationHook],
 })
 export class ServiceUserCalendarModule {}

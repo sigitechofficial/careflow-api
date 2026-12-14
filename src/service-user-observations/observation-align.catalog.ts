@@ -1,3 +1,15 @@
+import {
+  BOWEL_AMOUNT,
+  BOWEL_BLOOD,
+  BOWEL_COLOUR,
+  bowelPayloadProblem,
+} from './observation-bowel.util';
+
+const optionLabel = (options: ReadonlyArray<AlignOption>, raw: unknown): string | null => {
+  const v = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  return v ? (options.find((o) => o.value === v)?.label ?? v.replace(/_/g, ' ')) : null;
+};
+
 export type AlignOption = { value: string; label: string };
 
 const CONTINENCE_STATUS = ['CONTINENT', 'PAD_CHANGED', 'CATHETER_CARE', 'INCONTINENT'] as const;
@@ -6,7 +18,6 @@ const PEG_TUBE = ['PATENT', 'BLOCKED', 'DISLODGED', 'NOT_CHECKED'] as const;
 const PEG_SITE = ['INTACT', 'REDNESS', 'LEAKAGE', 'DISCHARGE'] as const;
 const SKIN_CONDITION = ['INTACT', 'REDNESS', 'BROKEN', 'DRY', 'RASH', 'PRESSURE_MARK'] as const;
 const BODY_MAP_CONDITION = ['INTACT', 'REDNESS', 'BLISTER', 'BROKEN', 'PRESSURE_ULCER'] as const;
-const BRISTOL = ['TYPE_1', 'TYPE_2', 'TYPE_3', 'TYPE_4', 'TYPE_5', 'TYPE_6', 'TYPE_7'] as const;
 const FALL_YN = ['YES', 'NO'] as const;
 const REPOSITION = ['LEFT', 'RIGHT', 'BACK', 'SITTING'] as const;
 const MEAL_AMOUNT = ['ALL', 'MOST', 'HALF', 'LITTLE', 'REFUSED'] as const;
@@ -53,8 +64,12 @@ export function validateAlignedCarePayload(typeCode: string, payload: Record<str
       requireCode(payload, 'condition', BODY_MAP_CONDITION, 'condition');
       return;
     case 'BOWEL_MOVEMENT':
-      requireCode(payload, 'bristol', BRISTOL, 'bristol');
+    {
+      // BW2: "no bowel movement" is a valid record; otherwise a Bristol type is required.
+      const problem = bowelPayloadProblem(payload);
+      if (problem) throw new Error(problem);
       return;
+    }
     case 'FALLS': {
       const occurred = asString(payload.fall_occurred);
       if (occurred && FALL_YN.includes(occurred as (typeof FALL_YN)[number])) return;
@@ -222,7 +237,17 @@ export function formatAlignedCareValue(
       pushLabeled(parts, 'Skin condition', payload.condition);
       break;
     case 'BOWEL_MOVEMENT':
-      push(parts, payload.bristol ?? payload.bowelType);
+      if ((typeof payload.opened === 'string' ? payload.opened.toUpperCase() : '') === 'NO') {
+        parts.push('No bowel movement');
+      } else {
+        push(parts, payload.bristol ?? payload.bowelType);
+        const amount = optionLabel(BOWEL_AMOUNT, payload.amount);
+        const blood = optionLabel(BOWEL_BLOOD, payload.blood);
+        const colour = optionLabel(BOWEL_COLOUR, payload.colour);
+        if (amount) parts.push(`Amount: ${amount}`);
+        if (blood) parts.push(blood);
+        if (colour) parts.push(`Colour: ${colour}`);
+      }
       pushLabeled(parts, 'Continence', payload.continence);
       break;
     case 'FALLS': {

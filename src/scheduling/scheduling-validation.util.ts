@@ -1,7 +1,7 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException, ConflictException } from '@nestjs/common';
 
 type PrismaClientLike = {
-  serviceUser: { findFirst: (args: unknown) => Promise<{ id: string } | null> };
+  serviceUser: { findFirst: (args: unknown) => Promise<{ id: string; status?: { code: string } | null } | null> };
   scheduleBatch: { findFirst: (args: unknown) => Promise<{ id: string } | null> };
   scheduleArea: { findFirst: (args: unknown) => Promise<{ id: string } | null> };
   scheduleRun: { findFirst: (args: unknown) => Promise<{ id: string } | null> };
@@ -28,14 +28,23 @@ export function parseIsoDateTime(value: string, field: string): Date {
   return dt;
 }
 
+/**
+ * The person exists, receives care and may be put on the rota: never Pre-admission (RP-12), nor
+ * Deceased / Discharged / Inactive (not active). Care-start gates are checked by the services that
+ * create visits (CareStartReadinessService.assertCanRoster).
+ */
 export async function ensureActiveServiceUser(
   prisma: PrismaClientLike,
   serviceUserId: string,
 ): Promise<void> {
   const su = await prisma.serviceUser.findFirst({
     where: { id: serviceUserId, deletedAt: null, isActive: true },
+    select: { id: true, status: { select: { code: true } } },
   });
   if (!su) throw new NotFoundException('Service user not found or inactive');
+  if (su.status?.code === 'PRE_ADMISSION') {
+    throw new ConflictException('This person is Pre-admission: make them active before putting visits on the rota');
+  }
 }
 
 export async function ensureScheduleBatch(

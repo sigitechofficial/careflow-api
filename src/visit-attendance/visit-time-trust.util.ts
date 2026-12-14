@@ -110,7 +110,8 @@ export function resolveTrustedCompletionTimes(input: {
     const gap = minutesApart(now, reportedEnd);
     if (gap > tolerance) {
       reviewReasons.push(
-        `Finish time was reported by the carer ${gap} minutes before the server received the completion.`,
+        // RT10: a long gap is usually a visit left open and closed later with "When did you leave?".
+        `Finish time was entered by the carer ${gap >= 120 ? `${Math.round(gap / 6) / 10} hours` : `${gap} minutes`} before the server received the completion.`,
       );
     }
   }

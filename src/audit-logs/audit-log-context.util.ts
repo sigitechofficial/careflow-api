@@ -208,6 +208,8 @@ function buildSummaryText(
       : 'Medication restored from archive';
   }
 
+  // Nothing beyond the event itself: no summary line, so the audit log does not show the label twice.
+  if (!ctx.subject && !ctx.serviceUserName) return '';
   const parts: string[] = [ctx.eventLabel];
   if (ctx.subject) parts.push(`— ${ctx.subject}`);
   if (ctx.serviceUserName) parts.push(`for ${ctx.serviceUserName}`);

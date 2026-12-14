@@ -15,6 +15,7 @@ import { jobSkipped, jobSuccess, type JobOutcome } from '../jobs/job-run.types';
 
 const CLOSED_JOB: ScheduledJobStatus[] = [
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.CANCELLED,
   ScheduledJobStatus.CALLED_OFF,
   ScheduledJobStatus.MISSED,
@@ -24,6 +25,7 @@ const CLOSED_JOB: ScheduledJobStatus[] = [
 const STARTED_VISIT: ScheduledVisitStatus[] = [
   ScheduledVisitStatus.STARTED,
   ScheduledVisitStatus.COMPLETED,
+  ScheduledVisitStatus.NOT_DELIVERED,
   ScheduledVisitStatus.PARTIALLY_COMPLETED,
   ScheduledVisitStatus.MISSED,
   ScheduledVisitStatus.CANCELLED,

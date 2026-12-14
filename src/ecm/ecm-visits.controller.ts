@@ -1,15 +1,32 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { EcmFollowUpService } from './ecm-follow-up.service';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
-import { Permissions, AnyPermission } from '../common/decorators/permissions.decorator';
+import {
+  Permissions,
+  AnyPermission,
+} from '../common/decorators/permissions.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { EcmVisitsService } from './ecm-visits.service';
 import { EcmEvaluationService } from './ecm-evaluation.service';
 import { EcmExceptionsService } from './ecm-exceptions.service';
 import { EcmLiveDashboardQueryDto } from './dto/ecm-live-dashboard.dto';
-import { EcmVisitsTableQueryDto } from './dto/ecm-visits-table.dto';
+import {
+  EcmServiceUserVisitCountsQueryDto,
+  EcmServiceUserVisitPageQueryDto,
+  EcmVisitsTableQueryDto,
+} from './dto/ecm-visits-table.dto';
 import {
   AcknowledgeEcmExceptionDto,
   AllowVisitContinueDto,
@@ -18,6 +35,7 @@ import {
   CloseSosEcmExceptionDto,
   DecideCheckInMethodGrantDto,
   ResolveEcmExceptionDto,
+  AddEcmFollowUpDto,
 } from './dto/ecm-exception.dto';
 import { VisitAreaLockService } from './visit-area-lock.service';
 import { VisitCheckInMethodGrantService } from './visit-check-in-method-grant.service';
@@ -37,6 +55,9 @@ import { EcmAuditService } from './ecm-audit.service';
 import { EcmMissedTriageService } from './ecm-missed-triage.service';
 import { EcmThresholdLookupsService } from './ecm-threshold-lookups.service';
 import { UpdateEcmThresholdLookupDto } from './dto/update-ecm-threshold-lookup.dto';
+
+/** A planned-day query value (YYYY-MM-DD). */
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 @ApiTags('ECM')
 @ApiBearerAuth()
@@ -58,6 +79,7 @@ export class EcmVisitsController {
     private readonly thresholdLookups: EcmThresholdLookupsService,
     private readonly areaLocks: VisitAreaLockService,
     private readonly checkInMethodGrants: VisitCheckInMethodGrantService,
+    private readonly followUps: EcmFollowUpService,
   ) {}
 
   @Get('health')
@@ -68,9 +90,16 @@ export class EcmVisitsController {
   }
 
   @Get('threshold-lookups')
-  @AnyPermission('ecm.read', 'ecm.monitor', 'ecm.settings.manage', 'lookups.read', 'lookups.manage')
+  @AnyPermission(
+    'ecm.read',
+    'ecm.monitor',
+    'ecm.settings.manage',
+    'lookups.read',
+    'lookups.manage',
+  )
   @ApiOperation({
-    summary: 'ECM categorization threshold lookups (Due now, Late, Missed, geofence, …)',
+    summary:
+      'ECM categorization threshold lookups (Due now, Late, Missed, geofence, …)',
   })
   async listThresholdLookups() {
     return { data: await this.thresholdLookups.list() };
@@ -89,7 +118,8 @@ export class EcmVisitsController {
   @Get('reports/graph-dashboard')
   @AnyPermission('ecm.read', 'ecm.monitor', 'ecm.reports.export')
   @ApiOperation({
-    summary: 'Graph-first ECM analytics aggregates (first-8 charts + drill-down visits)',
+    summary:
+      'Graph-first ECM analytics aggregates (first-8 charts + drill-down visits)',
   })
   graphDashboard(
     @CurrentUser() user: RequestUser,
@@ -111,7 +141,9 @@ export class EcmVisitsController {
 
   @Get('reports/daily-operations')
   @AnyPermission('ecm.read', 'ecm.monitor', 'ecm.reports.export')
-  @ApiOperation({ summary: 'Daily ECM operations report with KPI numerator/denominator' })
+  @ApiOperation({
+    summary: 'Daily ECM operations report with KPI numerator/denominator',
+  })
   dailyOps(
     @CurrentUser() user: RequestUser,
     @Query('date') date?: string,
@@ -138,7 +170,9 @@ export class EcmVisitsController {
 
   @Get('reports/compliance')
   @AnyPermission('ecm.read', 'ecm.reports.export')
-  @ApiOperation({ summary: 'ECM compliance report with confidence integrity metrics' })
+  @ApiOperation({
+    summary: 'ECM compliance report with confidence integrity metrics',
+  })
   compliance(
     @CurrentUser() user: RequestUser,
     @Query('date') date?: string,
@@ -183,9 +217,37 @@ export class EcmVisitsController {
     return this.visits.getVisitsTable(query, user);
   }
 
+  @Get('visits/service-user/counts')
+  @AnyPermission('ecm.read', 'ecm.monitor')
+  @ApiOperation({
+    summary:
+      'SU Visits tab: All / Completed / Upcoming / In progress / Past counts (read-only)',
+  })
+  serviceUserVisitCounts(
+    @CurrentUser() user: RequestUser,
+    @Query() query: EcmServiceUserVisitCountsQueryDto,
+  ) {
+    return this.visits.getServiceUserVisitCounts(query, user);
+  }
+
+  @Get('visits/service-user')
+  @AnyPermission('ecm.read', 'ecm.monitor')
+  @ApiOperation({
+    summary:
+      'SU Visits tab: one page of ECM visit rows, newest first (read-only)',
+  })
+  serviceUserVisitPage(
+    @CurrentUser() user: RequestUser,
+    @Query() query: EcmServiceUserVisitPageQueryDto,
+  ) {
+    return this.visits.getServiceUserVisitPage(query, user);
+  }
+
   @Get('visits/:jobId/schedule-history')
   @AnyPermission('ecm.read', 'ecm.monitor')
-  @ApiOperation({ summary: 'Original vs revised schedule version history (GAP1)' })
+  @ApiOperation({
+    summary: 'Original vs revised schedule version history (GAP1)',
+  })
   async scheduleHistory(
     @CurrentUser() user: RequestUser,
     @Param('jobId') jobId: string,
@@ -197,15 +259,23 @@ export class EcmVisitsController {
   @Get('visits/:jobId/audit')
   @AnyPermission('ecm.read', 'ecm.monitor')
   @ApiOperation({ summary: 'Immutable ECM audit trail for a visit' })
-  async auditTrail(@CurrentUser() user: RequestUser, @Param('jobId') jobId: string) {
+  async auditTrail(
+    @CurrentUser() user: RequestUser,
+    @Param('jobId') jobId: string,
+  ) {
     await this.visits.assertJobAccessible(user, jobId);
     return this.audit.listForJob(jobId);
   }
 
   @Get('visits/:jobId/sos')
   @AnyPermission('ecm.read', 'ecm.monitor', 'ecm.exceptions.manage')
-  @ApiOperation({ summary: 'Carer SOS alerts for a visit, including closed outcomes' })
-  async listVisitSos(@CurrentUser() user: RequestUser, @Param('jobId') jobId: string) {
+  @ApiOperation({
+    summary: 'Carer SOS alerts for a visit, including closed outcomes',
+  })
+  async listVisitSos(
+    @CurrentUser() user: RequestUser,
+    @Param('jobId') jobId: string,
+  ) {
     await this.visits.assertJobAccessible(user, jobId);
     return this.exceptions.listSosForVisit(jobId);
   }
@@ -223,7 +293,9 @@ export class EcmVisitsController {
 
   @Post('visits/:jobId/notifications')
   @Permissions('ecm.exceptions.manage')
-  @ApiOperation({ summary: 'Record SU/family contact evidence (never a boolean flag)' })
+  @ApiOperation({
+    summary: 'Record SU/family contact evidence (never a boolean flag)',
+  })
   createNotification(
     @Param('jobId') jobId: string,
     @CurrentUser() user: RequestUser,
@@ -262,7 +334,9 @@ export class EcmVisitsController {
 
   @Post('visits/:jobId/amend-attendance')
   @Permissions('ecm.attendance.amend')
-  @ApiOperation({ summary: 'Amend attendance with reason; original events preserved' })
+  @ApiOperation({
+    summary: 'Amend attendance with reason; original events preserved',
+  })
   amendAttendance(
     @Param('jobId') jobId: string,
     @CurrentUser() user: RequestUser,
@@ -344,15 +418,20 @@ export class EcmVisitsController {
 
   @Patch('visits/:jobId/missed-triage')
   @Permissions('ecm.exceptions.manage')
-  @ApiOperation({ summary: 'Missed-visit triage: potential → confirmed / false alert / disputed' })
+  @ApiOperation({
+    summary:
+      'Missed-visit triage: potential → confirmed / false alert / disputed',
+  })
   missedTriageAction(
     @Param('jobId') jobId: string,
     @CurrentUser() user: RequestUser,
     @Body() dto: MissedTriageDto,
   ) {
-    return this.visits.assertJobAccessible(user, jobId).then(() =>
-      this.missedTriage.applyTriage(jobId, user.id, dto.outcome, dto.note),
-    );
+    return this.visits
+      .assertJobAccessible(user, jobId)
+      .then(() =>
+        this.missedTriage.applyTriage(jobId, user.id, dto.outcome, dto.note),
+      );
   }
 
   @Get('visits/:jobId')
@@ -365,7 +444,10 @@ export class EcmVisitsController {
   @Post('visits/:jobId/evaluate')
   @Permissions('ecm.monitor')
   @ApiOperation({ summary: 'Force re-evaluate ECM timing for a scheduled job' })
-  async reevaluate(@CurrentUser() user: RequestUser, @Param('jobId') jobId: string) {
+  async reevaluate(
+    @CurrentUser() user: RequestUser,
+    @Param('jobId') jobId: string,
+  ) {
     await this.visits.assertJobAccessible(user, jobId);
     const result = await this.evaluation.evaluateJob(jobId);
     return {
@@ -394,6 +476,35 @@ export class EcmVisitsController {
     );
   }
 
+  @Get('exception-queue')
+  @AnyPermission('ecm.read', 'ecm.monitor', 'ecm.exceptions.manage')
+  @ApiOperation({
+    summary: 'Open ECM alerts grouped by visit, paged per visit (A3)',
+    description:
+      'One item per visit with every open alert on it (tags, counts, most urgent first). Visits are ordered by their most urgent alert, then response overdue, then newest.',
+  })
+  listExceptionQueue(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('serviceUserId') serviceUserId?: string,
+    @Query('locationId') locationId?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('tag') tag?: string,
+    @Query('focusJobId') focusJobId?: string,
+  ) {
+    return this.exceptions.listQueueByVisit({
+      tag: tag?.trim() || undefined,
+      focusJobId: focusJobId?.trim() || undefined,
+      dateFrom: ISO_DAY.test(dateFrom ?? '') ? dateFrom : undefined,
+      dateTo: ISO_DAY.test(dateTo ?? '') ? dateTo : undefined,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
+      serviceUserId: serviceUserId?.trim() || undefined,
+      locationId: locationId?.trim() || undefined,
+    });
+  }
+
   @Patch('exceptions/:id/acknowledge')
   @Permissions('ecm.exceptions.manage')
   @ApiOperation({ summary: 'Acknowledge an ECM exception' })
@@ -414,6 +525,24 @@ export class EcmVisitsController {
     @Body() dto: ResolveEcmExceptionDto,
   ) {
     return this.exceptions.resolve(id, user.id, dto.reasonCode, dto.note);
+  }
+
+  @Get('exceptions/:id/follow-ups')
+  @AnyPermission('ecm.read', 'ecm.monitor', 'ecm.exceptions.manage')
+  @ApiOperation({ summary: 'Follow-up steps logged on an alert, and the steps that can be logged (RC1)' })
+  listFollowUps(@Param('id') id: string) {
+    return this.followUps.list(id);
+  }
+
+  @Post('exceptions/:id/follow-ups')
+  @Permissions('ecm.exceptions.manage')
+  @ApiOperation({ summary: 'Log a follow-up step on an "Unable to start" alert (RC1)' })
+  addFollowUp(
+    @Param('id') id: string,
+    @CurrentUser() user: RequestUser,
+    @Body() dto: AddEcmFollowUpDto,
+  ) {
+    return this.followUps.add(id, user.id, dto);
   }
 
   @Patch('exceptions/:id/close')

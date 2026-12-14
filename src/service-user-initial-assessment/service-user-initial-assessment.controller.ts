@@ -21,13 +21,16 @@ import { existsSync, mkdirSync } from 'fs';
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
-import { AnyPermission } from '../common/decorators/permissions.decorator';
+import { AnyPermission, Permissions } from '../common/decorators/permissions.decorator';
+import { KEY_SAFE_REVEAL_PERMISSION } from '../service-user-addresses/key-safe.util';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserInitialAssessmentService } from './service-user-initial-assessment.service';
 import { PatchServiceUserInitialAssessmentDto } from './dto/patch-service-user-initial-assessment.dto';
-import { uploadPath } from '../common/utils/upload-path.util';
+import { uploadPath, uuidUploadFileName } from '../common/utils/upload-path.util';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 function pictureUploadRoot() {
   return uploadPath('service-users', 'initial-assessment', 'pictures');
@@ -62,8 +65,7 @@ function pictureMulterOptions() {
         cb(null, ensurePictureDir());
       },
       filename: (_req: unknown, file: Express.Multer.File, cb: (e: Error | null, name: string) => void) => {
-        const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-        cb(null, `initial-assessment-${unique}${extname(file.originalname)}`);
+        cb(null, uuidUploadFileName(file.originalname));
       },
     }),
     limits: { fileSize: pictureMaxBytes() },
@@ -73,16 +75,25 @@ function pictureMulterOptions() {
 
 @ApiTags('Service User Initial Assessment')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/initial-assessment')
 export class ServiceUserInitialAssessmentController {
   constructor(private readonly service: ServiceUserInitialAssessmentService) {}
 
+  @Post('door-code/reveal')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(KEY_SAFE_REVEAL_PERMISSION)
+  @ApiOperation({ summary: 'Show the legacy assessment door code in plain text (key-safe reveal permission; logged)' })
+  revealDoorCode(@CurrentUser() user: RequestUser, @Param('id') serviceUserId: string, @Req() req: Request) {
+    return this.service.revealDoorCode(user, serviceUserId, getRequestAuditMeta(req));
+  }
+
   @Get()
   @AnyPermission('service_users.initial_assessment.read', 'service_users.read')
   @ApiOperation({ summary: 'Initial assessment for a service user' })
-  get(@Param('id') serviceUserId: string) {
-    return this.service.get(serviceUserId);
+  get(@CurrentUser() user: RequestUser, @Param('id') serviceUserId: string) {
+    return this.service.get(user, serviceUserId);
   }
 
   @Patch()
@@ -94,7 +105,7 @@ export class ServiceUserInitialAssessmentController {
     @Body() dto: PatchServiceUserInitialAssessmentDto,
     @Req() req: Request,
   ) {
-    return this.service.patch(user.id, serviceUserId, dto, getRequestAuditMeta(req));
+    return this.service.patch(user, serviceUserId, dto, getRequestAuditMeta(req));
   }
 
   @Post('picture')
@@ -114,6 +125,6 @@ export class ServiceUserInitialAssessmentController {
     @Req() req: Request,
   ) {
     if (!file) throw new BadRequestException('File is required');
-    return this.service.uploadPicture(user.id, serviceUserId, file, getRequestAuditMeta(req));
+    return this.service.uploadPicture(user, serviceUserId, file, getRequestAuditMeta(req));
   }
 }

@@ -20,10 +20,13 @@ import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserCommunicationNotesService } from './service-user-communication-notes.service';
 import { CreateCommunicationNoteDto } from './dto/create-communication-note.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Communication Notes')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/communication-notes')
 export class ServiceUserCommunicationNotesController {
   constructor(private readonly service: ServiceUserCommunicationNotesService) {}

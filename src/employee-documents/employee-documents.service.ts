@@ -24,11 +24,31 @@ export class EmployeeDocumentsService {
       orderBy: { uploadedDate: 'desc' },
       include: { complianceType: { select: { id: true, name: true } } },
     });
-    return { data: docs };
+    // "Edited on … by …" (1 Dec 2026): updatedById is only set by an office edit, so it marks an edited document.
+    const editorIds = [...new Set(docs.map((d) => d.updatedById).filter(Boolean))] as string[];
+    const editors = editorIds.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: editorIds } },
+          select: { id: true, firstName: true, lastName: true },
+        })
+      : [];
+    const editorName = new Map(
+      editors.map((u) => [u.id, [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || null]),
+    );
+    return {
+      data: docs.map((d) => ({
+        ...d,
+        editedAt: d.updatedById ? d.updatedAt : null,
+        editedByName: d.updatedById ? (editorName.get(d.updatedById) ?? null) : null,
+      })),
+    };
   }
 
   async create(params: {
-    userId: string;
+    /** Office user; null when the carer uploads from the app (their portal account is not a staff user). */
+    userId: string | null;
+    /** Audit actor details for carer-app uploads (1 Dec 2026). */
+    auditMetadata?: Record<string, unknown>;
     employeeId: string;
     dto: CreateEmployeeDocumentDto;
     file: Express.Multer.File;
@@ -56,7 +76,7 @@ export class EmployeeDocumentsService {
       });
       await this.audit.logAudit({
         tx,
-        userId: params.userId,
+        userId: params.userId ?? undefined,
         module: AuditModule.EMPLOYEE_DOCUMENT,
         action: AuditAction.EMPLOYEE_DOCUMENT_UPLOADED,
         recordType: 'EmployeeDocument',
@@ -70,6 +90,7 @@ export class EmployeeDocumentsService {
         }),
         ipAddress: params.ipAddress ?? undefined,
         userAgent: params.userAgent ?? undefined,
+        ...(params.auditMetadata ? { metadata: params.auditMetadata } : {}),
       });
       return { message: 'Document uploaded', data: created };
     });

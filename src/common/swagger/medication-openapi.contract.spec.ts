@@ -1,5 +1,6 @@
+import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { DocumentBuilder, SwaggerModule, type OpenAPIObject } from '@nestjs/swagger';
 import { AppModule } from '../../app.module';
 import {
   MEDICATION_EVENT_CREATED_ENVELOPE_EXAMPLE,
@@ -49,17 +50,29 @@ function extractResponseExample(response: unknown): unknown {
   );
 }
 
-describe('Medication OpenAPI contract', () => {
-  it('documents critical medication paths with operation responses', async () => {
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    const app = moduleRef.createNestApplication();
-    await app.init();
+/** Booting the whole application takes far longer than Jest's 5 s default on a cold start. */
+const APP_BOOT_TIMEOUT_MS = 180_000;
 
-    const document = SwaggerModule.createDocument(
+describe('Medication OpenAPI contract', () => {
+  // The document is built once from the real AppModule and shared by every check below.
+  let app: INestApplication;
+  let document: OpenAPIObject;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication();
+    await app.init();
+    document = SwaggerModule.createDocument(
       app,
       new DocumentBuilder().setTitle('CareAdmin API').setVersion('1.0.0').addBearerAuth().build(),
     );
+  }, APP_BOOT_TIMEOUT_MS);
 
+  afterAll(async () => {
+    await app?.close();
+  }, APP_BOOT_TIMEOUT_MS);
+
+  it('documents critical medication paths with operation responses', async () => {
     for (const path of MEDICATION_PATHS) {
       expect(document.paths?.[path]).toBeDefined();
     }
@@ -71,19 +84,9 @@ describe('Medication OpenAPI contract', () => {
     const eventsPost = document.paths?.['/service-users/{id}/medication-events']?.post;
     expect(eventsPost?.responses?.['201'] ?? eventsPost?.responses?.['200']).toBeDefined();
 
-    await app.close();
   });
 
   it('documents medication pack paths with operation responses', async () => {
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    const app = moduleRef.createNestApplication();
-    await app.init();
-
-    const document = SwaggerModule.createDocument(
-      app,
-      new DocumentBuilder().setTitle('CareAdmin API').setVersion('1.0.0').addBearerAuth().build(),
-    );
-
     for (const path of MEDICATION_PACK_PATHS) {
       expect(document.paths?.[path]).toBeDefined();
     }
@@ -100,19 +103,9 @@ describe('Medication OpenAPI contract', () => {
     const exportParams = exportGet?.parameters ?? [];
     expect(exportParams.some(p => 'name' in p && p.name === 'packExportDetail')).toBe(true);
 
-    await app.close();
   });
 
   it('embeds golden examples on primary operations', async () => {
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    const app = moduleRef.createNestApplication();
-    await app.init();
-
-    const document = SwaggerModule.createDocument(
-      app,
-      new DocumentBuilder().setTitle('CareAdmin API').setVersion('1.0.0').addBearerAuth().build(),
-    );
-
     const regular200 =
       document.paths?.['/service-users/{id}/medication-chart/regular']?.get?.responses?.['200'];
     expect(extractResponseExample(regular200)).toEqual(MEDICATION_REGULAR_CHART_ENVELOPE_EXAMPLE);
@@ -133,6 +126,5 @@ describe('Medication OpenAPI contract', () => {
       ];
     expect(extractResponseExample(publish201)).toEqual(MEDICATION_PACK_PUBLISH_ENVELOPE_EXAMPLE);
 
-    await app.close();
   });
 });

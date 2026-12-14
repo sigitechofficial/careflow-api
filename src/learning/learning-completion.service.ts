@@ -269,6 +269,8 @@ export class LearningCompletionService {
           ...(late ? { completedLate: true } : {}),
         },
       });
+      // Its due / overdue / outcome notices are answered (late completion sends its own notice next).
+      if (firstTime && !late) await this.notifications?.assignmentSettled(assignmentId, 'Course completed').catch(() => undefined);
       if (late && assignment.employeeId) {
         await this.notifications
           ?.notifyCompletedLate({

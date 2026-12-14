@@ -2,12 +2,34 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { MailService } from '../../../mail/mail.service';
 import { CompanyProfileService } from '../../../company-profile/company-profile.service';
-import { buildOfferEmail, buildRejectionEmail, type RejectionPoint } from './candidate-email.util';
+import { CandidateCheckType } from '@prisma/client';
+import { parseReferees } from '../utils/candidate-referees.util';
+import {
+  buildChecksEmail,
+  buildOfferEmail,
+  buildRefereeRequestEmail,
+  buildRejectionEmail,
+  buildWelcomeEmail,
+  type ChecksEmailItem,
+  type RejectionPoint,
+} from './candidate-email.util';
 
 type Result = { sent: boolean; reason?: string };
 
+const CHECKS_EMAIL_ORDER: ChecksEmailItem[] = [
+  'PROOF_OF_ID',
+  'RIGHT_TO_WORK',
+  'DBS',
+  'REFERENCES',
+  'HEALTH_DECLARATION',
+  'OVERSEAS_POLICE_CHECK',
+  'DRIVING',
+  'QUALIFICATIONS',
+];
+
 /**
- * Emails the candidate their conditional offer, or that they were not successful. Never throws.
+ * Emails the candidate their conditional offer, what we need for the checks once they accept,
+ * or that they were not successful. Never throws.
  * Like every recruitment email, a hidden copy goes to the MAIL_BCC addresses (the office).
  */
 @Injectable()
@@ -50,6 +72,84 @@ export class CandidateEmailService {
     }
   }
 
+  sendChecksInBackground(candidateId: string) {
+    void this.sendChecks(candidateId);
+  }
+
+  /** After the offer is accepted: what the candidate needs to send or bring for their checks. */
+  async sendChecks(candidateId: string): Promise<Result> {
+    try {
+      const c = await this.load(candidateId);
+      if (!c) return { sent: false, reason: 'Candidate not found' };
+      if (!c.email) return { sent: false, reason: 'The candidate has no email address' };
+      const needed = new Set<string>(
+        c.checks.filter((k) => k.required || k.type === CandidateCheckType.QUALIFICATIONS).map((k) => k.type),
+      );
+      const items = CHECKS_EMAIL_ORDER.filter((item) =>
+        item === 'REFERENCES'
+          ? needed.has(CandidateCheckType.REFERENCE_1) || needed.has(CandidateCheckType.REFERENCE_2)
+          : needed.has(item),
+      );
+      const message = buildChecksEmail({
+        ...(await this.base(c.firstName, c.vacancy.title)),
+        startDate: c.offerStartDate,
+        items,
+        refereeNames: parseReferees(c.referees).map((r) => r.name),
+      });
+      await this.mail.send({ to: c.email, ...message });
+      return { sent: true };
+    } catch (err) {
+      this.logger.warn(`Candidate ${candidateId}: checks email failed (${err instanceof Error ? err.message : 'error'})`);
+      return { sent: false, reason: 'The email could not be sent' };
+    }
+  }
+
+  sendWelcomeInBackground(candidateId: string, message: string | null) {
+    void this.sendWelcome(candidateId, message);
+  }
+
+  /** Cleared to start: welcome email with the start date. */
+  async sendWelcome(candidateId: string, message: string | null): Promise<Result> {
+    try {
+      const c = await this.load(candidateId);
+      if (!c) return { sent: false, reason: 'Candidate not found' };
+      if (!c.email) return { sent: false, reason: 'The candidate has no email address' };
+      const email = buildWelcomeEmail({
+        ...(await this.base(c.firstName, c.vacancy.title)),
+        startDate: c.offerStartDate,
+        hoursPerWeek: c.offerHoursPerWeek,
+        message,
+      });
+      await this.mail.send({ to: c.email, ...email });
+      return { sent: true };
+    } catch (err) {
+      this.logger.warn(`Candidate ${candidateId}: welcome email failed (${err instanceof Error ? err.message : 'error'})`);
+      return { sent: false, reason: 'The email could not be sent' };
+    }
+  }
+
+  /** Asks a referee for a reference. Waits for the result, so staff know whether it went. */
+  async sendRefereeRequest(
+    candidateId: string,
+    referee: { name: string; email: string; relationship: string | null },
+  ): Promise<Result> {
+    try {
+      const c = await this.load(candidateId);
+      if (!c) return { sent: false, reason: 'Candidate not found' };
+      const message = buildRefereeRequestEmail({
+        ...(await this.base(c.firstName, c.vacancy.title)),
+        refereeName: referee.name,
+        candidateFullName: `${c.firstName} ${c.lastName}`.trim(),
+        relationship: referee.relationship,
+      });
+      await this.mail.send({ to: referee.email, ...message });
+      return { sent: true };
+    } catch (err) {
+      this.logger.warn(`Candidate ${candidateId}: reference request failed (${err instanceof Error ? err.message : 'error'})`);
+      return { sent: false, reason: 'The email could not be sent' };
+    }
+  }
+
   async sendRejection(candidateId: string, point: RejectionPoint): Promise<Result> {
     try {
       const c = await this.load(candidateId);
@@ -70,10 +170,13 @@ export class CandidateEmailService {
       where: { id: candidateId },
       select: {
         firstName: true,
+        lastName: true,
         email: true,
         offerStartDate: true,
         offerHoursPerWeek: true,
         offerPayRate: true,
+        referees: true,
+        checks: { select: { type: true, required: true } },
         vacancy: { select: { title: true } },
       },
     });

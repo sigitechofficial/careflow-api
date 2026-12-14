@@ -119,6 +119,11 @@ export class CreateCqcEvidenceDto {
   @ValidateNested({ each: true })
   @Type(() => YouSaidWeDidDto)
   actions?: YouSaidWeDidDto[];
+
+  @ApiPropertyOptional({ description: 'The mock inspection it is added from, so inspections show where it came from' })
+  @IsOptional()
+  @IsUUID('all')
+  mockInspectionId?: string;
 }
 
 export class UpdateCqcEvidenceDto {

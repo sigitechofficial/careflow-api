@@ -181,6 +181,7 @@ export class PolicyLibraryService {
         primaryCategoryId: doc.primaryCategoryId,
         description: doc.description ?? undefined,
         contentHtml: html,
+        keyPoints: this.keyPointsFor(p, organisationName),
         // The editor works from the HTML; libraryReference ties the draft back to the library.
         contentJson: { type: 'text', version: 1, text: html, libraryReference: p.reference, researchedOn: content.researchedOn },
         applicability: [{ organisationWide: true }],
@@ -270,13 +271,15 @@ export class PolicyLibraryService {
     if (!inProgress) {
       await this.policies.createVersion(user, target.id, { bump: 'major', changeSummary, reusePreviousContent: true }, meta);
     }
-    const html = this.fillOrganisation(library.version.contentHtml ?? '', await this.organisationName());
+    const organisationName = await this.organisationName();
+    const html = this.fillOrganisation(library.version.contentHtml ?? '', organisationName);
     await this.policies.update(
       user,
       target.id,
       {
         source: PolicyDocumentSource.EDITOR,
         contentHtml: html,
+        keyPoints: this.keyPointsFor(p, organisationName),
         contentJson: { type: 'text', version: 1, text: html, libraryReference: p.reference, libraryRevision: p.revision },
       } as unknown as UpdatePolicyDto,
       meta,
@@ -352,6 +355,12 @@ export class PolicyLibraryService {
   private async organisationName(): Promise<string> {
     const profile = await this.prisma.companyProfile.findFirst({ select: { companyName: true } });
     return profile?.companyName?.trim() || 'the organisation';
+  }
+
+  /** The library policy's key points for staff, as plain text with the organisation's name filled in. */
+  private keyPointsFor(p: { keyPoints: { intro: string; points: string[] } }, name: string) {
+    const fill = (text: string) => text.split(ORGANISATION_TOKEN).join(name);
+    return { intro: fill(p.keyPoints.intro), points: p.keyPoints.points.map(fill) };
   }
 
   private fillOrganisation(html: string, name: string) {

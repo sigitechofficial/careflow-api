@@ -83,13 +83,21 @@ export class MailService {
   constructor(
     private readonly config: ConfigService,
     @Optional() private readonly delivery?: MessageDeliveryService,
-  ) {}
+  ) {
+    if (this.config.get<boolean>('mail.realSendingBlocked')) {
+      this.logger.warn(
+        `MAIL_MODE=${this.config.get<string>('mail.requestedMode')} ignored: real email is blocked on this server (outside production, or ALLOW_REAL_OUTBOUND_MESSAGES=false), so emails are written to the log.`,
+      );
+    }
+  }
 
   isConfigured(): boolean {
     const mode = this.config.get<MailSendMode>('mail.mode', 'log');
     if (mode === 'log') return true;
-    if (mode === 'acs') return Boolean(this.config.get<string>('mail.acsEndpoint'));
-    if (mode === 'api') return Boolean(this.config.get<string>('mail.apiToken'));
+    if (mode === 'acs')
+      return Boolean(this.config.get<string>('mail.acsEndpoint'));
+    if (mode === 'api')
+      return Boolean(this.config.get<string>('mail.apiToken'));
     return Boolean(this.config.get<string>('mail.host'));
   }
 
@@ -115,7 +123,9 @@ export class MailService {
     return this.transporter;
   }
 
-  private async sendViaApi(input: OutgoingMail): Promise<{ messageId: string }> {
+  private async sendViaApi(
+    input: OutgoingMail,
+  ): Promise<{ messageId: string }> {
     const apiUrl = this.config.get<string>(
       'mail.apiUrl',
       'https://api.zeptomail.com/v1.1/email',
@@ -133,7 +143,9 @@ export class MailService {
       .filter(Boolean);
 
     const body: Record<string, unknown> = {
-      from: from.name ? { address: from.address, name: from.name } : { address: from.address },
+      from: from.name
+        ? { address: from.address, name: from.name }
+        : { address: from.address },
       to: recipients.map((address) => ({
         email_address: { address },
       })),
@@ -199,7 +211,9 @@ export class MailService {
         ? (parsed.data as Record<string, unknown>)
         : parsed;
     const messageId =
-      (data && typeof data === 'object' && typeof (data as { request_id?: unknown }).request_id === 'string'
+      (data &&
+      typeof data === 'object' &&
+      typeof (data as { request_id?: unknown }).request_id === 'string'
         ? (data as { request_id: string }).request_id
         : null) ||
       (typeof parsed?.request_id === 'string' ? parsed.request_id : null) ||
@@ -216,7 +230,9 @@ export class MailService {
    * The sender must be a MailFrom address on a domain linked to the ACS resource; ACS
    * ignores a display name in MAIL_FROM.
    */
-  private async sendViaAcs(input: OutgoingMail): Promise<{ messageId: string }> {
+  private async sendViaAcs(
+    input: OutgoingMail,
+  ): Promise<{ messageId: string }> {
     const endpoint = this.config.get<string>('mail.acsEndpoint', '');
     if (!endpoint) {
       throw new ServiceUnavailableException(
@@ -262,7 +278,9 @@ export class MailService {
     const timedOut = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), ACS_STATUS_WAIT_MS);
     });
-    const result = await Promise.race([done, timedOut]).finally(() => clearTimeout(timer));
+    const result = await Promise.race([done, timedOut]).finally(() =>
+      clearTimeout(timer),
+    );
     if (!result) {
       poller.stopPolling();
       this.logger.warn(
@@ -272,8 +290,12 @@ export class MailService {
     }
     if (result.status !== 'Succeeded') {
       const reason = result.error?.message ?? result.status;
-      this.logger.warn(`Azure email send ${result.id} did not succeed: ${reason}`);
-      throw new ServiceUnavailableException(`Email could not be sent (${reason})`);
+      this.logger.warn(
+        `Azure email send ${result.id} did not succeed: ${reason}`,
+      );
+      throw new ServiceUnavailableException(
+        `Email could not be sent (${reason})`,
+      );
     }
     return { messageId: result.id };
   }
@@ -308,7 +330,9 @@ export class MailService {
     input: SendMailInput,
   ): Promise<{ messageId: string; mode: MailSendMode }> {
     if (!this.delivery) return this.deliver(input);
-    const toList = (Array.isArray(input.to) ? input.to : [input.to]).filter(Boolean);
+    const toList = (Array.isArray(input.to) ? input.to : [input.to]).filter(
+      Boolean,
+    );
     const decision = await this.delivery.decide('EMAIL', input.kind, toList);
     const held = this.delivery.heldRows(decision);
     let result: { messageId: string; mode: MailSendMode } | null = null;
@@ -319,12 +343,24 @@ export class MailService {
         await this.delivery.record(
           'EMAIL',
           decision.kind,
-          decision.allowed.map((recipient) => ({ recipient, outcome: 'FAILED' as const, reason: (err as Error).message })),
+          decision.allowed.map((recipient) => ({
+            recipient,
+            outcome: 'FAILED' as const,
+            reason: (err as Error).message,
+          })),
           input.subject,
         );
         throw err;
       }
-      await this.delivery.record('EMAIL', decision.kind, decision.allowed.map((recipient) => ({ recipient, outcome: 'SENT' as const })), input.subject);
+      await this.delivery.record(
+        'EMAIL',
+        decision.kind,
+        decision.allowed.map((recipient) => ({
+          recipient,
+          outcome: 'SENT' as const,
+        })),
+        input.subject,
+      );
     }
     if (held.length && decision.heldEmailsTo) {
       // Testing: the held recipients' copy goes to the held-emails inbox, never a login link to a MAIL_BCC copy.
@@ -334,13 +370,18 @@ export class MailService {
         subject: `[Held – for ${held.map((h) => h.recipient).join(', ')}] ${input.subject}`,
         skipBcc: true,
       }).catch((err: Error) => {
-        this.logger.warn(`Held email could not be sent to the held-emails inbox: ${err.message}`);
+        this.logger.warn(
+          `Held email could not be sent to the held-emails inbox: ${err.message}`,
+        );
         return null;
       });
       await this.delivery.record(
         'EMAIL',
         decision.kind,
-        held.map((h) => ({ ...h, outcome: redirected ? ('REDIRECTED' as const) : ('HELD' as const) })),
+        held.map((h) => ({
+          ...h,
+          outcome: redirected ? ('REDIRECTED' as const) : ('HELD' as const),
+        })),
         input.subject,
       );
       result ??= redirected;
@@ -356,18 +397,33 @@ export class MailService {
   ): Promise<{ messageId: string; mode: MailSendMode }> {
     // Bundled images the HTML refers to (src="cid:…") travel inside the email, so they show in every inbox.
     const inline = inlineImagesFor(rawInput.html).filter(
-      (img) => !(rawInput.attachments ?? []).some((a) => a.contentId === img.contentId),
+      (img) =>
+        !(rawInput.attachments ?? []).some(
+          (a) => a.contentId === img.contentId,
+        ),
     );
     let input: SendMailInput = inline.length
-      ? { ...rawInput, attachments: [...(rawInput.attachments ?? []), ...inline] }
+      ? {
+          ...rawInput,
+          attachments: [...(rawInput.attachments ?? []), ...inline],
+        }
       : rawInput;
     const mode = this.config.get<MailSendMode>('mail.mode', 'log');
     const redirectTo = this.config.get<string | undefined>('mail.redirectTo');
     if (redirectTo) {
-      const original = (Array.isArray(input.to) ? input.to : [input.to]).join(', ');
+      const original = (Array.isArray(input.to) ? input.to : [input.to]).join(
+        ', ',
+      );
       // MAIL_REDIRECT_TO may list several inboxes, comma-separated.
-      const redirectList = redirectTo.split(',').map((a) => a.trim()).filter(Boolean);
-      input = { ...input, to: redirectList, subject: `[to: ${original}] ${input.subject}` };
+      const redirectList = redirectTo
+        .split(',')
+        .map((a) => a.trim())
+        .filter(Boolean);
+      input = {
+        ...input,
+        to: redirectList,
+        subject: `[to: ${original}] ${input.subject}`,
+      };
     }
     const toList = Array.isArray(input.to) ? input.to : [input.to];
     const to = toList.join(', ');

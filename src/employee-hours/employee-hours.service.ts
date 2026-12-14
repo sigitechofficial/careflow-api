@@ -320,6 +320,7 @@ export class EmployeeHoursService {
         }),
         this.prisma.visitReconciliation.findMany({
           where: {
+            supersededByResetId: null,
             employeeId: { in: employeeIds },
             plannedStartDateTime: { gte: weekStart, lte: weekEnd },
             status: {
@@ -684,6 +685,7 @@ export class EmployeeHoursService {
       const [reconciliations, allocations] = await Promise.all([
         this.prisma.visitReconciliation.findMany({
           where: {
+            supersededByResetId: null,
             employeeId: { in: employeeIds },
             plannedStartDateTime: { gte: monthStart, lte: monthEnd },
             status: { notIn: [VisitReconciliationStatus.REJECTED_FOR_PAY] },
@@ -1034,6 +1036,7 @@ export class EmployeeHoursService {
       }),
       this.prisma.visitReconciliation.findMany({
         where: {
+          supersededByResetId: null,
           employeeId: emp.id,
           plannedStartDateTime: { gte: monthStart, lte: monthEnd },
           status: { notIn: [VisitReconciliationStatus.REJECTED_FOR_PAY] },

@@ -4,8 +4,7 @@ import { ANY_PERMISSIONS_KEY, PERMISSIONS_KEY } from '../decorators/permissions.
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { RequestUser } from '../decorators/current-user.decorator';
 import { markSuperAdminRequest } from '../request-context/super-admin-context';
-
-const SUPER_ADMIN_ROLE_NAME = 'Super Admin';
+import { isSuperAdmin } from '../auth/system-roles';
 
 @Injectable()
 export class PermissionsGuard implements CanActivate {
@@ -41,7 +40,7 @@ export class PermissionsGuard implements CanActivate {
 
     // Super Admin passes every permission, financial authorisation powers included, and the
     // maker / checker rule (assertDifferentUser) for the rest of this request.
-    if (user.roles?.includes(SUPER_ADMIN_ROLE_NAME)) {
+    if (isSuperAdmin(user)) {
       markSuperAdminRequest();
       return true;
     }

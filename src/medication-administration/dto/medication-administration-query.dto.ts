@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
   IsDateString,
@@ -96,6 +96,14 @@ export class MedicationAdministrationQueryDto {
   @Type(() => Boolean)
   @IsBoolean()
   needsReview?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Also list MAR records that a later correction superseded (full history). Default false.',
+  })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  includeSuperseded?: boolean;
 
   @ApiPropertyOptional()
   @IsOptional()

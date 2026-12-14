@@ -109,8 +109,13 @@ export class CarePlanRiskLinkService {
           snapshot: l.riskSnapshotJson,
           risk: mapRisk(l.riskRecord),
         })),
-        /** Open / controlled risks of this service user not linked to this plan (to choose from). */
-        availableRisks: risks.filter((r) => !linkedIds.has(r.id)).map(mapRisk),
+        /**
+         * Open / controlled risks of this service user not linked to this plan (to choose from).
+         * Risks a newer assessment recorded again are left out: link the newer one instead.
+         */
+        availableRisks: risks
+          .filter((r) => !linkedIds.has(r.id) && !r.supersededBySubmissionId)
+          .map(mapRisk),
         reassessmentFlags: flags.map((f) => ({
           id: f.id,
           status: f.status,

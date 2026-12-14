@@ -1,3 +1,4 @@
+import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { Injectable, Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { Prisma } from '@prisma/client';
@@ -254,7 +255,7 @@ export class SearchService {
       anyOf: ['lookups.read'],
       run: async (_actor, q) =>
         (
-          await this.prisma.funder.findMany({ where: { deletedAt: null, AND: everyWord(q, ['name', 'contactName', 'email']) }, select: { id: true, name: true }, take: PER_SOURCE })
+          await this.prisma.funder.findMany({ where: { deletedAt: null, ...ORGANISATION_FUNDERS, AND: everyWord(q, ['name', 'contactName', 'email']) }, select: { id: true, name: true }, take: PER_SOURCE })
         ).map((f) => ({ id: `funder:${f.id}`, section: 'Funders', label: f.name, href: '/settings', search: { tab: 'funders' } })),
     },
   ];

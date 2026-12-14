@@ -118,6 +118,7 @@ describe('VisitReconciliationsService — travel filled from the previous visit'
       auditLogs as never,
       {} as never,
       drivingTravel as never,
+      {} as never,
     );
     const fill = (id: string) =>
       (

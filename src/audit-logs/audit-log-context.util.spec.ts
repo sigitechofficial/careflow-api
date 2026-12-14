@@ -104,3 +104,19 @@ describe('audit-log-context.util', () => {
     ).toBe('North / Leeds / LS1 / LS1 1AA');
   });
 });
+
+describe('buildAuditLogContext summary', () => {
+  it('leaves the summary empty when it would only repeat the event label', () => {
+    const ctx = buildAuditLogContext({
+      action: 'login_success',
+      description: null,
+      metadata: null,
+      recordType: null,
+      recordId: null,
+      newValues: null,
+      oldValues: null,
+    } as never);
+    expect(ctx.eventLabel).toBeTruthy();
+    expect(ctx.summary).toBe('');
+  });
+});

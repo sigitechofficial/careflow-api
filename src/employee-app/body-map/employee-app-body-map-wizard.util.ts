@@ -133,7 +133,11 @@ export function mapWizardSubmitToCreateDto(
     observationDetails,
     bodyView: recordViewToApiBodyView(marker.recordView),
     side: prototypeSideToApi(location?.side ?? marker.side) ?? prototypeSideToApi('Centre'),
-    specificLocation: location?.specificLocation?.trim() || marker.summaryLabel || undefined,
+    // BM2: the anatomy id is kept as regionId; specificLocation is only the carer's own words.
+    regionId: marker.regionId ?? undefined,
+    specificLocation:
+      location?.specificLocation?.trim() ||
+      (marker.summaryLabel && marker.summaryLabel !== marker.regionId ? marker.summaryLabel : undefined),
     xCoordinate: marker.x,
     yCoordinate: marker.y,
     scheduledJobId: jobId,

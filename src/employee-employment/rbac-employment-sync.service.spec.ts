@@ -1,21 +1,30 @@
 import { RbacEmploymentSyncService } from './rbac-employment-sync.service';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 
-type Role = { id: string; name: string };
+type Role = { id: string; name: string; systemKey: string | null; permissions: string[] };
 type User = { id: string; createdById: string | null };
 
 const ROLES: Role[] = [
-  { id: 'r-admin', name: 'Admin' },
-  { id: 'r-branch-admin', name: 'Branch Admin' },
-  { id: 'r-manager', name: 'Manager' },
-  { id: 'r-carer', name: 'Carer/Domestic' },
-  { id: 'r-senior', name: 'Senior Carer/Nurse' },
-  { id: 'r-super', name: 'Super Admin' },
-  { id: 'r-reviewer', name: 'Independent reviewer' },
+  { id: 'r-admin', name: 'Admin', systemKey: 'ADMIN', permissions: ['employees.update', 'roles.manage', 'users.create'] },
+  { id: 'r-branch-admin', name: 'Branch Admin', systemKey: 'BRANCH_ADMIN', permissions: ['employees.update', 'roles.manage'] },
+  { id: 'r-master', name: 'Master Staff Allocation', systemKey: 'MASTER_STAFF_ALLOCATION', permissions: ['schedules.build'] },
+  { id: 'r-manager', name: 'Manager', systemKey: 'MANAGER', permissions: ['employees.update', 'crm.manage'] },
+  { id: 'r-hr', name: 'HR', systemKey: 'HR', permissions: ['employees.update'] },
+  { id: 'r-carer', name: 'Carer/Domestic', systemKey: 'CARER_DOMESTIC', permissions: [] },
+  { id: 'r-senior', name: 'Senior Carer/Nurse', systemKey: 'SENIOR_CARER_NURSE', permissions: [] },
+  { id: 'r-super', name: 'Super Admin', systemKey: 'SUPER_ADMIN', permissions: [] },
+  { id: 'r-reviewer', name: 'Independent reviewer', systemKey: 'INDEPENDENT_REVIEWER', permissions: [] },
+  { id: 'r-custom', name: 'Ops Lead', systemKey: null, permissions: [] },
 ];
 
+const withPermissions = (r: Role) => ({
+  ...r,
+  rolePermissions: r.permissions.map((key) => ({ permission: { key } })),
+});
+
 /** Minimal in-memory Prisma transaction covering what the sync uses. */
-function fakeTx(opts: { user: User | null; userRoleNames?: string[]; rbacLevel: string | null }) {
+function fakeTx(opts: { user: User | null; userRoleNames?: string[]; rbacLevel: string | null; actorRoleNames?: string[] }) {
+  const actorRoles = (opts.actorRoleNames ?? ['Super Admin']).map((n) => ROLES.find((r) => r.name === n)!);
   const userRoles: { userId: string; roleId: string }[] = (opts.userRoleNames ?? []).map((n) => ({
     userId: opts.user!.id,
     roleId: ROLES.find((r) => r.name === n)!.id,
@@ -30,8 +39,10 @@ function fakeTx(opts: { user: User | null; userRoleNames?: string[]; rbacLevel: 
       })),
     },
     user: {
-      findFirst: jest.fn(async () =>
-        opts.user
+      findFirst: jest.fn(async ({ where }: { where: { id?: string } }) =>
+        where.id
+          ? { id: where.id, userRoles: actorRoles.map((r) => ({ role: withPermissions(r) })) }
+          : opts.user
           ? {
               id: opts.user.id,
               createdById: opts.user.createdById,
@@ -43,12 +54,12 @@ function fakeTx(opts: { user: User | null; userRoleNames?: string[]; rbacLevel: 
       ),
     },
     role: {
-      findMany: jest.fn(async ({ where }: { where: { name: { in: string[] } } }) =>
-        ROLES.filter((r) => where.name.in.includes(r.name)).map((r) => ({ id: r.id })),
+      findMany: jest.fn(async ({ where }: { where: { systemKey: { in: string[] } } }) =>
+        ROLES.filter((r) => r.systemKey && where.systemKey.in.includes(r.systemKey)).map((r) => ({ id: r.id })),
       ),
-      findFirst: jest.fn(async ({ where }: { where: { name: string } }) => {
-        const r = ROLES.find((x) => x.name === where.name);
-        return r ? { id: r.id } : null;
+      findFirst: jest.fn(async ({ where }: { where: { name?: string; systemKey?: string } }) => {
+        const r = ROLES.find((x) => (where.systemKey ? x.systemKey === where.systemKey : x.name === where.name));
+        return r ? withPermissions(r) : null;
       }),
     },
     userRole: {
@@ -156,6 +167,30 @@ describe('RbacEmploymentSyncService (security)', () => {
     const { tx, roleNames } = fakeTx({ user: adminMade, userRoleNames: ['Manager'], rbacLevel: 'Carer/Domestic' });
     await service.syncUserRolesForEmployee(tx as never, 'emp-1', 'u-admin');
     expect(roleNames()).toEqual(['Carer/Domestic']);
+  });
+
+  it('does not give Master Staff Allocation (company-wide) automatically', async () => {
+    const { tx, roleNames } = fakeTx({ user: adminMade, userRoleNames: ['Carer/Domestic'], rbacLevel: 'Master Staff Allocation' });
+    const out = await service.syncUserRolesForEmployee(tx as never, 'emp-1', 'u-admin');
+    expect(out).toMatchObject({ kind: 'skipped', reason: 'admin_level_role_needs_manual_grant' });
+    expect(roleNames()).toEqual(['Carer/Domestic']);
+  });
+
+  it('never gives a custom role from a level that only matches its name', async () => {
+    const { tx, roleNames } = fakeTx({ user: adminMade, userRoleNames: ['Carer/Domestic'], rbacLevel: 'Ops Lead' });
+    const out = await service.syncUserRolesForEmployee(tx as never, 'emp-1', 'u-admin');
+    expect(out).toMatchObject({ kind: 'skipped', reason: 'admin_level_role_needs_manual_grant' });
+    expect(roleNames()).toEqual(['Carer/Domestic']);
+  });
+
+  it('QA-V4-001: an HR editor cannot raise someone to Manager through the staff record', async () => {
+    const { tx, roleNames } = fakeTx({ user: adminMade, userRoleNames: ['Carer/Domestic'], rbacLevel: 'Manager', actorRoleNames: ['HR'] });
+    const out = await service.syncUserRolesForEmployee(tx as never, 'emp-1', 'u-hr');
+    expect(out).toMatchObject({ kind: 'skipped', reason: 'actor_cannot_assign_role' });
+    expect(roleNames()).toEqual(['Carer/Domestic']);
+    expect(audit.logAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ action: AuditAction.USER_ROLE_SYNC_SKIPPED, metadata: expect.objectContaining({ reason: 'actor_cannot_assign_role' }) }),
+    );
   });
 
   it('never touches Super Admin or independent-reviewer logins', async () => {

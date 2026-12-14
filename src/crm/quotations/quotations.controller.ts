@@ -6,6 +6,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -28,6 +29,8 @@ import {
   QuoteDraftDto,
   QuoteNoteDto,
   ConfirmFundingDto,
+  SetClientPayerDto,
+  ClientPaysReasonDto,
   CreateServiceUserFromQuoteDto,
   ReconcileLegacyQuoteDto,
   RecordResponseDto,
@@ -35,15 +38,23 @@ import {
   UpdateFollowUpDto,
 } from './dto/quotation.dto';
 
+import { RecordScopeGuard } from '../../common/scope/record-scope.guard';
+import { EnquiryScope } from '../../common/scope/record-scope.decorator';
+import { EnquiryConversionService } from '../enquiry-conversion.service';
+
 const uuid = new ParseUUIDPipe({ version: '4' });
 
 /** Quotations on an enquiry. Only ids in URLs; every route checks the enquiry's branch scope. */
 @ApiTags('CRM / Enquiry quotations')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@EnquiryScope('enquiryId')
 @Controller('crm/enquiries/:enquiryId')
 export class QuotationsController {
-  constructor(private readonly service: QuotationsService) {}
+  constructor(
+    private readonly service: QuotationsService,
+    private readonly conversion: EnquiryConversionService,
+  ) {}
 
   @Get('quotations')
   @AnyPermission('crm.read', 'crm.manage')
@@ -176,7 +187,9 @@ export class QuotationsController {
   }
 
   @Post('quotations/:quotationId/versions/:versionId/approve')
-  @Permissions('crm.manage')
+  // RP-07 / RP-37: crm.manage sends a quote for approval; crm.quotes.approve approves one someone else
+  // drafted or submitted (the maker / checker rule is enforced in ApprovalsService).
+  @AnyPermission('crm.manage', 'crm.quotes.approve')
   @ApiOperation({
     summary: 'Approve a version (a draft is priced and frozen first)',
   })
@@ -199,7 +212,8 @@ export class QuotationsController {
   }
 
   @Post('quotations/:quotationId/versions/:versionId/reject-approval')
-  @Permissions('crm.manage')
+  // RP-37: an approver rejects (crm.quotes.approve, checked in ApprovalsService); the person who asked withdraws.
+  @AnyPermission('crm.manage', 'crm.quotes.approve')
   @ApiOperation({
     summary: 'Send a version waiting for approval back to draft',
   })
@@ -437,6 +451,39 @@ export class QuotationsController {
     );
   }
 
+  @Put('quotations/:quotationId/versions/:versionId/client-payer')
+  @Permissions('crm.manage')
+  @ApiOperation({
+    summary: 'Record who pays the client share (paying person or family, invoice contact) — never the referrer',
+  })
+  setClientPayer(
+    @CurrentUser() user: RequestUser,
+    @Param('enquiryId', uuid) enquiryId: string,
+    @Param('quotationId', uuid) quotationId: string,
+    @Param('versionId', uuid) versionId: string,
+    @Body() dto: SetClientPayerDto,
+    @Req() req: Request,
+  ) {
+    return this.service.setClientPayer(user, enquiryId, quotationId, versionId, dto, getRequestAuditMeta(req));
+  }
+
+  @Put('quotations/:quotationId/versions/:versionId/client-pays-reason')
+  @Permissions('crm.manage', 'service_users.funding.approve')
+  @ApiOperation({
+    summary:
+      'Record why the client pays although the enquiry is council / NHS / direct-payment funded (funding approvers only)',
+  })
+  recordClientPaysReason(
+    @CurrentUser() user: RequestUser,
+    @Param('enquiryId', uuid) enquiryId: string,
+    @Param('quotationId', uuid) quotationId: string,
+    @Param('versionId', uuid) versionId: string,
+    @Body() dto: ClientPaysReasonDto,
+    @Req() req: Request,
+  ) {
+    return this.service.recordClientPaysReason(user, enquiryId, quotationId, versionId, dto, getRequestAuditMeta(req));
+  }
+
   @Post('quotations/:quotationId/versions/:versionId/service-user')
   @Permissions('crm.manage', 'service_users.create')
   @ApiOperation({
@@ -451,12 +498,16 @@ export class QuotationsController {
     @Body() dto: CreateServiceUserFromQuoteDto,
     @Req() req: Request,
   ) {
-    return this.service.createServiceUserFromQuote(
+    void quotationId; // the version is checked to belong to this enquiry
+    return this.conversion.fromQuote(
       user,
       enquiryId,
-      quotationId,
       versionId,
-      { createCarePackage: dto.createCarePackage !== false },
+      {
+        createCarePackage: dto.createCarePackage !== false,
+        override: { reason: dto.overrideReason },
+        confirmDuplicate: dto.confirmDuplicate === true,
+      },
       getRequestAuditMeta(req),
     );
   }

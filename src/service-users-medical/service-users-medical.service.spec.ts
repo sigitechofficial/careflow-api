@@ -25,7 +25,7 @@ function makeUser(overrides: Partial<RequestUser> = {}): RequestUser {
   return {
     id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
     email: 'manager@test',
-    roles: ['Manager'],
+    roles: ['Manager'], roleKeys: ['MANAGER'],
     permissions: [
       'service_users.read',
       'service_users.medical_conditions.read',

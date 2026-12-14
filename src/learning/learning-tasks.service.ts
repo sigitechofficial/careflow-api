@@ -7,6 +7,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { LearningSettingsService } from './learning-settings.service';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 /**
  * Learning work for the office in My tasks (18 Nov 2026, user decision). Tasks go to one role
@@ -300,7 +301,7 @@ export class LearningTasksService {
       if (role) return role.id;
     }
     const admin = await this.prisma.role.findFirst({
-      where: { name: { equals: 'Admin', mode: 'insensitive' }, deletedAt: null },
+      where: { systemKey: SYSTEM_ROLE.ADMIN, deletedAt: null },
       select: { id: true },
     });
     if (admin) return admin.id;

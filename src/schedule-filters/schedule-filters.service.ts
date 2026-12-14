@@ -1,3 +1,4 @@
+import { VisitTimingThresholdsService, type VisitTimingThresholds } from '../scheduling/visit-timing-thresholds.service';
 import { Injectable } from '@nestjs/common';
 import { AllocationStatus, Prisma, ScheduledJobStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -26,9 +27,16 @@ export class ScheduleFiltersService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
+    private readonly visitTimingThresholds: VisitTimingThresholdsService,
   ) {}
 
+  /** D53: the thresholds visits are judged by (the same as the clock-out gate). */
+  private visitTiming(): Promise<VisitTimingThresholds> {
+    return this.visitTimingThresholds.current();
+  }
+
   async filterJobs(userId: string, dto: FilterJobsDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const page = dto.page ?? 1;
     const limit = dto.limit ?? 50;
     const skip = (page - 1) * limit;
@@ -73,12 +81,13 @@ export class ScheduleFiltersService {
     });
 
     return {
-      data: rows.map(mapTimelineJob),
+      data: rows.map((r) => mapTimelineJob(r, timing)),
       meta: buildPaginationMeta({ page, limit, total }),
     };
   }
 
   async filterCarers(userId: string, dto: FilterCarersDto, meta?: RequestAuditMeta) {
+    const timing = await this.visitTiming();
     const page = dto.page ?? 1;
     const limit = dto.limit ?? 50;
     const skip = (page - 1) * limit;
@@ -174,7 +183,7 @@ export class ScheduleFiltersService {
             isBankStaff: employment?.isBankStaff,
             isAgencyStaff: employment?.isAgencyStaff,
           },
-          assignedJobs: assignedJobs.map(mapTimelineJob),
+          assignedJobs: assignedJobs.map((r) => mapTimelineJob(r, timing)),
           capacitySummary: {
             assignedMinutes: totalMinutes,
             contractedWeeklyHours: employment?.contractedWeeklyHours,

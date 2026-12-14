@@ -44,6 +44,7 @@ export class ServiceUserContactsService {
   ) {
     await this.ensureServiceUser(serviceUserId);
     await this.ensureRelationshipType(dto.relationshipTypeId);
+    const isProfessional = dto.isProfessional ?? (await this.isProfessionalRelationship(dto.relationshipTypeId));
     return this.prisma.$transaction(async (tx) => {
       if (dto.isPrimary) {
         await tx.serviceUserContact.updateMany({
@@ -66,6 +67,10 @@ export class ServiceUserContactsService {
           // Set from Profile → Privacy (sharing lines), not typed here.
           canReceiveUpdates: false,
           notes: dto.notes,
+          isProfessional,
+          organisation: isProfessional ? (dto.organisation ?? null) : null,
+          role: isProfessional ? (dto.role ?? null) : null,
+          professionalReference: isProfessional ? (dto.professionalReference ?? null) : null,
           createdById: userId,
         },
       });
@@ -82,6 +87,13 @@ export class ServiceUserContactsService {
       });
       return { message: 'Contact created', data: created };
     });
+  }
+
+  /** RP-56: a GP or social worker relationship makes the contact a professional. */
+  private async isProfessionalRelationship(relationshipTypeId: string | null | undefined): Promise<boolean> {
+    if (!relationshipTypeId) return false;
+    const t = await this.prisma.relationshipType.findUnique({ where: { id: relationshipTypeId }, select: { code: true } });
+    return t?.code === 'GP' || t?.code === 'SOCIAL_WORKER';
   }
 
   async update(
@@ -119,6 +131,10 @@ export class ServiceUserContactsService {
           ...(dto.isPrimary !== undefined ? { isPrimary: dto.isPrimary } : {}),
           ...(dto.isEmergencyContact !== undefined ? { isEmergencyContact: dto.isEmergencyContact } : {}),
           ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
+          ...(dto.isProfessional !== undefined ? { isProfessional: dto.isProfessional } : {}),
+          ...(dto.organisation !== undefined ? { organisation: dto.organisation || null } : {}),
+          ...(dto.role !== undefined ? { role: dto.role || null } : {}),
+          ...(dto.professionalReference !== undefined ? { professionalReference: dto.professionalReference || null } : {}),
           updatedById: userId,
         },
       });

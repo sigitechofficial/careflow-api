@@ -22,10 +22,7 @@ export class UsersController {
   @Permissions('users.read')
   @ApiOperation({ summary: 'List office users with roles and branch assignments' })
   async list(@CurrentUser() actor: RequestUser) {
-    return this.usersService.listUsers({
-      roles: actor.roles,
-      assignedLocationIds: actor.assignedLocationIds,
-    });
+    return this.usersService.listUsers(actor);
   }
 
   @Get(':id')
@@ -81,7 +78,7 @@ export class UsersController {
     @Body() dto: SetUserRolesDto,
   ) {
     return this.usersService.setUserRoles(
-      { id: actor.id, roles: actor.roles, assignedLocationIds: actor.assignedLocationIds },
+      actor,
       id,
       dto.roleNames,
     );
@@ -96,11 +93,7 @@ export class UsersController {
     @Body() dto: SetUserLocationsDto,
   ) {
     return this.usersService.setUserLocations(
-      {
-        id: actor.id,
-        roles: actor.roles,
-        assignedLocationIds: actor.assignedLocationIds,
-      },
+      actor,
       id,
       dto.locationIds,
     );

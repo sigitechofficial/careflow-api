@@ -5,6 +5,7 @@ import {
   EcmNotificationOutcome,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { humaniseCode } from '../notifications/notification-kinds';
 import { EcmAuditService } from './ecm-audit.service';
 
 export type CreateNotificationEvidenceInput = {
@@ -70,7 +71,7 @@ export class EcmNotificationEvidenceService {
       scheduledJobId: input.scheduledJobId,
       ecmExceptionId: input.ecmExceptionId,
       actorUserId: input.contactedByUserId,
-      summary: `SU/family contact recorded via ${row.method} (${row.outcome})`,
+      summary: `Contact with the client or family recorded: ${humaniseCode(row.method)}, ${humaniseCode(row.outcome).toLowerCase()}`,
       detail: {
         evidenceId: row.id,
         contactName: row.contactName,

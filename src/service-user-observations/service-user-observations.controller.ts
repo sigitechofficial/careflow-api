@@ -22,10 +22,13 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUserObservationsService } from './service-user-observations.service';
 import { CreateServiceUserObservationDto } from './dto/create-service-user-observation.dto';
 import { ObservationQueryDto } from './dto/observation-query.dto';
+import { RecordScopeGuard } from '../common/scope/record-scope.guard';
+import { ServiceUserScope } from '../common/scope/record-scope.decorator';
 
 @ApiTags('Service User Observations')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@ServiceUserScope('id')
 @Controller('service-users/:id/observations')
 export class ServiceUserObservationsController {
   constructor(private readonly service: ServiceUserObservationsService) {}

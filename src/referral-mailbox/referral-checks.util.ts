@@ -4,7 +4,14 @@
  */
 
 export type CheckResult = 'PASS' | 'WARN' | 'FAIL' | 'UNKNOWN';
-export type ReferralCheck = { key: string; label: string; result: CheckResult; detail: string };
+export type ReferralCheck = {
+  key: string;
+  label: string;
+  result: CheckResult;
+  detail: string;
+  /** A4b: the person's open enquiry this email matches; staff choose "Add to this referral" or "Not the same person". */
+  openEnquiry?: { id: string; referenceNumber: string; stage: string; openedAt: string; match: string };
+};
 export type ReferralDecision = 'YES' | 'POSSIBLY' | 'NEED_INFO' | 'NO';
 
 export const DECISION_LABEL: Record<ReferralDecision, string> = {

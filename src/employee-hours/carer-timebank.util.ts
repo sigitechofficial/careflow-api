@@ -41,6 +41,7 @@ export const CARER_TIMEBANK_REJECTED_RECON: VisitReconciliationStatus[] = [
 /** A job that has ended on the rota (no longer expected to happen). */
 const ENDED_JOB_STATUSES: ScheduledJobStatus[] = [
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.PARTIALLY_COMPLETED,
   ScheduledJobStatus.MISSED,
 ];

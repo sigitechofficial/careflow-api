@@ -132,6 +132,7 @@ function mapFormList(row: {
   versionLabel: string;
   pictureUrl: string | null;
   reviewFrequencyMonths?: number | null;
+  offeredAsCareNeed?: boolean;
   currentVersionId: string | null;
   updatedAt: Date;
 }) {
@@ -146,6 +147,7 @@ function mapFormList(row: {
     versionLabel: row.versionLabel,
     pictureUrl: row.pictureUrl,
     reviewFrequencyMonths: row.reviewFrequencyMonths ?? null,
+    offeredAsCareNeed: row.offeredAsCareNeed ?? true,
     currentVersionId: row.currentVersionId,
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -236,6 +238,7 @@ export class FormBuilderService {
             dto.formType,
             dto.reviewFrequencyMonths,
           ),
+          offeredAsCareNeed: dto.offeredAsCareNeed ?? true,
           status: CarePathwayFormStatus.DRAFT,
           createdById: userId,
           updatedById: userId,
@@ -305,6 +308,7 @@ export class FormBuilderService {
     if (dto.reviewFrequencyMonths !== undefined) {
       data.reviewFrequencyMonths = dto.reviewFrequencyMonths;
     }
+    if (dto.offeredAsCareNeed !== undefined) data.offeredAsCareNeed = dto.offeredAsCareNeed;
 
     const after = await this.prisma.$transaction(async tx => {
       const updated = await tx.carePathwayForm.update({

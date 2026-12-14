@@ -14,7 +14,14 @@ function rulesWith(overrides: Record<string, { behavior?: DomAllocationRuleBehav
 }
 
 function db(opts: {
-  allocations?: Array<{ employeeId: string; start: string; end: string }>;
+  allocations?: Array<{
+    employeeId: string;
+    start: string;
+    end: string;
+    status?: string;
+    actualStart?: string;
+    actualEnd?: string;
+  }>;
   absences?: Array<{ employeeId: string; absenceType: string }>;
   skills?: Array<{ employeeId: string; name: string }>;
 }) {
@@ -26,10 +33,17 @@ function db(opts: {
       findMany: jest.fn().mockResolvedValue(
         (opts.allocations ?? []).map((a) => ({
           employeeId: a.employeeId,
+          scheduledJobId: `job-${a.start}`,
           scheduledStartDateTime: null,
           scheduledEndDateTime: null,
           durationMinutes: null,
+          actualStartDateTime: a.actualStart ? at(a.actualStart) : null,
+          actualEndDateTime: a.actualEnd ? at(a.actualEnd) : null,
+          scheduledVisit: null,
           scheduledJob: {
+            jobName: `Visit ${a.start}`,
+            serviceUserId: 'su-1',
+            status: a.status ?? 'ALLOCATED',
             scheduledStartDateTime: at(a.start),
             scheduledEndDateTime: at(a.end),
             estimatedDurationMinutes: null,
@@ -59,6 +73,11 @@ describe('evaluateAllocationRuleHits', () => {
       rules: rulesWith({ allow_overlap: { behavior: 'REQUEST_CONFIRMATION', minutes: 0 } }),
     });
     expect(hits.get('e1')).toEqual([expect.objectContaining({ key: 'allow_overlap', block: true })]);
+    // RT3: the refusal names the visit in the way and carries its job id.
+    expect(hits.get('e1')?.[0]).toMatchObject({
+      message: expect.stringContaining('Visit 09:30') as unknown,
+      conflict: { scheduledJobId: 'job-09:30', jobName: 'Visit 09:30', stillClockedIn: false },
+    });
   });
 
   it('applies the overlap rule behaviour within the allowed minutes', async () => {
@@ -111,5 +130,79 @@ describe('evaluateAllocationRuleHits', () => {
       medicationRequired: true,
     });
     expect(trained.get('e1')).toBeUndefined();
+  });
+
+  describe('finished and cancelled visits (W3, D8)', () => {
+    const strictOverlap = rulesWith({ allow_overlap: { behavior: 'REQUEST_CONFIRMATION', minutes: 0 } });
+
+    it('a completed visit blocks only the time the carer was actually there', async () => {
+      // Planned 08:30–09:30 but finished at 08:55: a 09:00 visit is free.
+      const hits = await evaluateAllocationRuleHits(
+        db({
+          allocations: [
+            { employeeId: 'e1', start: '08:30', end: '09:30', status: 'COMPLETED', actualStart: '08:30', actualEnd: '08:55' },
+          ],
+        }),
+        { ...base, rules: strictOverlap },
+      );
+      expect(hits.get('e1')?.find((h) => h.key === 'allow_overlap')).toBeUndefined();
+    });
+
+    it('a completed visit that overran still blocks its real end time', async () => {
+      // Planned 08:00–08:30 but the carer stayed until 09:20.
+      const hits = await evaluateAllocationRuleHits(
+        db({
+          allocations: [
+            { employeeId: 'e1', start: '08:00', end: '08:30', status: 'COMPLETED', actualStart: '08:00', actualEnd: '09:20' },
+          ],
+        }),
+        { ...base, rules: strictOverlap },
+      );
+      expect(hits.get('e1')).toEqual(
+        expect.arrayContaining([expect.objectContaining({ key: 'allow_overlap', block: true })]),
+      );
+    });
+
+    it('a completed visit with no clock times falls back to its planned slot', async () => {
+      const hits = await evaluateAllocationRuleHits(
+        db({ allocations: [{ employeeId: 'e1', start: '09:00', end: '10:00', status: 'COMPLETED' }] }),
+        { ...base, rules: strictOverlap },
+      );
+      expect(hits.get('e1')?.some((h) => h.key === 'allow_overlap' && h.block)).toBe(true);
+    });
+
+    it('cancelled, called-off and missed visits do not block by default', async () => {
+      for (const status of ['CANCELLED', 'CALLED_OFF', 'MISSED']) {
+        const hits = await evaluateAllocationRuleHits(
+          db({ allocations: [{ employeeId: 'e1', start: '09:00', end: '10:00', status }] }),
+          { ...base, rules: strictOverlap },
+        );
+        expect(hits.get('e1')?.find((h) => h.key === 'allow_overlap')).toBeUndefined();
+      }
+    });
+
+    it('the office can choose the planned slot, or to block cancelled visits (D19 settings)', async () => {
+      const finishedEarly = db({
+        allocations: [
+          { employeeId: 'e1', start: '08:30', end: '09:30', status: 'COMPLETED', actualStart: '08:30', actualEnd: '08:55' },
+        ],
+      });
+      const planned = await evaluateAllocationRuleHits(finishedEarly, {
+        ...base,
+        rules: strictOverlap,
+        occupancyPolicy: { finishedVisitBlocks: 'PLANNED_SLOT', cancelledOrMissedBlocks: false },
+      });
+      expect(planned.get('e1')?.some((h) => h.key === 'allow_overlap' && h.block)).toBe(true);
+
+      const cancelled = await evaluateAllocationRuleHits(
+        db({ allocations: [{ employeeId: 'e1', start: '09:00', end: '10:00', status: 'CANCELLED' }] }),
+        {
+          ...base,
+          rules: strictOverlap,
+          occupancyPolicy: { finishedVisitBlocks: 'ACTUAL_TIMES', cancelledOrMissedBlocks: true },
+        },
+      );
+      expect(cancelled.get('e1')?.some((h) => h.key === 'allow_overlap' && h.block)).toBe(true);
+    });
   });
 });

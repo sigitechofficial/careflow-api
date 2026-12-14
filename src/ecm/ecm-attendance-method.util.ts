@@ -3,6 +3,8 @@ import { VisitAttendanceVerificationMethod } from '@prisma/client';
 /** Device / carer-app evidence — counts as Electronic when office did not complete. */
 const ELECTRONIC_VERIFICATION_METHODS = new Set<string>([
   VisitAttendanceVerificationMethod.MOBILE_GPS,
+  // RC2: carer-app Manual is still the carer's own phone record (it was stored as MOBILE_GPS before).
+  VisitAttendanceVerificationMethod.MOBILE_MANUAL,
   VisitAttendanceVerificationMethod.NFC,
   VisitAttendanceVerificationMethod.QR,
 ]);
@@ -64,8 +66,8 @@ export function shouldFlagManualAttendance(input: {
 
 /**
  * Office-facing label for one attendance event.
- * The attendance log stores carer-app Manual check-ins as MOBILE_GPS, so for a
- * CHECK_IN pass the carer-app method from the check-in record when known.
+ * Check-ins before RC2 stored carer-app Manual as MOBILE_GPS, so for a CHECK_IN pass the carer-app
+ * method from the check-in record when known.
  */
 export function attendanceEventMethodLabel(input: {
   verificationMethod: VisitAttendanceVerificationMethod | string | null | undefined;
@@ -82,6 +84,7 @@ export function attendanceEventMethodLabel(input: {
     case 'QR':
       return 'QR code';
     case 'MANUAL':
+    case VisitAttendanceVerificationMethod.MOBILE_MANUAL:
       return 'Manual (carer)';
     case VisitAttendanceVerificationMethod.MANUAL_OFFICE:
       return 'Office (manual)';

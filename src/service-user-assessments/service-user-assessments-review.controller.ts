@@ -32,12 +32,13 @@ export class ServiceUserAssessmentsReviewController {
     summary: 'Manager queue — assessments overdue or due soon (CQC schedule reminders)',
   })
   reviewQueue(
+    @CurrentUser() user: RequestUser,
     @Query('serviceUserId') serviceUserId?: string,
     @Query('locationId') locationId?: string,
     @Query('overdueOnly') overdueOnly?: string,
     @Query('includeNotStarted') includeNotStarted?: string,
   ) {
-    return this.service.reviewQueue({
+    return this.service.reviewQueue(user, {
       serviceUserId: serviceUserId?.trim() || undefined,
       locationId: locationId?.trim() || undefined,
       overdueOnly: overdueOnly === 'true',

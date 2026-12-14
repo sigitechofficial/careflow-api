@@ -147,6 +147,15 @@ export class CreatePolicyDto {
   @IsString()
   contentHtml?: string;
 
+  @ApiPropertyOptional({
+    description:
+      'Key points for staff, shown first in the carer app: { intro?: string, points: string[] }. Empty points clear them; null clears them.',
+    example: { intro: 'What you must do on every visit.', points: ['Check skin risk in the care plan'] },
+  })
+  @IsOptional()
+  @IsObject()
+  keyPoints?: { intro?: string | null; points?: string[] } | null;
+
   @ApiPropertyOptional({ example: '2026-09-03' })
   @IsOptional()
   @Transform(emptyToUndefined)

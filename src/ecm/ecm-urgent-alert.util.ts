@@ -18,3 +18,18 @@ export function ecmExceptionQueueHref(scheduledJobId: string): string {
   if (scheduledJobId) params.set('jobId', scheduledJobId)
   return `/ecm/live?${params.toString()}`
 }
+
+/**
+ * Field events that open the interruptive office popup (safety, or a carer blocked
+ * waiting on the office). Sent to the admin as `metadata.dialog`, so the admin no longer
+ * keeps its own copy of this list. Care alerts (RC4) set `dialog` from their policy.
+ */
+export const URGENT_OFFICE_DIALOG_KINDS = [
+  'CARER_SOS',
+  'LEFT_VISIT_AREA',
+  'OUTSIDE_AREA_CHECK_IN_REQUEST',
+] as const
+
+export function isUrgentOfficeDialogKind(kind: string | null | undefined): boolean {
+  return (URGENT_OFFICE_DIALOG_KINDS as readonly string[]).includes(kind ?? '')
+}

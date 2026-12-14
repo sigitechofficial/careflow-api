@@ -16,6 +16,7 @@ export const VISIT_DUE_MEDICATION_SELECT = {
   frequencyIntervalDays: true,
   monthlyDayOfMonth: true,
   monthlyAnchorToStartDate: true,
+  firstDoseTime: true,
 } as const;
 
 export type VisitDueMedication = {
@@ -25,6 +26,8 @@ export type VisitDueMedication = {
   frequencyIntervalDays?: number | null;
   monthlyDayOfMonth?: number | null;
   monthlyAnchorToStartDate?: boolean | null;
+  /** JRY-145: on the start date, doses before this HH:mm are not due. */
+  firstDoseTime?: string | null;
 };
 
 export type VisitDueSchedule = {
@@ -67,6 +70,17 @@ export function resolveDoseDayKey(
   return end < start && due < start ? addDaysToDayKey(visitDayKey, 1) : visitDayKey;
 }
 
+/**
+ * JRY-145: false for a dose on the medicine's start date that is due before its first dose
+ * (a medicine prescribed at 17:11 has no 10:00 dose that day).
+ */
+export function doseBeforeFirstDose(med: VisitDueMedication, dayKey: string, dueTime: string | null | undefined): boolean {
+  const first = parseHmToMinutes(med.firstDoseTime);
+  const due = parseHmToMinutes(dueTime);
+  if (first == null || due == null) return false;
+  return storedDayKey(med.startDate) === dayKey && due < first;
+}
+
 /** Start and end dates are both inclusive, matching the office MAR chart. */
 export function medicationActiveOnDayKey(med: VisitDueMedication, dayKey: string): boolean {
   const startKey = storedDayKey(med.startDate);
@@ -96,6 +110,7 @@ export function medicationScheduleDueOnVisit(input: {
 
   const doseDayKey = resolveDoseDayKey(visitDayKey, schedule.dueTime, window);
   if (!medicationActiveOnDayKey(medication, doseDayKey)) return false;
+  if (doseBeforeFirstDose(medication, doseDayKey, schedule.dueTime)) return false;
 
   const daysOfWeek = schedule.daysOfWeek?.length
     ? schedule.daysOfWeek

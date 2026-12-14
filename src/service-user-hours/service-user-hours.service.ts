@@ -22,6 +22,7 @@ const ASSIGNED_JOB_STATUSES: ScheduledJobStatus[] = [
   ScheduledJobStatus.ALLOCATED,
   ScheduledJobStatus.IN_PROGRESS,
   ScheduledJobStatus.COMPLETED,
+  ScheduledJobStatus.NOT_DELIVERED,
   ScheduledJobStatus.PARTIALLY_COMPLETED,
   ScheduledJobStatus.MISSED,
   ScheduledJobStatus.NEEDS_ATTENTION,
@@ -301,6 +302,7 @@ export class ServiceUserHoursService {
         }),
         this.prisma.visitReconciliation.findMany({
           where: {
+            supersededByResetId: null,
             serviceUserId: { in: serviceUserIds },
             plannedStartDateTime: { gte: weekStart, lte: weekEnd },
             status: { notIn: [VisitReconciliationStatus.REJECTED_FOR_INVOICE] },
@@ -659,6 +661,7 @@ export class ServiceUserHoursService {
       }),
       this.prisma.visitReconciliation.findMany({
         where: {
+          supersededByResetId: null,
           serviceUserId: su.id,
           plannedStartDateTime: { gte: monthStart, lte: monthEnd },
           status: { notIn: [VisitReconciliationStatus.REJECTED_FOR_INVOICE] },

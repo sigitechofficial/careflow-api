@@ -49,6 +49,7 @@ import {
 import {
   ExtendIncidentCarerSuspensionDto,
   LiftIncidentCarerSuspensionDto,
+  PreviewIncidentCarerSuspensionQueryDto,
   SuspendIncidentCarerDto,
 } from './dto/suspend-incident-carer.dto';
 import {
@@ -293,6 +294,17 @@ export class IncidentsController {
     return this.service.resumeInvestigation(user, id, getRequestAuditMeta(req));
   }
 
+  @Get(':id/suspend-carer/preview')
+  @Permissions('incidents.investigate')
+  @ApiOperation({ summary: 'Visits that suspending this carer would unassign (for the confirmation)' })
+  previewCarerSuspension(
+    @CurrentUser() user: RequestUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: PreviewIncidentCarerSuspensionQueryDto,
+  ) {
+    return this.service.previewCarerSuspension(user, id, query);
+  }
+
   @Post(':id/suspend-carer')
   @Permissions('incidents.investigate')
   @ApiOperation({
@@ -377,6 +389,15 @@ export class IncidentsController {
     @Req() req: Request,
   ) {
     return this.service.removeStaffAction(user, id, staffActionId, dto, getRequestAuditMeta(req));
+  }
+
+  @Get('carer-suspensions/open')
+  @AnyPermission('employees.read', 'scheduled_jobs.read', 'incidents.read')
+  @ApiOperation({
+    summary: 'Open carer suspensions (status and dates only) for the "Suspended" tag on staff, rota and other screens',
+  })
+  openCarerSuspensions(@CurrentUser() user: RequestUser) {
+    return this.service.listOpenCarerSuspensionStatus(user);
   }
 
   @Get('carer-suspensions/by-employee/:employeeId')

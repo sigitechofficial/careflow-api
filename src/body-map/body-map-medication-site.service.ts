@@ -22,6 +22,7 @@ import {
   type PatchRotationPriorSite,
 } from './body-map-patch-safety.util';
 import type { BodyMapBodyView } from '@prisma/client';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 
 export const medicationSiteInclude = {
   serviceUserMedication: {
@@ -410,6 +411,7 @@ export class BodyMapMedicationSiteService {
     return evaluatePatchRotationWarnings(
       { bodyView: opts.bodyView, x: opts.x, y: opts.y },
       prior,
+      await loadOperationalTimeZone(this.prisma),
     );
   }
 

@@ -54,6 +54,8 @@ function setup(opts: { survey?: Record<string, unknown>; recipients?: Rec[]; opt
   ];
   const updates: Array<{ values: unknown[] }> = [];
   const prisma: any = {
+    organisationGeneralSettings: { findFirst: jest.fn().mockResolvedValue({ timezone: 'Europe/London', dateDisplayFormat: null }) },
+    notification: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
     survey: {
       findFirst: jest.fn().mockResolvedValue(s),
       findUnique: jest.fn().mockResolvedValue(s),
@@ -87,7 +89,7 @@ function setup(opts: { survey?: Record<string, unknown>; recipients?: Rec[]; opt
     serviceUser: { findMany: jest.fn().mockResolvedValue([]) },
     companyProfile: { findFirst: jest.fn().mockResolvedValue({ displayName: 'Example Care', companyName: 'Example Care Ltd' }) },
     roleTask: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), create: jest.fn(), update: jest.fn() },
-    role: { findMany: jest.fn().mockResolvedValue([{ id: 'role-cc', name: 'Care Coordinator' }]), findFirst: jest.fn() },
+    role: { findMany: jest.fn().mockResolvedValue([{ id: 'role-cc', name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' }]), findFirst: jest.fn() },
     surveyAlertOwnerRole: { findUnique: jest.fn().mockResolvedValue(null) },
     userRole: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
     surveyCallAttempt: { create: jest.fn(async () => ({ id: 'call1' })) },
@@ -187,9 +189,9 @@ describe('SurveyRemindersService — the survey job', () => {
     const { svc, prisma, notifications } = setup({ survey: { contactPlan: callPlan, locationIds: ['leeds'] } });
     prisma.userRole.findMany.mockResolvedValue([{ userId: 'boss' }, { userId: 'leeds-cc' }, { userId: 'york-cc' }]);
     prisma.user.findMany.mockResolvedValue([
-      { id: 'boss', email: 'b@x', userRoles: [{ role: { name: 'Super Admin' } }], userLocations: [] },
-      { id: 'leeds-cc', email: 'l@x', userRoles: [{ role: { name: 'Care Coordinator' } }], userLocations: [{ locationId: 'leeds' }] },
-      { id: 'york-cc', email: 'y@x', userRoles: [{ role: { name: 'Care Coordinator' } }], userLocations: [{ locationId: 'york' }] },
+      { id: 'boss', email: 'b@x', userRoles: [{ role: { name: 'Super Admin', systemKey: 'SUPER_ADMIN' } }], userLocations: [] },
+      { id: 'leeds-cc', email: 'l@x', userRoles: [{ role: { name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' } }], userLocations: [{ locationId: 'leeds' }] },
+      { id: 'york-cc', email: 'y@x', userRoles: [{ role: { name: 'Care Coordinator', systemKey: 'CARE_COORDINATOR' } }], userLocations: [{ locationId: 'york' }] },
     ]);
     await svc.runDue(NOW);
     expect(notifications.notifyUsers.mock.calls[0][0].recipientUserIds).toEqual(['boss', 'leeds-cc']);

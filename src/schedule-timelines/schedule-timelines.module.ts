@@ -1,3 +1,4 @@
+import { VisitTimingThresholdsModule } from '../scheduling/visit-timing-thresholds.module';
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module';
@@ -8,7 +9,7 @@ import { ScheduleTimelinesController } from './schedule-timelines.controller';
 import { ScheduleTimelinesService } from './schedule-timelines.service';
 
 @Module({
-  imports: [
+  imports: [VisitTimingThresholdsModule, 
     PrismaModule,
     AuditLogsModule,
     OrganisationGeneralSettingsModule,

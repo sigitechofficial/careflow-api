@@ -218,12 +218,16 @@ export class EmployeeAppProfileService {
     const rows = await this.prisma.employeeDocument.findMany({
       where: { employeeId, deletedAt: null },
       orderBy: { uploadedDate: 'desc' },
+      include: { complianceType: { select: { name: true } } },
     });
     return rows.map((d) => ({
       id: d.id,
       name: d.name,
       description: d.description,
       documentType: d.documentType,
+      // Type chosen on upload (Compliance types list) and who added it (1 Dec 2026).
+      complianceTypeName: d.complianceType?.name ?? null,
+      source: d.tags.includes('carer-app') ? 'CARER_APP' : 'OFFICE',
       status: d.status,
       mimeType: d.mimeType,
       fileSize: d.fileSize,

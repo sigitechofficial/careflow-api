@@ -1,3 +1,4 @@
+import { matchMedicationAllergies } from '../../medications/medication-allergy-match.util';
 import type { MedicationPackStatus, MedicationPackType } from '@prisma/client';
 import {
   buildMarAdminEchoFields,
@@ -145,14 +146,14 @@ type MapPackMedicineInput = {
   memberId: string;
   med: PackMemberMed;
   compartmentDueTime: string;
-  allergyLower: string[];
+  recordedAllergies: string[];
   eventByMed: Map<string, MarAdminEventEchoSource>;
   bodyMapSiteByMedId?: Map<string, MarBodyMapSite>;
   timeZone?: string;
 };
 
 function mapPackMedicine(input: MapPackMedicineInput): EmployeeAppBlisterPackMedicine {
-  const { memberId, med, compartmentDueTime, allergyLower, eventByMed, bodyMapSiteByMedId, timeZone } =
+  const { memberId, med, compartmentDueTime, recordedAllergies, eventByMed, bodyMapSiteByMedId, timeZone } =
     input;
   const dose = [med.dose, med.strength].filter(Boolean).join(' ') || null;
   const route = med.route?.name ?? null;
@@ -161,7 +162,8 @@ function mapPackMedicine(input: MapPackMedicineInput): EmployeeAppBlisterPackMed
     med.schedules[0];
   const timing = schedule?.round?.name ?? null;
   const detailParts = [dose, route, timing].filter(Boolean);
-  const allergyHit = allergyLower.some((a) => med.medicationName.toLowerCase().includes(a));
+  const allergyMatches = matchMedicationAllergies(med.medicationName, recordedAllergies);
+  const allergyHit = allergyMatches.length > 0;
   const adminRules =
     med.medicationPack?.adminRules && typeof med.medicationPack.adminRules === 'object'
       ? (med.medicationPack.adminRules as Record<string, unknown>)
@@ -176,9 +178,7 @@ function mapPackMedicine(input: MapPackMedicineInput): EmployeeAppBlisterPackMed
   const evt = eventByMed.get(med.id);
   const echo = evt ? buildMarAdminEchoFields(evt, timeZone) : emptyMarAdminEchoFields();
   const dueTime = normalizePackDueTime(compartmentDueTime);
-  const relatedAllergy = allergyHit
-    ? allergyLower.find((a) => med.medicationName.toLowerCase().includes(a)) ?? null
-    : null;
+  const relatedAllergy = allergyHit ? allergyMatches.map((x) => x.allergy).join(', ') : null;
 
   return {
     memberId,
@@ -251,7 +251,7 @@ export function buildVisitBlisterPacks(input: {
   packs: PackInput[];
   visitRound: VisitMedicationRound | null;
   visitWindow?: { startHm: string; endHm: string } | null;
-  allergyLower: string[];
+  recordedAllergies: string[];
   eventByMed: Map<string, MarAdminEventEchoSource>;
   bodyMapSiteByMedId?: Map<string, MarBodyMapSite>;
   timeZone?: string;
@@ -263,7 +263,7 @@ export function buildVisitBlisterPacks(input: {
     packs,
     visitRound,
     visitWindow,
-    allergyLower,
+    recordedAllergies,
     eventByMed,
     bodyMapSiteByMedId,
     timeZone,
@@ -303,7 +303,7 @@ export function buildVisitBlisterPacks(input: {
               memberId: member.id,
               med: member.serviceUserMedication,
               compartmentDueTime: compartment.dueTime,
-              allergyLower,
+              recordedAllergies,
               eventByMed,
               bodyMapSiteByMedId,
               timeZone,

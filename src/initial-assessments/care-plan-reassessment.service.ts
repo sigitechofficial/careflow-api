@@ -193,7 +193,16 @@ export class CarePlanReassessmentService {
         riskType: { in: newTypes.map((t) => t.riskType) },
         supersedeReviewRequired: false,
       },
-      select: { id: true, riskType: true, status: true },
+      select: {
+        id: true,
+        riskType: true,
+        status: true,
+        sourceQuestionId: true,
+        riskLevel: true,
+        severity: true,
+        likelihood: true,
+        controlMeasures: true,
+      },
     });
     if (!older.length) return 0;
     const ids = older.map((r) => r.id);
@@ -227,6 +236,125 @@ export class CarePlanReassessmentService {
       },
       metadata: { serviceUserId: submission.serviceUserId },
     });
+    await this.carryRiskLinksForward(submission, older, userId);
     return ids.length;
+  }
+
+  /**
+   * A care plan linked to an earlier risk is moved onto the same risk in the new assessment (same
+   * type and same assessment question), so staff do not have to link it again. Only an exact,
+   * single match is moved; otherwise the old link stays with "Needs review". Archived plans are
+   * read-only and keep their old links.
+   */
+  private async carryRiskLinksForward(
+    submission: { id: string; serviceUserId: string },
+    older: Array<{
+      id: string;
+      riskType: string;
+      sourceQuestionId: string | null;
+      riskLevel: string;
+      severity: string;
+      likelihood: string;
+      controlMeasures: string | null;
+    }>,
+    userId: string,
+  ) {
+    const links = await this.prisma.carePlanRiskLink.findMany({
+      where: {
+        riskRecordId: { in: older.map((r) => r.id) },
+        carePlanInstance: {
+          lifecycleStatus: { not: ServiceUserCarePlanLifecycleStatus.ARCHIVED },
+        },
+      },
+      select: { id: true, carePlanInstanceId: true, riskRecordId: true },
+    });
+    if (!links.length) return;
+    const fresh = await this.prisma.initialAssessmentRiskRecord.findMany({
+      where: {
+        submissionId: submission.id,
+        status: { not: InitialAssessmentRiskStatus.CLOSED },
+      },
+      select: {
+        id: true,
+        riskType: true,
+        sourceQuestionId: true,
+        riskLevel: true,
+        severity: true,
+        likelihood: true,
+        controlMeasures: true,
+        status: true,
+      },
+    });
+    for (const link of links) {
+      const old = older.find((r) => r.id === link.riskRecordId);
+      if (!old) continue;
+      const matches = fresh.filter(
+        (r) =>
+          r.riskType === old.riskType &&
+          (r.sourceQuestionId ?? null) === (old.sourceQuestionId ?? null),
+      );
+      if (matches.length !== 1) continue;
+      const next = matches[0];
+      const changed =
+        next.riskLevel !== old.riskLevel ||
+        next.severity !== old.severity ||
+        next.likelihood !== old.likelihood ||
+        (next.controlMeasures ?? null) !== (old.controlMeasures ?? null);
+      const snapshot = {
+        riskLevel: next.riskLevel,
+        severity: next.severity,
+        likelihood: next.likelihood,
+        controlMeasures: next.controlMeasures,
+        status: next.status,
+      };
+      try {
+        await this.prisma.carePlanRiskLink.create({
+          data: {
+            serviceUserId: submission.serviceUserId,
+            carePlanInstanceId: link.carePlanInstanceId,
+            riskRecordId: next.id,
+            riskSnapshotJson: snapshot,
+            linkedById: userId,
+            ...(changed
+              ? {
+                  status: CarePlanRiskLinkStatus.REVIEW_REQUIRED,
+                  reviewReason:
+                    'The new assessment changed this risk (level, severity or controls) — check the controls in this care plan.',
+                }
+              : {}),
+          },
+        });
+      } catch (error) {
+        // Already linked to the new risk: just drop the old link.
+        if (
+          !(
+            error instanceof Prisma.PrismaClientKnownRequestError &&
+            error.code === 'P2002'
+          )
+        )
+          throw error;
+      }
+      await this.prisma.carePlanRiskLink.delete({ where: { id: link.id } });
+      await this.audit.logAudit({
+        userId,
+        module: AuditModule.CARE_PLAN,
+        action: AuditAction.CARE_PLAN_RISK_LINKED,
+        recordType: 'ServiceUserCarePlanInstance',
+        recordId: link.carePlanInstanceId,
+        oldValues: { riskRecordId: old.id, linkId: link.id },
+        newValues: {
+          riskRecordId: next.id,
+          riskType: next.riskType,
+          carriedFromSubmission: true,
+          needsReview: changed,
+          snapshot,
+        },
+        metadata: {
+          serviceUserId: submission.serviceUserId,
+          carePlanInstanceId: link.carePlanInstanceId,
+          triggeringSubmissionId: submission.id,
+        },
+      });
+    }
   }
 }
