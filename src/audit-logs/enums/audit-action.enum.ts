@@ -820,4 +820,6 @@ export enum AuditAction {
   // OB-V1 / OB-V2 (D40): observation ranges set by the office.
   OBSERVATION_RANGE_UPDATED = 'observation_range_updated',
   OBSERVATION_RANGE_REMOVED = 'observation_range_removed',
+  // A5 one-off: a time typed in an old admin form (saved as UTC) moved to the real time.
+  BST_FORM_TIME_CORRECTED = 'bst_form_time_corrected',
 }
