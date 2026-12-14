@@ -23,6 +23,7 @@ import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { IncidentsService } from './incidents.service';
 import { CreateIncidentDto } from './dto/create-incident.dto';
+import { IncidentSafeguardingCaseDto } from './dto/incident-safeguarding-case.dto';
 import { IncidentVisitOptionsQueryDto } from './dto/incident-visit-options-query.dto';
 import { ListIncidentsQueryDto } from './dto/list-incidents-query.dto';
 import {
@@ -193,6 +194,38 @@ export class IncidentsController {
     @Req() req: Request,
   ) {
     return this.service.addClarification(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Get(':id/safeguarding-cases')
+  @Permissions('incidents.review', 'safeguarding.read')
+  @ApiOperation({
+    summary: 'SG-1: open safeguarding cases this incident can be linked to',
+  })
+  safeguardingCases(
+    @CurrentUser() user: RequestUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.safeguardingCasesForIncident(user, id);
+  }
+
+  @Post(':id/safeguarding-case')
+  @Permissions('incidents.review', 'safeguarding.manage')
+  @ApiOperation({
+    summary:
+      'SG-1: open a Safeguarding register case for this incident, or link it to an open case (caseId)',
+  })
+  openOrLinkSafeguardingCase(
+    @CurrentUser() user: RequestUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: IncidentSafeguardingCaseDto,
+    @Req() req: Request,
+  ) {
+    return this.service.openOrLinkSafeguardingCase(
+      user,
+      id,
+      dto.caseId,
+      getRequestAuditMeta(req),
+    );
   }
 
   @Post(':id/status')

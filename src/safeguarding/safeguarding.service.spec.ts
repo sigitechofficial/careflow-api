@@ -82,6 +82,8 @@ describe('SafeguardingService', () => {
     safeguardingInvestigation: { findUnique: jest.fn() },
     cqcNotification: { findFirst: jest.fn() },
     scheduledJob: { findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    // SG-1: incidents linked to a case (case detail).
+    incident: { findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn(),
   };
 

@@ -14855,6 +14855,10 @@ model Incident {
   /// Soft lifecycle: archived/void instead of hard delete.
   isArchived Boolean @default(false)
 
+  /// SG-1: the Safeguarding register case this incident opened or was linked to (several
+  /// incidents can share one case). Settings › Care policies › INCIDENT_SAFEGUARDING_CASE.
+  safeguardingCaseId String? @db.Uuid
+
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
@@ -14862,6 +14866,7 @@ model Incident {
   updatedById String?   @db.Uuid
   deletedById String?   @db.Uuid
 
+  safeguardingCase      SafeguardingCase?                   @relation(fields: [safeguardingCaseId], references: [id], onDelete: SetNull)
   category              IncidentCategory                    @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   subtype               IncidentSubtype?                    @relation(fields: [subtypeId], references: [id], onDelete: SetNull)
   statusHistory         IncidentStatusHistory[]
@@ -14899,6 +14904,7 @@ model Incident {
   @@index([reportedAt])
   @@index([reporterType])
   @@index([isArchived])
+  @@index([safeguardingCaseId])
   @@index([deletedAt])
   @@schema("incidents")
 }
@@ -18078,6 +18084,8 @@ model SafeguardingCase {
   deletedById  String?   @db.Uuid
 
   events              SafeguardingEvent[]
+  /// SG-1: incidents linked to this case.
+  incidents           Incident[]
   investigation       SafeguardingInvestigation?
   investigationPauses SafeguardingInvestigationPause[]
 

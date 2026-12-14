@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   AllocationStatus,
@@ -168,6 +169,9 @@ import {
   incidentOccurredAtRange,
 } from './incident-workflow.util';
 import { SYSTEM_ROLE, isSuperAdmin } from '../common/auth/system-roles';
+import { SafeguardingService } from '../safeguarding/safeguarding.service';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { incidentIsSafeguardingConcern } from '../safeguarding/safeguarding-from-incident.util';
 import {
   normaliseReporter,
   reporterSummary,
@@ -364,7 +368,124 @@ export class IncidentsService {
     private readonly candour: IncidentCandourService,
     private readonly investigations: InvestigationCoreService,
     private readonly fcm: FcmPushService,
+    @Optional() private readonly safeguarding?: SafeguardingService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
+
+  // ---------------------------------------------------------------------------
+  // SG-1: safeguarding incidents and the Safeguarding register
+  // ---------------------------------------------------------------------------
+
+  /** Settings › Care policies › "When an incident is a safeguarding concern" (default: automatically). */
+  private async safeguardingCaseRule(): Promise<'AUTO' | 'ASK' | 'NONE'> {
+    if (!this.carePolicies) return 'AUTO';
+    const v = await this.carePolicies.value<string>(
+      'INCIDENT_SAFEGUARDING_CASE',
+    );
+    return v === 'ASK' || v === 'NONE' ? v : 'AUTO';
+  }
+
+  /**
+   * After an incident is reported, corrected, changed by its carer or reviewed: when it is a
+   * safeguarding concern (type "Safeguarding Concern" or the review flag) with no case yet and the
+   * rule is "Automatically", open a case on the register and link it. Never fails the save that
+   * called it; with "Ask" the incident shows the manager a prompt instead.
+   */
+  private async syncSafeguardingCase(
+    incidentId: string,
+    userId: string | null,
+  ): Promise<void> {
+    if (!this.safeguarding) return;
+    try {
+      const row = await this.prisma.incident.findFirst({
+        where: { id: incidentId, deletedAt: null },
+        select: {
+          safeguardingCaseId: true,
+          category: { select: { key: true } },
+          review: { select: { safeguardingConcern: true } },
+        },
+      });
+      if (!row || row.safeguardingCaseId) return;
+      const concern = incidentIsSafeguardingConcern({
+        categoryKey: row.category?.key,
+        reviewSafeguardingConcern: row.review?.safeguardingConcern,
+      });
+      if (!concern || (await this.safeguardingCaseRule()) !== 'AUTO') return;
+      await this.safeguarding.openFromIncident(incidentId, userId);
+    } catch (e) {
+      this.logger.warn(
+        `Safeguarding case for incident ${incidentId} not opened: ${String(e)}`,
+      );
+    }
+  }
+
+  /** SG-1: the incident's case, and whether the manager should be asked to open or link one. */
+  private async safeguardingLink(incident: {
+    safeguardingCaseId: string | null;
+    category: { key: string } | null;
+    review: { safeguardingConcern: boolean | null } | null;
+  }) {
+    const linked = incident.safeguardingCaseId
+      ? await this.prisma.safeguardingCase.findFirst({
+          where: { id: incident.safeguardingCaseId, deletedAt: null },
+          select: { id: true, referenceNumber: true, status: true },
+        })
+      : null;
+    const concern = incidentIsSafeguardingConcern({
+      categoryKey: incident.category?.key,
+      reviewSafeguardingConcern: incident.review?.safeguardingConcern,
+    });
+    const rule = await this.safeguardingCaseRule();
+    return {
+      safeguardingCase: linked,
+      safeguardingCaseRule: rule,
+      safeguardingCasePrompt: concern && !linked && rule !== 'NONE',
+    };
+  }
+
+  /** SG-1: open a case for the incident, or link it to an open case (`caseId`). */
+  async openOrLinkSafeguardingCase(
+    user: RequestUser,
+    id: string,
+    caseId: string | undefined,
+    meta?: RequestAuditMeta,
+  ) {
+    await this.orgScope.assertIncidentInScope(
+      this.orgScope.fromRequestUser(user),
+      id,
+    );
+    if (!this.safeguarding) {
+      throw new BadRequestException(
+        'The Safeguarding register is not available',
+      );
+    }
+    if (caseId) {
+      const linked = await this.safeguarding.linkIncident(
+        user,
+        id,
+        caseId,
+        meta,
+      );
+      return { message: `Linked to ${linked.referenceNumber}`, data: linked };
+    }
+    const opened = await this.safeguarding.openFromIncident(id, user.id, meta);
+    return {
+      message: opened.created
+        ? `Safeguarding case ${opened.referenceNumber} opened`
+        : `Already linked to ${opened.referenceNumber}`,
+      data: opened,
+    };
+  }
+
+  /** SG-1: open cases this incident can be linked to (the same person's). */
+  async safeguardingCasesForIncident(user: RequestUser, id: string) {
+    await this.orgScope.assertIncidentInScope(
+      this.orgScope.fromRequestUser(user),
+      id,
+    );
+    if (!this.safeguarding) return { data: [] };
+    return this.safeguarding.openCasesForIncident(user, id);
+  }
 
   // ---------------------------------------------------------------------------
   // Privacy / access control
@@ -836,6 +957,7 @@ export class IncidentsService {
         `Incident notification failed for ${created?.referenceNumber}: ${e}`,
       ),
     );
+    await this.syncSafeguardingCase(created.id, user.id);
 
     return { message: 'Incident reported', data: this.mapIncident(created) };
   }
@@ -988,6 +1110,8 @@ export class IncidentsService {
         `Failed to mirror carer-app injuries for ${created?.referenceNumber}: ${e}`,
       ),
     );
+    // The carer is not a platform User: an automatic case has no User author.
+    await this.syncSafeguardingCase(created.id, null);
 
     return created;
   }
@@ -1100,6 +1224,7 @@ export class IncidentsService {
         this.logger.warn(`Failed to update carer-app injuries for ${updated.referenceNumber}: ${e}`),
       );
     }
+    await this.syncSafeguardingCase(incidentId, null);
     return updated;
   }
 
@@ -1860,6 +1985,7 @@ export class IncidentsService {
         relatedCareRecords: incident.relatedCareRecords,
         attachmentCount: incident._count.attachments,
         relatedIncidentCount: incident._count.relatedFrom + incident._count.relatedTo,
+        ...(await this.safeguardingLink(incident)),
       },
     };
   }
@@ -2545,6 +2671,8 @@ export class IncidentsService {
       return next;
     });
 
+    // A correction can make it a "Safeguarding Concern" incident.
+    await this.syncSafeguardingCase(id, user.id);
     return {
       message: `Corrected ${changes.length} field${changes.length === 1 ? '' : 's'}`,
       data: this.mapIncident(updated),
@@ -3165,6 +3293,9 @@ export class IncidentsService {
       void this.notifyOnReviewFlags(id, newlyRaised, user.id).catch((e) =>
         this.logger.warn(`Incident review notification failed for ${id}: ${e}`),
       );
+    }
+    if (newlyRaised.safeguardingConcern) {
+      await this.syncSafeguardingCase(id, user.id);
     }
     if (dto.decision) {
       await this.changeStatus(

@@ -1612,9 +1612,32 @@ const officeCheckOutOpenVisit = choiceRule(
   'Choose what an office check-out does.',
 );
 
+/** SG-1: an incident that is a safeguarding concern and the Safeguarding register. */
+export const INCIDENT_SAFEGUARDING_CASE_OPTIONS: CarePolicyOption[] = [
+  { value: 'AUTO', label: 'Open a safeguarding case automatically' },
+  { value: 'ASK', label: 'Ask the manager on the incident' },
+  { value: 'NONE', label: 'Do nothing' },
+];
+
+const incidentSafeguardingCase = choiceRule(
+  {
+    key: 'INCIDENT_SAFEGUARDING_CASE',
+    group: 'INCIDENTS',
+    label: 'When an incident is a safeguarding concern',
+    description:
+      'An incident is a safeguarding concern when its type is "Safeguarding Concern" or its review marks it as one. "Automatically" opens a case on the Safeguarding register, linked to the incident; "Ask" shows the manager a button on the incident to open one or link it to an open case.',
+    levels: ['ORGANISATION'],
+    default: 'AUTO',
+    decision: 'SG-1 (admin findings, 14 Dec 2026)',
+    options: INCIDENT_SAFEGUARDING_CASE_OPTIONS,
+  },
+  'Choose what happens to a safeguarding incident.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
+  incidentSafeguardingCase,
   unsyncedReminder,
   ...leavingCheckRules,
   missingLeavingChecks,
