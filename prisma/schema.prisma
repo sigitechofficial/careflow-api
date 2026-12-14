@@ -1235,6 +1235,12 @@ model OrganisationGeneralSettings {
   optionalFamilyShareVisitInfo         Json                       @default("{}")
   optionalAllowInspectorLogin          Boolean                    @default(true)
   preAssessmentCareRequired            Boolean                    @default(true)
+  /// Initial assessment: "Assessment reviewer must be a different person from the assessor". When on,
+  /// the person who submitted an assessment cannot mark it reviewed or approve care start. On by default.
+  preAssessmentReviewerMustDiffer      Boolean                    @default(true)
+  /// Initial assessment: "Allow submitting an assessment without consent and assessor sign-off". Off by
+  /// default: consent answers and sign-off must be complete even on an incomplete submit.
+  preAssessmentAllowNoConsentSignOff   Boolean                    @default(false)
   preAssessmentComponents              Json                       @default("[]")
   preAssessmentForms                   Json                       @default("[]")
   alertActionsOverdueEnabled           Boolean                    @default(true)

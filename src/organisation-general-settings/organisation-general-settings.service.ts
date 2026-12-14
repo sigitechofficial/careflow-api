@@ -217,6 +217,8 @@ type SettingsRow = {
   optionalFamilyShareVisitInfo: unknown;
   optionalAllowInspectorLogin: boolean;
   preAssessmentCareRequired: boolean;
+  preAssessmentReviewerMustDiffer: boolean;
+  preAssessmentAllowNoConsentSignOff: boolean;
   preAssessmentComponents: unknown;
   preAssessmentForms: unknown;
   alertActionsOverdueEnabled: boolean;
@@ -570,6 +572,8 @@ function buildUpdateData(
   }
 
   set('preAssessmentCareRequired', dto.preAssessmentCareRequired);
+  set('preAssessmentReviewerMustDiffer', dto.preAssessmentReviewerMustDiffer);
+  set('preAssessmentAllowNoConsentSignOff', dto.preAssessmentAllowNoConsentSignOff);
   if (dto.preAssessmentComponents !== undefined) {
     data.preAssessmentComponents = serializePreAssessmentChecklist(
       dto.preAssessmentComponents as PreAssessmentChecklistItem[],

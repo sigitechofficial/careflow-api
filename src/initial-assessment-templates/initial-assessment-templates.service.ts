@@ -14,6 +14,7 @@ import { CreateInitialAssessmentSectionDto } from './dto/create-initial-assessme
 import { UpdateInitialAssessmentSectionDto } from './dto/update-initial-assessment-section.dto';
 import { CreateInitialAssessmentQuestionDto } from './dto/create-initial-assessment-question.dto';
 import { UpdateInitialAssessmentQuestionDto } from './dto/update-initial-assessment-question.dto';
+import { loadInitialAssessmentAgencySettings } from '../initial-assessments/initial-assessment-agency-settings.util';
 
 const templateInclude = {
   sections: {
@@ -438,5 +439,10 @@ export class InitialAssessmentTemplatesService {
       });
       return { message: 'Question deleted', data: deleted };
     });
+  }
+
+  /** Agency rules for initial assessments, with the organisation's settings applied. */
+  getAgencySettings() {
+    return loadInitialAssessmentAgencySettings(this.prisma);
   }
 }

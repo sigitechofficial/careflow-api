@@ -99,12 +99,18 @@ export const DEFAULT_PRE_ASSESSMENT_FORMS: PreAssessmentChecklistItem[] = [
 
 export type OrganisationPreAssessmentSettings = {
   careAssessmentRequired: boolean;
+  /** "Assessment reviewer must be a different person from the assessor" (on by default). */
+  reviewerMustDifferFromAssessor: boolean;
+  /** "Allow submitting an assessment without consent and assessor sign-off" (off by default). */
+  allowSubmitWithoutConsentAndSignOff: boolean;
   assessmentComponents: PreAssessmentChecklistItem[];
   assessmentForms: PreAssessmentChecklistItem[];
 };
 
 export const DEFAULT_PRE_ASSESSMENT_SETTINGS: OrganisationPreAssessmentSettings = {
   careAssessmentRequired: true,
+  reviewerMustDifferFromAssessor: true,
+  allowSubmitWithoutConsentAndSignOff: false,
   assessmentComponents: DEFAULT_PRE_ASSESSMENT_COMPONENTS,
   assessmentForms: DEFAULT_PRE_ASSESSMENT_FORMS,
 };
@@ -145,6 +151,8 @@ function parseChecklist(
 export function parseOrganisationPreAssessmentSettings(
   row: Partial<{
     preAssessmentCareRequired: boolean;
+    preAssessmentReviewerMustDiffer: boolean;
+    preAssessmentAllowNoConsentSignOff: boolean;
     preAssessmentComponents: unknown;
     preAssessmentForms: unknown;
   }>,
@@ -152,6 +160,10 @@ export function parseOrganisationPreAssessmentSettings(
   return {
     careAssessmentRequired:
       row.preAssessmentCareRequired ?? DEFAULT_PRE_ASSESSMENT_SETTINGS.careAssessmentRequired,
+    reviewerMustDifferFromAssessor:
+      row.preAssessmentReviewerMustDiffer ?? DEFAULT_PRE_ASSESSMENT_SETTINGS.reviewerMustDifferFromAssessor,
+    allowSubmitWithoutConsentAndSignOff:
+      row.preAssessmentAllowNoConsentSignOff ?? DEFAULT_PRE_ASSESSMENT_SETTINGS.allowSubmitWithoutConsentAndSignOff,
     assessmentComponents: parseChecklist(
       row.preAssessmentComponents as Prisma.JsonValue | null | undefined,
       DEFAULT_PRE_ASSESSMENT_COMPONENTS,

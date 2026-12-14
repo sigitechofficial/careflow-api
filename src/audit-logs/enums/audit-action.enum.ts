@@ -205,6 +205,7 @@ export enum AuditAction {
   INITIAL_ASSESSMENT_ANSWERS_SAVED = 'initial_assessment_answers_saved',
   INITIAL_ASSESSMENT_SUBMITTED = 'initial_assessment_submitted',
   INITIAL_ASSESSMENT_REVIEWED = 'initial_assessment_reviewed',
+  INITIAL_ASSESSMENT_RETURNED_TO_ASSESSOR = 'initial_assessment_returned_to_assessor',
   INITIAL_ASSESSMENT_STATUS_CHANGED = 'initial_assessment_status_changed',
   INITIAL_ASSESSMENT_SUMMARY_VIEWED = 'initial_assessment_summary_viewed',
   INITIAL_ASSESSMENT_RISK_SUMMARY_VIEWED = 'initial_assessment_risk_summary_viewed',

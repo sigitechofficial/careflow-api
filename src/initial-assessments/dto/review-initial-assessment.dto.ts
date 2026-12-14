@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { InitialAssessmentStatus } from '../enums/initial-assessment-status.enum';
 
 export class ReviewInitialAssessmentDto {
@@ -23,4 +23,13 @@ export class ReviewInitialAssessmentDto {
   @ApiProperty({ enum: [InitialAssessmentStatus.REVIEWED, InitialAssessmentStatus.ARCHIVED] })
   @IsEnum([InitialAssessmentStatus.REVIEWED, InitialAssessmentStatus.ARCHIVED])
   status!: InitialAssessmentStatus.REVIEWED | InitialAssessmentStatus.ARCHIVED;
+}
+
+/** A3: send a submitted assessment back to the assessor. */
+export class ReturnInitialAssessmentDto {
+  @ApiProperty({ minLength: 10, maxLength: 2000, description: 'Why it goes back: what the assessor must fix' })
+  @IsString()
+  @MinLength(10, { message: 'Say what the assessor needs to fix (at least 10 characters)' })
+  @MaxLength(2000)
+  reason!: string;
 }

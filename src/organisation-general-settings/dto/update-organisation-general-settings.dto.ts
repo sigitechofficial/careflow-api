@@ -781,6 +781,21 @@ export class UpdateOrganisationGeneralSettingsDto {
   @IsBoolean()
   preAssessmentCareRequired?: boolean;
 
+  @ApiPropertyOptional({
+    description: 'Initial assessment: "Assessment reviewer must be a different person from the assessor" (default on).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  preAssessmentReviewerMustDiffer?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Initial assessment: "Allow submitting an assessment without consent and assessor sign-off" (default off).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  preAssessmentAllowNoConsentSignOff?: boolean;
+
   @ApiPropertyOptional({ type: [PreAssessmentChecklistItemDto] })
   @IsOptional()
   @IsArray()

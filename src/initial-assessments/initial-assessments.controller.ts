@@ -32,7 +32,7 @@ import { CreateInitialAssessmentSubmissionDto } from './dto/create-initial-asses
 import { UpdateInitialAssessmentSubmissionDto } from './dto/update-initial-assessment-submission.dto';
 import { SaveInitialAssessmentAnswersDto } from './dto/save-initial-assessment-answers.dto';
 import { SubmitInitialAssessmentDto } from './dto/submit-initial-assessment.dto';
-import { ReviewInitialAssessmentDto } from './dto/review-initial-assessment.dto';
+import { ReturnInitialAssessmentDto, ReviewInitialAssessmentDto } from './dto/review-initial-assessment.dto';
 import { UpdateInitialAssessmentStatusDto } from './dto/update-initial-assessment-status.dto';
 import {
   CreateInitialAssessmentActionDto,
@@ -228,6 +228,29 @@ export class InitialAssessmentsController {
     @Req() req: Request,
   ) {
     return this.service.reviewAssessment(user, serviceUserId, submissionId, dto, getRequestAuditMeta(req));
+  }
+
+  @Get(':submissionId/review-check')
+  @Permissions('service_users.initial_assessment.review')
+  reviewCheck(
+    @CurrentUser() user: RequestUser,
+    @Param('id') serviceUserId: string,
+    @Param('submissionId') submissionId: string,
+  ) {
+    return this.service.reviewCheck(user, serviceUserId, submissionId);
+  }
+
+  @Post(':submissionId/return-to-assessor')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('service_users.initial_assessment.review')
+  returnToAssessor(
+    @CurrentUser() user: RequestUser,
+    @Param('id') serviceUserId: string,
+    @Param('submissionId') submissionId: string,
+    @Body() dto: ReturnInitialAssessmentDto,
+    @Req() req: Request,
+  ) {
+    return this.service.returnToAssessor(user, serviceUserId, submissionId, dto.reason, getRequestAuditMeta(req));
   }
 
   @Patch(':submissionId/status')
