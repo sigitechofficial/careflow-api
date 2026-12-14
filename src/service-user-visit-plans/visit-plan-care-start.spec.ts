@@ -36,8 +36,15 @@ function setup(planStatus: 'DRAFT' | 'SUSPENDED' | 'ACTIVE' = 'DRAFT') {
     audit: { logAudit: jest.fn() },
     hoursApprovals: { reconcileForPlan: jest.fn() },
   });
-  jest.spyOn(service as any, 'getPlanOrThrow').mockResolvedValue({ id: 'p1', status: planStatus, slots: [{ isEnabled: true }] });
+  jest.spyOn(service as any, 'getPlanOrThrow').mockResolvedValue({
+    id: 'p1',
+    status: planStatus,
+    effectiveFrom: new Date('2026-12-14T00:00:00Z'),
+    serviceUser: { serviceStartDate: null },
+    slots: [{ isEnabled: true }],
+  });
   jest.spyOn(service as any, 'mapPlan').mockReturnValue({ id: 'p1' });
+  jest.spyOn(service as any, 'opsTodayUtc').mockResolvedValue(new Date('2026-12-14T00:00:00Z'));
   return { service, tx, careStart };
 }
 
@@ -109,7 +116,15 @@ describe('RP-14 activation above the quoted hours', () => {
   const QUOTE = { id: 'v2', versionNumber: 2, weeklyCoverageMinutes: 600, patterns: [], quotation: { quotationNumber: 'EQ-1' } };
   function withQuote(planHours: string, slots: unknown[] = [{ isEnabled: true, daysOfWeek: [1], durationMinutes: 60, plannedStartTime: '09:00', plannedEndTime: '10:00' }]) {
     const ctx = setup();
-    (ctx.service as any).getPlanOrThrow.mockResolvedValue({ id: 'p1', status: 'DRAFT', weeklyContractedHours: planHours, sourceEnquiryQuotationVersionId: 'v2', slots });
+    (ctx.service as any).getPlanOrThrow.mockResolvedValue({
+      id: 'p1',
+      status: 'DRAFT',
+      effectiveFrom: new Date('2026-12-14T00:00:00Z'),
+      serviceUser: { serviceStartDate: null },
+      weeklyContractedHours: planHours,
+      sourceEnquiryQuotationVersionId: 'v2',
+      slots,
+    });
     ctx.tx.enquiryQuotationVersion.findFirst.mockResolvedValue(QUOTE);
     return ctx;
   }
@@ -140,5 +155,58 @@ describe('RP-14 activation above the quoted hours', () => {
     await ok.service.activate('m1', 'su1', 'p1', undefined, { quotedHoursOverrideReason: 'Assessment found more need than quoted; council agreed' } as never, manager);
     expect((ok.service as any).audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'visit_plan_quoted_hours_overridden', metadata: expect.objectContaining({ quotedHours: 10, planHours: 12 }) }));
     expect(ok.tx.serviceUserVisitPlan.update).toHaveBeenCalled();
+  });
+});
+
+describe('A1 activation keeps the planned care start', () => {
+  const plan = (effectiveFrom: string, serviceStartDate: string | null) => ({
+    id: 'p1',
+    status: 'DRAFT',
+    effectiveFrom: new Date(`${effectiveFrom}T00:00:00Z`),
+    serviceUser: { serviceStartDate: serviceStartDate ? new Date(`${serviceStartDate}T00:00:00Z`) : null },
+    slots: [{ isEnabled: true }],
+  });
+  const startSaved = (tx: any) =>
+    tx.serviceUserVisitPlan.update.mock.calls[0][0].data.effectiveFrom.toISOString().slice(0, 10);
+
+  it('a draft that starts on 5 Jan (the quote) still starts on 5 Jan when activated on 14 Dec', async () => {
+    const { service, tx } = setup();
+    (service as any).getPlanOrThrow.mockResolvedValue(plan('2027-01-05', null));
+    await service.activate('m1', 'su1', 'p1', undefined, {}, manager);
+    expect(startSaved(tx)).toBe('2027-01-05');
+  });
+
+  it('a later Service Start Date on the profile wins', async () => {
+    const { service, tx } = setup();
+    (service as any).getPlanOrThrow.mockResolvedValue(plan('2026-12-20', '2027-01-05'));
+    await service.activate('m1', 'su1', 'p1', undefined, {}, manager);
+    expect(startSaved(tx)).toBe('2027-01-05');
+  });
+
+  it('a draft whose planned start has passed (and no service start) starts today', async () => {
+    const { service, tx } = setup();
+    (service as any).getPlanOrThrow.mockResolvedValue(plan('2026-11-01', null));
+    await service.activate('m1', 'su1', 'p1', undefined, {}, manager);
+    expect(startSaved(tx)).toBe('2026-12-14');
+  });
+
+  it('staff may choose the start on purpose, but not in the past or before the Service Start Date', async () => {
+    const { service, tx } = setup();
+    (service as any).getPlanOrThrow.mockResolvedValue(plan('2027-01-05', '2027-01-05'));
+    await service.activate('m1', 'su1', 'p1', undefined, { careStartsOn: '2027-01-12' }, manager);
+    expect(startSaved(tx)).toBe('2027-01-12');
+    await expect(
+      service.activate('m1', 'su1', 'p1', undefined, { careStartsOn: '2027-01-04' }, manager),
+    ).rejects.toThrow(/Service Start Date is 5 Jan 2027/);
+    await expect(
+      service.activate('m1', 'su1', 'p1', undefined, { careStartsOn: '2026-12-13' }, manager),
+    ).rejects.toThrow(/passed/);
+  });
+
+  it('re-activating a suspended package keeps its original start', async () => {
+    const { service, tx } = setup('SUSPENDED');
+    (service as any).getPlanOrThrow.mockResolvedValue({ ...plan('2026-10-01', null), status: 'SUSPENDED' });
+    await service.activate('m1', 'su1', 'p1', undefined, { reactivationReason: 'Back home' }, manager);
+    expect(tx.serviceUserVisitPlan.update.mock.calls[0][0].data.effectiveFrom).toBeUndefined();
   });
 });

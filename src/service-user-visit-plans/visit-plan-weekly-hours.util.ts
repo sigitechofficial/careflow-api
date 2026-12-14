@@ -64,6 +64,8 @@ export function computeVisitPlanWeeklyHours(params: {
   slots: SlotWithRelations[];
   planAnchor: Date;
   planEffectiveTo: Date | null;
+  /** The person's Service Start Date: no visit counts before it (nor before the plan start). */
+  serviceStartDate?: Date | null;
   timeZone: string;
   mode: MultiCarerHoursMode;
   /** First day counted (org timezone, YYYY-MM-DD); earlier days of its week are skipped. Defaults to today. */
@@ -102,6 +104,7 @@ export function computeVisitPlanWeeklyHours(params: {
           params.planEffectiveTo,
           {
             timeZone: params.timeZone,
+            serviceStartDate: params.serviceStartDate,
           },
         );
         if (!occurrence) continue;
@@ -136,6 +139,7 @@ export function visitPlanOccurrenceMinutes(params: {
   dayIso: string;
   planAnchor: Date;
   planEffectiveTo: Date | null;
+  serviceStartDate?: Date | null;
   timeZone: string;
   mode: MultiCarerHoursMode;
   cancelledOnRota?: Set<string>;
@@ -145,7 +149,7 @@ export function visitPlanOccurrenceMinutes(params: {
     utcDay(params.dayIso),
     params.planAnchor,
     params.planEffectiveTo,
-    { timeZone: params.timeZone },
+    { timeZone: params.timeZone, serviceStartDate: params.serviceStartDate },
   );
   if (!occurrence) return 0;
   if (occurrence.isExtra && isCancelledExtra(params.slot, params.dayIso)) return 0;

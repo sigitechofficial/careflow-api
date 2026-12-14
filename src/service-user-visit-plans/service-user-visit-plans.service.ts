@@ -165,8 +165,11 @@ import type {
   VisitPlanSkipImpactPreviewQueryDto,
 } from './dto/visit-plan-impact-preview.dto';
 import { hoursAboveQuote, quotedWeeklyHours } from '../crm/quotations/quoted-hours.util';
+import { utcDayIso, visitPlanActivationStart, visitPlanCareStartsOn } from './visit-plan-care-start.util';
 
 const planInclude = {
+  // Care starts on the later of the plan start and the person's Service Start Date.
+  serviceUser: { select: { serviceStartDate: true } },
   slots: {
     orderBy: { sortOrder: 'asc' as const },
     include: {
@@ -302,6 +305,9 @@ export class ServiceUserVisitPlansService {
       status: row.status,
       effectiveFrom: row.effectiveFrom.toISOString(),
       effectiveTo: row.effectiveTo?.toISOString() ?? null,
+      /** YYYY-MM-DD: no visit is made or shown before this day (later of effectiveFrom and Service Start Date). */
+      careStartsOn: utcDayIso(visitPlanCareStartsOn(row.effectiveFrom, row.serviceUser?.serviceStartDate)),
+      serviceStartDate: row.serviceUser?.serviceStartDate ? utcDayIso(row.serviceUser.serviceStartDate) : null,
       weeklyContractedHours: row.weeklyContractedHours,
       numberOfCarers: row.numberOfCarers,
       sourceSubmissionId: row.sourceSubmissionId,
@@ -2192,6 +2198,20 @@ export class ServiceUserVisitPlansService {
 
   async previewActivateScheduleImpact(serviceUserId: string, planId: string) {
     await this.ensureServiceUser(serviceUserId);
+    // The day care would start if activated now (shown as "Care starts on …"; staff may change it).
+    const plan = await this.getPlanOrThrow(serviceUserId, planId);
+    const careStart =
+      plan.status === VisitPlanStatus.DRAFT
+        ? visitPlanActivationStart({
+            draftEffectiveFrom: plan.effectiveFrom,
+            serviceStartDate: plan.serviceUser.serviceStartDate,
+            today: await this.opsTodayUtc(),
+          }).start
+        : visitPlanCareStartsOn(plan.effectiveFrom, plan.serviceUser.serviceStartDate);
+    const careStartInfo = {
+      careStartsOn: utcDayIso(careStart),
+      serviceStartDate: plan.serviceUser.serviceStartDate ? utcDayIso(plan.serviceUser.serviceStartDate) : null,
+    };
     const otherActive = await this.prisma.serviceUserVisitPlan.findMany({
       where: {
         serviceUserId,
@@ -2204,6 +2224,7 @@ export class ServiceUserVisitPlansService {
     if (!otherActive.length) {
       return {
         data: {
+          ...careStartInfo,
           otherActivePlans: [],
           scheduleImpact: { jobsCancelled: 0, jobsUnallocated: 0, jobIds: [] },
         },
@@ -2217,6 +2238,7 @@ export class ServiceUserVisitPlansService {
     });
     return {
       data: {
+        ...careStartInfo,
         otherActivePlans: otherActive.map((p) => ({
           id: p.id,
           effectiveFrom: p.effectiveFrom.toISOString(),
@@ -2267,6 +2289,7 @@ export class ServiceUserVisitPlansService {
       enabledSlots: enabledSlots.map((s) => slotAsWithRelations(s)),
       scheduleAnchor: plan.effectiveFrom,
       planEffectiveTo: plan.effectiveTo,
+      serviceStartDate: plan.serviceUser.serviceStartDate,
       bankHolidayDates,
       absenceDays: new Set(),
       timeZone,
@@ -2541,6 +2564,19 @@ export class ServiceUserVisitPlansService {
     }
     const wasSuspended = plan.status === VisitPlanStatus.SUSPENDED;
     const reactivationNote = dto?.reactivationReason?.trim() || '';
+    // A draft keeps its planned start (e.g. the accepted quote's start date): activating it never
+    // brings care forward to today. Re-activating a suspended package keeps its original start.
+    let draftStart: Date | null = null;
+    if (!wasSuspended) {
+      const resolved = visitPlanActivationStart({
+        draftEffectiveFrom: plan.effectiveFrom,
+        serviceStartDate: plan.serviceUser.serviceStartDate,
+        today: await this.opsTodayUtc(),
+        chosen: dto?.careStartsOn ? this.parseDateOnly(dto.careStartsOn, 'careStartsOn') : null,
+      });
+      if (resolved.error) throw new BadRequestException(resolved.error);
+      draftStart = resolved.start;
+    }
 
     const otherActivePlans = await this.prisma.serviceUserVisitPlan.findMany({
       where: {
@@ -2596,7 +2632,7 @@ export class ServiceUserVisitPlansService {
         where: { id: planId },
         data: {
           status: VisitPlanStatus.ACTIVE,
-          ...(plan.status === VisitPlanStatus.DRAFT ? { effectiveFrom: new Date() } : {}),
+          ...(draftStart ? { effectiveFrom: draftStart } : {}),
           effectiveTo: null,
           approvedById: userId,
           approvedAt: new Date(),
@@ -3417,6 +3453,7 @@ export class ServiceUserVisitPlansService {
           const occurrence = buildVisitPlanOccurrence(slot, day, scheduleAnchor, planEffectiveTo, {
             extendBeforeEffectiveFromDays: extendBefore,
             timeZone,
+            serviceStartDate: plan.serviceUser.serviceStartDate,
           });
           if (!occurrence) continue;
 
@@ -4044,6 +4081,7 @@ export class ServiceUserVisitPlansService {
     const timeZone = await this.orgSettings.getOperationalTimezone();
     const occurrence = buildVisitPlanOccurrence(slot, day, scheduleAnchor, plan.effectiveTo, {
       timeZone,
+      serviceStartDate: plan.serviceUser.serviceStartDate,
     });
     if (!occurrence) {
       throw new BadRequestException('This visit is not scheduled on the selected date');

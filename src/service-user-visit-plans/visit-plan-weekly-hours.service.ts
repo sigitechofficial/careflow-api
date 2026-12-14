@@ -325,6 +325,7 @@ export class VisitPlanWeeklyHoursService {
         select: {
           effectiveFrom: true,
           effectiveTo: true,
+          serviceUser: { select: { serviceStartDate: true } },
           slots: { include: { carerAssignments: true, exceptions: true } },
         },
       });
@@ -340,6 +341,7 @@ export class VisitPlanWeeklyHoursService {
             dayIso,
             planAnchor: plan.effectiveFrom,
             planEffectiveTo: plan.effectiveTo,
+            serviceStartDate: plan.serviceUser.serviceStartDate,
             timeZone: ctx.timeZone,
             mode: ctx.mode,
             cancelledOnRota: cancelled,
@@ -352,7 +354,7 @@ export class VisitPlanWeeklyHoursService {
             new Date(`${dayIso}T00:00:00Z`),
             plan.effectiveFrom,
             plan.effectiveTo,
-            { timeZone: ctx.timeZone },
+            { timeZone: ctx.timeZone, serviceStartDate: plan.serviceUser.serviceStartDate },
           );
           if (occurrence && !occurrence.isExtra && slot.nightDuty === VisitPlanNightDuty.SLEEPING_NIGHT) {
             row.sleepIns += 1;

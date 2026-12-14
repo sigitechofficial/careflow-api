@@ -105,8 +105,11 @@ import {
 } from '../employee-hours-approvals/carer-weekly-hours.service';
 import { trackHoursRequest } from '../common/request-context/super-admin-context';
 import { loadCarerOccupiedWindows } from '../job-allocations/carer-occupied-windows.util';
+import { utcDayIso, visitPlanCareStartsOn } from './visit-plan-care-start.util';
+import { formatUkDateLabelFromYmd } from '../common/utils/uk-date-label.util';
 
 const datePlanInclude = {
+  serviceUser: { select: { serviceStartDate: true } },
   slots: {
     orderBy: { sortOrder: 'asc' as const },
     include: {
@@ -375,7 +378,10 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
     for (let dayIso = fromIso; dayIso <= toIso; dayIso = addDaysIso(dayIso, 1)) {
       const day = isoToUtcDay(dayIso);
       for (const slot of enabledSlots) {
-        const occurrence = buildVisitPlanOccurrence(slot, day, plan.effectiveFrom, plan.effectiveTo, { timeZone });
+        const occurrence = buildVisitPlanOccurrence(slot, day, plan.effectiveFrom, plan.effectiveTo, {
+          timeZone,
+          serviceStartDate: plan.serviceUser.serviceStartDate,
+        });
         if (!occurrence) continue;
 
         const baseLabel = slotLabel(slot.medicationRoundCode ?? slot.slotCode, roundNameByCode);
@@ -919,6 +925,7 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
     const hostByDate = new Map<string, DatePlanRow['slots'][number] | null>();
     const now = Date.now();
     const planEnd = plan.effectiveTo ? plan.effectiveTo.toISOString().slice(0, 10) : null;
+    const careStartsOn = utcDayIso(visitPlanCareStartsOn(plan.effectiveFrom, plan.serviceUser.serviceStartDate));
     const enabledSlots = plan.slots.filter((s) => s.isEnabled);
     const checks: ExtraVisitDateCheck[] = [];
 
@@ -938,6 +945,10 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
       }
       if (planEnd && date > planEnd) {
         fail('After the end date of the visit plan');
+        continue;
+      }
+      if (date < careStartsOn) {
+        fail(`Before care starts (${formatUkDateLabelFromYmd(careStartsOn) ?? careStartsOn})`);
         continue;
       }
 
@@ -984,7 +995,12 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
       // Planned visits not on the rota yet can start the day before (overnight) or on the day.
       const planned = [addDaysIso(date, -1), date]
         .flatMap((d) =>
-          enabledSlots.map((s) => buildVisitPlanOccurrence(s, isoToUtcDay(d), plan.effectiveFrom, plan.effectiveTo, { timeZone })),
+          enabledSlots.map((s) =>
+            buildVisitPlanOccurrence(s, isoToUtcDay(d), plan.effectiveFrom, plan.effectiveTo, {
+              timeZone,
+              serviceStartDate: plan.serviceUser.serviceStartDate,
+            }),
+          ),
         )
         .find((o) => o && o.start.getTime() < end.getTime() && o.end.getTime() > start.getTime());
       if (planned) {
