@@ -7,6 +7,16 @@ import { SYSTEM_ROLE } from '../common/auth/system-roles';
 import { clientDisplayName } from '../notifications/visit-alert-text.util';
 import { SCHEDULE_ROTA_IMPACT_KIND } from '../notifications/notification-kinds';
 
+/** Why the rota changed, in the office notification title. */
+const ROTA_IMPACT_CAUSE: Partial<Record<ScheduleImpactSource, string>> = {
+  service_user_absence: 'client absence',
+  service_user_left_care: 'person no longer receiving care',
+  employee_holiday: 'carer unavailable',
+  employee_non_core_activity: 'carer unavailable',
+  employee_inactive: 'carer no longer working',
+  employee_hours_reduced: 'carer hours reduced',
+};
+
 @Injectable()
 export class ScheduleLifecycleNotificationHook {
   private readonly logger = new Logger(ScheduleLifecycleNotificationHook.name);
@@ -87,16 +97,7 @@ export class ScheduleLifecycleNotificationHook {
         );
       }
 
-      const cause =
-        params.source === 'service_user_absence'
-          ? 'client absence'
-          : params.source === 'employee_holiday' || params.source === 'employee_non_core_activity'
-            ? 'carer unavailable'
-            : params.source === 'employee_inactive'
-              ? 'carer no longer working'
-              : params.source === 'employee_hours_reduced'
-                ? 'carer hours reduced'
-                : 'visit plan change';
+      const cause = ROTA_IMPACT_CAUSE[params.source] ?? 'visit plan change';
       const who = await this.who(params);
       const title = `Rota updated (${cause})${who ? ` — ${who}` : ''}`;
       const reason = params.reason?.trim().replace(/\.+$/, '');

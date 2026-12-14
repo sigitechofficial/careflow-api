@@ -41,11 +41,13 @@ export type CarePolicyGroup =
   | 'BODY_MAP'
   | 'CARE_RECORDS'
   | 'MEDICINES'
-  | 'PAY';
+  | 'PAY'
+  | 'ROTA';
 
 export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   ALERTS: 'Alerts to the office',
   INCIDENTS: 'Incidents',
+  ROTA: 'Rota and visits',
   CARER_APP: 'Carer app',
   BODY_MAP: 'Body map',
   CARE_RECORDS: 'Tasks and observations',
@@ -1664,11 +1666,40 @@ const safeguardingRaiseRequired = choiceRule(
   'Choose what must be filled in.',
 );
 
+/** SU-1: what happens to the rota when a person stops receiving care. */
+export const SERVICE_USER_LEFT_CARE_VISITS_OPTIONS: CarePolicyOption[] = [
+  {
+    value: 'AUTO',
+    label: 'Cancel future visits and end visit plans automatically',
+  },
+  {
+    value: 'ASK',
+    label: 'Ask the office (the profile shows what would be cancelled)',
+  },
+  { value: 'LEAVE', label: 'Leave the rota as it is' },
+];
+
+const serviceUserLeftCareVisits = choiceRule(
+  {
+    key: 'SERVICE_USER_LEFT_CARE_VISITS',
+    group: 'ROTA',
+    label: 'When a person stops receiving care',
+    description:
+      'When someone becomes Deceased, Discharged or Inactive: their future visits are cancelled (carers are told) and visit plans end, from the date of death or from today. Visits already started or done are never changed.',
+    levels: ['ORGANISATION'],
+    default: 'ASK',
+    decision: 'SU-1 (admin findings, 14 Dec 2026)',
+    options: SERVICE_USER_LEFT_CARE_VISITS_OPTIONS,
+  },
+  'Choose what happens to future visits.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
   incidentSafeguardingCase,
   safeguardingRaiseRequired,
+  serviceUserLeftCareVisits,
   unsyncedReminder,
   ...leavingCheckRules,
   missingLeavingChecks,
