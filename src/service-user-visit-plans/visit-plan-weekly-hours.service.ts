@@ -21,6 +21,7 @@ import {
   dayKeyInTimeZone,
 } from '../common/utils/operational-day.util';
 import { clampRotaHorizonDays, parseRotaHorizonMode } from './visit-plan-rolling-rota.util';
+import { visitPlanCareStartsOn } from './visit-plan-care-start.util';
 import { resolveRollingRotaCatchUpWindow } from './visit-plan-rolling-rota-catchup.util';
 import {
   ServiceUserTimebankLedgerService,
@@ -83,6 +84,14 @@ export function formatHoursMinutes(minutes: number): string {
   const m = Math.round(minutes % 60);
   if (h === 0) return `${m}m`;
   return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+/** YYYY-MM-DD of a UTC-midnight day. */
+const isoDateOnly = (d: Date): string => d.toISOString().slice(0, 10);
+
+/** Whole days from one YYYY-MM-DD to another. */
+function daysBetweenIso(fromIso: string, toIso: string): number {
+  return Math.round((Date.parse(`${toIso}T00:00:00Z`) - Date.parse(`${fromIso}T00:00:00Z`)) / 86_400_000);
 }
 
 export function mondayOfIso(iso: string): string {
@@ -309,26 +318,53 @@ export class VisitPlanWeeklyHoursService {
     client: HoursClient,
     serviceUserId: string,
     opts?: { planFromRows?: string },
-  ): Promise<VisitPlanWeeklyHoursSummary & { today: string; edge: string }> {
+  ): Promise<
+    VisitPlanWeeklyHoursSummary & {
+      today: string;
+      edge: string;
+      /** C4: first day counted (today, or the care start when the plan starts later). */
+      countedFrom: string;
+      /** C4: visits already on the rota in the window; 0 = the hours come from the plan alone. */
+      rotaVisits: number;
+    }
+  > {
     const ctx = await this.context();
-    const { today, monday, edge } = await this.window(ctx.timeZone);
+    const window = await this.window(ctx.timeZone);
+    const { today } = window;
+    let { monday, edge } = window;
+    let countedFrom = today;
     const planId = opts?.planFromRows;
+    const plan = planId
+      ? await client.serviceUserVisitPlan.findUniqueOrThrow({
+          where: { id: planId },
+          select: {
+            effectiveFrom: true,
+            effectiveTo: true,
+            serviceUser: { select: { serviceStartDate: true } },
+            slots: { include: { carerAssignments: true, exceptions: true } },
+          },
+        })
+      : null;
+    if (plan) {
+      // C4: a plan that starts later is counted from its care start, over the same number of days
+      // as the rota horizon, so the busiest week is never a week before care starts.
+      const careStart = isoDateOnly(visitPlanCareStartsOn(plan.effectiveFrom, plan.serviceUser.serviceStartDate));
+      if (careStart > today) {
+        const span = daysBetweenIso(today, edge);
+        countedFrom = careStart;
+        monday = mondayOfIso(careStart);
+        edge = addDaysToOperationalIso(careStart, Math.max(span, 6));
+      }
+    }
     const rota = await this.rotaMinutesByDay(client, serviceUserId, monday, edge, {
       timeZone: ctx.timeZone,
       specialVisitsCount: ctx.rules.specialVisitsCount,
       excludePlanFrom: planId ? { planId, fromIso: today } : undefined,
     });
+    let rotaVisits = 0;
+    for (const [dayIso, row] of rota) if (dayIso >= countedFrom) rotaVisits += row.visits;
     let planDay: ((dayIso: string) => { minutes: number; visits: number; sleepIns: number }) | null = null;
-    if (planId) {
-      const plan = await client.serviceUserVisitPlan.findUniqueOrThrow({
-        where: { id: planId },
-        select: {
-          effectiveFrom: true,
-          effectiveTo: true,
-          serviceUser: { select: { serviceStartDate: true } },
-          slots: { include: { carerAssignments: true, exceptions: true } },
-        },
-      });
+    if (plan && planId) {
       const cancelled = await this.cancelledOnRota(client, planId);
       const held = await this.heldPlanVisits(client, planId);
       const slots = plan.slots.filter((s) => s.isEnabled || s.exceptions.length);
@@ -369,6 +405,7 @@ export class VisitPlanWeeklyHoursService {
       for (let d = 0; d < 7; d++) {
         const dayIso = addDaysToOperationalIso(weekStart, d);
         if (dayIso > edge) break;
+        if (dayIso < countedFrom && countedFrom > today) continue;
         for (const row of [rota.get(dayIso), planDay && dayIso >= today ? planDay(dayIso) : undefined]) {
           if (!row) continue;
           week.minutes += row.minutes;
@@ -382,7 +419,7 @@ export class VisitPlanWeeklyHoursService {
       (best, week) => (week.minutes > 0 && (!best || week.minutes > best.minutes) ? week : best),
       null,
     );
-    return { mode: ctx.mode, weeks, heaviestWeek, today, edge };
+    return { mode: ctx.mode, weeks, heaviestWeek, today, edge, countedFrom, rotaVisits };
   }
 
   /** Week minutes on the rota for the Monday–Sunday week holding `date` (whole week). */

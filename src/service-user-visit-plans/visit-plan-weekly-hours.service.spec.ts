@@ -32,6 +32,31 @@ describe('VisitPlanWeeklyHoursService (rota count)', () => {
     return { service, prisma };
   }
 
+  it('C4: a plan that starts later is counted from its care start, and says the rota has no visits yet', async () => {
+    const { service } = build([]);
+    jest.spyOn(service, 'window').mockResolvedValue({ today: '2026-12-14', monday: '2026-12-14', edge: '2027-01-11' });
+    jest.spyOn(service, 'cancelledOnRota').mockResolvedValue(new Set());
+    jest.spyOn(service, 'heldPlanVisits').mockResolvedValue(new Set());
+    const rotaDays = jest.spyOn(service, 'rotaMinutesByDay').mockResolvedValue(new Map());
+    const client = {
+      serviceUserVisitPlan: {
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          effectiveFrom: new Date('2027-01-05T00:00:00Z'),
+          effectiveTo: null,
+          serviceUser: { serviceStartDate: new Date('2027-01-05T00:00:00Z') },
+          slots: [],
+        }),
+      },
+    };
+    const out = await service.weeks(client as never, 'su', { planFromRows: 'plan-1' });
+    expect(out.countedFrom).toBe('2027-01-05');
+    expect(out.rotaVisits).toBe(0);
+    // Same 28 days as the rota horizon, from the care start week on.
+    expect(rotaDays.mock.calls[0][2]).toBe('2027-01-04');
+    expect(out.edge).toBe('2027-02-02');
+    expect(out.weeks[0].weekStart).toBe('2027-01-04');
+  });
+
   it('Monday of a week', () => {
     expect(mondayOfIso('2026-11-11')).toBe('2026-11-09');
     expect(mondayOfIso('2026-11-09')).toBe('2026-11-09');
