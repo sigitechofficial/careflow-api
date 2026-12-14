@@ -112,6 +112,16 @@ export class CreateMedicationAdministrationEventDto {
   prnOutcome?: string;
 
   @ApiPropertyOptional({
+    maxLength: 1000,
+    description:
+      'M-6: why a PRN dose is given inside its minimum gap or over its 24-hour maximum (at least 10 characters). Only accepted when PRN_LIMIT_RULE is "Allow with a reason"; the dose is then marked for review. With "Block" the dose gets 409 PRN_TOO_SOON / PRN_MAX_REACHED.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  prnOverrideReason?: string;
+
+  @ApiPropertyOptional({
     description:
       'Controlled-drug witness. false = No. true = Yes (name + relation required).',
   })

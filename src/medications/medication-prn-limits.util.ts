@@ -205,7 +205,10 @@ export function assertPrnLimitAllowed(input: {
   medicationName: string;
   overrideReason?: string | null;
   timeZone: string;
+  /** Who is recording: the wording differs (a carer contacts the office; the office reviews). */
+  recordedBy?: 'carer' | 'office';
 }): string {
+  const office = input.recordedBy === 'office';
   const { evaluation } = input;
   const next = evaluation.nextAllowedAt;
   const nextLabel = next ? prnNextDoseLabel(next, new Date(), input.timeZone) : null;
@@ -221,7 +224,7 @@ export function assertPrnLimitAllowed(input: {
     const why = evaluation.maxReached ? 'has reached its most doses in 24 hours' : 'is too soon after the last dose';
     throw new ConflictException({
       code,
-      message: `${input.medicationName} ${why} (${input.detail}).${nextLabel ? ` The next dose can be given from ${nextLabel}.` : ''} Contact the office if it is needed now.`,
+      message: `${input.medicationName} ${why} (${input.detail}).${nextLabel ? ` The next dose can be given from ${nextLabel}.` : ''}${office ? ' Settings › Care policies › “PRN minimum gap and daily maximum” is set to block it.' : ' Contact the office if it is needed now.'}`,
       ...body,
     });
   }
@@ -229,7 +232,7 @@ export function assertPrnLimitAllowed(input: {
   if (reason.length < PRN_OVERRIDE_REASON_MIN_LENGTH) {
     throw new ConflictException({
       code: 'PRN_OVERRIDE_REASON_REQUIRED',
-      message: `${input.medicationName} is over its limits (${input.detail}). Say why this dose is needed now (at least ${PRN_OVERRIDE_REASON_MIN_LENGTH} characters); the office will be told.`,
+      message: `${input.medicationName} is over its limits (${input.detail}). Say why this dose is needed now (at least ${PRN_OVERRIDE_REASON_MIN_LENGTH} characters); ${office ? 'it will be marked for review.' : 'the office will be told.'}`,
       minLength: PRN_OVERRIDE_REASON_MIN_LENGTH,
       ...body,
     });
