@@ -503,7 +503,11 @@ export class QuotationsController {
       user,
       enquiryId,
       versionId,
-      { createCarePackage: dto.createCarePackage !== false, override: { reason: dto.overrideReason } },
+      {
+        createCarePackage: dto.createCarePackage !== false,
+        override: { reason: dto.overrideReason },
+        confirmDuplicate: dto.confirmDuplicate === true,
+      },
       getRequestAuditMeta(req),
     );
   }

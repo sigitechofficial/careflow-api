@@ -72,4 +72,9 @@ export class ConvertEnquiryDto {
   @IsString()
   @MaxLength(2000)
   overrideReason?: string;
+
+  @ApiPropertyOptional({ description: 'A4: create a new person even though a likely duplicate exists' })
+  @IsOptional()
+  @IsBoolean()
+  confirmDuplicate?: boolean;
 }

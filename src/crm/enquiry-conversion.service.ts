@@ -37,15 +37,28 @@ export class EnquiryConversionService {
   }
 
   /** POST /crm/enquiries/:id/initial-assessment: the Pre-admission person, then their draft assessment (outbox). */
-  async startInitialAssessment(actor: RequestUser, enquiryId: string, meta?: RequestAuditMeta, idempotencyKey?: string | null) {
-    const r = await this.crm.startInitialAssessment(actor, enquiryId, meta, idempotencyKey);
+  async startInitialAssessment(
+    actor: RequestUser,
+    enquiryId: string,
+    meta?: RequestAuditMeta,
+    idempotencyKey?: string | null,
+    person: { confirmDuplicate?: boolean } = {},
+  ) {
+    const r = await this.crm.startInitialAssessment(actor, enquiryId, meta, idempotencyKey, person);
     const sideEffects = await this.afterCommit(enquiryId, r.data.serviceUserId, actor, meta);
     return { ...r, data: { ...r.data, sideEffects } };
   }
 
   /** "Mark as won" (activate) through the same flow, running its side effects. */
-  async activateFromEnquiry(actor: RequestUser, enquiryId: string, meta?: RequestAuditMeta, override?: CareStartOverrideRequest, idempotencyKey?: string | null) {
-    const r = await this.crm.activateServiceUserFromEnquiry(actor, enquiryId, meta, override, idempotencyKey);
+  async activateFromEnquiry(
+    actor: RequestUser,
+    enquiryId: string,
+    meta?: RequestAuditMeta,
+    override?: CareStartOverrideRequest,
+    idempotencyKey?: string | null,
+    person: { confirmDuplicate?: boolean } = {},
+  ) {
+    const r = await this.crm.activateServiceUserFromEnquiry(actor, enquiryId, meta, override, idempotencyKey, person);
     const sideEffects = await this.afterCommit(enquiryId, r.data.serviceUserId, actor, meta);
     return { ...r, data: { ...r.data, sideEffects } };
   }
@@ -58,14 +71,22 @@ export class EnquiryConversionService {
     actor: RequestUser,
     enquiryId: string,
     versionId: string,
-    opts: { createCarePackage: boolean; override?: CareStartOverrideRequest },
+    opts: { createCarePackage: boolean; override?: CareStartOverrideRequest; confirmDuplicate?: boolean },
     meta?: RequestAuditMeta,
   ) {
     const v = await this.quotations.acceptedVersionForConversion(actor, enquiryId, versionId);
     const result = await this.crm.convert(
       actor,
       enquiryId,
-      { serviceStartDate: v.proposedStartDate, quotationVersionId: v.id, override: opts.override, activate: true, action: 'ACTIVATE', createCarePackage: opts.createCarePackage },
+      {
+        serviceStartDate: v.proposedStartDate,
+        quotationVersionId: v.id,
+        override: opts.override,
+        activate: true,
+        action: 'ACTIVATE',
+        createCarePackage: opts.createCarePackage,
+        confirmDuplicate: opts.confirmDuplicate,
+      },
       meta,
     );
     const sideEffects = await this.afterCommit(enquiryId, result.serviceUserId, actor, meta);
@@ -98,6 +119,7 @@ export class EnquiryConversionService {
         override: { reason: dto.overrideReason },
         idempotencyKey,
         createCarePackage: dto.createCarePackage !== false,
+        confirmDuplicate: dto.confirmDuplicate === true,
       },
       meta,
     );

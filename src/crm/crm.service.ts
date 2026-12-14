@@ -36,6 +36,7 @@ import { OnboardingService } from '../care-start-readiness/onboarding.service';
 import { enqueueConversionSideEffect } from './conversion-side-effects.util';
 import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { syncServiceUserActiveFlag } from '../service-users/service-user-active-flag.util';
+import { assertNoServiceUserDuplicate, findServiceUserDuplicates } from '../service-users/service-user-duplicates.util';
 import {
   CareStartReadinessService,
   type CareStartOverrideRequest,
@@ -1049,7 +1050,14 @@ export class CrmService {
     statusCode: 'PRE_ADMISSION' | 'ACTIVE',
     serviceStartDate: Date | null,
     quotationVersionId?: string | null,
+    opts: { confirmDuplicate?: boolean } = {},
   ) {
+    // A4: the same duplicate check as Add service user. The client links the enquiry to the
+    // existing person instead, or resends with confirmDuplicate when it is a different person.
+    await assertNoServiceUserDuplicate(tx, this.orgScope, actor, enquiry, {
+      confirmDuplicate: opts.confirmDuplicate,
+      linkHint: ' and link this enquiry to them',
+    });
     const locationId = enquiry.locationId ?? this.resolveLocationId(actor, undefined) ?? null;
     const status = await tx.serviceUserStatus.findFirst({
       where: { code: statusCode, isActive: true },
@@ -1254,6 +1262,8 @@ export class CrmService {
       action?: string;
       /** RP-13: record the draft care package from the accepted quote as a side effect of this conversion. */
       createCarePackage?: boolean;
+      /** A4: create the person even though a likely duplicate exists. */
+      confirmDuplicate?: boolean;
     },
     meta?: RequestAuditMeta,
   ) {
@@ -1326,7 +1336,9 @@ export class CrmService {
           }
           await this.fillPersonFromEnquiry(tx, actor, before, serviceUserId, serviceStartDate, version?.id ?? null);
         } else {
-          const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', serviceStartDate, version?.id ?? null);
+          const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', serviceStartDate, version?.id ?? null, {
+            confirmDuplicate: opts.confirmDuplicate,
+          });
           serviceUserId = su.id;
           created = true;
           statusBefore = 'PRE_ADMISSION';
@@ -1489,9 +1501,8 @@ export class CrmService {
       select: { dateOfBirth: true, locationId: true, fundingTypeId: true, serviceStartDate: true, sourceEnquiryId: true },
     });
     if (!su) throw new NotFoundException('The linked service user no longer exists');
-    if (su.sourceEnquiryId && su.sourceEnquiryId !== enquiry.id) {
-      throw new ConflictException('The linked service user was converted from another enquiry');
-    }
+    // A4: a person linked to this enquiry with "Link to existing person" was made from another
+    // enquiry (or added directly). They keep that source; blanks are still filled from this enquiry.
     await tx.serviceUser.update({
       where: { id: serviceUserId },
       data: {
@@ -1499,7 +1510,7 @@ export class CrmService {
         locationId: su.locationId ?? enquiry.locationId,
         fundingTypeId: su.fundingTypeId ?? enquiry.fundingTypeId,
         serviceStartDate: su.serviceStartDate ?? serviceStartDate,
-        sourceEnquiryId: enquiry.id,
+        sourceEnquiryId: su.sourceEnquiryId ?? enquiry.id,
         updatedById: actor.id,
       },
     });
@@ -1538,6 +1549,7 @@ export class CrmService {
       override?: CareStartOverrideRequest;
       idempotencyKey?: string | null;
       commissioning?: { reference: string; commissionedBy?: string | null; confirmedOn?: Date | null; note?: string | null } | null;
+      confirmDuplicate?: boolean;
     },
     meta?: RequestAuditMeta,
   ) {
@@ -1551,8 +1563,14 @@ export class CrmService {
     meta?: RequestAuditMeta,
     override?: CareStartOverrideRequest,
     idempotencyKey?: string | null,
+    person: { confirmDuplicate?: boolean } = {},
   ) {
-    const result = await this.activateServiceUser(actor, id, { serviceStartDate: null, override, idempotencyKey }, meta);
+    const result = await this.activateServiceUser(
+      actor,
+      id,
+      { serviceStartDate: null, override, idempotencyKey, confirmDuplicate: person.confirmDuplicate },
+      meta,
+    );
     return {
       message: result.created ? 'Active service user created' : 'Service user made active',
       data: result,
@@ -1565,14 +1583,20 @@ export class CrmService {
    * stage (it is not marked Won), and the new service user gets a draft assessment to fill in.
    * Returns the existing link when there is one.
    */
-  async startInitialAssessment(actor: RequestUser, id: string, meta?: RequestAuditMeta, idempotencyKey?: string | null) {
+  async startInitialAssessment(
+    actor: RequestUser,
+    id: string,
+    meta?: RequestAuditMeta,
+    idempotencyKey?: string | null,
+    person: { confirmDuplicate?: boolean } = {},
+  ) {
     const linked = await this.linkPreAdmissionServiceUser(
       actor,
       id,
       'Initial assessment started',
       'for the initial assessment',
       meta,
-      { action: 'INITIAL_ASSESSMENT', idempotencyKey },
+      { action: 'INITIAL_ASSESSMENT', idempotencyKey, confirmDuplicate: person.confirmDuplicate },
     );
 
     if (!linked.created) {
@@ -1587,19 +1611,92 @@ export class CrmService {
    * service user holds (title, GP, NHS number…) can be added before it is made active.
    * Returns the existing link when there is one.
    */
-  async createPreAdmissionServiceUser(actor: RequestUser, id: string, meta?: RequestAuditMeta, idempotencyKey?: string | null) {
+  async createPreAdmissionServiceUser(
+    actor: RequestUser,
+    id: string,
+    meta?: RequestAuditMeta,
+    idempotencyKey?: string | null,
+    person: { confirmDuplicate?: boolean } = {},
+  ) {
     const linked = await this.linkPreAdmissionServiceUser(
       actor,
       id,
       'Pre-admission service user created',
       'to add their details',
       meta,
-      { action: 'PRE_ADMISSION', idempotencyKey },
+      { action: 'PRE_ADMISSION', idempotencyKey, confirmDuplicate: person.confirmDuplicate },
     );
     return {
       message: linked.created ? 'Pre-admission service user created' : 'Enquiry already has a service user',
       data: { serviceUserId: linked.serviceUserId },
     };
+  }
+
+  /**
+   * A4: the existing people this enquiry is likely about — the same check every person-creating
+   * path runs (name with date of birth or postcode). Empty once the enquiry is linked to a person.
+   */
+  async possiblePeople(actor: RequestUser, id: string) {
+    const enquiry = await this.getInScope(actor, id);
+    if (enquiry.convertedServiceUserId) return { data: { matches: [], otherBranchMatches: 0, basis: null } };
+    const found = await findServiceUserDuplicates(this.prisma, this.orgScope, actor, enquiry);
+    return { data: found ?? { matches: [], otherBranchMatches: 0, basis: null } };
+  }
+
+  /**
+   * A4: "Link to existing person". A new referral for someone already on the system is linked to
+   * their record instead of making a second one. Convert, initial assessment and pre-admission
+   * then use that person; their own details are kept (blanks are filled from the enquiry).
+   */
+  async linkExistingServiceUser(actor: RequestUser, id: string, serviceUserId: string, meta?: RequestAuditMeta) {
+    const userId = actor.id;
+    return this.prisma.$transaction(async tx => {
+      const before = await this.lockInScope(actor, id, tx);
+      if (before.convertedServiceUserId === serviceUserId) {
+        return { message: 'Enquiry already linked to this person', data: { serviceUserId, linked: false } };
+      }
+      if (before.convertedServiceUserId) {
+        throw new ConflictException('This enquiry is already linked to a service user');
+      }
+      const where: Prisma.ServiceUserWhereInput = { id: serviceUserId, deletedAt: null };
+      andWhereFragment(where, this.orgScope.serviceUserScopeWhere(this.orgScope.fromRequestUser(actor)));
+      const su = await tx.serviceUser.findFirst({
+        where,
+        select: { id: true, firstName: true, lastName: true, status: { select: { code: true } } },
+      });
+      if (!su) throw new NotFoundException('Service user not found');
+      if (su.status?.code === 'DECEASED') {
+        throw new ConflictException('This person is recorded as deceased and cannot be linked to a new enquiry');
+      }
+      await tx.enquiry.update({
+        where: { id },
+        data: {
+          convertedServiceUserId: su.id,
+          events: {
+            create: {
+              action: 'Linked to existing person',
+              note: `Linked to the existing service user ${su.firstName} ${su.lastName}`,
+              userId,
+            },
+          },
+        },
+      });
+      await this.audit.logAudit({
+        tx,
+        userId,
+        module: AuditModule.CRM,
+        action: AuditAction.ENQUIRY_LINKED_TO_SERVICE_USER,
+        eventType: AuditEventType.UPDATE,
+        recordType: 'Enquiry',
+        recordId: id,
+        description: `Enquiry ${before.referenceNumber} linked to the existing service user ${su.firstName} ${su.lastName}`,
+        oldValues: auditSnapshot({ convertedServiceUserId: null }),
+        newValues: auditSnapshot({ convertedServiceUserId: su.id }),
+        ipAddress: meta?.ipAddress ?? undefined,
+        userAgent: meta?.userAgent ?? undefined,
+      });
+      return { message: 'Enquiry linked to the existing person', data: { serviceUserId: su.id, linked: true } };
+    });
   }
 
   /** Makes and links a Pre-admission service user from the enquiry, unless one is linked already. */
@@ -1609,14 +1706,16 @@ export class CrmService {
     eventAction: string,
     purpose: string,
     meta?: RequestAuditMeta,
-    replay: { action: string; idempotencyKey?: string | null } = { action: 'PRE_ADMISSION' },
+    replay: { action: string; idempotencyKey?: string | null; confirmDuplicate?: boolean } = { action: 'PRE_ADMISSION' },
   ) {
     const userId = actor.id;
     return this.prisma.$transaction(async tx => {
       const before = await this.lockInScope(actor, id, tx);
       return this.idempotent(tx, actor, id, replay.action, replay.idempotencyKey, async () => {
         if (before.convertedServiceUserId) return { serviceUserId: before.convertedServiceUserId, created: false };
-        const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', null);
+        const su = await this.createServiceUserFromEnquiry(tx, actor, before, 'PRE_ADMISSION', null, null, {
+          confirmDuplicate: replay.confirmDuplicate,
+        });
         if (replay.action === 'INITIAL_ASSESSMENT') {
           await this.stages.milestone(tx, id, 'ASSESSMENT_STARTED', actor, { meta });
           // RP-13: the draft initial assessment is recorded here, in the transaction that makes the
@@ -1692,7 +1791,9 @@ export class CrmService {
     ];
     if (!personKeys.some(changed)) return;
     const su = await tx.serviceUser.findFirst({
-      where: { id: enquiry.convertedServiceUserId, deletedAt: null, status: { code: 'PRE_ADMISSION' } },
+      // A4: only a person made from this enquiry follows its edits. An existing person the enquiry
+      // was linked to ("Link to existing person") keeps their own details.
+      where: { id: enquiry.convertedServiceUserId, deletedAt: null, sourceEnquiryId: enquiry.id, status: { code: 'PRE_ADMISSION' } },
       select: { id: true },
     });
     if (!su) return;

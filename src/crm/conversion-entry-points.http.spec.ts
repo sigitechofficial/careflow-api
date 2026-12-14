@@ -102,7 +102,7 @@ describe('RP-10 conversion entry points over HTTP', () => {
 
   it('Mark as won (activate-service-user): the same flow with activation and the override', async () => {
     await http().post(`/crm/enquiries/${ENQ}/activate-service-user`).set('Idempotency-Key', 'k-2').send({ overrideReason: 'Hospital discharge today' }).expect(201);
-    expect(conversion.activateFromEnquiry).toHaveBeenCalledWith(expect.objectContaining({ id: 'u1' }), ENQ, expect.anything(), { reason: 'Hospital discharge today' }, 'k-2');
+    expect(conversion.activateFromEnquiry).toHaveBeenCalledWith(expect.objectContaining({ id: 'u1' }), ENQ, expect.anything(), { reason: 'Hospital discharge today' }, 'k-2', { confirmDuplicate: false });
   });
 
   it('Quote page Create service user: the same flow from that accepted version, with its draft care package', async () => {
@@ -110,20 +110,32 @@ describe('RP-10 conversion entry points over HTTP', () => {
       .post(`/crm/enquiries/${ENQ}/quotations/${QUO}/versions/${VER}/service-user`)
       .send({ createCarePackage: true })
       .expect(201);
-    expect(conversion.fromQuote).toHaveBeenCalledWith(expect.objectContaining({ id: 'u1' }), ENQ, VER, { createCarePackage: true, override: { reason: undefined } }, expect.anything());
+    expect(conversion.fromQuote).toHaveBeenCalledWith(expect.objectContaining({ id: 'u1' }), ENQ, VER, { createCarePackage: true, override: { reason: undefined }, confirmDuplicate: false }, expect.anything());
     expect(res.body.data.carePackage).toEqual({ created: true, error: null });
   });
 
   it('Start initial assessment: the Pre-admission person and their draft assessment as a side effect', async () => {
     const res = await http().post(`/crm/enquiries/${ENQ}/initial-assessment`).set('Idempotency-Key', 'k-3').expect(201);
-    expect(conversion.startInitialAssessment).toHaveBeenCalledWith(expect.objectContaining({ id: 'u1' }), ENQ, expect.anything(), 'k-3');
+    expect(conversion.startInitialAssessment).toHaveBeenCalledWith(expect.objectContaining({ id: 'u1' }), ENQ, expect.anything(), 'k-3', { confirmDuplicate: false });
     expect(res.body.data.sideEffects).toBeDefined();
+  });
+
+  it('A4: "create a new person anyway" (confirmDuplicate) reaches every person-making route', async () => {
+    await http().post(`/crm/enquiries/${ENQ}/initial-assessment`).send({ confirmDuplicate: true }).expect(201);
+    expect(conversion.startInitialAssessment.mock.calls[0][4]).toEqual({ confirmDuplicate: true });
+    await http().post(`/crm/enquiries/${ENQ}/activate-service-user`).send({ confirmDuplicate: true }).expect(201);
+    expect(conversion.activateFromEnquiry.mock.calls[0][5]).toEqual({ confirmDuplicate: true });
+    await http().post(`/crm/enquiries/${ENQ}/convert`).send({ confirmDuplicate: true, commissioning: { reference: 'CP-001' } }).expect(201);
+    expect(conversion.convert.mock.calls[0][2]).toEqual(expect.objectContaining({ confirmDuplicate: true }));
+    await http().post(`/crm/enquiries/${ENQ}/quotations/${QUO}/versions/${VER}/service-user`).send({ confirmDuplicate: true }).expect(201);
+    expect(conversion.fromQuote.mock.calls[0][3]).toEqual(expect.objectContaining({ confirmDuplicate: true }));
   });
 
   it('every entry point that makes a person needs crm.manage and service_users.create', () => {
     const perms = (cls: object, method: string) => Reflect.getMetadata(PERMISSIONS_KEY, (cls as { prototype: Record<string, unknown> }).prototype[method]);
     expect(perms(CrmController, 'convert')).toEqual(['crm.manage', 'service_users.create']);
     expect(perms(CrmController, 'startInitialAssessment')).toEqual(['crm.manage', 'service_users.create']);
+    expect(perms(CrmController, 'linkServiceUser')).toEqual(['crm.manage', 'service_users.create']);
     expect(perms(QuotationsController, 'createServiceUser')).toEqual(['crm.manage', 'service_users.create']);
   });
 });

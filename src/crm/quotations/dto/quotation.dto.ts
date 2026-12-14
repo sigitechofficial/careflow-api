@@ -443,6 +443,11 @@ export class CreateServiceUserFromQuoteDto {
   @IsBoolean()
   createCarePackage?: boolean;
 
+  @ApiPropertyOptional({ description: 'A4: create a new person even though a likely duplicate exists' })
+  @IsOptional()
+  @IsBoolean()
+  confirmDuplicate?: boolean;
+
   @ApiPropertyOptional({
     description: 'RP-12: a manager starting care before the care-start readiness checks are met gives the reason (needs service_users.care_start.override).',
   })

@@ -55,6 +55,7 @@ import {
   deathStatusAction,
 } from './service-user-date-of-death.util';
 import { syncServiceUserActiveFlag } from './service-user-active-flag.util';
+import { assertNoServiceUserDuplicate } from './service-user-duplicates.util';
 
 export type ServiceUserAuditMeta = RequestAuditMeta & { actorUserId?: string };
 
@@ -1437,60 +1438,10 @@ export class ServiceUsersService implements OnModuleInit {
     });
   }
 
-  /**
-   * RP-12: server-side duplicate check on create. The same first and last name (case-insensitive)
-   * with the same date of birth, or with the same postcode on their address, is a likely duplicate;
-   * the client sends `confirmDuplicate: true` to create anyway. Matches in the actor's branches are
-   * listed; matches in other branches are only counted (no personal data across branches).
-   */
+  /** RP-12: server-side duplicate check on create (the same check every enquiry path uses, A4). */
   private async assertNoDuplicate(actor: RequestUser, dto: CreateServiceUserDto) {
-    if (dto.confirmDuplicate) return;
-    const first = dto.firstName?.trim();
-    const last = dto.lastName?.trim();
-    if (!first || !last) return;
-    const dob = dto.dateOfBirth ? new Date(dto.dateOfBirth) : null;
-    const norm = (p: string | null | undefined) => (p ?? '').replace(/\s+/g, '').toUpperCase() || null;
-    const postcode = norm(dto.postcode);
-    if (!dob && !postcode) return;
-    const candidates = await this.prisma.serviceUser.findMany({
-      where: {
-        deletedAt: null,
-        firstName: { equals: first, mode: 'insensitive' },
-        lastName: { equals: last, mode: 'insensitive' },
-      },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        dateOfBirth: true,
-        status: { select: { name: true } },
-        address: { select: { postcode: true } },
-      },
-      take: 50,
-    });
-    const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
-    const matches = candidates.filter(
-      (c) => (dob && day(c.dateOfBirth) === day(dob)) || (postcode && norm(c.address?.postcode) === postcode),
-    );
-    if (!matches.length) return;
-    const scope = this.orgScope.fromRequestUser(actor);
-    const where: Prisma.ServiceUserWhereInput = { id: { in: matches.map((m) => m.id) } };
-    andWhereFragment(where, this.orgScope.serviceUserScopeWhere(scope));
-    const visibleIds = new Set(
-      (await this.prisma.serviceUser.findMany({ where, select: { id: true } })).map((v) => v.id),
-    );
-    const shown = matches.filter((m) => visibleIds.has(m.id));
-    throw new ConflictException({
-      code: 'DUPLICATE_SERVICE_USER',
-      message: `A person with this name and ${dob ? 'date of birth' : 'postcode'} already exists. Open the existing record, or confirm this is a different person.`,
-      matches: shown.map((m) => ({
-        id: m.id,
-        name: `${m.firstName} ${m.lastName}`,
-        dateOfBirth: day(m.dateOfBirth),
-        postcode: m.address?.postcode ?? null,
-        status: m.status?.name ?? null,
-      })),
-      otherBranchMatches: matches.length - shown.length,
+    await assertNoServiceUserDuplicate(this.prisma, this.orgScope, actor, dto, {
+      confirmDuplicate: dto.confirmDuplicate,
     });
   }
 

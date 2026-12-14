@@ -667,4 +667,90 @@ describe('CrmService', () => {
     expect(res.data.followUpsDue).toBe(1);
     expect(res.data.lostByReason).toEqual({ PRICE: 1 });
   });
+  describe('A4 duplicate person from an enquiry', () => {
+    const existing = {
+      id: 'su-old',
+      firstName: 'Jo',
+      lastName: 'Bloggs',
+      dateOfBirth: new Date('1940-01-01'),
+      status: { name: 'Active', code: 'ACTIVE' },
+      address: { postcode: 'SE10 9AA' },
+    };
+    const enquiry = () => row({ locationId: 'loc-a', dateOfBirth: new Date('1940-01-01'), postcode: 'SE10 9AA' });
+    beforeEach(() => {
+      prisma.serviceUserStatus.findFirst.mockResolvedValue({ id: 'st' });
+      prisma.serviceUser.create.mockResolvedValue({ id: 'su-new', firstName: 'Jo', lastName: 'Bloggs', statusId: 'st-pre', locationId: 'loc-a' });
+      // the name + date of birth lookup, then the in-scope visibility lookup
+      prisma.serviceUser.findMany.mockResolvedValueOnce([existing]).mockResolvedValueOnce([{ id: 'su-old' }]);
+    });
+
+    it('Start initial assessment refuses to make a second person and lists the match (nothing created)', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(enquiry());
+      const err = await service.startInitialAssessment(admin, 'e1').catch((e) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect(err.getResponse()).toEqual(expect.objectContaining({
+        code: 'DUPLICATE_SERVICE_USER',
+        matches: [expect.objectContaining({ id: 'su-old', name: 'Jo Bloggs', dateOfBirth: '1940-01-01', status: 'Active' })],
+        otherBranchMatches: 0,
+      }));
+      expect(prisma.serviceUser.create).not.toHaveBeenCalled();
+    });
+
+    it('Convert and Pre-admission run the same check', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(enquiry());
+      await expect(service.convert(admin, 'e1', {})).rejects.toBeInstanceOf(ConflictException);
+      prisma.serviceUser.findMany.mockReset();
+      prisma.serviceUser.findMany.mockResolvedValueOnce([existing]).mockResolvedValueOnce([]);
+      const err = await service.createPreAdmissionServiceUser(branchUser, 'e1').catch((e) => e);
+      // a match in a branch this user cannot see is only counted
+      expect(err.getResponse()).toEqual(expect.objectContaining({ matches: [], otherBranchMatches: 1 }));
+      expect(prisma.serviceUser.create).not.toHaveBeenCalled();
+    });
+
+    it('creates the person when the client confirms it is a different person', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(enquiry());
+      await service.startInitialAssessment(admin, 'e1', undefined, null, { confirmDuplicate: true });
+      expect(prisma.serviceUser.create).toHaveBeenCalled();
+    });
+
+    it('Link to existing person links the enquiry to them, with an event and an audit entry', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(enquiry());
+      prisma.serviceUser.findFirst.mockResolvedValue({ id: 'su-old', firstName: 'Jo', lastName: 'Bloggs', status: { code: 'ACTIVE' } });
+      const res = await service.linkExistingServiceUser(admin, 'e1', 'su-old');
+      expect(res.data).toEqual({ serviceUserId: 'su-old', linked: true });
+      expect(prisma.enquiry.update.mock.calls[0][0].data).toEqual(expect.objectContaining({ convertedServiceUserId: 'su-old' }));
+      expect(audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'enquiry_linked_to_service_user', recordId: 'e1' }));
+      expect(prisma.serviceUser.create).not.toHaveBeenCalled();
+    });
+
+    it('will not link a deceased person, or an enquiry already linked to someone else', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(enquiry());
+      prisma.serviceUser.findFirst.mockResolvedValue({ id: 'su-old', firstName: 'Jo', lastName: 'Bloggs', status: { code: 'DECEASED' } });
+      await expect(service.linkExistingServiceUser(admin, 'e1', 'su-old')).rejects.toBeInstanceOf(ConflictException);
+      prisma.enquiry.findFirst.mockResolvedValue(row({ convertedServiceUserId: 'su-other' }));
+      await expect(service.linkExistingServiceUser(admin, 'e1', 'su-old')).rejects.toBeInstanceOf(ConflictException);
+      expect(prisma.enquiry.update).not.toHaveBeenCalled();
+    });
+
+    it('converting a linked existing person keeps their own source enquiry', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(enquiry());
+      // the enquiry was linked to su-old, who was made from an earlier enquiry
+      prisma.enquiry.findFirst.mockResolvedValue(row({ ...enquiry(), convertedServiceUserId: 'su-old' }));
+      careStart.lockServiceUser.mockResolvedValue({ id: 'su-old', statusCode: 'ACTIVE' });
+      prisma.serviceUser.findFirst.mockResolvedValue({ dateOfBirth: existing.dateOfBirth, locationId: 'loc-a', fundingTypeId: null, serviceStartDate: null, sourceEnquiryId: 'e0' });
+      prisma.serviceUserAddress.findUnique.mockResolvedValue({ id: 'a1', latitude: 1 });
+      await service.convert(admin, 'e1', {});
+      const fill = prisma.serviceUser.update.mock.calls.find((c: any[]) => c[0].where.id === 'su-old')[0].data;
+      expect(fill.sourceEnquiryId).toBe('e0');
+      expect(prisma.serviceUser.create).not.toHaveBeenCalled();
+    });
+
+    it('possible people: the same matches for the enquiry page; none once it is linked', async () => {
+      prisma.enquiry.findFirst.mockResolvedValue(enquiry());
+      const res = await service.possiblePeople(admin, 'e1');
+      expect(res.data.matches).toEqual([expect.objectContaining({ id: 'su-old' })]);
+      prisma.enquiry.findFirst.mockResolvedValue(row({ convertedServiceUserId: 'su-old' }));
+      expect((await service.possiblePeople(admin, 'e1')).data.matches).toEqual([]);
+    });
+  });
 });
