@@ -94,6 +94,8 @@ export const SCHEDULE_ROTA_IMPACT_KIND = 'schedule.rota_impact';
 export const VISIT_UNALLOCATED_KIND = 'visit.unallocated';
 export const CQC_DEADLINE_KIND = 'cqc.deadline';
 export const MEDICATION_DOSE_NO_VISIT_KIND = 'medication.dose_no_visit';
+/** B2: an enquiry's assessment visit was booked (or changed) with this user as the assessor. */
+export const ASSESSMENT_BOOKED_KIND = 'crm.assessment_booked';
 
 /**
  * A number the organisation set for a kind (NotificationKindSetting.config), within the kind's
@@ -241,6 +243,15 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     description: 'A carer asked to delete their Care app account. Resolved once it is decided.',
     safetyCritical: false,
     defaultEnabled: true,
+  },
+  {
+    key: ASSESSMENT_BOOKED_KIND,
+    label: 'Assessment visit booked for you',
+    group: 'People',
+    description: 'You were made the assessor for an enquiry\'s assessment visit, or its time changed. It is also on My tasks.',
+    safetyCritical: false,
+    defaultEnabled: true,
+    channels: ['EMAIL'],
   },
   {
     key: 'ia.review',

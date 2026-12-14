@@ -35,6 +35,7 @@ import { EnquiryConversionService } from './enquiry-conversion.service';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
 import { EnquiryScope } from '../common/scope/record-scope.decorator';
 import { EnquiryMergeService } from './enquiry-merge.service';
+import { EnquiryAssessmentBookingService } from './enquiry-assessment-booking.service';
 import { FurtherReferralDto, MergeEnquiryDto } from './dto/enquiry-merge.dto';
 
 @ApiTags('CRM / Enquiries')
@@ -46,6 +47,7 @@ export class CrmController {
     private readonly service: CrmService,
     private readonly conversion: EnquiryConversionService,
     private readonly merges: EnquiryMergeService,
+    private readonly assessmentBooking: EnquiryAssessmentBookingService,
   ) {}
 
   @Get()
@@ -89,6 +91,13 @@ export class CrmController {
   @ApiOperation({ summary: 'Office users an enquiry can be assigned to' })
   owners() {
     return this.service.owners();
+  }
+
+  @Get('my-assessment-visits')
+  @AnyPermission('crm.read', 'crm.manage')
+  @ApiOperation({ summary: 'B2: assessment visits the signed-in user is the assessor for (My tasks)' })
+  myAssessmentVisits(@CurrentUser() user: RequestUser) {
+    return this.assessmentBooking.myVisits(user);
   }
 
   @Get('duplicates')
@@ -167,25 +176,28 @@ export class CrmController {
   @Post()
   @Permissions('crm.manage')
   @ApiOperation({ summary: 'Capture a new enquiry' })
-  create(
+  async create(
     @CurrentUser() user: RequestUser,
     @Body() dto: CreateEnquiryDto,
     @Req() req: Request,
   ) {
-    return this.service.create(user, dto, getRequestAuditMeta(req));
+    // B2: a booking warning (assessment time in the past) travels in meta, where the response envelope keeps it.
+    const { warning, ...created } = await this.service.create(user, dto, getRequestAuditMeta(req));
+    return warning ? { data: created, meta: { warning } } : created;
   }
 
   @Patch(':id')
   @EnquiryScope('id')
   @Permissions('crm.manage')
   @ApiOperation({ summary: 'Update enquiry details' })
-  update(
+  async update(
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
     @Body() dto: UpdateEnquiryDto,
     @Req() req: Request,
   ) {
-    return this.service.update(user, id, dto, getRequestAuditMeta(req));
+    const { warning, ...result } = await this.service.update(user, id, dto, getRequestAuditMeta(req));
+    return warning ? { ...result, meta: { warning } } : result;
   }
 
   @Post(':id/move')

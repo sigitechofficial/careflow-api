@@ -33,6 +33,7 @@ import { InitialAssessmentsService } from '../initial-assessments/initial-assess
 import { QuoteBillingCarryOverService } from '../billing/quote-billing-carry-over.service';
 import { EnquiryStageService } from './enquiry-stage.service';
 import { OnboardingService } from '../care-start-readiness/onboarding.service';
+import { EnquiryAssessmentBookingService } from './enquiry-assessment-booking.service';
 import { enqueueConversionSideEffect } from './conversion-side-effects.util';
 import { ORGANISATION_FUNDERS } from '../funders/funder-scope.util';
 import { syncServiceUserActiveFlag } from '../service-users/service-user-active-flag.util';
@@ -229,6 +230,7 @@ export class CrmService {
     private readonly quoteBilling: QuoteBillingCarryOverService,
     private readonly careStart: CareStartReadinessService,
     @Optional() private readonly onboarding?: OnboardingService,
+    @Optional() private readonly assessmentBooking?: EnquiryAssessmentBookingService,
   ) {
     this.stages = new EnquiryStageService(audit);
   }
@@ -353,6 +355,20 @@ export class CrmService {
     return new Map(rows.map(r => [r.id, r.name]));
   }
 
+  /**
+   * C7: funding routes paid by the person or family (billing type in SELF_FUNDED_CODES). Their
+   * enquiries convert from an accepted quote only, never a commissioner's reference.
+   */
+  private async selfFundedRoutes(ids: Array<string | null | undefined>) {
+    const unique = [...new Set(ids.filter((v): v is string => !!v))];
+    if (unique.length === 0) return new Set<string>();
+    const rows = await this.prisma.serviceUserFundingType.findMany({
+      where: { id: { in: unique }, billingFundingType: { code: { in: [...SELF_FUNDED_CODES] } } },
+      select: { id: true },
+    });
+    return new Set(rows.map(r => r.id));
+  }
+
   private async carePlanNames(ids: string[]) {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return new Map<string, string>();
@@ -393,7 +409,7 @@ export class CrmService {
 
   /** Map rows to API shape with user / funding / branch names resolved. */
   private async present<T extends AnyEnquiryRow>(rows: T[]) {
-    const [users, funding, locations, carePlans, assessments, attachments, people] = await Promise.all([
+    const [users, funding, locations, carePlans, assessments, attachments, people, selfFunded] = await Promise.all([
       this.userNames(rows.flatMap(r => [r.recordedById, r.ownerId, r.assessorId])),
       this.fundingNames(rows.map(r => r.fundingTypeId)),
       this.locationNames(rows.map(r => r.locationId)),
@@ -401,6 +417,7 @@ export class CrmService {
       this.latestAssessments(rows.map(r => r.convertedServiceUserId)),
       this.attachmentCounts(rows.map(r => r.id)),
       this.personStatuses(rows.map(r => r.convertedServiceUserId)),
+      this.selfFundedRoutes(rows.map(r => r.fundingTypeId)),
     ]);
     // RP-16: the onboarding stage of each converted person (shown on Won cards), from the readiness model.
     const won = rows.filter(r => r.stage === EnquiryStage.WON && r.convertedServiceUserId).map(r => r.convertedServiceUserId as string);
@@ -410,6 +427,9 @@ export class CrmService {
       return {
         ...mapEnquiry(r, { users, funding, locations, carePlans, assessments, people }),
         attachmentCount: attachments.get(r.id) ?? 0,
+        // C7: the same rule convert() enforces: a self- or family-funded enquiry is won from an
+        // accepted quote, so the commissioner's reference route is not offered for it.
+        commissioningAllowed: !(r.fundingTypeId && selfFunded.has(r.fundingTypeId)),
         onboarding: o ? { stage: o.stage, stageLabel: o.stageLabel, complete: o.complete, blocker: o.blockers[0] ?? null, daysInStage: o.daysInStage } : null,
       };
     });
@@ -473,7 +493,9 @@ export class CrmService {
   /** Published, active care plan forms (Settings → Care pathway), for the care needs list. */
   async carePlans() {
     const rows = await this.prisma.carePathwayForm.findMany({
-      where: { formType: 'CARE_PLAN', status: 'PUBLISHED', isActive: true, deletedAt: null },
+      // C8: only care plan forms marked as a care need (Form builder › "Offered as a care need on
+      // enquiries"), so review and other non-care-need forms are not offered.
+      where: { formType: 'CARE_PLAN', offeredAsCareNeed: true, status: 'PUBLISHED', isActive: true, deletedAt: null },
       orderBy: { name: 'asc' },
       select: { id: true, name: true },
     });
@@ -708,8 +730,11 @@ export class CrmService {
     const notSameNote = notSamePerson && openMatches.length
       ? `Checked against ${openMatches.map(m => `${m.referenceNumber} (${m.match.toLowerCase()})`).join(', ')}: ${notSamePerson}`
       : null;
+    // B2: an assessment visit booked with the enquiry follows the same rules as booking it later.
+    const bookedAt = this.parseDate(dto.assessmentAt) ?? null;
+    const assessmentWarning = (await this.assessmentBooking?.checkPast(bookedAt)) ?? null;
 
-    return this.prisma.$transaction(async tx => {
+    const created = await this.prisma.$transaction(async tx => {
       // Reference numbers run per organisation year, not the server's (RC17).
       const year = yearInTimeZone(new Date(), await loadOperationalTimeZone(this.prisma));
       const seq = await tx.enquiryNumberSequence.upsert({
@@ -798,6 +823,19 @@ export class CrmService {
       const [data] = await this.present([created]);
       return { message: isReferral ? 'Referral created' : 'Enquiry created', data };
     });
+    if (bookedAt && dto.assessorId) {
+      await this.assessmentBooking?.notifyAssessor({
+        enquiryId: created.data.id,
+        referenceNumber: created.data.referenceNumber,
+        personName: `${dto.firstName} ${dto.lastName}`.trim(),
+        assessorId: dto.assessorId,
+        at: bookedAt,
+        location: dto.assessmentLocation ?? null,
+        bookedById: userId,
+        rebooked: false,
+      });
+    }
+    return { ...created, warning: assessmentWarning ?? undefined };
   }
 
   async update(actor: RequestUser, id: string, dto: UpdateEnquiryDto, meta?: RequestAuditMeta) {
@@ -819,7 +857,7 @@ export class CrmService {
     const locationId =
       dto.locationId === undefined ? undefined : this.resolveLocationId(actor, dto.locationId);
 
-    return this.prisma.$transaction(async tx => {
+    const result = await this.prisma.$transaction(async tx => {
       const before = await this.getInScope(actor, id, tx);
 
       const data: Record<string, unknown> = {};
@@ -864,6 +902,23 @@ export class CrmService {
       const events: Prisma.EnquiryEventCreateWithoutEnquiryInput[] = [];
       if (changedKeys.some(k => !special.has(k))) events.push({ action: 'Details updated', userId });
 
+      // B2: booking (or moving) the assessment visit. A time in the past is warned about or refused
+      // by the organisation's setting, and the booking answers the open follow-up ("call to book the
+      // assessment") unless this save sets a new one.
+      let assessmentWarning: string | null = null;
+      if (has('assessmentAt') && data.assessmentAt instanceof Date) {
+        assessmentWarning = (await this.assessmentBooking?.checkPast(data.assessmentAt)) ?? null;
+        if (!has('nextFollowUpAt', 'nextAction') && (prev.nextFollowUpAt || prev.nextAction)) {
+          data.nextFollowUpAt = null;
+          data.nextAction = null;
+          events.push({
+            action: 'Follow-up closed',
+            note: [(prev.nextAction as string | null) ?? null, 'assessment visit booked'].filter(Boolean).join(' · '),
+            userId,
+          });
+        }
+      }
+
       if (has('ownerId')) {
         const newOwner = pick<string | null>('ownerId');
         const ownerName = newOwner ? (await this.userNames([newOwner])).get(newOwner) : null;
@@ -897,6 +952,7 @@ export class CrmService {
                   at.toLocaleString('en-GB', orgDateTime(crmTimeZone)),
                   assessor ? `with ${assessor}` : null,
                   where ? `at ${where}` : null,
+                  assessmentWarning ? 'time in the past' : null,
                 ].filter(Boolean).join(' · '),
                 userId,
               }
@@ -947,8 +1003,29 @@ export class CrmService {
 
       const fresh = booked?.changed ? await tx.enquiry.findUniqueOrThrow({ where: { id }, include: { events: true } }) : updated;
       const [mapped] = await this.present([fresh]);
-      return { message: 'Enquiry updated', data: mapped };
+      const assessorId = pick<string | null>('assessorId');
+      const notify =
+        assessorId && updated.assessmentAt && has('assessmentAt', 'assessorId', 'assessmentLocation')
+          ? {
+              enquiryId: id,
+              referenceNumber: updated.referenceNumber,
+              personName: `${updated.firstName} ${updated.lastName}`.trim(),
+              assessorId,
+              at: updated.assessmentAt,
+              location: updated.assessmentLocation,
+              bookedById: userId,
+              rebooked: Boolean(before.assessmentAt) && before.assessorId === assessorId,
+            }
+          : null;
+      return { message: 'Enquiry updated', data: mapped, assessmentWarning, notify };
     });
+    // B2: the assessor hears about it once the booking is saved.
+    if (result.notify) await this.assessmentBooking?.notifyAssessor(result.notify);
+    return {
+      message: result.message,
+      data: result.data,
+      ...(result.assessmentWarning ? { warning: result.assessmentWarning } : {}),
+    };
   }
 
   /**
