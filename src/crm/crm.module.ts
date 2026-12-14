@@ -18,9 +18,26 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { EnquiryAssessmentBookingService } from './enquiry-assessment-booking.service';
 
 @Module({
-  imports: [PrismaModule, AuditLogsModule, OrganisationGeneralSettingsModule, ServiceUserVisitPlansModule, InitialAssessmentsModule, ServiceUserBillingSetupModule, CareStartReadinessModule, NotificationsModule],
+  imports: [
+    PrismaModule,
+    AuditLogsModule,
+    OrganisationGeneralSettingsModule,
+    ServiceUserVisitPlansModule,
+    InitialAssessmentsModule,
+    ServiceUserBillingSetupModule,
+    CareStartReadinessModule,
+    NotificationsModule,
+  ],
   controllers: [CrmController, QuotationsController],
-  providers: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService, QuoteStandardRatesService, EnquiryMergeService, EnquiryAssessmentBookingService],
+  providers: [
+    CrmService,
+    QuotationsService,
+    EnquiryConversionService,
+    ConversionSideEffectsService,
+    QuoteStandardRatesService,
+    EnquiryMergeService,
+    EnquiryAssessmentBookingService,
+  ],
   exports: [CrmService, QuotationsService, EnquiryConversionService, ConversionSideEffectsService, QuoteStandardRatesService, EnquiryMergeService],
 })
 export class CrmModule {}

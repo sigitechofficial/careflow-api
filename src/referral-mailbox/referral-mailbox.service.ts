@@ -81,7 +81,8 @@ export const READ_RETRY_DELAYS_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
 
 /** B8: where a test referral is now, in words for the person who added it. */
 function testReferralState(saved: boolean, readerReady: boolean): string {
-  if (!saved) return 'It was not added as a new referral to read: it was screened out, or filed with an earlier email in the same thread.';
+  if (!saved)
+    return 'It was not added as a new referral to read: it was screened out, or filed with an earlier email in the same thread.';
   return readerReady
     ? 'It is in the inbox and being read now.'
     : 'It is in the inbox, waiting to be read: the referral reader (AI) is not set up on this system.';

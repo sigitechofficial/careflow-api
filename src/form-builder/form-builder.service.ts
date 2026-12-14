@@ -308,7 +308,8 @@ export class FormBuilderService {
     if (dto.reviewFrequencyMonths !== undefined) {
       data.reviewFrequencyMonths = dto.reviewFrequencyMonths;
     }
-    if (dto.offeredAsCareNeed !== undefined) data.offeredAsCareNeed = dto.offeredAsCareNeed;
+    if (dto.offeredAsCareNeed !== undefined)
+      data.offeredAsCareNeed = dto.offeredAsCareNeed;
 
     const after = await this.prisma.$transaction(async tx => {
       const updated = await tx.carePathwayForm.update({
