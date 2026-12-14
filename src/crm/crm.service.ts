@@ -1668,6 +1668,20 @@ export class CrmService {
       if (su.status?.code === 'DECEASED') {
         throw new ConflictException('This person is recorded as deceased and cannot be linked to a new enquiry');
       }
+      // RP-11 keeps one live enquiry per person (partial unique index). A person who already has
+      // one is refused by name, so staff continue on that enquiry or the person's record.
+      const other = await tx.enquiry.findFirst({
+        where: { convertedServiceUserId: su.id, deletedAt: null, id: { not: id } },
+        select: { id: true, referenceNumber: true },
+      });
+      if (other) {
+        throw new ConflictException({
+          code: 'SERVICE_USER_HAS_ENQUIRY',
+          message: `${su.firstName} ${su.lastName} already has enquiry ${other.referenceNumber}. Continue on that enquiry or on their record; one enquiry is linked to each person.`,
+          enquiryId: other.id,
+          referenceNumber: other.referenceNumber,
+        });
+      }
       await tx.enquiry.update({
         where: { id },
         data: {

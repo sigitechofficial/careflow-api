@@ -714,13 +714,24 @@ describe('CrmService', () => {
     });
 
     it('Link to existing person links the enquiry to them, with an event and an audit entry', async () => {
-      prisma.enquiry.findFirst.mockResolvedValue(enquiry());
+      // the enquiry, then "another live enquiry for this person": none
+      prisma.enquiry.findFirst.mockResolvedValueOnce(enquiry()).mockResolvedValueOnce(null);
       prisma.serviceUser.findFirst.mockResolvedValue({ id: 'su-old', firstName: 'Jo', lastName: 'Bloggs', status: { code: 'ACTIVE' } });
       const res = await service.linkExistingServiceUser(admin, 'e1', 'su-old');
       expect(res.data).toEqual({ serviceUserId: 'su-old', linked: true });
       expect(prisma.enquiry.update.mock.calls[0][0].data).toEqual(expect.objectContaining({ convertedServiceUserId: 'su-old' }));
       expect(audit.logAudit).toHaveBeenCalledWith(expect.objectContaining({ action: 'enquiry_linked_to_service_user', recordId: 'e1' }));
       expect(prisma.serviceUser.create).not.toHaveBeenCalled();
+    });
+
+    it('will not link a person who already has a live enquiry (RP-11: one per person); names that enquiry', async () => {
+      prisma.enquiry.findFirst
+        .mockResolvedValueOnce(enquiry())
+        .mockResolvedValueOnce({ id: 'e0', referenceNumber: 'ENQ-2026-0000' });
+      prisma.serviceUser.findFirst.mockResolvedValue({ id: 'su-old', firstName: 'Jo', lastName: 'Bloggs', status: { code: 'ACTIVE' } });
+      const err = await service.linkExistingServiceUser(admin, 'e1', 'su-old').catch((e) => e);
+      expect(err.getResponse()).toEqual(expect.objectContaining({ code: 'SERVICE_USER_HAS_ENQUIRY', enquiryId: 'e0', referenceNumber: 'ENQ-2026-0000' }));
+      expect(prisma.enquiry.update).not.toHaveBeenCalled();
     });
 
     it('will not link a deceased person, or an enquiry already linked to someone else', async () => {
