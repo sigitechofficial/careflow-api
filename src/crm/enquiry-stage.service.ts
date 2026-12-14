@@ -53,9 +53,29 @@ export class EnquiryStageService {
   async transition(tx: Prisma.TransactionClient, input: StageTransitionInput): Promise<StageTransitionResult> {
     const current = await tx.enquiry.findFirst({
       where: { id: input.enquiryId, deletedAt: null },
-      select: { id: true, stage: true, referenceNumber: true, lostReasonCode: true, lostReason: true, convertedServiceUserId: true },
+      select: {
+        id: true,
+        stage: true,
+        referenceNumber: true,
+        lostReasonCode: true,
+        lostReason: true,
+        convertedServiceUserId: true,
+        mergedInto: { select: { referenceNumber: true } },
+      },
     });
     if (!current) throw new NotFoundException('Enquiry not found');
+    // A4b: a merged enquiry stays closed; its work carries on in the enquiry it was merged into.
+    if (input.cause === 'REOPEN' && current.lostReasonCode === EnquiryLostReason.MERGED) {
+      throw new ConflictException({
+        code: 'ENQUIRY_MERGED',
+        message: `This enquiry was merged into ${current.mergedInto?.referenceNumber ?? 'another enquiry'}. Continue on that one.`,
+        stage: current.stage,
+      });
+    }
+    // Only a merge closes an enquiry as merged, so reports can tell merges from genuine losses.
+    if (input.lost?.code === EnquiryLostReason.MERGED && input.cause !== 'MERGED') {
+      throw new BadRequestException('"Merged" is set by merging two enquiries. Use Merge on the enquiry page.');
+    }
     const from = current.stage;
     const decision = decideStageTransition({
       from,

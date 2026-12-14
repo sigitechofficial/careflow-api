@@ -42,6 +42,8 @@ import { hashWebhookToken, newWebhookToken, parseInboundPost, webhookTokenMatche
 import { POLLED_PROVIDERS, ReferralConnectorsService, type RelayConfig } from './connectors/referral-connectors.service';
 import { RecruitmentInboxService } from '../hr/recruitment/inbox/recruitment-inbox.service';
 import { isSuperAdmin } from '../common/auth/system-roles';
+import { EnquiryMergeService } from '../crm/enquiry-merge.service';
+import type { ReferralCheck } from './referral-checks.util';
 
 /** What a mailbox is for: care referrals (CRM enquiries) or job applications (recruitment inbox). */
 export const MAILBOX_PURPOSES = ['REFERRALS', 'RECRUITMENT'] as const;
@@ -116,6 +118,7 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     private readonly connectors: ReferralConnectorsService,
     private readonly recruitmentInbox: RecruitmentInboxService,
     private readonly orgScope: OrgScopeService,
+    private readonly merges: EnquiryMergeService,
     @Optional() private readonly jobRunner?: JobRunner,
     @Optional() private readonly mail?: MailService,
     @Optional() private readonly delivery?: MessageDeliveryService,
@@ -1237,7 +1240,9 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
       screening: row.screening ?? null,
       enquiryId: row.enquiryId,
       locationId: row.locationId ?? null,
-      checks: (row.checks as unknown as Array<{ key: string; label: string; result: string; detail: string }> | null) ?? null,
+      checks: (row.checks as unknown as ReferralCheck[] | null) ?? null,
+      /** A4b: the person's open enquiry this email matches, while staff haven't decided what to do with it. */
+      needsDecision: row.enquiryId ? null : (((row.checks as unknown as ReferralCheck[] | null) ?? []).find((c) => c.openEnquiry)?.openEnquiry ?? null),
       decision: row.decision ?? null,
       decisionReasons: row.decisionReasons ?? [],
       replySubject: row.replySubject ?? null,
@@ -1315,7 +1320,7 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     return { data: { fileName: f.fileName, text } };
   }
 
-  async createEnquiry(actor: RequestUser, id: string, locationId: string, meta?: RequestAuditMeta) {
+  async createEnquiry(actor: RequestUser, id: string, locationId: string, meta?: RequestAuditMeta, notSamePersonReason?: string) {
     await this.assertEmailInScope(actor, id);
     const row = await this.prisma.referralEmail.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Referral email not found');
@@ -1323,6 +1328,9 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
     const extraction = row.extraction as unknown as ReferralExtraction | null;
     if (!extraction) throw new BadRequestException('This email has not been read yet. Use "Read again" first.');
     const dto = enquiryFromReferral(extraction, row, locationId);
+    // A4b: when the person has an open enquiry, this refuses (409 OPEN_ENQUIRY_EXISTS) unless staff
+    // said why it is someone else; otherwise they use "Add to this referral".
+    if (notSamePersonReason) dto.notSamePersonReason = notSamePersonReason;
     const created = await this.crm.create(actor, dto, meta);
     const enquiry = created.data as { id: string; referenceNumber: string };
     await this.prisma.referralEmail.update({
@@ -1330,6 +1338,45 @@ export class ReferralMailboxService implements OnApplicationBootstrap {
       data: { status: ReferralEmailStatus.ENQUIRY_CREATED, enquiryId: enquiry.id, handledById: actor.id, handledAt: new Date() },
     });
     return { message: `Enquiry ${enquiry.referenceNumber} created`, data: { enquiryId: enquiry.id, referenceNumber: enquiry.referenceNumber } };
+  }
+
+  /**
+   * A4b: "Add to this referral": the email is another referral for a person whose enquiry is open. It
+   * becomes a further referral on that enquiry (with the email and its attachments), not a new enquiry.
+   */
+  async addToEnquiry(actor: RequestUser, id: string, enquiryId: string, meta?: RequestAuditMeta) {
+    await this.assertEmailInScope(actor, id);
+    const row = await this.prisma.referralEmail.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException('Referral email not found');
+    if (row.enquiryId) throw new BadRequestException('This email is already on an enquiry.');
+    const extraction = row.extraction as unknown as ReferralExtraction | null;
+    if (!extraction) throw new BadRequestException('This email has not been read yet. Use "Read again" first.');
+    const d = enquiryFromReferral(extraction, row, row.locationId ?? '');
+    const res = await this.merges.addFurtherReferral(
+      actor,
+      enquiryId,
+      {
+        kind: d.kind,
+        source: d.source,
+        referringOrganisation: d.referringOrganisation,
+        referrerRole: d.referrerRole,
+        referralReference: d.referralReference,
+        referralDate: d.referralDate,
+        contactName: d.contactName,
+        contactRelationship: d.contactRelationship,
+        contactPhone: d.contactPhone,
+        contactEmail: d.contactEmail,
+        receivedAt: d.receivedAt,
+        needs: d.needs,
+        hoursPerWeek: d.hoursPerWeek,
+        visitsPerDay: d.visitsPerDay,
+        requestedStartDate: d.requestedStartDate,
+        notes: row.subject ? `Email: ${row.subject}` : undefined,
+      },
+      meta,
+      { referralEmailId: id },
+    );
+    return res;
   }
 
   async dismiss(actor: RequestUser, id: string) {

@@ -352,11 +352,63 @@ describe('CrmService', () => {
     const data = prisma.enquiry.create.mock.calls[0][0].data;
     expect(data).toMatchObject({ kind: 'REFERRAL', referringOrganisation: 'Croydon Council Adult Social Care', referralReference: 'ASC-123' });
     expect(data.referralDate).toEqual(new Date('2026-10-29'));
-    expect(data.events.create.action).toBe('Referral created');
+    expect(data.events.create).toEqual([expect.objectContaining({ action: 'Referral created' })]);
     expect(res.message).toBe('Referral created');
 
     await service.create(branchUser, { ...referral, kind: 'ENQUIRY' } as any);
     expect(prisma.enquiry.create.mock.calls[1][0].data).toMatchObject({ kind: 'ENQUIRY', referringOrganisation: null, referralDate: null });
+  });
+
+  describe('A4b: a new referral for someone whose enquiry is already open', () => {
+    const open = {
+      id: 'e-open',
+      referenceNumber: 'ENQ-2026-0006',
+      kind: 'REFERRAL',
+      stage: 'ASSESSMENT',
+      firstName: 'Abeeha',
+      lastName: 'Journey',
+      dateOfBirth: new Date('1941-03-12'),
+      postcode: 'SE10 9AA',
+      nhsNumber: null,
+      receivedAt: new Date('2026-12-14T09:00:00Z'),
+      createdAt: new Date('2026-12-14T09:00:00Z'),
+      referringOrganisation: 'Abeeha test council',
+      contactName: null,
+    };
+    const person = { firstName: 'abeeha', lastName: 'JOURNEY', dateOfBirth: '1941-03-12', locationId: 'loc-a' };
+
+    it('is refused with the notice naming the open enquiry; nothing is created', async () => {
+      prisma.enquiry.findMany.mockResolvedValueOnce([open]);
+      prisma.enquiry.create = jest.fn();
+      const err = await service.create(admin, person as any).catch((e: any) => e);
+      expect(err.status).toBe(409);
+      expect(err.response.code).toBe('OPEN_ENQUIRY_EXISTS');
+      expect(err.response.message).toMatch(/^This person's referral is already in our system: ENQ-2026-0006, opened 14 Dec 2026, stage Assessment\.$/);
+      expect(err.response.matches[0]).toMatchObject({ id: 'e-open', reasons: ['DATE_OF_BIRTH'], match: 'Same name and date of birth' });
+      expect(prisma.enquiry.create).not.toHaveBeenCalled();
+      // only OPEN enquiries are searched
+      expect(JSON.stringify(prisma.enquiry.findMany.mock.calls.at(-1)[0].where)).toContain('"notIn":["WON","LOST"]');
+    });
+
+    it('"Not the same person" creates the enquiry and records the reason', async () => {
+      prisma.enquiry.findMany.mockResolvedValueOnce([open]);
+      prisma.enquiryNumberSequence.upsert.mockResolvedValue({ lastValue: 11 });
+      prisma.enquiry.create = jest.fn().mockResolvedValue(row());
+      await service.create(admin, { ...person, notSamePersonReason: 'Abeeha test: different person, other address' } as any);
+      const events = prisma.enquiry.create.mock.calls[0][0].data.events.create;
+      expect(events[1]).toMatchObject({
+        action: 'Not the same person',
+        note: 'Checked against ENQ-2026-0006 (same name and date of birth): Abeeha test: different person, other address',
+      });
+    });
+
+    it('a same name with a different date of birth and postcode is not a match', async () => {
+      prisma.enquiry.findMany.mockResolvedValueOnce([{ ...open, dateOfBirth: new Date('1950-01-01'), postcode: 'N1 1AA' }]);
+      prisma.enquiryNumberSequence.upsert.mockResolvedValue({ lastValue: 12 });
+      prisma.enquiry.create = jest.fn().mockResolvedValue(row());
+      await service.create(admin, { ...person, postcode: 'SE1 1AA' } as any);
+      expect(prisma.enquiry.create).toHaveBeenCalled();
+    });
   });
 
   it('clears the referral details when a referral is changed to an enquiry', async () => {

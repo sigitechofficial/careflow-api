@@ -47,6 +47,7 @@ import {
   type CareStartOverrideRequest,
 } from '../care-start-readiness/care-start-readiness.service';
 import { openEnquiryWhere } from './person-enquiry.util';
+import { findOpenEnquiryMatches, formatDayInZone, openEnquiryNotice } from './open-enquiry-match.util';
 
 type EventRow = Prisma.EnquiryEventGetPayload<object>;
 type EnquiryRow = Prisma.EnquiryGetPayload<{ include: { events: true } }>;
@@ -67,6 +68,7 @@ export const LOST_REASON_LABELS: Record<EnquiryLostReason, string> = {
   NO_RESPONSE: 'No response from enquirer',
   FUNDING_DECLINED: 'Funding declined',
   OTHER: 'Other',
+  MERGED: 'Merged into another enquiry',
 };
 
 /** Date and time in the organisation's zone (RC17). */
@@ -156,6 +158,9 @@ function mapEnquiry(row: AnyEnquiryRow, maps: NameMaps = {}) {
     quoteNotes: row.quoteNotes,
     lostReasonCode: row.lostReasonCode,
     lostReason: row.lostReason,
+    /** A4b: set when this enquiry was merged into another (closed as LOST / MERGED). */
+    mergedIntoEnquiryId: row.mergedIntoEnquiryId ?? null,
+    mergedAt: row.mergedAt?.toISOString() ?? null,
     convertedServiceUserId: row.convertedServiceUserId,
     /** RP-05/RP-10: the converted person's status (so the UI never infers it from the stage). */
     convertedServiceUser: row.convertedServiceUserId ? (maps.people?.get(row.convertedServiceUserId) ?? null) : null,
@@ -245,7 +250,7 @@ export class CrmService {
    * Rows the actor may see. Branch-restricted users see their branches' enquiries plus the ones
    * they recorded; company-wide users see all (optionally narrowed to the header branch).
    */
-  private scopeWhere(actor: RequestUser, requestedLocationId?: string): Prisma.EnquiryWhereInput {
+  scopeWhere(actor: RequestUser, requestedLocationId?: string): Prisma.EnquiryWhereInput {
     const scope = this.orgScope.fromRequestUser(actor);
     const ids = this.orgScope.resolveListLocationIds(scope, requestedLocationId);
     const where: Prisma.EnquiryWhereInput = { deletedAt: null };
@@ -528,10 +533,17 @@ export class CrmService {
     const byStage: Record<string, number> = {};
     const lostByReason: Record<string, number> = {};
     let followUpsDue = 0;
+    // A4b: an enquiry merged into another is not a loss; it is counted apart and left out of the win rate.
+    let merged = 0;
     for (const r of rows) {
       byStage[r.stage] = (byStage[r.stage] ?? 0) + 1;
       const open = r.stage !== EnquiryStage.WON && r.stage !== EnquiryStage.LOST;
       if (open && r.nextFollowUpAt && r.nextFollowUpAt.getTime() <= now) followUpsDue++;
+      if (r.stage === EnquiryStage.LOST && r.lostReasonCode === EnquiryLostReason.MERGED) {
+        merged++;
+        byStage[r.stage]--;
+        continue;
+      }
       if (r.stage === EnquiryStage.LOST) {
         const key = r.lostReasonCode ?? 'UNSPECIFIED';
         lostByReason[key] = (lostByReason[key] ?? 0) + 1;
@@ -542,10 +554,11 @@ export class CrmService {
     const decided = won + lost;
     return {
       data: {
-        total: rows.length,
-        open: rows.length - decided,
+        total: rows.length - merged,
+        open: rows.length - merged - decided,
         won,
         lost,
+        merged,
         winRate: decided ? Math.round((won / decided) * 100) : 0,
         followUpsDue,
         byStage,
@@ -679,6 +692,23 @@ export class CrmService {
     // Every enquiry belongs to the branch that received it (drives who sees and manages it).
     if (!locationId) throw new BadRequestException('Choose the branch that received this enquiry');
 
+    // A4b: one open enquiry per person. A new referral for someone whose enquiry is still open is
+    // added to that enquiry ("Add to this referral") unless staff confirm it is someone else, with a
+    // reason. A match never merges anything by itself.
+    const openMatches = await findOpenEnquiryMatches(this.prisma, dto, { scope: this.scopeWhere(actor) });
+    const notSamePerson = dto.notSamePersonReason?.trim() || null;
+    if (openMatches.length && !notSamePerson) {
+      const tz = await loadOperationalTimeZone(this.prisma);
+      throw new ConflictException({
+        code: 'OPEN_ENQUIRY_EXISTS',
+        message: openEnquiryNotice(openMatches[0], iso => formatDayInZone(iso, tz)),
+        matches: openMatches,
+      });
+    }
+    const notSameNote = notSamePerson && openMatches.length
+      ? `Checked against ${openMatches.map(m => `${m.referenceNumber} (${m.match.toLowerCase()})`).join(', ')}: ${notSamePerson}`
+      : null;
+
     return this.prisma.$transaction(async tx => {
       // Reference numbers run per organisation year, not the server's (RC17).
       const year = yearInTimeZone(new Date(), await loadOperationalTimeZone(this.prisma));
@@ -737,7 +767,12 @@ export class CrmService {
           quoteSentAt: this.parseDate(dto.quoteSentAt) ?? null,
           quoteNotes: dto.quoteNotes ?? null,
           recordedById: userId,
-          events: { create: { action: isReferral ? 'Referral created' : 'Enquiry created', userId } },
+          events: {
+            create: [
+              { action: isReferral ? 'Referral created' : 'Enquiry created', userId },
+              ...(notSameNote ? [{ action: 'Not the same person', note: notSameNote, userId }] : []),
+            ],
+          },
         },
         include: { events: true },
       });
@@ -751,7 +786,11 @@ export class CrmService {
         recordType: 'Enquiry',
         recordId: created.id,
         description: `${isReferral ? 'Referral' : 'Enquiry'} ${referenceNumber} created`,
-        newValues: auditSnapshot({ referenceNumber, name: `${created.firstName} ${created.lastName}` }),
+        newValues: auditSnapshot({
+          referenceNumber,
+          name: `${created.firstName} ${created.lastName}`,
+          ...(notSameNote ? { notSamePerson: { reason: notSamePerson, checkedAgainst: openMatches.map(m => m.id) } } : {}),
+        }),
         ipAddress: meta?.ipAddress ?? undefined,
         userAgent: meta?.userAgent ?? undefined,
       });

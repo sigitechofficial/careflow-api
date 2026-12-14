@@ -10,6 +10,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
   IsArray,
   ArrayMaxSize,
   Matches,
@@ -275,4 +276,14 @@ export class CreateEnquiryDto {
   @IsString()
   @MaxLength(1000)
   quoteNotes?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'A4b: when this person matches an open enquiry, staff either add this referral to it or confirm it is someone else. The reason is recorded on the new enquiry.',
+  })
+  @IsOptional()
+  @IsString()
+  @MinLength(10, { message: 'Say why this is not the same person (at least 10 characters)' })
+  @MaxLength(1000)
+  notSamePersonReason?: string;
 }

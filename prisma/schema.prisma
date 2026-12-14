@@ -18240,6 +18240,8 @@ enum EnquiryLostReason {
   NO_RESPONSE
   FUNDING_DECLINED
   OTHER
+  /// A4b: closed because it was merged into another open enquiry for the same person (not a genuine loss).
+  MERGED
 
   @@schema("service_users")
 }
@@ -18355,6 +18357,14 @@ model Enquiry {
   legacyQuoteReconciledById String?   @db.Uuid
   legacyQuoteReconcileNote  String?   @db.Text
 
+  /// A4b: set when this enquiry was merged into another (it is then LOST with reason MERGED, never deleted).
+  mergedIntoEnquiryId String?                  @db.Uuid
+  mergedAt            DateTime?
+  mergedById          String?                  @db.Uuid
+  mergedInto          Enquiry?                 @relation("EnquiryMerge", fields: [mergedIntoEnquiryId], references: [id], onDelete: SetNull)
+  mergedFrom          Enquiry[]                @relation("EnquiryMerge")
+  furtherReferrals    EnquiryFurtherReferral[] @relation("EnquiryFurtherReferrals")
+
   events             EnquiryEvent[]
   quotations         EnquiryQuotation[]
   /// RP-11: the person converted from this enquiry (ServiceUser.sourceEnquiryId).
@@ -18366,6 +18376,7 @@ model Enquiry {
   @@index([source])
   @@index([convertedServiceUserId])
   @@index([nhsNumber])
+  @@index([mergedIntoEnquiryId])
   @@index([ownerId])
   @@index([locationId])
   @@index([deletedAt])
@@ -18404,6 +18415,40 @@ model EnquiryEvent {
   quotationVersionId String?  @db.Uuid
 
   enquiry Enquiry @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+
+  @@index([enquiryId])
+  @@schema("service_users")
+}
+
+/// A4b: another referral for a person whose enquiry is already open, added to that enquiry
+/// ("Add to this referral"), or the referral details of an enquiry merged into it.
+model EnquiryFurtherReferral {
+  id                    String        @id @default(uuid()) @db.Uuid
+  enquiryId             String        @db.Uuid
+  kind                  EnquiryKind   @default(REFERRAL)
+  source                EnquirySource @default(OTHER)
+  referringOrganisation String?
+  referrerRole          String?
+  referralReference     String?
+  referralDate          DateTime?
+  contactName           String?
+  contactRelationship   String?
+  contactPhone          String?
+  contactEmail          String?
+  receivedAt            DateTime      @default(now())
+  reason                String?       @db.Text
+  hoursPerWeek          Float?
+  visitsPerDay          Int?
+  requestedStartDate    DateTime?
+  notes                 String?       @db.Text
+  /// The inbox email it came from (its attachments and text are shown through it).
+  referralEmailId       String?       @unique @db.Uuid
+  /// The enquiry whose details these were, when it came from a merge.
+  mergedFromEnquiryId   String?       @db.Uuid
+  createdById           String?       @db.Uuid
+  createdAt             DateTime      @default(now())
+
+  enquiry Enquiry @relation("EnquiryFurtherReferrals", fields: [enquiryId], references: [id], onDelete: Cascade)
 
   @@index([enquiryId])
   @@schema("service_users")

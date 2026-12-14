@@ -51,6 +51,8 @@ import {
   type ReferralCheck,
   type ReferralDecision,
 } from './referral-checks.util';
+import { findOpenEnquiryMatches, formatDayInZone, openEnquiryNotice } from '../crm/open-enquiry-match.util';
+import { loadOperationalTimeZone } from '../visit-tasks/visit-task-window.util';
 
 const t = (v: string | null | undefined) => (v ?? '').trim();
 
@@ -388,7 +390,8 @@ export class ReferralAutomationService {
             result: 'WARN',
             detail: dup.serviceUser
               ? `Matches existing service user ${dup.serviceUser.name}.`
-              : `Matches existing enquiry ${dup.enquiry!.referenceNumber}.`,
+              : `${dup.enquiry!.notice} Staff decide: add this email to it as a further referral, or confirm it is someone else.`,
+            ...(dup.enquiry ? { openEnquiry: dup.enquiry.check } : {}),
           }
         : dup.closedEnquiry
           ? {
@@ -534,36 +537,31 @@ export class ReferralAutomationService {
     // An existing service user is never turned into a new enquiry automatically: a person decides.
     let enquiryId = row.enquiryId;
     const actor = await this.systemActor(row.mailbox.connectedById);
-    if (!enquiryId && settings.autoCreateEnquiry && actor && !dup.serviceUser) {
-      if (dup.enquiry) {
-        enquiryId = dup.enquiry.id;
-        await this.prisma.enquiryEvent.create({
-          data: { enquiryId, action: 'Referral email received', note: `${row.subject ?? ''} — linked to this enquiry`, userId: null },
-        });
-      } else {
-        // The area couldn't be worked out (no or unknown postcode, e.g. "what do you charge?"): record it
-        // under the "no postcode" branch so it isn't lost. Out-of-area emails (area FAIL) still get no enquiry.
-        const areaUnknown = checks.find((c) => c.key === 'area')?.result === 'UNKNOWN';
-        const unplaced = !locationId && areaUnknown ? await this.unplacedBranch(settings, row.mailbox?.defaultLocationId ?? null) : null;
-        const enquiryLocation = locationId ?? unplaced?.id ?? null;
-        if (enquiryLocation) {
-          const dto = enquiryFromReferral(e, row, enquiryLocation);
-          dto.nextFollowUpAt = followUpDate(e.urgency);
-          dto.nextAction = unplaced
-            ? 'No postcode given: ask for the address and move this enquiry to the right branch'
-            : 'Check the referral details (created from email) and reply';
-          const created = await this.crm.create(actor, dto);
-          enquiryId = (created.data as { id: string }).id;
-          if (unplaced) {
-            await this.prisma.enquiryEvent.create({
-              data: {
-                enquiryId,
-                action: 'Branch not known yet',
-                note: `The email gave no usable postcode, so this enquiry was placed in ${unplaced.name} for now. Change the branch once the address is known.`,
-                userId: null,
-              },
-            });
-          }
+    // A4b: a new referral for someone whose enquiry is already open is never linked automatically: it
+    // waits ("Needs a decision") for staff to add it to that enquiry or confirm it is someone else.
+    if (!enquiryId && settings.autoCreateEnquiry && actor && !dup.serviceUser && !dup.enquiry) {
+      // The area couldn't be worked out (no or unknown postcode, e.g. "what do you charge?"): record it
+      // under the "no postcode" branch so it isn't lost. Out-of-area emails (area FAIL) still get no enquiry.
+      const areaUnknown = checks.find((c) => c.key === 'area')?.result === 'UNKNOWN';
+      const unplaced = !locationId && areaUnknown ? await this.unplacedBranch(settings, row.mailbox?.defaultLocationId ?? null) : null;
+      const enquiryLocation = locationId ?? unplaced?.id ?? null;
+      if (enquiryLocation) {
+        const dto = enquiryFromReferral(e, row, enquiryLocation);
+        dto.nextFollowUpAt = followUpDate(e.urgency);
+        dto.nextAction = unplaced
+          ? 'No postcode given: ask for the address and move this enquiry to the right branch'
+          : 'Check the referral details (created from email) and reply';
+        const created = await this.crm.create(actor, dto);
+        enquiryId = (created.data as { id: string }).id;
+        if (unplaced) {
+          await this.prisma.enquiryEvent.create({
+            data: {
+              enquiryId,
+              action: 'Branch not known yet',
+              note: `The email gave no usable postcode, so this enquiry was placed in ${unplaced.name} for now. Change the branch once the address is known.`,
+              userId: null,
+            },
+          });
         }
       }
     }
@@ -710,8 +708,9 @@ export class ReferralAutomationService {
     // Sent automatically unless it's a decline (always a manager's call), a rule says a manager decides,
     // the kind of email is for staff, or the person is already one of ours.
     const specialCare = checks.some((c) => c.key.startsWith('rule:'));
-    // Linked to an enquiry staff were already handling: they reply, so two answers don't cross.
-    const linkedToExisting = Boolean(dup.enquiry && enquiryId === dup.enquiry.id);
+    // About an enquiry staff are already handling (linked, or waiting for their decision): they reply,
+    // so two answers don't cross.
+    const linkedToExisting = Boolean(dup.enquiry);
     if (
       replyText &&
       action === 'AUTO' &&
@@ -747,6 +746,7 @@ export class ReferralAutomationService {
       },
     ];
     if (dup.serviceUser) checks.push({ key: 'duplicate', label: 'Already known', result: 'WARN', detail: `About ${dup.serviceUser.name}, one of our service users.` });
+    // Follow-ups and withdrawals are not new referrals: they stay linked to the open enquiry they are about.
     else if (dup.enquiry) checks.push({ key: 'duplicate', label: 'Already known', result: 'WARN', detail: `Matches open enquiry ${dup.enquiry.referenceNumber}.` });
     if (e.risks.length) checks.push({ key: 'risks', label: 'Risks mentioned', result: 'PASS', detail: e.risks.join('; ') });
 
@@ -996,10 +996,26 @@ export class ReferralAutomationService {
       take: 10,
     });
     const matching = enquiries.filter((r) => matches(r.dateOfBirth, r.postcode));
-    // Only an open enquiry is linked; someone referred again after a closed (won or lost) enquiry gets a new one.
-    const open = matching.find((r) => r.stage !== EnquiryStage.WON && r.stage !== EnquiryStage.LOST) ?? null;
-    const closed = open ? null : (matching[0] ?? null);
-    const enquiry = open;
+    // A4b: the open enquiry is found by the same rule as the enquiry form (name + date of birth, name +
+    // postcode, or NHS number); staff decide what to do with it. Someone referred again after a closed
+    // (won or lost) enquiry gets a new one.
+    const [open] = await findOpenEnquiryMatches(this.prisma, {
+      firstName: first,
+      lastName: last,
+      dateOfBirth: dob,
+      postcode: t(e.person.postcode),
+      nhsNumber: t(e.person.nhsNumber),
+    });
+    const closed = open ? null : (matching.find((r) => r.stage === EnquiryStage.WON || r.stage === EnquiryStage.LOST) ?? null);
+    const tz = open ? await loadOperationalTimeZone(this.prisma) : null;
+    const enquiry = open
+      ? {
+          id: open.id,
+          referenceNumber: open.referenceNumber,
+          notice: openEnquiryNotice(open, (iso) => formatDayInZone(iso, tz!)),
+          check: { id: open.id, referenceNumber: open.referenceNumber, stage: open.stage, openedAt: open.openedAt, match: open.match },
+        }
+      : null;
     const sus = await this.prisma.serviceUser.findMany({
       where: { ...name, deletedAt: null },
       select: { id: true, firstName: true, lastName: true, dateOfBirth: true, address: { select: { postcode: true } } },
@@ -1007,7 +1023,7 @@ export class ReferralAutomationService {
     });
     const su = sus.find((r) => matches(r.dateOfBirth, r.address?.postcode)) ?? null;
     return {
-      enquiry: enquiry ? { id: enquiry.id, referenceNumber: enquiry.referenceNumber } : null,
+      enquiry,
       closedEnquiry: closed ? { referenceNumber: closed.referenceNumber, stage: closed.stage } : null,
       serviceUser: su ? { id: su.id, name: `${su.firstName} ${su.lastName}` } : null,
     };

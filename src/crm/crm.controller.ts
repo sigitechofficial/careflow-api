@@ -34,6 +34,8 @@ import { ActivateEnquiryServiceUserDto, EnquiryPersonChoiceDto, LinkEnquiryServi
 import { EnquiryConversionService } from './enquiry-conversion.service';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
 import { EnquiryScope } from '../common/scope/record-scope.decorator';
+import { EnquiryMergeService } from './enquiry-merge.service';
+import { FurtherReferralDto, MergeEnquiryDto } from './dto/enquiry-merge.dto';
 
 @ApiTags('CRM / Enquiries')
 @ApiBearerAuth()
@@ -43,6 +45,7 @@ export class CrmController {
   constructor(
     private readonly service: CrmService,
     private readonly conversion: EnquiryConversionService,
+    private readonly merges: EnquiryMergeService,
   ) {}
 
   @Get()
@@ -122,8 +125,43 @@ export class CrmController {
   @EnquiryScope('id')
   @AnyPermission('crm.read', 'crm.manage')
   @ApiOperation({ summary: 'Get an enquiry with its timeline' })
-  getById(@CurrentUser() user: RequestUser, @Param('id') id: string) {
-    return this.service.getById(user, id);
+  async getById(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    const res = await this.service.getById(user, id);
+    return { data: { ...res.data, ...(await this.merges.enquiryExtras(id)) } };
+  }
+
+  @Post(':id/further-referrals')
+  @EnquiryScope('id')
+  @Permissions('crm.manage')
+  @ApiOperation({ summary: "A4b: add a referral to this person's open enquiry instead of opening a second one" })
+  addFurtherReferral(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: FurtherReferralDto,
+    @Req() req: Request,
+  ) {
+    return this.merges.addFurtherReferral(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Get(':id/possible-duplicates')
+  @EnquiryScope('id')
+  @AnyPermission('crm.read', 'crm.manage')
+  @ApiOperation({ summary: 'A4b: other open enquiries for the same person, side by side, for Merge' })
+  possibleDuplicates(@CurrentUser() user: RequestUser, @Param('id') id: string) {
+    return this.merges.possibleDuplicates(user, id);
+  }
+
+  @Post(':id/merge')
+  @EnquiryScope('id')
+  @Permissions('crm.manage')
+  @ApiOperation({ summary: 'A4b: merge a duplicate open enquiry into this one (the other closes as Merged, not deleted)' })
+  merge(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: MergeEnquiryDto,
+    @Req() req: Request,
+  ) {
+    return this.merges.merge(user, id, dto.mergeId, getRequestAuditMeta(req));
   }
 
   @Post()
