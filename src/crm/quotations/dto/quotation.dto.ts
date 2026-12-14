@@ -1,3 +1,4 @@
+import { IsUkPhone } from '../../../common/validators/uk-phone.validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
@@ -683,6 +684,7 @@ export class SetClientPayerDto {
   @IsOptional()
   @IsString()
   @MaxLength(40)
+  @IsUkPhone()
   phone?: string | null;
 
   @ApiProperty({ maxLength: 200 })

@@ -1,3 +1,4 @@
+import { IsUkPhone } from '../../common/validators/uk-phone.validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsEmail,
@@ -86,6 +87,7 @@ export class CreateEnquiryDto {
   @IsOptional()
   @IsString()
   @MaxLength(60)
+  @IsUkPhone()
   contactPhone?: string;
 
   @ApiPropertyOptional()

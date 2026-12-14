@@ -1,3 +1,4 @@
+import { IsUkPhone } from '../../common/validators/uk-phone.validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
@@ -132,6 +133,7 @@ export class CreateServiceUserFundingDto {
   @IsOptional()
   @IsString()
   @MaxLength(40)
+  @IsUkPhone()
   billingContactPhone?: string | null;
 
   @ApiPropertyOptional({ maxLength: 200, description: 'Invoice billing address line 1' })
