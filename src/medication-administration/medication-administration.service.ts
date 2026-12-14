@@ -31,6 +31,14 @@ import {
 import { resolveMedicationWitnessColumns } from '../medications/medication-witness.util';
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
 import { medicationOutcomeLabel, medicationTimelineTone } from '../employee-app/visit-timeline.util';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { getOperationalTimeZone } from '../common/utils/operational-day.util';
+import {
+  assertDoseTimeAllowed,
+  checkPrnDoseLimits,
+  type DoseRuleMedication,
+  type PrnDoseCheck,
+} from '../medications/medication-dose-rules.util';
 
 const eventInclude = {
   medication: {
@@ -78,7 +86,57 @@ export class MedicationAdministrationService {
     private readonly audit: AuditLogsService,
     private readonly medNotifications: MedicationNotificationHook,
     @Optional() private readonly visitTimeline?: VisitTimelineService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
+
+  /**
+   * M-6: the dose rules the carer app follows, for a dose the office records (or corrects) as
+   * given: no time later than now, none outside the medicine's start/end dates or after it was
+   * stopped, and the PRN minimum gap / 24-hour maximum under PRN_LIMIT_RULE (Settings › Care
+   * policies › "PRN minimum gap and daily maximum": Block, or Allow with a reason and mark for
+   * review). `excludeEventId`: the record a correction replaces.
+   */
+  private async givenDoseRules(input: {
+    serviceUserId: string;
+    medication: DoseRuleMedication;
+    at: Date;
+    isPrn: boolean;
+    overrideReason?: string | null;
+    excludeEventId?: string | null;
+  }): Promise<PrnDoseCheck> {
+    const settings = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { timezone: true },
+    });
+    const timeZone = getOperationalTimeZone(settings?.timezone);
+    assertDoseTimeAllowed({
+      medication: input.medication,
+      at: input.at,
+      now: new Date(),
+      timeZone,
+    });
+    if (!input.isPrn) {
+      return {
+        prnOverLimit: false,
+        prnOverLimitDetail: null,
+        prnOverrideReason: null,
+      };
+    }
+    const rule = this.carePolicies
+      ? await this.carePolicies.value<string>('PRN_LIMIT_RULE', {
+          serviceUserId: input.serviceUserId,
+        })
+      : 'BLOCK';
+    return checkPrnDoseLimits(this.prisma, {
+      serviceUserId: input.serviceUserId,
+      medication: input.medication,
+      at: input.at,
+      excludeEventId: input.excludeEventId,
+      rule,
+      overrideReason: input.overrideReason,
+      timeZone,
+      recordedBy: 'office',
+    });
+  }
 
   /**
    * Visit Log row for a record the office made or corrected on a visit (needs the record's visitId).
@@ -281,6 +339,17 @@ export class MedicationAdministrationService {
 
     const isPrn = dto.isPrn ?? med.medicationKind === MedicationKind.PRN;
     const witness = resolveMedicationWitnessColumns(Boolean(med.isControlledMedication), dto);
+    // M-6: a dose given follows the same rules as in the carer app.
+    const overLimit =
+      resolved.status === MedicationAdministrationStatus.GIVEN
+        ? await this.givenDoseRules({
+            serviceUserId,
+            medication: med,
+            at: dto.actualDateTime ? new Date(dto.actualDateTime) : new Date(),
+            isPrn,
+            overrideReason: dto.prnOverrideReason,
+          })
+        : null;
 
     const created = await this.prisma.medicationAdministrationEvent.create({
       data: {
@@ -304,6 +373,7 @@ export class MedicationAdministrationService {
         isPrn,
         prnReason: dto.prnReason,
         prnOutcome: dto.prnOutcome,
+        ...(overLimit ?? {}),
         enteredById,
         medicationNameSnapshot: med.medicationName,
         doseSnapshot: scheduleDose ?? med.dose,
@@ -351,6 +421,17 @@ export class MedicationAdministrationService {
       occurredAt: created.actualDateTime ?? created.scheduledDateTime ?? created.createdAt,
       actorUserId: userId,
       isPrn: created.isPrn,
+      // M-6: an allowed PRN override carries the reason to the office, as from the carer app.
+      prnOverLimitDetail: overLimit?.prnOverLimitDetail
+        ? [
+            overLimit.prnOverLimitDetail,
+            overLimit.prnOverrideReason
+              ? `Reason given: ${overLimit.prnOverrideReason}`
+              : null,
+          ]
+            .filter(Boolean)
+            .join('. ')
+        : null,
       timeCritical: medicineIsTimeSensitive({ timeCritical: med.timeCritical, adminRules: med.medicationPack?.adminRules }),
       metadata: { medicationId: med.id },
     });
@@ -418,6 +499,21 @@ export class MedicationAdministrationService {
     };
     validateMedicationAdministrationPayload(payload, existing.medication.medicationKind);
 
+    // M-6: a correction that makes the record "given" follows the same dose rules (the record it
+    // replaces doesn't count against the PRN limits).
+    const overLimit =
+      resolved.status === MedicationAdministrationStatus.GIVEN &&
+      existing.status !== MedicationAdministrationStatus.GIVEN
+        ? await this.givenDoseRules({
+            serviceUserId,
+            medication: existing.medication,
+            at: existing.actualDateTime ?? new Date(),
+            isPrn: existing.isPrn,
+            overrideReason: dto.prnOverrideReason,
+            excludeEventId: existing.id,
+          })
+        : null;
+
     // The MAR is append-only (JRY-78): the correction is a new record that supersedes this one;
     // the original stays on file, read-only (enforced by a DB trigger), for the legal history.
     const {
@@ -442,6 +538,7 @@ export class MedicationAdministrationService {
           reason: dto.reason ?? existing.reason,
           notes: dto.notes ?? existing.notes,
           doseGiven: dto.doseGiven ?? existing.doseGiven,
+          ...(overLimit ?? {}),
           correctionReason: dto.correctionReason?.trim() || 'Correction',
           correctionNotes: dto.correctionNotes,
           createdById: userId,

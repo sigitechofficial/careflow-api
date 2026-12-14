@@ -58,6 +58,16 @@ export class SafeguardingController {
     return this.service.summary(user, query.locationId);
   }
 
+  @Get('raise-requirements')
+  @AnyPermission('safeguarding.read', 'safeguarding.manage')
+  @ApiOperation({
+    summary:
+      'SG-2: what must be filled in to raise a concern (Settings › Care policies › SAFEGUARDING_RAISE_REQUIRED)',
+  })
+  raiseRequirements() {
+    return this.service.raiseRequirements();
+  }
+
   @Get('leads')
   @AnyPermission('safeguarding.read', 'safeguarding.manage')
   @ApiOperation({ summary: 'Office users who can be allocated as case lead' })

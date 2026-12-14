@@ -48,7 +48,9 @@ export type ScheduleImpactSource =
   | 'employee_holiday'
   | 'employee_non_core_activity'
   | 'employee_inactive'
-  | 'employee_hours_reduced';
+  | 'employee_hours_reduced'
+  /** SU-1: the person is Deceased, Discharged or Inactive. */
+  | 'service_user_left_care';
 
 export const SCHEDULE_IMPACT_PREVIEW_MAX = 500;
 

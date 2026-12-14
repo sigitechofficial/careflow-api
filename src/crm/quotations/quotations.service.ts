@@ -2387,7 +2387,10 @@ export class QuotationsService implements OnModuleInit {
         ...(p.calendarMonth.complete
           ? [
               {
-                label: calendarMonthEstimateLabel(p.calendarMonth.month, isoDay(v.proposedStartDate)),
+                label: calendarMonthEstimateLabel(
+                  p.calendarMonth.month,
+                  isoDay(v.proposedStartDate),
+                ),
                 amount: gbp(p.calendarMonth.amount),
                 method: p.calendarMonth.method,
               },

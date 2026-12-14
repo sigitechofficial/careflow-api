@@ -309,7 +309,8 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     shiftAccessMinutesBefore: row.shiftAccessMinutesBefore,
     shiftAccessMinutesAfter: row.shiftAccessMinutesAfter,
     carePlanMinFieldsToPublish: row.carePlanMinFieldsToPublish,
-    assessmentBookingInPast: row.assessmentBookingInPast === 'BLOCK' ? 'BLOCK' : 'WARN',
+    assessmentBookingInPast:
+      row.assessmentBookingInPast === 'BLOCK' ? 'BLOCK' : 'WARN',
     domDefaultVisitMinutes: row.domDefaultVisitMinutes,
     domJobCancellationRules: parseDomJobCancellationRules(
       row.domJobCancellationRules as Parameters<typeof parseDomJobCancellationRules>[0],

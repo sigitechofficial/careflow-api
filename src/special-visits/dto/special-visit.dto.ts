@@ -1,5 +1,12 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsDateString, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsDateString,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+} from 'class-validator';
 
 export class CreateSpecialVisitDto {
   @ApiProperty()
@@ -28,6 +35,14 @@ export class CreateSpecialVisitDto {
   @IsString()
   @MaxLength(1000)
   notes?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'SV-1: the office saw the allocation warnings (same checks as the rota) and books the carer anyway. Checks a rule set to "Don\'t allow" can never be overridden.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  force?: boolean;
 }
 
 export class SpecialVisitQueryDto {

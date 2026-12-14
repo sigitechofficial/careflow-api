@@ -40,6 +40,28 @@ import {
   nextSafeguardingStatus,
   safeguardingActionLabel,
 } from './safeguarding-workflow.util';
+import {
+  safeguardingCategoryForIncident,
+  safeguardingRiskForSeverity,
+} from './safeguarding-from-incident.util';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+
+/** SG-1: event on a case when an incident is linked to it. */
+const INCIDENT_LINKED_EVENT = 'Incident linked';
+
+const INCIDENT_FOR_CASE_SELECT = {
+  id: true,
+  referenceNumber: true,
+  description: true,
+  severity: true,
+  occurredAt: true,
+  locationId: true,
+  primaryServiceUserId: true,
+  safeguardingCaseId: true,
+  deletedAt: true,
+  category: { select: { key: true, label: true } },
+  subtype: { select: { key: true, label: true } },
+} satisfies Prisma.IncidentSelect;
 
 type Tx = Prisma.TransactionClient;
 type EventRow = Prisma.SafeguardingEventGetPayload<object>;
@@ -387,7 +409,54 @@ export class SafeguardingService {
     private readonly audit: AuditLogsService,
     private readonly orgScope: OrgScopeService,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
+
+  /**
+   * SG-2: what must be filled in to raise a concern (Settings › Care policies › "Required fields
+   * when raising a safeguarding concern"). What the concern is is always required.
+   */
+  async raiseRequirements(): Promise<{
+    data: {
+      rule: string;
+      person: boolean;
+      category: boolean;
+      riskLevel: boolean;
+    };
+  }> {
+    const rule = this.carePolicies
+      ? await this.carePolicies.value<string>('SAFEGUARDING_RAISE_REQUIRED')
+      : 'PERSON_CATEGORY_RISK';
+    return {
+      data: {
+        rule,
+        person: rule === 'PERSON_CATEGORY_RISK',
+        category: rule !== 'DESCRIPTION_ONLY',
+        riskLevel: rule !== 'DESCRIPTION_ONLY',
+      },
+    };
+  }
+
+  /** SG-2: refuse a concern missing a field the setting requires (office wording). */
+  private async assertRaiseRequirements(input: {
+    category?: SafeguardingCategory | null;
+    riskLevel?: SafeguardingRisk | null;
+    hasPerson: boolean;
+  }): Promise<void> {
+    const { data: req } = await this.raiseRequirements();
+    const missing = [
+      req.person && !input.hasPerson
+        ? 'who the concern is about (a name or initials, or link a service user)'
+        : null,
+      req.category && !input.category ? 'the category' : null,
+      req.riskLevel && !input.riskLevel ? 'the risk level' : null,
+    ].filter((x): x is string => Boolean(x));
+    if (missing.length) {
+      throw new BadRequestException(
+        `To raise a safeguarding concern, add ${missing.join(', ')}.`,
+      );
+    }
+  }
 
   /* ─── helpers ───────────────────────────────────────────────────────── */
 
@@ -644,7 +713,24 @@ export class SafeguardingService {
     const job = jobId
       ? await this.prisma.scheduledJob.findFirst({ where: { id: jobId }, select: MISSED_VISIT_JOB_SELECT })
       : null;
-    return { data: { ...(await this.presentOne(row)), sourceVisit: job ? mapMissedVisitJob(job) : null } };
+    // SG-1: the incidents this case was opened from or linked to.
+    const incidents = await this.prisma.incident.findMany({
+      where: { safeguardingCaseId: row.id, deletedAt: null },
+      orderBy: { occurredAt: 'asc' },
+      select: {
+        id: true,
+        referenceNumber: true,
+        status: true,
+        occurredAt: true,
+      },
+    });
+    return {
+      data: {
+        ...(await this.presentOne(row)),
+        sourceVisit: job ? mapMissedVisitJob(job) : null,
+        incidents,
+      },
+    };
   }
 
   /** Office users who can lead a case (same pool as CRM owners). */
@@ -669,6 +755,13 @@ export class SafeguardingService {
     const raisedAt = this.parseDate(dto.raisedAt) ?? new Date();
     const cqcNotified = dto.cqcNotified ?? SafeguardingReferralDecision.PENDING;
     const cqcDecisionNote = await this.assertCqcDecision(null, cqcNotified, dto.cqcDecisionReason);
+    await this.assertRaiseRequirements({
+      category: dto.category,
+      riskLevel: dto.riskLevel,
+      hasPerson: Boolean(
+        dto.aboutServiceUserId || dto.personDescription?.trim(),
+      ),
+    });
 
     return this.prisma.$transaction(async tx => {
       // Reference numbers run per organisation year, not the server's (RC17).
@@ -683,7 +776,7 @@ export class SafeguardingService {
       const created = await tx.safeguardingCase.create({
         data: {
           referenceNumber,
-          category: dto.category,
+          category: dto.category ?? SafeguardingCategory.OTHER,
           riskLevel: dto.riskLevel ?? 'MEDIUM',
           aboutServiceUserId: dto.aboutServiceUserId ?? null,
           personDescription: dto.personDescription ?? null,
@@ -724,6 +817,196 @@ export class SafeguardingService {
 
       return { message: 'Safeguarding concern raised', data: await this.presentOne(created) };
     });
+  }
+
+  /* ─── incidents (SG-1) ────────────────────────────────────────────────── */
+
+  /**
+   * Open a Safeguarding register case for an incident and link them (one case per incident: an
+   * incident already linked returns its case). The case takes the incident's person, branch,
+   * description, severity (as risk) and safeguarding type (as category). `userId` null: opened
+   * automatically (Settings › Care policies › INCIDENT_SAFEGUARDING_CASE "Automatically").
+   */
+  async openFromIncident(
+    incidentId: string,
+    userId: string | null,
+    meta?: RequestAuditMeta,
+  ): Promise<{ id: string; referenceNumber: string; created: boolean }> {
+    const incident = await this.prisma.incident.findFirst({
+      where: { id: incidentId, deletedAt: null },
+      select: INCIDENT_FOR_CASE_SELECT,
+    });
+    if (!incident) throw new NotFoundException('Incident not found');
+    if (incident.safeguardingCaseId) {
+      const existing = await this.prisma.safeguardingCase.findFirst({
+        where: { id: incident.safeguardingCaseId, deletedAt: null },
+        select: { id: true, referenceNumber: true },
+      });
+      if (existing) return { ...existing, created: false };
+    }
+    const timeZone = await loadOperationalTimeZone(this.prisma);
+    const what = [incident.category?.label, incident.subtype?.label]
+      .filter(Boolean)
+      .join(' — ');
+    const description = `From incident ${incident.referenceNumber}${what ? ` (${what})` : ''}: ${incident.description}`;
+    const linkNote = `Incident ${incident.referenceNumber}${userId ? '' : ' (opened automatically)'}`;
+
+    return this.prisma.$transaction(async (tx) => {
+      // Re-checked inside the transaction: two saves of one incident open one case.
+      const locked = await tx.incident.findFirst({
+        where: { id: incidentId },
+        select: { safeguardingCaseId: true },
+      });
+      if (locked?.safeguardingCaseId) {
+        const existing = await tx.safeguardingCase.findFirst({
+          where: { id: locked.safeguardingCaseId, deletedAt: null },
+          select: { id: true, referenceNumber: true },
+        });
+        if (existing) return { ...existing, created: false };
+      }
+      const year = yearInTimeZone(new Date(), timeZone);
+      const seq = await tx.safeguardingNumberSequence.upsert({
+        where: { year },
+        create: { year, lastValue: 1 },
+        update: { lastValue: { increment: 1 } },
+      });
+      const referenceNumber = `SG-${year}-${String(seq.lastValue).padStart(4, '0')}`;
+      const created = await tx.safeguardingCase.create({
+        data: {
+          referenceNumber,
+          category: safeguardingCategoryForIncident({
+            categoryKey: incident.category?.key,
+            subtypeKey: incident.subtype?.key,
+          }),
+          riskLevel: safeguardingRiskForSeverity(incident.severity),
+          aboutServiceUserId: incident.primaryServiceUserId ?? null,
+          locationId: incident.locationId ?? null,
+          raisedByRole: 'Incident',
+          raisedAt: incident.occurredAt ?? new Date(),
+          description,
+          recordedById: userId,
+          events: {
+            create: [
+              { action: 'Concern raised', userId },
+              { action: INCIDENT_LINKED_EVENT, note: linkNote, userId },
+            ],
+          },
+        },
+        select: {
+          id: true,
+          referenceNumber: true,
+          category: true,
+          riskLevel: true,
+        },
+      });
+      await tx.incident.update({
+        where: { id: incidentId },
+        data: { safeguardingCaseId: created.id },
+      });
+      await this.audit.logAudit({
+        tx,
+        userId,
+        module: AuditModule.SAFEGUARDING,
+        action: AuditAction.SAFEGUARDING_RAISED,
+        eventType: AuditEventType.CREATE,
+        recordType: 'SafeguardingCase',
+        recordId: created.id,
+        description: `Safeguarding concern ${referenceNumber} raised from incident ${incident.referenceNumber}`,
+        newValues: auditSnapshot({
+          referenceNumber,
+          category: created.category,
+          riskLevel: created.riskLevel,
+          incidentId,
+        }),
+        ipAddress: meta?.ipAddress ?? undefined,
+        userAgent: meta?.userAgent ?? undefined,
+      });
+      return { id: created.id, referenceNumber, created: true };
+    });
+  }
+
+  /** SG-1: link an incident to a case already on the register (in the user's branches, not closed). */
+  async linkIncident(
+    actor: RequestUser,
+    incidentId: string,
+    caseId: string,
+    meta?: RequestAuditMeta,
+  ): Promise<{ id: string; referenceNumber: string }> {
+    const incident = await this.prisma.incident.findFirst({
+      where: { id: incidentId, deletedAt: null },
+      select: { id: true, referenceNumber: true, safeguardingCaseId: true },
+    });
+    if (!incident) throw new NotFoundException('Incident not found');
+    const target = await this.getInScope(actor, caseId);
+    if (target.status === SafeguardingStatus.CLOSED) {
+      throw new BadRequestException(
+        `${target.referenceNumber} is closed. Choose an open case or open a new one.`,
+      );
+    }
+    if (incident.safeguardingCaseId === target.id) {
+      return { id: target.id, referenceNumber: target.referenceNumber };
+    }
+    if (incident.safeguardingCaseId) {
+      throw new BadRequestException(
+        'This incident is already linked to another safeguarding case.',
+      );
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.incident.update({
+        where: { id: incidentId },
+        data: { safeguardingCaseId: target.id },
+      });
+      await tx.safeguardingEvent.create({
+        data: {
+          caseId: target.id,
+          action: INCIDENT_LINKED_EVENT,
+          note: `Incident ${incident.referenceNumber}`,
+          userId: actor.id,
+        },
+      });
+      await this.audit.logAudit({
+        tx,
+        userId: actor.id,
+        module: AuditModule.SAFEGUARDING,
+        action: AuditAction.SAFEGUARDING_UPDATED,
+        eventType: AuditEventType.UPDATE,
+        recordType: 'SafeguardingCase',
+        recordId: target.id,
+        description: `Incident ${incident.referenceNumber} linked to ${target.referenceNumber}`,
+        newValues: auditSnapshot({ incidentId }),
+        ipAddress: meta?.ipAddress ?? undefined,
+        userAgent: meta?.userAgent ?? undefined,
+      });
+    });
+    return { id: target.id, referenceNumber: target.referenceNumber };
+  }
+
+  /** SG-1: open cases about this person (or in this branch) an incident can be linked to. */
+  async openCasesForIncident(actor: RequestUser, incidentId: string) {
+    const incident = await this.prisma.incident.findFirst({
+      where: { id: incidentId, deletedAt: null },
+      select: { primaryServiceUserId: true },
+    });
+    if (!incident) throw new NotFoundException('Incident not found');
+    const rows = await this.prisma.safeguardingCase.findMany({
+      where: {
+        ...this.scopeWhere(actor),
+        status: { not: SafeguardingStatus.CLOSED },
+        ...(incident.primaryServiceUserId
+          ? { aboutServiceUserId: incident.primaryServiceUserId }
+          : {}),
+      },
+      orderBy: { raisedAt: 'desc' },
+      take: 50,
+      select: {
+        id: true,
+        referenceNumber: true,
+        category: true,
+        status: true,
+        raisedAt: true,
+      },
+    });
+    return { data: rows };
   }
 
   /* ─── missed visits awaiting a safeguarding decision ─────────────────── */
@@ -817,7 +1100,16 @@ export class SafeguardingService {
 
     let caseId: string | null = null;
     if (dto.decision === 'RAISE') {
+      // SG-2: the person is the visit's service user; category and risk come from the confirm form.
+      await this.assertRaiseRequirements({
+        category: dto.category,
+        riskLevel: dto.riskLevel,
+        hasPerson: true,
+      });
       const raised = await this.raiseForMissedVisit({
+        category: dto.category ?? SafeguardingCategory.NEGLECT,
+        riskLevel: dto.riskLevel ?? SafeguardingRisk.MEDIUM,
+        note: dto.note?.trim() || null,
         scheduledJobId,
         serviceUserId: job.serviceUserId,
         scheduledStart: job.scheduledStartDateTime,
@@ -885,6 +1177,9 @@ export class SafeguardingService {
    * The person's branch is used; the case starts as RAISED / NEGLECT for the team to triage.
    */
   private async raiseForMissedVisit(input: {
+    category: SafeguardingCategory;
+    riskLevel: SafeguardingRisk;
+    note: string | null;
     scheduledJobId: string;
     serviceUserId: string;
     scheduledStart: Date;
@@ -912,7 +1207,7 @@ export class SafeguardingService {
       timeStyle: 'short',
     });
     const reason = [input.reasonLabel, input.reasonNotes].filter(Boolean).join(' — ');
-    const description = `Visit on ${when} was missed${reason ? ` (${reason})` : ''}. Check the person is safe and whether care needs were left unmet.`;
+    const description = `Visit on ${when} was missed${reason ? ` (${reason})` : ''}. Check the person is safe and whether care needs were left unmet.${input.note ? `\n\nNote: ${input.note}` : ''}`;
     const userId = input.userId?.trim() || null;
 
     return this.prisma.$transaction(async tx => {
@@ -928,8 +1223,8 @@ export class SafeguardingService {
       const created = await tx.safeguardingCase.create({
         data: {
           referenceNumber,
-          category: SafeguardingCategory.NEGLECT,
-          riskLevel: 'MEDIUM',
+          category: input.category,
+          riskLevel: input.riskLevel,
           aboutServiceUserId: input.serviceUserId,
           locationId: su.locationId ?? null,
           raisedByRole: 'Missed visit',

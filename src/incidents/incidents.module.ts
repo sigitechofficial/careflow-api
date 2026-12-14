@@ -7,6 +7,8 @@ import { EmployeesModule } from '../employees/employees.module';
 import { LearningModule } from '../learning/learning.module';
 import { UsersModule } from '../users/users.module';
 import { OrganisationGeneralSettingsModule } from '../organisation-general-settings/organisation-general-settings.module';
+import { SafeguardingModule } from '../safeguarding/safeguarding.module';
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
 import { IncidentsController } from './incidents.controller';
 import { IncidentsService } from './incidents.service';
 import { IncidentCareController } from './incident-care.controller';
@@ -27,6 +29,8 @@ import { InvestigationCoreService } from './investigation-core.service';
     LearningModule,
     UsersModule,
     OrganisationGeneralSettingsModule,
+    SafeguardingModule,
+    CarePoliciesModule,
   ],
   controllers: [IncidentsController, IncidentCareController, IncidentCandourController],
   providers: [

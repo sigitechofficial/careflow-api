@@ -91,7 +91,10 @@ const isoDateOnly = (d: Date): string => d.toISOString().slice(0, 10);
 
 /** Whole days from one YYYY-MM-DD to another. */
 function daysBetweenIso(fromIso: string, toIso: string): number {
-  return Math.round((Date.parse(`${toIso}T00:00:00Z`) - Date.parse(`${fromIso}T00:00:00Z`)) / 86_400_000);
+  return Math.round(
+    (Date.parse(`${toIso}T00:00:00Z`) - Date.parse(`${fromIso}T00:00:00Z`)) /
+      86_400_000,
+  );
 }
 
 export function mondayOfIso(iso: string): string {
@@ -348,7 +351,12 @@ export class VisitPlanWeeklyHoursService {
     if (plan) {
       // C4: a plan that starts later is counted from its care start, over the same number of days
       // as the rota horizon, so the busiest week is never a week before care starts.
-      const careStart = isoDateOnly(visitPlanCareStartsOn(plan.effectiveFrom, plan.serviceUser.serviceStartDate));
+      const careStart = isoDateOnly(
+        visitPlanCareStartsOn(
+          plan.effectiveFrom,
+          plan.serviceUser.serviceStartDate,
+        ),
+      );
       if (careStart > today) {
         const span = daysBetweenIso(today, edge);
         countedFrom = careStart;
@@ -362,7 +370,8 @@ export class VisitPlanWeeklyHoursService {
       excludePlanFrom: planId ? { planId, fromIso: today } : undefined,
     });
     let rotaVisits = 0;
-    for (const [dayIso, row] of rota) if (dayIso >= countedFrom) rotaVisits += row.visits;
+    for (const [dayIso, row] of rota)
+      if (dayIso >= countedFrom) rotaVisits += row.visits;
     let planDay: ((dayIso: string) => { minutes: number; visits: number; sleepIns: number }) | null = null;
     if (plan && planId) {
       const cancelled = await this.cancelledOnRota(client, planId);
@@ -419,7 +428,15 @@ export class VisitPlanWeeklyHoursService {
       (best, week) => (week.minutes > 0 && (!best || week.minutes > best.minutes) ? week : best),
       null,
     );
-    return { mode: ctx.mode, weeks, heaviestWeek, today, edge, countedFrom, rotaVisits };
+    return {
+      mode: ctx.mode,
+      weeks,
+      heaviestWeek,
+      today,
+      edge,
+      countedFrom,
+      rotaVisits,
+    };
   }
 
   /** Week minutes on the rota for the Monday–Sunday week holding `date` (whole week). */

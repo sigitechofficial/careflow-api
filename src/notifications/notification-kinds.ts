@@ -248,7 +248,8 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     key: ASSESSMENT_BOOKED_KIND,
     label: 'Assessment visit booked for you',
     group: 'People',
-    description: 'You were made the assessor for an enquiry\'s assessment visit, or its time changed. It is also on My tasks.',
+    description:
+      "You were made the assessor for an enquiry's assessment visit, or its time changed. It is also on My tasks.",
     safetyCritical: false,
     defaultEnabled: true,
     channels: ['EMAIL'],

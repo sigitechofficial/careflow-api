@@ -7,9 +7,10 @@ import { OrganisationGeneralSettingsModule } from '../organisation-general-setti
 import { VisitTimelineService } from '../employee-app/visit-timeline.service';
 import { MedicationAdministrationController } from './medication-administration.controller';
 import { MedicationAdministrationService } from './medication-administration.service';
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
 
 @Module({
-  imports: [PrismaModule, AuditLogsModule, NotificationsModule, OrganisationGeneralSettingsModule],
+  imports: [PrismaModule, AuditLogsModule, NotificationsModule, OrganisationGeneralSettingsModule, CarePoliciesModule],
   controllers: [MedicationAdministrationController],
   providers: [MedicationAdministrationService, MedicationNotificationHook, VisitTimelineService],
 })

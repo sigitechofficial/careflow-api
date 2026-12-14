@@ -44,7 +44,9 @@ function toDate(value: Date | string | null | undefined): Date | null {
 }
 
 /** Calendar date (YYYY-MM-DD) of a stored date-only column; any time part is ignored. */
-function storedDayKey(value: Date | string | null | undefined): string | null {
+export function storedDayKey(
+  value: Date | string | null | undefined,
+): string | null {
   return toDate(value)?.toISOString().slice(0, 10) ?? null;
 }
 

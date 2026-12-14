@@ -51,7 +51,12 @@ export class LearningNotificationHook {
     if (accounts.length === 0) return [];
     const emails = accounts.map((a) => a.email);
     const users = await this.prisma.user.findMany({
-      where: { email: { in: emails }, deletedAt: null, isActive: true },
+      // U-1: the office login matches the app account email in any case.
+      where: {
+        email: { in: emails, mode: 'insensitive' },
+        deletedAt: null,
+        isActive: true,
+      },
       select: { id: true },
     });
     return users.map((u) => u.id);
