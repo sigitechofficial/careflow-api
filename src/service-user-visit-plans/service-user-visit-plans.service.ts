@@ -2605,6 +2605,8 @@ export class ServiceUserVisitPlansService {
       if (CareStartReadinessService.isNeverRosteredStatus(locked.statusCode)) {
         throw new ConflictException({
           code: 'CARE_START_STATUS',
+          // C5: the admin offers "Make active" for a Pre-admission person.
+          statusCode: locked.statusCode,
           message:
             locked.statusCode === 'PRE_ADMISSION'
               ? 'Make the person active before activating their care package (Pre-admission people are not put on the rota).'
