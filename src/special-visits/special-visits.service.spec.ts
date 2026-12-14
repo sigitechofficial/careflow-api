@@ -130,3 +130,197 @@ describe('SpecialVisitsService.create — carer weekly hours', () => {
     expect(result.data.carerHoursWarning).toMatch(/contracted weekly hours/);
   });
 });
+
+/**
+ * SV-1: a special visit runs the rota's allocation checks (Settings › Dom Rules › Allocation rules)
+ * before anything is saved, with the same outcomes as the rota board.
+ */
+describe('SpecialVisitsService.create — allocation checks (SV-1)', () => {
+  const dto = {
+    employeeId: 'emp-1',
+    serviceUserId: 'su-1',
+    title: 'Abeeha SV-1',
+    startDateTime: '2027-03-10T10:00:00.000Z',
+    endDateTime: '2027-03-10T11:00:00.000Z',
+  };
+  type W = {
+    type: string;
+    message: string;
+    severity: 'blocking' | 'warning' | 'info';
+    hardBlock?: boolean;
+  };
+
+  function build(warnings: W[]) {
+    const tx = {
+      scheduledJob: {
+        create: jest.fn().mockResolvedValue({
+          id: 'job-1',
+          jobName: 'Abeeha SV-1',
+          serviceUserId: 'su-1',
+          scheduledStartDateTime: new Date(dto.startDateTime),
+          scheduledEndDateTime: new Date(dto.endDateTime),
+          requiredCarers: 1,
+        }),
+      },
+      scheduledVisit: {
+        create: jest.fn().mockResolvedValue({ id: 'visit-1' }),
+      },
+      jobAllocation: {
+        create: jest.fn<unknown, [{ data: Record<string, unknown> }]>(),
+      },
+    };
+    const prisma = {
+      employee: { findFirst: jest.fn().mockResolvedValue({ id: 'emp-1' }) },
+      serviceUser: { findFirst: jest.fn().mockResolvedValue({ id: 'su-1' }) },
+      scheduleBatch: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'batch-1' }),
+      },
+      $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)),
+    };
+    const weeklyHours = {
+      context: jest.fn().mockResolvedValue({
+        timeZone: 'Europe/London',
+        rules: { specialVisitsCount: false },
+      }),
+    };
+    const carerHours = {
+      rule: jest.fn().mockResolvedValue({
+        behavior: 'REQUEST_CONFIRMATION',
+        allowOverMax: 'YES',
+        graceMinutes: 0,
+      }),
+      checkNewVisits: jest.fn().mockResolvedValue({
+        limitMinutes: 40 * 60,
+        over: [],
+        maxMinutes: 60 * 60,
+        noContractedHours: false,
+        overMax: [],
+        weeks: [
+          {
+            weekStart: '2027-03-08',
+            minutes: 10 * 60,
+            limitMinutes: 40 * 60,
+            extraMinutes: 0,
+          },
+        ],
+      }),
+    };
+    const hardTypes = [
+      'TIME_CONFLICT',
+      'BLOCKED_CARER',
+      'COMPLIANCE_BLOCK',
+      'CAPACITY_EXCEEDED',
+    ];
+    const checks = {
+      runAllChecks: jest.fn().mockResolvedValue(warnings),
+      hasBlockingWarnings: (ws: W[]) =>
+        ws.some((w) => w.severity === 'blocking'),
+      hasNonOverridableBlockingWarnings: (ws: W[]) =>
+        ws.some(
+          (w) =>
+            w.severity === 'blocking' &&
+            (w.hardBlock === true || hardTypes.includes(w.type)),
+        ),
+    };
+    const service = new SpecialVisitsService(
+      prisma as never,
+      weeklyHours as never,
+      carerHours as never,
+      { logAudit: jest.fn() } as never,
+      undefined,
+      checks as never,
+    );
+    return { service, tx, checks };
+  }
+
+  it('checks the carer at the visit time before saving, with the special-visit flag and no weekly-hours double check', async () => {
+    const { service, checks } = build([]);
+    await service.create('user-1', dto);
+    expect(checks.runAllChecks).toHaveBeenCalledWith(
+      expect.objectContaining({
+        employeeId: 'emp-1',
+        serviceUserId: 'su-1',
+        jobStart: new Date(dto.startDateTime),
+        jobEnd: new Date(dto.endDateTime),
+        jobMetadata: { special: true },
+        skipWeeklyHours: true,
+      }),
+    );
+  });
+
+  it('refuses a double booking or a "Don\'t allow" rule (off sick), even when forced; nothing is saved', async () => {
+    for (const w of [
+      {
+        type: 'TIME_CONFLICT',
+        message: 'This carer already has a visit at 10:00–11:00.',
+        severity: 'blocking' as const,
+      },
+      {
+        type: 'EMPLOYEE_ON_LEAVE',
+        message: 'Employee is off sick for this visit date',
+        severity: 'blocking' as const,
+        hardBlock: true,
+      },
+    ]) {
+      const { service, tx } = build([w]);
+      await expect(
+        service.create('user-1', { ...dto, force: true }),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ requiresConfirmation: false }),
+      });
+      expect(tx.scheduledJob.create).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a warning the office may override needs "Add anyway", then is kept on the booking', async () => {
+    const skills = {
+      type: 'MISSING_SKILLS',
+      message: 'Carer is missing: Hoist',
+      severity: 'blocking' as const,
+    };
+    const first = build([skills]);
+    await expect(
+      first.service.create('user-1', dto as never),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ requiresConfirmation: true }),
+    });
+    expect(first.tx.scheduledJob.create).not.toHaveBeenCalled();
+
+    const forced = build([skills]);
+    const result = await forced.service.create('user-1', {
+      ...dto,
+      force: true,
+    });
+    const alloc = forced.tx.jobAllocation.create.mock.calls[0][0].data;
+    expect(alloc).toMatchObject({
+      status: 'ALLOCATED',
+      requiresConfirmation: false,
+      warningTypes: ['MISSING_SKILLS'],
+      warningMessages: ['Carer is missing: Hoist'],
+    });
+    expect(result.data.allocationWarnings).toEqual([
+      expect.objectContaining({ type: 'MISSING_SKILLS' }),
+    ]);
+  });
+
+  it('non-blocking warnings: made, waiting for confirmation as on the rota; none: confirmed', async () => {
+    const warn = build([
+      {
+        type: 'COMPLIANCE_WARNING',
+        message: '2 compliance items need attention',
+        severity: 'warning',
+      },
+    ]);
+    await warn.service.create('user-1', dto);
+    expect(warn.tx.jobAllocation.create.mock.calls[0][0].data).toMatchObject({
+      status: 'PENDING_CONFIRMATION',
+      requiresConfirmation: true,
+    });
+    const clean = build([]);
+    await clean.service.create('user-1', dto);
+    expect(clean.tx.jobAllocation.create.mock.calls[0][0].data).toMatchObject({
+      status: 'CONFIRMED',
+      requiresConfirmation: false,
+    });
+  });
+});

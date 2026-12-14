@@ -20,6 +20,26 @@ import {
   type ServiceUserVisitHoldPayload,
 } from '../service-user-visit-plans/visit-plan-weekly-hours.service';
 import { dayKeyInTimeZone } from '../common/utils/operational-day.util';
+import { AllocationWarningType } from '../job-allocations/enums/allocation-warning-type.enum';
+import {
+  AllocationChecksService,
+  type AllocationWarning,
+} from '../job-allocations/allocation-checks.service';
+
+/** SV-1: the visit isn't saved while it is checked; no job matches this id. */
+const NOT_SAVED_YET_JOB_ID = '00000000-0000-0000-0000-000000000000';
+
+/** "Employee is off sick for this visit date" → "… date." (a check's message may lack the full stop). */
+const sentence = (s: string) =>
+  /[.!?]$/.test(s.trim()) ? s.trim() : `${s.trim()}.`;
+
+const warningView = (w: AllocationWarning) => ({
+  type: w.type,
+  message: w.message,
+  severity: w.severity,
+  ...(w.hardBlock ? { hardBlock: true } : {}),
+  ...(w.conflict ? { conflict: w.conflict } : {}),
+});
 
 /** Allocation statuses that count as the carer actually being booked. */
 const ACTIVE_ALLOCATION_STATUSES = ['PENDING_CONFIRMATION', 'ALLOCATED', 'CONFIRMED'] as const;
@@ -63,7 +83,57 @@ export class SpecialVisitsService {
     private readonly carerHours: CarerWeeklyHoursService,
     private readonly audit: AuditLogsService,
     @Optional() private readonly moduleRef?: ModuleRef,
+    @Optional() private readonly allocationChecks?: AllocationChecksService,
   ) {}
+
+  /**
+   * SV-1: the same allocation checks as the rota board and the visit-plan carer sync (absence and
+   * leave, overlapping visits, travel time, working pattern, skills, medication training,
+   * preferred/blocked carers, compliance, HR status), following Settings › Dom Rules › Allocation
+   * rules. A rule set to "Don't allow" (and a double booking, blocked carer or compliance block)
+   * refuses the visit; other blocking warnings need the office to book it anyway (force); the rest
+   * are kept on the allocation. The carer's and service user's weekly hours stay with the special
+   * visit's own hours checks below.
+   */
+  private async allocationWarnings(
+    dto: CreateSpecialVisitDto,
+    start: Date,
+    end: Date,
+  ): Promise<AllocationWarning[]> {
+    if (!this.allocationChecks) return [];
+    const all = await this.allocationChecks.runAllChecks({
+      scheduledJobId: NOT_SAVED_YET_JOB_ID,
+      employeeId: dto.employeeId,
+      serviceUserId: dto.serviceUserId,
+      jobStart: start,
+      jobEnd: end,
+      jobMetadata: { special: true },
+      skipWeeklyHours: true,
+    });
+    const warnings = all.filter(
+      (w) =>
+        w.type !== AllocationWarningType.CAPACITY_NEEDS_APPROVAL &&
+        w.type !== AllocationWarningType.CAPACITY_EXCEEDED,
+    );
+    if (this.allocationChecks.hasNonOverridableBlockingWarnings(warnings)) {
+      const blocking = warnings.find((w) => w.severity === 'blocking');
+      throw new BadRequestException({
+        message: `${sentence(blocking?.message ?? 'This carer cannot take this visit')} The special visit was not created.`,
+        ...(blocking?.conflict ? { conflict: blocking.conflict } : {}),
+        warnings: warnings.map(warningView),
+        requiresConfirmation: false,
+      });
+    }
+    if (this.allocationChecks.hasBlockingWarnings(warnings) && !dto.force) {
+      throw new BadRequestException({
+        message:
+          'This carer has allocation warnings for this time. Check them, then book the special visit anyway or choose another carer.',
+        warnings: warnings.map(warningView),
+        requiresConfirmation: true,
+      });
+    }
+    return warnings;
+  }
 
   /** Day (UTC midnight) a Date falls on, used as the ScheduleBatch.scheduleDate. */
   private static dayOf(d: Date): Date {
@@ -108,6 +178,8 @@ export class SpecialVisitsService {
       throw new BadRequestException('End time must be after start time');
     }
     const durationMinutes = Math.round((end.getTime() - start.getTime()) / 60_000);
+    // SV-1: checked before anything is saved or sent for hours approval.
+    const allocationWarnings = await this.allocationWarnings(dto, start, end);
     // Service user's weekly contracted hours (Settings → Dom Rules): over the hours it waits for a
     // manager (not made until approved), or is made with a warning.
     const hoursCheck = options?.approvedOverServiceUserHours ? null : await this.serviceUserHoursCheck(dto, start, end);
@@ -195,15 +267,32 @@ export class SpecialVisitsService {
         ]);
       }
       if (!waitForManager) {
+        // Same outcome as the rota board: warnings the office didn't override wait for confirmation;
+        // booked anyway (force) it is allocated with the warnings kept; none, confirmed.
+        const warningTypes = [
+          ...allocationWarnings.map((w) => w.type),
+          ...(carerMessage ? [AllocationWarningType.CAPACITY_EXCEEDED] : []),
+        ];
+        const warningMessages = [
+          ...allocationWarnings.map((w) => w.message),
+          ...(carerMessage ? [carerMessage] : []),
+        ];
+        const needsConfirmation =
+          Boolean(carerMessage) ||
+          (allocationWarnings.length > 0 && !dto.force);
         await tx.jobAllocation.create({
           data: {
             scheduledJobId: createdJob.id,
             scheduledVisitId: primaryVisit?.id ?? null,
             employeeId: dto.employeeId,
             // Over the weekly hours with "request confirmation": on the visit, to be confirmed.
-            status: carerMessage ? 'PENDING_CONFIRMATION' : 'CONFIRMED',
-            requiresConfirmation: Boolean(carerMessage),
-            ...(carerMessage ? { warningTypes: ['CAPACITY_EXCEEDED'], warningMessages: [carerMessage] } : {}),
+            status: needsConfirmation
+              ? 'PENDING_CONFIRMATION'
+              : warningTypes.length
+                ? 'ALLOCATED'
+                : 'CONFIRMED',
+            requiresConfirmation: needsConfirmation,
+            ...(warningTypes.length ? { warningTypes, warningMessages } : {}),
             isLeadCarer: true,
             scheduledStartDateTime: start,
             scheduledEndDateTime: end,
@@ -235,6 +324,9 @@ export class SpecialVisitsService {
         id: job.id,
         ...(hours ? { weeklyHoursWarning: `${hours.message} (warning only)` } : {}),
         ...(fromTimebank ? { fromTimebankMinutes: fromTimebank.fromTimebankMinutes } : {}),
+        ...(allocationWarnings.length
+          ? { allocationWarnings: allocationWarnings.map(warningView) }
+          : {}),
         ...(carerMessage
           ? waitForManager
             ? { carerHoursApprovalRequested: `${carerMessage} — sent to a manager; the carer is put on it once approved.` }

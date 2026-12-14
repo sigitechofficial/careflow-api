@@ -4,9 +4,10 @@ import { AuditLogsModule } from '../audit-logs/audit-logs.module';
 import { SpecialVisitsController } from './special-visits.controller';
 import { SpecialVisitsService } from './special-visits.service';
 import { ServiceUserVisitPlansModule } from '../service-user-visit-plans/service-user-visit-plans.module';
+import { JobAllocationsModule } from '../job-allocations/job-allocations.module';
 
 @Module({
-  imports: [ServiceUserVisitPlansModule, CarerWeeklyHoursModule, AuditLogsModule],
+  imports: [ServiceUserVisitPlansModule, CarerWeeklyHoursModule, AuditLogsModule, JobAllocationsModule],
   controllers: [SpecialVisitsController],
   providers: [SpecialVisitsService],
 })
