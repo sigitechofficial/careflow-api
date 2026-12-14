@@ -11,7 +11,9 @@ import { formatUkDateLabelFromYmd } from '../common/utils/uk-date-label.util';
  */
 
 export function utcDay(d: Date): Date {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  return new Date(
+    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()),
+  );
 }
 
 export function utcDayIso(d: Date): string {
@@ -30,7 +32,10 @@ export function visitPlanCareStartsOn(
 }
 
 /** True when `day` is before care starts (no visit may be made or drawn for it). */
-export function isBeforeCareStart(day: Date, careStartsOn: Date | null | undefined): boolean {
+export function isBeforeCareStart(
+  day: Date,
+  careStartsOn: Date | null | undefined,
+): boolean {
   if (!careStartsOn) return false;
   return utcDay(day).getTime() < utcDay(careStartsOn).getTime();
 }
@@ -50,11 +55,17 @@ export function visitPlanActivationStart(params: {
   chosen?: Date | null;
 }): { start: Date; error?: string } {
   const today = utcDay(params.today);
-  const serviceDay = params.serviceStartDate ? utcDay(params.serviceStartDate) : null;
+  const serviceDay = params.serviceStartDate
+    ? utcDay(params.serviceStartDate)
+    : null;
   if (params.chosen) {
     const chosen = utcDay(params.chosen);
     if (chosen.getTime() < today.getTime()) {
-      return { start: chosen, error: 'Care cannot start on a day that has passed. Choose today or a later date.' };
+      return {
+        start: chosen,
+        error:
+          'Care cannot start on a day that has passed. Choose today or a later date.',
+      };
     }
     if (serviceDay && chosen.getTime() < serviceDay.getTime()) {
       return {
@@ -72,6 +83,7 @@ export function visitPlanActivationStart(params: {
 
 /** The earliest day a rota run may make visits for: the requested day, moved up to the care start. */
 export function clampToCareStart(from: Date, careStartsOn: Date): Date {
-  return utcDay(from).getTime() < utcDay(careStartsOn).getTime() ? utcDay(careStartsOn) : utcDay(from);
+  return utcDay(from).getTime() < utcDay(careStartsOn).getTime()
+    ? utcDay(careStartsOn)
+    : utcDay(from);
 }
-

@@ -22,7 +22,12 @@ describe('A2 quote visits go into their time slot', () => {
   });
 
   it('handles a window that runs past midnight', () => {
-    expect(roundForStartTime([{ code: 'NIGHT', windowStart: '20:00', windowEnd: '07:00' }], '02:00')?.code).toBe('NIGHT');
+    expect(
+      roundForStartTime(
+        [{ code: 'NIGHT', windowStart: '20:00', windowEnd: '07:00' }],
+        '02:00',
+      )?.code,
+    ).toBe('NIGHT');
   });
 
   it('codes visits like the editor: MORNING, then MORNING__2, …', () => {
@@ -36,10 +41,35 @@ describe('A2 quote visits go into their time slot', () => {
 
   it("a visit keeps its own name, or else takes the time slot's", () => {
     const names = new Map([['MORNING', 'Morning']]);
-    expect(visitPlanSlotName({ slotCode: 'MORNING__2', medicationRoundCode: 'MORNING', visitName: 'Morning call' }, names)).toBe(
-      'Morning call',
-    );
-    expect(visitPlanSlotName({ slotCode: 'MORNING', medicationRoundCode: 'MORNING', visitName: null }, names)).toBe('Morning');
-    expect(visitPlanSlotName({ slotCode: 'MORNING', medicationRoundCode: 'MORNING', visitName: '  ' }, names)).toBe('Morning');
+    expect(
+      visitPlanSlotName(
+        {
+          slotCode: 'MORNING__2',
+          medicationRoundCode: 'MORNING',
+          visitName: 'Morning call',
+        },
+        names,
+      ),
+    ).toBe('Morning call');
+    expect(
+      visitPlanSlotName(
+        {
+          slotCode: 'MORNING',
+          medicationRoundCode: 'MORNING',
+          visitName: null,
+        },
+        names,
+      ),
+    ).toBe('Morning');
+    expect(
+      visitPlanSlotName(
+        {
+          slotCode: 'MORNING',
+          medicationRoundCode: 'MORNING',
+          visitName: '  ',
+        },
+        names,
+      ),
+    ).toBe('Morning');
   });
 });

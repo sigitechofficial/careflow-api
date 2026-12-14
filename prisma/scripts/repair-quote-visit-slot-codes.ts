@@ -44,7 +44,13 @@ async function main() {
       sourceEnquiryQuotationVersionId: true,
       slots: {
         orderBy: [{ sortOrder: 'asc' }, { slotCode: 'asc' }],
-        select: { id: true, slotCode: true, plannedStartTime: true, visitName: true, medicationRoundCode: true },
+        select: {
+          id: true,
+          slotCode: true,
+          plannedStartTime: true,
+          visitName: true,
+          medicationRoundCode: true,
+        },
       },
     },
   });
@@ -62,20 +68,38 @@ async function main() {
           select: { label: true },
         })
       : [];
-    const taken = new Set(plan.slots.filter((s) => !QUOTE_CODE.test(s.slotCode)).map((s) => s.slotCode));
-    let otherCount = [...taken].filter((c) => c.startsWith(`${OTHER_VISITS_SLOT_CODE}-`)).length;
+    const taken = new Set(
+      plan.slots
+        .filter((s) => !QUOTE_CODE.test(s.slotCode))
+        .map((s) => s.slotCode),
+    );
+    let otherCount = [...taken].filter((c) =>
+      c.startsWith(`${OTHER_VISITS_SLOT_CODE}-`),
+    ).length;
 
     const changes = quoteRows.map((row) => {
       const m = QUOTE_CODE.exec(row.slotCode)!;
       const round = roundForStartTime(rounds, row.plannedStartTime);
       const roundCode = round ? normalizeVisitPlanSlotCode(round.code) : null;
-      const slotCode = roundCode ? nextVisitSlotCode(roundCode, taken) : `${OTHER_VISITS_SLOT_CODE}-${++otherCount}`;
+      const slotCode = roundCode
+        ? nextVisitSlotCode(roundCode, taken)
+        : `${OTHER_VISITS_SLOT_CODE}-${++otherCount}`;
       taken.add(slotCode);
-      const visitName = row.visitName?.trim() || patterns[Number(m[1]) - 1]?.label?.trim() || null;
-      return { row, slotCode, medicationRoundCode: roundCode ?? slotCode, visitName };
+      const visitName =
+        row.visitName?.trim() ||
+        patterns[Number(m[1]) - 1]?.label?.trim() ||
+        null;
+      return {
+        row,
+        slotCode,
+        medicationRoundCode: roundCode ?? slotCode,
+        visitName,
+      };
     });
 
-    console.log(`Plan ${plan.id} (${plan.status}, service user ${plan.serviceUserId}):`);
+    console.log(
+      `Plan ${plan.id} (${plan.status}, service user ${plan.serviceUserId}):`,
+    );
     for (const c of changes) {
       console.log(
         `  ${c.row.slotCode} ${c.row.plannedStartTime} → ${c.slotCode} (time slot ${c.medicationRoundCode}), name "${c.visitName ?? '(time slot name)'}"`,
@@ -87,15 +111,26 @@ async function main() {
       // Move the old codes out of the way first: the new codes may swap with each other
       // (@@unique visitPlanId + slotCode).
       for (const c of changes) {
-        await tx.visitPlanSlot.update({ where: { id: c.row.id }, data: { slotCode: `__repair_${c.row.id}` } });
+        await tx.visitPlanSlot.update({
+          where: { id: c.row.id },
+          data: { slotCode: `__repair_${c.row.id}` },
+        });
       }
       for (const c of changes) {
         await tx.visitPlanSlot.update({
           where: { id: c.row.id },
-          data: { slotCode: c.slotCode, medicationRoundCode: c.medicationRoundCode, visitName: c.visitName },
+          data: {
+            slotCode: c.slotCode,
+            medicationRoundCode: c.medicationRoundCode,
+            visitName: c.visitName,
+          },
         });
         rowsFixed += 1;
-        const newName = c.visitName ?? rounds.find((r) => normalizeVisitPlanSlotCode(r.code) === c.medicationRoundCode)?.name;
+        const newName =
+          c.visitName ??
+          rounds.find(
+            (r) => normalizeVisitPlanSlotCode(r.code) === c.medicationRoundCode,
+          )?.name;
         if (!newName) continue;
         const visits = await tx.scheduledVisit.findMany({
           where: { visitPlanSlotId: c.row.id, visitName: c.row.slotCode },
@@ -108,13 +143,18 @@ async function main() {
         });
         visitsRenamed += renamed.count;
         const jobs = await tx.scheduledJob.findMany({
-          where: { id: { in: [...new Set(visits.map((v) => v.scheduledJobId))] }, jobName: { startsWith: `${c.row.slotCode} — ` } },
+          where: {
+            id: { in: [...new Set(visits.map((v) => v.scheduledJobId))] },
+            jobName: { startsWith: `${c.row.slotCode} — ` },
+          },
           select: { id: true, jobName: true },
         });
         for (const job of jobs) {
           await tx.scheduledJob.update({
             where: { id: job.id },
-            data: { jobName: `${newName}${job.jobName.slice(c.row.slotCode.length)}` },
+            data: {
+              jobName: `${newName}${job.jobName.slice(c.row.slotCode.length)}`,
+            },
           });
           jobsRenamed += 1;
         }
