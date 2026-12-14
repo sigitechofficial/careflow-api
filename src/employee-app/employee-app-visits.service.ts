@@ -102,13 +102,12 @@ import { VisitCheckInMethodGrantService } from '../ecm/visit-check-in-method-gra
 import { isAuthorisedManualGrantActive } from '../ecm/visit-check-in-method-grant.util';
 import { EmployeeAppSosService } from './employee-app-sos.service';
 import { MedicationNotificationHook } from '../medications/medication-notification.hook';
+import { checkPrnDoseLimits } from '../medications/medication-dose-rules.util';
 import {
   PRN_OVERRIDE_REASON_MIN_LENGTH,
-  assertPrnLimitAllowed,
   evaluatePrnLimits,
   prnLimitLabels,
   prnLimitsFromMedication,
-  prnOverLimitDetail,
   prnSummaryLine,
   prnWarningLine,
 } from '../medications/medication-prn-limits.util';
@@ -5123,52 +5122,22 @@ export class EmployeeAppVisitsService {
         );
       }
       const correctionReason = previous ? requireMarCorrectionReason(dto.correctionReason) : null;
-      // A PRN dose given inside the minimum gap or over the 24-hour maximum is still
-      // saved; it is marked so the office is told and can review it.
-      let prnOverLimit: string | null = null;
-      let prnOverrideReason: string | null = null;
-      if (isPrn && mapped.status === MedicationAdministrationStatus.GIVEN) {
-        const limits = prnLimitsFromMedication(med);
-        // Every current PRN dose of this medicine in the 24 hours before this one, on any visit
-        // (not the dose this one corrects, MD3).
-        const others = await tx.medicationAdministrationEvent.findMany({
-          where: {
-            ...CURRENT_MAR_EVENT,
-            ...(previous ? { id: { not: previous.id } } : {}),
-            serviceUserId: ctx.job.serviceUserId,
-            serviceUserMedicationId: med.id,
-            isPrn: true,
-            status: MedicationAdministrationStatus.GIVEN,
-            actualDateTime: {
-              gte: new Date(recordedAt.getTime() - 24 * 3_600_000),
-              lte: recordedAt,
-            },
-          },
-          select: { actualDateTime: true },
-        });
-        const evaluation = evaluatePrnLimits({
-          limits,
-          givenAt: others.map((e) => e.actualDateTime as Date),
-          at: recordedAt,
-        });
-        prnOverLimit = prnOverLimitDetail({ limits, evaluation, at: recordedAt });
-        // MD9: PRN_LIMIT_RULE decides whether a dose over the limits is refused or allowed with a reason.
-        if (prnOverLimit != null) {
-          prnOverrideReason = assertPrnLimitAllowed({
-            rule: prnLimitRule,
-            evaluation,
-            detail: prnOverLimit,
-            medicationName: med.medicationName,
-            overrideReason: dto.prnOverrideReason,
-            timeZone: ctx.timeZone,
-          });
-        }
-      }
-      const overLimitFields = {
-        prnOverLimit: prnOverLimit != null,
-        prnOverLimitDetail: prnOverLimit,
-        prnOverrideReason,
-      };
+      // MD9 / M-6: the PRN minimum gap and 24-hour maximum, shared with office recording
+      // (PRN_LIMIT_RULE: refused, or saved with a reason and marked so the office reviews it).
+      // Every current PRN dose of this medicine in the 24 hours before this one counts, on any
+      // visit (not the dose this one corrects, MD3).
+      const overLimitFields =
+        isPrn && mapped.status === MedicationAdministrationStatus.GIVEN
+          ? await checkPrnDoseLimits(tx, {
+              serviceUserId: ctx.job.serviceUserId,
+              medication: med,
+              at: recordedAt,
+              excludeEventId: previous?.id ?? null,
+              rule: prnLimitRule,
+              overrideReason: dto.prnOverrideReason,
+              timeZone: ctx.timeZone,
+            })
+          : { prnOverLimit: false, prnOverLimitDetail: null, prnOverrideReason: null };
 
       // MD4 / MD5: outside the window, before clock-in, or a carer's correction goes to the
       // medicines review queue when MED_TIMING_REVIEW says so.

@@ -36,6 +36,10 @@ import { mapEmployeeListRow } from './mappers/employee.mapper';
 import { loadEmployeeListHolidaySnapshots } from './employee-list-enrichment.util';
 import { parseEmployeeVisaTypes } from '../organisation-general-settings/employee-visa-types.util';
 import { endStaffSignIns, type EndAccessReason } from '../staff-access/staff-access.util';
+import {
+  assertNoOtherEmployeeWithEmail,
+  normaliseEmployeeEmail,
+} from '../common/email/account-email.util';
 
 export type EmployeeAuditMeta = RequestAuditMeta & { actorUserId: string };
 
@@ -234,7 +238,10 @@ export class EmployeesService {
   }
 
   async create(userId: string, dto: CreateEmployeeDto, meta?: RequestAuditMeta) {
+    // U-1: stored lower-case and refused when another employee has it in any case.
+    const email = normaliseEmployeeEmail(dto.email);
     return this.prisma.$transaction(async (tx) => {
+      await assertNoOtherEmployeeWithEmail(tx, email);
       const employee = await tx.employee.create({
         data: {
           createdById: userId,
@@ -244,7 +251,7 @@ export class EmployeesService {
               lastName: dto.lastName,
               titleId: dto.titleId,
               genderId: dto.genderId,
-              email: dto.email,
+              email,
               username: dto.username,
               nationalityId: dto.nationalityId,
               ethnicityId: dto.ethnicityId,

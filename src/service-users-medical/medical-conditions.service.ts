@@ -253,7 +253,10 @@ export class MedicalConditionsService {
       this.prisma.enquiry.findFirst({
         where: {
           deletedAt: null,
-          OR: [{ convertedServiceUserId: serviceUserId }, { convertedPerson: { id: serviceUserId } }],
+          OR: [
+            { convertedServiceUserId: serviceUserId },
+            { convertedPerson: { id: serviceUserId } },
+          ],
         },
         orderBy: { createdAt: 'desc' },
         select: { referenceNumber: true, carePlanFormIds: true },
@@ -273,7 +276,10 @@ export class MedicalConditionsService {
     // shows once, with both reasons.
     const recommendations = mergeMedicalConditionRecommendations(
       // C8: only forms that are a care need (Form builder › "Offered as a care need on enquiries").
-      buildRecommendationsFromEnquiryCareNeeds(enquiry, catalogue.filter((f) => f.offeredAsCareNeed)),
+      buildRecommendationsFromEnquiryCareNeeds(
+        enquiry,
+        catalogue.filter((f) => f.offeredAsCareNeed),
+      ),
       fromConditions,
     );
 

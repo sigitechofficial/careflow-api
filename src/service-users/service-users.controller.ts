@@ -13,6 +13,8 @@ import { CreateServiceUserDto } from './dto/create-service-user.dto';
 import { UpdateServiceUserDto } from './dto/update-service-user.dto';
 import { ActivateServiceUserDto, ReadmitServiceUserDto, UpdateServiceUserStatusDto } from './dto/update-service-user-status.dto';
 import { PatchServiceUserFundingRefsDto } from './dto/patch-service-user-funding-refs.dto';
+import { ServiceUserLeftCareDto } from './dto/service-user-left-care.dto';
+import { ServiceUserLeftCareService } from './service-user-left-care.service';
 import { ServiceUserPortalAccountsService } from '../service-user-portal/service-user-portal-accounts.service';
 import {
   SetServiceUserPortalPasswordDto,
@@ -36,6 +38,7 @@ export class ServiceUsersController {
   constructor(
     private readonly serviceUsersService: ServiceUsersService,
     private readonly portalAccountsService: ServiceUserPortalAccountsService,
+    private readonly leftCare: ServiceUserLeftCareService,
   ) {}
 
   @Get()
@@ -145,6 +148,45 @@ export class ServiceUsersController {
     @Query('reason') reason?: string,
   ) {
     return this.serviceUsersService.softDelete(user, id, getRequestAuditMeta(req), reason?.slice(0, 500));
+  }
+
+  @Get(':id/left-care-visits')
+  @ServiceUserScope('id')
+  @Permissions('service_users.read')
+  @ApiOperation({
+    summary:
+      'SU-1: future visits and open visit plans of a person who has stopped receiving care',
+  })
+  leftCareImpact(
+    @Param('id') id: string,
+    @Query() query: ServiceUserLeftCareDto,
+  ) {
+    return this.leftCare.impact(id, query.fromDate);
+  }
+
+  @Post(':id/left-care-visits')
+  @ServiceUserScope('id')
+  @Permissions('service_users.status.update')
+  @ApiOperation({
+    summary:
+      'SU-1: cancel future visits (carers told) and end visit plans of a person who has stopped receiving care',
+  })
+  async applyLeftCare(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: ServiceUserLeftCareDto,
+    @Req() req: Request,
+  ) {
+    const data = await this.leftCare.apply(
+      user,
+      id,
+      dto.fromDate,
+      getRequestAuditMeta(req),
+    );
+    return {
+      message: `${data.visitsCancelled} future visit(s) cancelled, ${data.plansEnded} visit plan(s) ended`,
+      data,
+    };
   }
 
   @Patch(':id/status')

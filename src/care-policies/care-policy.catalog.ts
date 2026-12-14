@@ -41,11 +41,13 @@ export type CarePolicyGroup =
   | 'BODY_MAP'
   | 'CARE_RECORDS'
   | 'MEDICINES'
-  | 'PAY';
+  | 'PAY'
+  | 'ROTA';
 
 export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   ALERTS: 'Alerts to the office',
   INCIDENTS: 'Incidents',
+  ROTA: 'Rota and visits',
   CARER_APP: 'Carer app',
   BODY_MAP: 'Body map',
   CARE_RECORDS: 'Tasks and observations',
@@ -1612,9 +1614,92 @@ const officeCheckOutOpenVisit = choiceRule(
   'Choose what an office check-out does.',
 );
 
+/** SG-1: an incident that is a safeguarding concern and the Safeguarding register. */
+export const INCIDENT_SAFEGUARDING_CASE_OPTIONS: CarePolicyOption[] = [
+  { value: 'AUTO', label: 'Open a safeguarding case automatically' },
+  { value: 'ASK', label: 'Ask the manager on the incident' },
+  { value: 'NONE', label: 'Do nothing' },
+];
+
+const incidentSafeguardingCase = choiceRule(
+  {
+    key: 'INCIDENT_SAFEGUARDING_CASE',
+    group: 'INCIDENTS',
+    label: 'When an incident is a safeguarding concern',
+    description:
+      'An incident is a safeguarding concern when its type is "Safeguarding Concern" or its review marks it as one. "Automatically" opens a case on the Safeguarding register, linked to the incident; "Ask" shows the manager a button on the incident to open one or link it to an open case.',
+    levels: ['ORGANISATION'],
+    default: 'AUTO',
+    decision: 'SG-1 (admin findings, 14 Dec 2026)',
+    options: INCIDENT_SAFEGUARDING_CASE_OPTIONS,
+  },
+  'Choose what happens to a safeguarding incident.',
+);
+
+/** SG-2: what must be filled in to raise a safeguarding concern (register form and missed visits). */
+export const SAFEGUARDING_RAISE_REQUIRED_OPTIONS: CarePolicyOption[] = [
+  {
+    value: 'PERSON_CATEGORY_RISK',
+    label:
+      'The person (name, initials or service user), category and risk level',
+  },
+  { value: 'CATEGORY_RISK', label: 'Category and risk level' },
+  {
+    value: 'DESCRIPTION_ONLY',
+    label:
+      'Only what the concern is (category Other and Medium risk if left empty)',
+  },
+];
+
+const safeguardingRaiseRequired = choiceRule(
+  {
+    key: 'SAFEGUARDING_RAISE_REQUIRED',
+    group: 'INCIDENTS',
+    label: 'Required fields when raising a safeguarding concern',
+    description:
+      'Applies to "Raise concern" on the Safeguarding register and from "Missed visits to review". Category and risk start empty, so a concern can’t be raised with values nobody chose. What the concern is is always required.',
+    levels: ['ORGANISATION'],
+    default: 'PERSON_CATEGORY_RISK',
+    decision: 'SG-2 (admin findings, 14 Dec 2026)',
+    options: SAFEGUARDING_RAISE_REQUIRED_OPTIONS,
+  },
+  'Choose what must be filled in.',
+);
+
+/** SU-1: what happens to the rota when a person stops receiving care. */
+export const SERVICE_USER_LEFT_CARE_VISITS_OPTIONS: CarePolicyOption[] = [
+  {
+    value: 'AUTO',
+    label: 'Cancel future visits and end visit plans automatically',
+  },
+  {
+    value: 'ASK',
+    label: 'Ask the office (the profile shows what would be cancelled)',
+  },
+  { value: 'LEAVE', label: 'Leave the rota as it is' },
+];
+
+const serviceUserLeftCareVisits = choiceRule(
+  {
+    key: 'SERVICE_USER_LEFT_CARE_VISITS',
+    group: 'ROTA',
+    label: 'When a person stops receiving care',
+    description:
+      'When someone becomes Deceased, Discharged or Inactive: their future visits are cancelled (carers are told) and visit plans end, from the date of death or from today. Visits already started or done are never changed.',
+    levels: ['ORGANISATION'],
+    default: 'ASK',
+    decision: 'SU-1 (admin findings, 14 Dec 2026)',
+    options: SERVICE_USER_LEFT_CARE_VISITS_OPTIONS,
+  },
+  'Choose what happens to future visits.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
+  incidentSafeguardingCase,
+  safeguardingRaiseRequired,
+  serviceUserLeftCareVisits,
   unsyncedReminder,
   ...leavingCheckRules,
   missingLeavingChecks,

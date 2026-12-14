@@ -317,7 +317,8 @@ export class UpdateOrganisationGeneralSettingsDto {
   @ApiPropertyOptional({
     minimum: 0,
     maximum: 100,
-    description: 'B4: "Minimum fields to publish a care plan" (0 = off, the default).',
+    description:
+      'B4: "Minimum fields to publish a care plan" (0 = off, the default).',
   })
   @IsOptional()
   @Type(() => Number)
@@ -328,13 +329,19 @@ export class UpdateOrganisationGeneralSettingsDto {
 
   @ApiPropertyOptional({
     enum: ['WARN', 'BLOCK'],
-    description: 'B2: "Allow booking an assessment in the past": WARN (default) or BLOCK.',
+    description:
+      'B2: "Allow booking an assessment in the past": WARN (default) or BLOCK.',
   })
   @IsOptional()
   @IsIn(['WARN', 'BLOCK'])
   assessmentBookingInPast?: 'WARN' | 'BLOCK';
 
-  @ApiPropertyOptional({ minimum: 5, maximum: 720, description: 'C6: "Default visit length (minutes)" for a new visit plan visit.' })
+  @ApiPropertyOptional({
+    minimum: 5,
+    maximum: 720,
+    description:
+      'C6: "Default visit length (minutes)" for a new visit plan visit.',
+  })
   @IsOptional()
   @IsInt()
   @Min(5)

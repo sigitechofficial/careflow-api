@@ -7,10 +7,18 @@ import { SafeguardingInvestigationService } from './safeguarding-investigation.s
 import { OrganisationGeneralSettingsModule } from '../organisation-general-settings/organisation-general-settings.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { UsersModule } from '../users/users.module';
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
 import { SafeguardingMissedVisitAlertsService } from './safeguarding-missed-visit-alerts.service';
 
 @Module({
-  imports: [PrismaModule, AuditLogsModule, OrganisationGeneralSettingsModule, NotificationsModule, UsersModule],
+  imports: [
+    PrismaModule,
+    AuditLogsModule,
+    OrganisationGeneralSettingsModule,
+    NotificationsModule,
+    UsersModule,
+    CarePoliciesModule,
+  ],
   controllers: [SafeguardingController],
   providers: [SafeguardingService, SafeguardingInvestigationService, SafeguardingMissedVisitAlertsService],
   exports: [SafeguardingService, SafeguardingMissedVisitAlertsService],

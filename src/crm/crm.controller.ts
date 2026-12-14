@@ -95,7 +95,10 @@ export class CrmController {
 
   @Get('my-assessment-visits')
   @AnyPermission('crm.read', 'crm.manage')
-  @ApiOperation({ summary: 'B2: assessment visits the signed-in user is the assessor for (My tasks)' })
+  @ApiOperation({
+    summary:
+      'B2: assessment visits the signed-in user is the assessor for (My tasks)',
+  })
   myAssessmentVisits(@CurrentUser() user: RequestUser) {
     return this.assessmentBooking.myVisits(user);
   }
@@ -182,7 +185,11 @@ export class CrmController {
     @Req() req: Request,
   ) {
     // B2: a booking warning (assessment time in the past) travels in meta, where the response envelope keeps it.
-    const { warning, ...created } = await this.service.create(user, dto, getRequestAuditMeta(req));
+    const { warning, ...created } = await this.service.create(
+      user,
+      dto,
+      getRequestAuditMeta(req),
+    );
     return warning ? { data: created, meta: { warning } } : created;
   }
 
@@ -196,7 +203,12 @@ export class CrmController {
     @Body() dto: UpdateEnquiryDto,
     @Req() req: Request,
   ) {
-    const { warning, ...result } = await this.service.update(user, id, dto, getRequestAuditMeta(req));
+    const { warning, ...result } = await this.service.update(
+      user,
+      id,
+      dto,
+      getRequestAuditMeta(req),
+    );
     return warning ? { ...result, meta: { warning } } : result;
   }
 

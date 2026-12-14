@@ -55,6 +55,7 @@ import {
   deathStatusAction,
 } from './service-user-date-of-death.util';
 import { syncServiceUserActiveFlag } from './service-user-active-flag.util';
+import { ServiceUserLeftCareService } from './service-user-left-care.service';
 import { assertNoServiceUserDuplicate } from './service-user-duplicates.util';
 
 export type ServiceUserAuditMeta = RequestAuditMeta & { actorUserId?: string };
@@ -116,7 +117,40 @@ export class ServiceUsersService implements OnModuleInit {
     private readonly orgScope: OrgScopeService,
     private readonly careStart: CareStartReadinessService,
     @Optional() private readonly orgSettings?: OrganisationGeneralSettingsService,
+    @Optional() private readonly leftCare?: ServiceUserLeftCareService,
   ) {}
+
+  /** SU-1: the person's status code now (before a save, to see whether the save moved them out of care). */
+  private async statusCodeOf(id: string): Promise<string | null> {
+    const su = await this.prisma.serviceUser.findFirst({
+      where: { id, deletedAt: null },
+      select: { status: { select: { code: true } } },
+    });
+    return su?.status?.code ?? null;
+  }
+
+  /**
+   * SU-1: after a save that may have moved the person out of care, follow Settings › Care policies ›
+   * "When a person stops receiving care". The result goes back to the office as `leftCare`.
+   */
+  private async withLeftCare<T extends { data: object }>(
+    actor: RequestUser,
+    id: string,
+    codeBefore: string | null,
+    result: T,
+    meta?: RequestAuditMeta,
+  ): Promise<T> {
+    if (!this.leftCare) return result;
+    const leftCare = await this.leftCare.afterStatusChange(
+      actor,
+      id,
+      codeBefore,
+      meta,
+    );
+    return leftCare
+      ? { ...result, data: { ...result.data, leftCare } }
+      : result;
+  }
 
   /** Settings → Reviews & reminders: the list's amber care plan window. */
   private async carePlanListDueWithinDays(): Promise<number> {
@@ -1079,7 +1113,9 @@ export class ServiceUsersService implements OnModuleInit {
       namedNurseId: dto.namedNurseId,
       locationId: resolvedLocationId,
     });
-    return this.prisma.$transaction(async (tx) => {
+    // SU-1: a date of death entered here makes the person Deceased.
+    const codeBefore = await this.statusCodeOf(id);
+    const saved = await this.prisma.$transaction(async (tx) => {
       if (dto.defaultChargeCardId !== undefined) {
         await assertDefaultChargeCard(tx, dto.defaultChargeCardId);
       }
@@ -1227,6 +1263,7 @@ export class ServiceUsersService implements OnModuleInit {
 
       return { message: 'Service user updated', data: { id: updated.id } };
     });
+    return this.withLeftCare(actor, id, codeBefore, saved, meta);
   }
 
   async softDelete(actor: RequestUser, id: string, meta?: RequestAuditMeta, reason?: string) {
@@ -1399,7 +1436,8 @@ export class ServiceUsersService implements OnModuleInit {
     const userId = actor.id;
     await this.assertActorInScope(actor, id);
     await this.ensureExists(id);
-    return this.prisma.$transaction(async (tx) => {
+    const codeBefore = await this.statusCodeOf(id);
+    const saved = await this.prisma.$transaction(async (tx) => {
       const locked = await this.careStart.lockServiceUser(tx, id);
       const before = await tx.serviceUser.findFirst({ where: { id, deletedAt: null } });
       // RP-12: Active only when care-start readiness is met (or a manager overrides with a reason);
@@ -1434,6 +1472,7 @@ export class ServiceUsersService implements OnModuleInit {
       });
       return { message: 'Status updated', data: { id, readiness } };
     });
+    return this.withLeftCare(actor, id, codeBefore, saved, meta);
   }
 
   /**

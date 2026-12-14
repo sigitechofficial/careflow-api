@@ -16,6 +16,11 @@ import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { resolveScopeType } from '../common/org-scope/org-scope.types';
 import { INDEPENDENT_REVIEWER_ROLE, SURVEY_REVIEW_PERMISSION, isReviewerOnly } from '../common/auth/independent-reviewer';
 import {
+  assertNoOtherOfficeUserWithEmail,
+  findOfficeUserByEmail,
+  normaliseAccountEmail,
+} from '../common/email/account-email.util';
+import {
   BRANCH_SCOPED_SYSTEM_ROLES,
   COMPANY_WIDE_SYSTEM_ROLES,
   SYSTEM_ROLE,
@@ -56,7 +61,7 @@ export class UsersService {
     private readonly audit: AuditLogsService,
   ) {}
 
-  create(data: {
+  async create(data: {
     email: string;
     username?: string;
     firstName?: string;
@@ -65,10 +70,13 @@ export class UsersService {
     /** The signed-in office user who made this login (marks it as admin-approved). */
     createdById?: string;
   }) {
+    // U-1: one address whatever the case typed; refused when another office user has it.
+    const email = normaliseAccountEmail(data.email);
+    await assertNoOtherOfficeUserWithEmail(this.prisma, email);
     return this.prisma.user.create({
       data: {
         createdById: data.createdById,
-        email: data.email,
+        email,
         username: data.username,
         firstName: data.firstName,
         lastName: data.lastName,
@@ -79,11 +87,15 @@ export class UsersService {
 
   /** An office user waiting to choose their password (from the welcome email): nobody knows the one stored. */
   async createInvited(data: { email: string; username?: string; firstName?: string; lastName?: string; password?: string; createdById?: string }) {
+    // U-1: stored lower-case, and refused when another office user has it in any case (the database
+    // index alone compares exact text, so "HR@…" used to pass next to "hr@…").
+    const email = normaliseAccountEmail(data.email);
+    await assertNoOtherOfficeUserWithEmail(this.prisma, email);
     try {
       return await this.prisma.user.create({
         data: {
           createdById: data.createdById,
-          email: data.email.trim(),
+          email,
           username: data.username?.trim() || undefined,
           firstName: data.firstName?.trim() || undefined,
           lastName: data.lastName?.trim() || undefined,
@@ -136,14 +148,13 @@ export class UsersService {
     });
   }
 
+  /** U-1: ignores the case it was typed in (sign-in, password reset). */
   findByEmail(email: string) {
-    return this.prisma.user.findFirst({ where: { email, deletedAt: null } });
+    return findOfficeUserByEmail(this.prisma, email);
   }
 
   findActiveByEmail(email: string) {
-    return this.prisma.user.findFirst({
-      where: { email, deletedAt: null, isActive: true },
-    });
+    return findOfficeUserByEmail(this.prisma, email, { activeOnly: true });
   }
 
   async setRefreshTokenHash(userId: string, refreshTokenHash: string) {
@@ -181,22 +192,14 @@ export class UsersService {
 
   /** Another (non-deleted) user already signs in with this email (case-insensitive). */
   async assertEmailAvailable(email: string, exceptUserId: string) {
-    const taken = await this.prisma.user.findFirst({
-      where: {
-        email: { equals: email, mode: 'insensitive' },
-        deletedAt: null,
-        NOT: { id: exceptUserId },
-      },
-      select: { id: true },
-    });
-    if (taken)
-      throw new ConflictException(
-        'Another office user already uses this email',
-      );
+    await assertNoOtherOfficeUserWithEmail(this.prisma, email, exceptUserId);
   }
 
   async updateEmail(userId: string, email: string) {
-    return this.prisma.user.update({ where: { id: userId }, data: { email } });
+    return this.prisma.user.update({
+      where: { id: userId },
+      data: { email: normaliseAccountEmail(email) },
+    });
   }
 
   /**
@@ -216,9 +219,11 @@ export class UsersService {
     const target = await this.loadManagedTarget(userId);
     await this.assertCanManageTarget(actor, target, 'users.update');
 
-    const email = data.email?.trim();
-    const emailChanged =
-      Boolean(email) && email!.toLowerCase() !== target.email.toLowerCase();
+    // U-1: stored lower-case; an email that differs only in case is saved lower-case too.
+    const email = data.email?.trim()
+      ? normaliseAccountEmail(data.email)
+      : undefined;
+    const emailChanged = Boolean(email) && email !== target.email;
     if (emailChanged) await this.assertEmailAvailable(email!, userId);
     const passwordHash = data.password ? await hashPassword(data.password) : undefined;
 
