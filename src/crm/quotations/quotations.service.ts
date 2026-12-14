@@ -49,6 +49,7 @@ import {
   type QuotePatternInput,
   type QuotePricingResult,
   type QuoteRates,
+  calendarMonthEstimateLabel,
 } from './quote-pricing.util';
 import {
   assessQuoteBillingReadiness,
@@ -2386,7 +2387,7 @@ export class QuotationsService implements OnModuleInit {
         ...(p.calendarMonth.complete
           ? [
               {
-                label: 'Calendar month estimate',
+                label: calendarMonthEstimateLabel(p.calendarMonth.month, isoDay(v.proposedStartDate)),
                 amount: gbp(p.calendarMonth.amount),
                 method: p.calendarMonth.method,
               },
