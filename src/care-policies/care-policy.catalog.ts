@@ -18,6 +18,10 @@ import {
   DEFAULT_MISSING_LEAVING_CHECKS_POLICY,
   LEAVING_CHECK_ITEMS,
 } from '../employee-app/leaving-checks.policy';
+import {
+  CARER_EVENTS_DAYS_AHEAD_KEY,
+  DEFAULT_CARER_EVENTS_DAYS_AHEAD,
+} from '../service-user-calendar/carer-calendar-events';
 
 /**
  * RC14 care-policy catalogue: every admin-configurable care rule, its options, default and the
@@ -302,6 +306,34 @@ const incidentLookback: IncidentLookbackRule = {
     if (days < 1 || days > 31)
       throw new CarePolicyValueError('Days must be between 1 and 31.');
     return { mode, days };
+  },
+};
+
+/** SU events (decision 15 Dec 2026): carers see events up to 2 days after the visit day. */
+const carerEventsDaysAhead: NumberRule = {
+  kind: 'number',
+  key: CARER_EVENTS_DAYS_AHEAD_KEY,
+  group: 'CARER_APP',
+  label: 'Events shown to carers: days ahead',
+  description:
+    'How many days after the visit day carers see the person\'s calendar events, under "Coming up" on the visit and in the schedule badge. Events on the visit day are always shown. 0 shows only that day.',
+  levels: ['ORGANISATION', 'BRANCH', 'SERVICE_USER'],
+  default: DEFAULT_CARER_EVENTS_DAYS_AHEAD,
+  decision: 'SU events plan, decision 2 (15 Dec 2026)',
+  appliesWhen:
+    'Shown in the carer app once its events update (SU events step 3) is released.',
+  min: 0,
+  max: 7,
+  unit: 'days',
+  allowOff: false,
+  parse(raw) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      throw new CarePolicyValueError('Enter a number of days from 0 to 7.');
+    }
+    const v = Math.floor(raw);
+    if (v < 0 || v > 7)
+      throw new CarePolicyValueError('Days must be between 0 and 7.');
+    return v;
   },
 };
 
@@ -1701,6 +1733,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   safeguardingRaiseRequired,
   serviceUserLeftCareVisits,
   unsyncedReminder,
+  carerEventsDaysAhead,
   ...leavingCheckRules,
   missingLeavingChecks,
   ...bodyMapReviewRules,

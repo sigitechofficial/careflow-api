@@ -18,6 +18,9 @@ import {
 } from 'class-validator';
 import { CalendarEventStatus } from '../enums/calendar-event-status.enum';
 
+/** P-E6: office wording when the end is not after the start. */
+export const END_AFTER_START_MESSAGE = 'The end must be after the start.';
+
 @ValidatorConstraint({ name: 'CalendarEventEndAfterStart', async: false })
 class CalendarEventEndAfterStart implements ValidatorConstraintInterface {
   validate(endDateTime: string | undefined, args: ValidationArguments): boolean {
@@ -28,7 +31,7 @@ class CalendarEventEndAfterStart implements ValidatorConstraintInterface {
   }
 
   defaultMessage(): string {
-    return 'endDateTime must be after startDateTime';
+    return END_AFTER_START_MESSAGE;
   }
 }
 
@@ -112,4 +115,17 @@ export class CreateCalendarEventDto {
   @IsOptional()
   @IsObject()
   metadata?: Record<string, unknown>;
+
+  @ApiPropertyOptional({
+    enum: ['INHERIT', 'SHOW', 'HIDE'],
+    default: 'INHERIT',
+    description:
+      'Carers: INHERIT uses the event type\'s "Show to carers"; SHOW or HIDE overrides it for this event.',
+  })
+  @IsOptional()
+  @IsEnum(['INHERIT', 'SHOW', 'HIDE'], {
+    message:
+      "Choose who sees this event: the type's setting, show to carers or hide from carers.",
+  })
+  carerVisibility?: 'INHERIT' | 'SHOW' | 'HIDE';
 }
