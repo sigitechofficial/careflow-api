@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsDateString,
   IsEmail,
   IsIn,
@@ -61,6 +62,8 @@ export class CarerSignupDecisionDto {
   @Min(0)
   contractedWeeklyHours?: number;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(1000) note?: string;
+  /** W-3: approve although another staff record has the same NI number (setting "warn"). */
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() confirmDuplicateNationalInsurance?: boolean;
 }
 
 export class CarerDeletionDecisionDto {

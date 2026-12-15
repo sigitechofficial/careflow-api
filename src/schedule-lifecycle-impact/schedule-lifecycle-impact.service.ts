@@ -382,6 +382,58 @@ export class ScheduleLifecycleImpactService {
     return { jobsCancelled: 0, jobsUnallocated: jobIds.length, jobIds };
   }
 
+  /**
+   * Visits one carer is booked on that overlap an exact time window (e.g. an absence 09:00–17:00),
+   * the ones `unallocateEmployeeJobsInRange` with `exactWindow` would take them off. Started,
+   * finished and cancelled visits are left out.
+   */
+  async previewEmployeeVisitsInWindow(params: {
+    employeeId: string;
+    from: Date;
+    to: Date;
+    take?: number;
+  }): Promise<{
+    total: number;
+    visits: Array<{ scheduledJobId: string; jobName: string | null; serviceUserName: string | null; start: Date; end: Date | null }>;
+  }> {
+    const where = buildUnallocateEmployeeJobsInWindowWhere(params.employeeId, params.from, params.to);
+    const [rows, allJobIds] = await Promise.all([
+      this.prisma.jobAllocation.findMany({
+        where,
+        orderBy: { scheduledJob: { scheduledStartDateTime: 'asc' } },
+        take: params.take ?? 20,
+        select: {
+          scheduledJob: {
+            select: {
+              id: true,
+              jobName: true,
+              scheduledStartDateTime: true,
+              scheduledEndDateTime: true,
+              serviceUser: { select: { firstName: true, lastName: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.jobAllocation.findMany({ where, select: { scheduledJobId: true } }),
+    ]);
+    const seen = new Set<string>();
+    const visits = rows.flatMap(({ scheduledJob: job }) => {
+      if (seen.has(job.id)) return [];
+      seen.add(job.id);
+      const name = [job.serviceUser?.firstName, job.serviceUser?.lastName].filter(Boolean).join(' ').trim();
+      return [
+        {
+          scheduledJobId: job.id,
+          jobName: job.jobName ?? null,
+          serviceUserName: name || null,
+          start: job.scheduledStartDateTime,
+          end: job.scheduledEndDateTime ?? null,
+        },
+      ];
+    });
+    return { total: new Set(allJobIds.map((a) => a.scheduledJobId)).size, visits };
+  }
+
   async previewCancelFutureServiceUserJobs(serviceUserId: string): Promise<ScheduleImpactResult> {
     const from = await this.opsTodayLabel();
     return this.previewCancelServiceUserJobsInRange({ serviceUserId, fromDate: from, toDate: null });

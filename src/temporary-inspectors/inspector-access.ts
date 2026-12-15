@@ -108,6 +108,23 @@ const NOT_IN_SCOPE = 'Service user not found';
 
 const trimSlash = (p: string) => (p.length > 1 ? p.replace(/\/+$/, '') : p);
 
+/**
+ * The one service user a request is about (a `/service-users/:id…` or `:serviceUserId` route, or the calendar's
+ * ?serviceUserId=), or null. Also used for carers limited to the people they are booked to visit (SET-2).
+ */
+export function serviceUserIdOfRequest(
+  routePath: string,
+  params: InspectorRequest['params'],
+  query?: Record<string, unknown>,
+): string | null {
+  const path = trimSlash(routePath || '');
+  if (path === '/service-users/calendar/events') {
+    const id = query?.serviceUserId;
+    return typeof id === 'string' && id ? id : null;
+  }
+  return serviceUserOf(path, params)?.id ?? null;
+}
+
 /** The service user a route is about: `/service-users/:id…`, `/service-users/:serviceUserId…` or a `:serviceUserId` param. */
 function serviceUserOf(path: string, params: InspectorRequest['params']): { id: string; area: string | null } | null {
   const m = path.match(/^\/service-users\/:(id|serviceUserId)(?:\/([^/]+))?/);

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -15,8 +16,15 @@ import { CreateTemporaryInspectorDto } from './dto/create-temporary-inspector.dt
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { INSPECTOR_READ_PERMISSIONS } from './inspector-access';
 
+/** SET-2: what an inspector (and the office) is told while General settings › Allow inspector login is No. */
+export const INSPECTOR_LOGIN_OFF_MESSAGE =
+  'Inspector sign-in is switched off by the care provider.';
 
-function isWithinValidity(validFrom: Date, validTo: Date, now = new Date()): boolean {
+function isWithinValidity(
+  validFrom: Date,
+  validTo: Date,
+  now = new Date(),
+): boolean {
   return validFrom.getTime() <= now.getTime() && now.getTime() <= validTo.getTime();
 }
 
@@ -128,6 +136,18 @@ export class TemporaryInspectorsService {
     });
   }
 
+  /**
+   * SET-2: General settings › Optional › Allow inspector login. When No, inspector sign-in, refresh and open
+   * sessions are refused and no new inspector login can be created. Existing logins are kept for when it is
+   * switched back on.
+   */
+  async isInspectorLoginAllowed(): Promise<boolean> {
+    const row = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { optionalAllowInspectorLogin: true },
+    });
+    return row?.optionalAllowInspectorLogin ?? true;
+  }
+
   /** Used by JWT strategy on every authenticated request. */
   async getAuthContextForJwt(id: string): Promise<RequestUser | null> {
     const row = await this.prisma.temporaryInspector.findFirst({
@@ -145,6 +165,9 @@ export class TemporaryInspectorsService {
     if (!row) return null;
     const now = new Date();
     if (!isWithinValidity(row.validFrom, row.validTo, now)) return null;
+    if (!(await this.isInspectorLoginAllowed())) {
+      throw new UnauthorizedException(INSPECTOR_LOGIN_OFF_MESSAGE);
+    }
 
     const email = `ti+${row.username}@inspector.care.local`;
     // Independent survey reviewers are never Temporary Inspector logins (these can open care
@@ -246,7 +269,15 @@ export class TemporaryInspectorsService {
     return rows.map((r) => this.toRow(r, names, timeZone));
   }
 
-  async create(actor: RequestUser, dto: CreateTemporaryInspectorDto): Promise<{ id: string }> {
+  async create(
+    actor: RequestUser,
+    dto: CreateTemporaryInspectorDto,
+  ): Promise<{ id: string }> {
+    if (!(await this.isInspectorLoginAllowed())) {
+      throw new ForbiddenException(
+        'Inspector login is switched off. Turn on "Allow inspector login" in General settings › Optional to create one.',
+      );
+    }
     const validFrom = new Date(dto.validFrom);
     const validTo = new Date(dto.validTo);
     if (Number.isNaN(validFrom.getTime()) || Number.isNaN(validTo.getTime())) {

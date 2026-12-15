@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -12,6 +13,12 @@ import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { hashPassword } from '../common/utils/password.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type { ServiceUserPortalAccountQueryDto } from './dto/service-user-portal-account-query.dto';
+import {
+  hasPortalSharingAuthorisation,
+  loadPortalSharing,
+  PORTAL_NO_SHARING_AUTHORISATION_MESSAGE,
+  PORTAL_SWITCHED_OFF_MESSAGE,
+} from './portal-sharing.util';
 
 export const SU_PORTAL_SESSION_PERMISSION = 'service_user.portal.session' as const;
 
@@ -53,6 +60,7 @@ export class ServiceUserPortalAccountsService {
       select: {
         id: true,
         email: true,
+        serviceUserId: true,
         refreshTokenHash: true,
         isEnabled: true,
         deletedAt: true,
@@ -100,6 +108,30 @@ export class ServiceUserPortalAccountsService {
     }
   }
 
+  /**
+   * SET-2: why this portal account can't be used right now (General settings › Family Portal), or null. Checked at
+   * sign-in, refresh and on every portal request, so switching the portal off or stopping a sharing agreement ends
+   * access at once.
+   */
+  async portalRefusal(account: {
+    serviceUserId: string;
+    email: string;
+  }): Promise<string | null> {
+    const sharing = await loadPortalSharing(this.prisma);
+    if (!sharing.enabled) return PORTAL_SWITCHED_OFF_MESSAGE;
+    if (
+      sharing.sharingAuthRequired &&
+      !(await hasPortalSharingAuthorisation(
+        this.prisma,
+        account.serviceUserId,
+        account.email,
+      ))
+    ) {
+      return PORTAL_NO_SHARING_AUTHORISATION_MESSAGE;
+    }
+    return null;
+  }
+
   /** Used by JWT strategy on every authenticated portal request. */
   async getAuthContextForJwt(accountId: string): Promise<RequestUser | null> {
     const row = await this.prisma.serviceUserPortalAccount.findFirst({
@@ -123,6 +155,8 @@ export class ServiceUserPortalAccountsService {
     });
     if (!row) return null;
     if (row.serviceUser.deletedAt || !row.serviceUser.isActive) return null;
+    const refusal = await this.portalRefusal(row);
+    if (refusal) throw new UnauthorizedException(refusal);
 
     return {
       id: row.id,
@@ -253,6 +287,8 @@ export class ServiceUserPortalAccountsService {
           enabled: summaryEnabled,
           neverLoggedIn: summaryNeverLoggedIn,
         },
+        // SET-2: General settings › Family Portal Enabled (No: nobody can sign in, whatever the account says).
+        familyPortalEnabled: (await loadPortalSharing(this.prisma)).enabled,
       },
     };
   }
@@ -270,6 +306,21 @@ export class ServiceUserPortalAccountsService {
         updatedAt: true,
       },
     });
+    const sharing = await loadPortalSharing(this.prisma);
+    // SET-2: what General settings › Family Portal means for this person's portal access.
+    const familyPortal = async (email: string | null) => ({
+      enabled: sharing.enabled,
+      sharingAuthRequired: sharing.sharingAuthRequired,
+      sharingAuthorised:
+        !sharing.sharingAuthRequired ||
+        (email
+          ? await hasPortalSharingAuthorisation(
+              this.prisma,
+              serviceUserId,
+              email,
+            )
+          : false),
+    });
     if (!row) {
       const su = await this.prisma.serviceUser.findFirst({
         where: { id: serviceUserId, deletedAt: null },
@@ -280,6 +331,7 @@ export class ServiceUserPortalAccountsService {
         isEnabled: false,
         email: su?.email ?? null,
         lastLoginAt: null as string | null,
+        familyPortal: await familyPortal(su?.email ?? null),
       };
     }
     return {
@@ -287,6 +339,7 @@ export class ServiceUserPortalAccountsService {
       isEnabled: row.isEnabled,
       email: row.email,
       lastLoginAt: row.lastLoginAt?.toISOString() ?? null,
+      familyPortal: await familyPortal(row.email),
     };
   }
 
@@ -302,6 +355,16 @@ export class ServiceUserPortalAccountsService {
     const existing = await this.prisma.serviceUserPortalAccount.findFirst({
       where: { serviceUserId, deletedAt: null },
     });
+    // SET-2: giving portal access (switching it on, or changing the email while on) follows General settings ›
+    // Family Portal. Switching it off is always allowed.
+    const willBeEnabled = dto.isEnabled ?? existing?.isEnabled ?? false;
+    const finalEmail = email ?? existing?.email;
+    const givingAccess =
+      willBeEnabled &&
+      (!existing?.isEnabled ||
+        (email !== undefined && email !== existing.email));
+    if (givingAccess && finalEmail)
+      await this.assertCanGivePortalAccess(serviceUserId, finalEmail);
 
     if (!existing) {
       if (!email) throw new BadRequestException('Email is required when enabling portal access');
@@ -361,6 +424,26 @@ export class ServiceUserPortalAccountsService {
       },
     });
     return { message: 'Portal password updated', data: {} };
+  }
+
+  private async assertCanGivePortalAccess(
+    serviceUserId: string,
+    email: string,
+  ) {
+    const sharing = await loadPortalSharing(this.prisma);
+    if (!sharing.enabled) {
+      throw new ForbiddenException(
+        'The family portal is switched off. Turn on "Family Portal Enabled" in General settings › Optional to give portal access.',
+      );
+    }
+    if (
+      sharing.sharingAuthRequired &&
+      !(await hasPortalSharingAuthorisation(this.prisma, serviceUserId, email))
+    ) {
+      throw new BadRequestException(
+        `A sharing authorisation is needed first. Add a sharing agreement for ${email} with the Portal channel (the person's Privacy › Sharing), or use the person's own email.`,
+      );
+    }
   }
 
   private async ensureServiceUserExists(serviceUserId: string) {

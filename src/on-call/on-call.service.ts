@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { OnCallCallStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -10,6 +11,7 @@ import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import { OnCallCoverService } from './on-call-cover.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type {
   CloseOnCallCallDto,
@@ -65,7 +67,29 @@ export class OnCallService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly orgScope: OrgScopeService,
+    @Optional() private readonly cover?: OnCallCoverService,
   ) {}
+
+  /**
+   * OC-1: out-of-office hours with no first-line cover in the coming days, for the user's branches
+   * (Care policies › On-call cover).
+   */
+  async coverGaps(user: RequestUser) {
+    if (!this.cover) return { data: { daysAhead: null, gaps: [] } };
+    const report = await this.cover.gaps(this.scopedLocationIds(user));
+    return {
+      data: {
+        daysAhead: report.daysAhead,
+        timeZone: report.timeZone,
+        gaps: report.gaps.map((g) => ({
+          locationId: g.locationId,
+          locationName: g.locationName,
+          from: g.from.toISOString(),
+          to: g.to.toISOString(),
+        })),
+      },
+    };
+  }
 
   /** Branches the user is limited to, or null when they see every branch. */
   private scopedLocationIds(user: RequestUser): string[] | null {

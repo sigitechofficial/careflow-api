@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { existsSync, promises as fsp } from 'fs';
 import { join } from 'path';
@@ -30,6 +31,7 @@ import {
 import { andWhereFragment, OrgScopeService } from '../common/org-scope/org-scope.service';
 import { operationalTodayIso } from '../common/utils/operational-day.util';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
+import { CqcNotificationsService } from '../cqc-notifications/cqc-notifications.service';
 import { INCIDENT_SEVERITY_LABELS, incidentOccurredAtRange } from './incident-workflow.util';
 import {
   incidentAttachmentContentMatchesType,
@@ -66,6 +68,7 @@ export class IncidentCareService {
     private readonly audit: AuditLogsService,
     private readonly orgScope: OrgScopeService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
+    @Optional() private readonly cqcNotifications?: CqcNotificationsService,
   ) {}
 
   // --- shared access helpers -------------------------------------------------
@@ -390,7 +393,11 @@ export class IncidentCareService {
       mapped,
       meta,
     );
-    return { message: 'External body added', data: mapped };
+    // I-1: police involvement is notifiable to CQC (Care policies › When an incident needs a CQC notification).
+    const cqc = this.cqcNotifications
+      ? await this.cqcNotifications.forIncident(incidentId, user.id).catch(() => null)
+      : null;
+    return { message: 'External body added', data: mapped, meta: { cqcNotifications: cqc } };
   }
 
   async updateExternalBody(

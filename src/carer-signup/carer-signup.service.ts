@@ -35,6 +35,7 @@ import type {
   CarerSignupDto,
 } from './dto/carer-signup.dto';
 import { SYSTEM_ROLE, holdsAnySystemRole, type SystemRoleKey } from '../common/auth/system-roles';
+import { NationalInsuranceCheckService } from '../employee-employment/national-insurance-check.service';
 export * from './carer-signup.constants';
 
 /** RoleTask.sourceType values raised by this feature (shown in admin › My tasks). */
@@ -93,6 +94,7 @@ export class CarerSignupService {
     private readonly employees: EmployeesService,
     private readonly allocationCompliance: AllocationComplianceService,
     private readonly orgScope: OrgScopeService,
+    private readonly nationalInsurance: NationalInsuranceCheckService,
   ) {}
 
   /** Branch-limited office users may only decide requests for carers in their own branches. */
@@ -374,6 +376,10 @@ export class CarerSignupService {
           dateOfBirth: p?.dateOfBirth ?? null,
           address: [p?.addressLine1, p?.town, p?.postcode].filter(Boolean).join(', ') || null,
           nationalInsuranceNo: emp.employment?.nationalInsuranceNo ?? null,
+          // W-3: other staff records with the same NI number, so the approver sees it first.
+          nationalInsuranceMatches: emp.employment?.nationalInsuranceNo
+            ? await this.nationalInsurance.matches(emp.employment.nationalInsuranceNo, employeeId)
+            : [],
           branch: branchLabel,
         }
       : null;
@@ -424,7 +430,7 @@ export class CarerSignupService {
         id: true,
         creationSource: true,
         personalDetail: { select: { firstName: true, lastName: true } },
-        employment: { select: { locationId: true, roleId: true, rbacLevelId: true, workAreaId: true } },
+        employment: { select: { locationId: true, roleId: true, rbacLevelId: true, workAreaId: true, nationalInsuranceNo: true } },
         portalAccount: { select: { id: true, approvalStatus: true, deletedAt: true } },
       },
     });
@@ -449,6 +455,10 @@ export class CarerSignupService {
       const workAreaId = emp.employment?.workAreaId ?? defaults.workAreaId;
       // Optional: the office may approve without hours (they are warned in the admin); visits then wait for them.
       const hours = dto.contractedWeeklyHours != null && dto.contractedWeeklyHours > 0 ? dto.contractedWeeklyHours : undefined;
+      // W-3: the NI number the carer typed is checked against other staff records before approval.
+      await this.nationalInsurance.assertAvailable(emp.employment?.nationalInsuranceNo, employeeId, {
+        confirmed: dto.confirmDuplicateNationalInsurance === true,
+      });
 
       await this.prisma.$transaction(async (tx) => {
         await tx.employee.update({ where: { id: employeeId }, data: { isActive: true, updatedById: actor.id } });

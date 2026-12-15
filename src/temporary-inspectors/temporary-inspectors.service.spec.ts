@@ -1,4 +1,8 @@
-import { BadRequestException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import {
@@ -16,12 +20,26 @@ const people = [
   { id: B, firstName: 'Ben', lastName: 'Cole', serviceUserNumber: null },
 ];
 
-function setup(actor: Partial<RequestUser> = {}) {
+function setup(actor: Partial<RequestUser> = {}, allowInspectorLogin = true) {
   const prisma: any = {
     serviceUser: { findMany: jest.fn(async () => people) },
     temporaryInspector: {
       create: jest.fn(async () => ({ id: 'ti-1' })),
       findMany: jest.fn(async () => []),
+      findFirst: jest.fn().mockResolvedValue({
+        id: 'ti-1',
+        firstName: 'Abeeha',
+        lastName: 'Inspector',
+        username: 'abeeha.inspector',
+        validFrom: new Date(Date.now() - 3_600_000),
+        validTo: new Date(Date.now() + 3_600_000),
+        serviceUserKeys: [],
+      }),
+    },
+    organisationGeneralSettings: {
+      findFirst: jest.fn().mockResolvedValue({
+        optionalAllowInspectorLogin: allowInspectorLogin,
+      }),
     },
   };
   const orgScope = new OrgScopeService(prisma);
@@ -83,5 +101,38 @@ describe('Temporary inspector residents', () => {
     expect(residentScopeLabel([A], names)).toBe('Ada Brown (SU001)');
     expect(residentScopeLabel(['1', '4'], names)).toBe('Old sample list (no real service users)');
     expect(residentScopeLabel([A, C], names)).toBe('Ada Brown (SU001) (+1 no longer found)');
+  });
+});
+
+describe('SET-2: Allow inspector login (General settings › Optional)', () => {
+  it('on: an open inspector session keeps working', async () => {
+    const { service } = setup();
+    expect(await service.isInspectorLoginAllowed()).toBe(true);
+    expect((await service.getAuthContextForJwt('ti-1'))?.accountKind).toBe(
+      'temporary_inspector',
+    );
+  });
+
+  it('off: open inspector sessions are refused with the reason', async () => {
+    const { service } = setup({}, false);
+    await expect(service.getAuthContextForJwt('ti-1')).rejects.toThrow(
+      new UnauthorizedException(
+        'Inspector sign-in is switched off by the care provider.',
+      ),
+    );
+  });
+
+  it('off: no new inspector login can be created, and nothing is saved', async () => {
+    const { prisma, service, user } = setup({}, false);
+    await expect(service.create(user, dto([]))).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(prisma.temporaryInspector.create).not.toHaveBeenCalled();
+  });
+
+  it('no settings row yet: treated as on (the column default)', async () => {
+    const { prisma, service } = setup();
+    prisma.organisationGeneralSettings.findFirst.mockResolvedValueOnce(null);
+    expect(await service.isInspectorLoginAllowed()).toBe(true);
   });
 });

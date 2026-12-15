@@ -39,11 +39,18 @@ export class ServiceUserPortalController {
   @ApiOperation({ summary: 'Organisation timezone and date/time display formats' })
   async displaySettings() {
     const s = await this.generalSettings.getOperationalDisplaySettings();
+    const sharing = await this.portalService.sharing();
     return {
       data: {
         timezone: s.timeZone,
         dateDisplayFormat: s.dateDisplayFormat,
         timeDisplayFormat: s.timeDisplayFormat,
+        // SET-2: which sections the care provider shares (General settings › Family Portal).
+        sharing: {
+          carePlans: sharing.shareCarePlans,
+          visitNotes: sharing.shareVisitNotes,
+          medicinesGiven: sharing.shareMedicinesGiven,
+        },
       },
     };
   }

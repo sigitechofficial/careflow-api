@@ -104,7 +104,10 @@ describe('EmployeeAppAuthService — refresh-token revocation and failed-login a
       portalAccounts as never,
       fcm as never,
       orgSettings as never,
-      {} as never,
+      // SET-2: no emergency lockdown.
+      {
+        organisationGeneralSettings: { findFirst: () => Promise.resolve(null) },
+      } as never,
       new SignInSessionsService(db as never),
     );
   });
