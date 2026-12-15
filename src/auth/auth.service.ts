@@ -46,6 +46,11 @@ import {
   loadLockdown,
   lockdownException,
 } from './sign-in-sessions/emergency-lockdown';
+import {
+  carerWebLoginException,
+  isCarerWebLoginPrevented,
+  isUserCarerOnly,
+} from './sign-in-sessions/carer-web-login';
 
 export const PASSWORD_RESET_REQUESTED_MESSAGE =
   'If the email exists, a reset link will be sent';
@@ -157,6 +162,26 @@ export class AuthService {
         metadata: { email: user.email },
       });
       throw lockdownException('web');
+    }
+
+    // SET-2: General settings › Prevent carer web login (carer-only logins use the Care app).
+    if (
+      (await isCarerWebLoginPrevented(this.prisma)) &&
+      (await isUserCarerOnly(this.prisma, user.id))
+    ) {
+      await this.auditLogs.logFailedLogin({
+        channel: 'staff',
+        reason: 'carer_web_login_off',
+        identifier: dto.email,
+        userId: user.id,
+        recordType: 'User',
+        recordId: user.id,
+        description: 'Failed login — carer accounts cannot use the website',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { email: user.email },
+      });
+      throw carerWebLoginException();
     }
 
     // This browser's own sign-in: others stay signed in, up to the organisation's device limit.
@@ -522,6 +547,13 @@ export class AuthService {
       !(await isUserLockdownWebExempt(this.prisma, user.id))
     ) {
       throw lockdownException('web');
+    }
+    // SET-2: General settings › Prevent carer web login.
+    if (
+      (await isCarerWebLoginPrevented(this.prisma)) &&
+      (await isUserCarerOnly(this.prisma, user.id))
+    ) {
+      throw carerWebLoginException();
     }
 
     let tokens: { accessToken: string; refreshToken: string };

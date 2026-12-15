@@ -91,6 +91,7 @@ import {
 import { isSuperAdmin } from '../common/auth/system-roles';
 import { parseMarSettings, type MarDoseWindowMode } from './mar-settings.util';
 import { endSignInsForLockdown } from '../auth/sign-in-sessions/emergency-lockdown';
+import { endCarerWebSignIns } from '../auth/sign-in-sessions/carer-web-login';
 
 const DEFAULT_SETTINGS_ID = '00000000-0000-4000-8000-000000000002';
 
@@ -974,6 +975,11 @@ export class OrganisationGeneralSettingsService {
             lockdownOn.web || lockdownOn.app
               ? await endSignInsForLockdown(tx, lockdownOn)
               : null;
+          // SET-2: Prevent carer web login switched on ends carer-only website sign-ins.
+          const carerWebSignInsEnded =
+            !existing.preventCarerWebLogin && updated.preventCarerWebLogin
+              ? await endCarerWebSignIns(tx)
+              : null;
           await this.audit.logAudit({
             tx,
             userId,
@@ -984,8 +990,17 @@ export class OrganisationGeneralSettingsService {
             description: `Access settings changed: ${Object.keys(accessChanges.newValues).join(', ')}`,
             oldValues: accessChanges.oldValues,
             newValues: accessChanges.newValues,
-            ...(signInsEnded
-              ? { metadata: { signInsEndedByLockdown: signInsEnded } }
+            ...(signInsEnded || carerWebSignInsEnded !== null
+              ? {
+                  metadata: {
+                    ...(signInsEnded
+                      ? { signInsEndedByLockdown: signInsEnded }
+                      : {}),
+                    ...(carerWebSignInsEnded !== null
+                      ? { carerWebSignInsEnded }
+                      : {}),
+                  },
+                }
               : {}),
           });
         }

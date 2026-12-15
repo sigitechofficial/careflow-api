@@ -11,6 +11,7 @@ import {
   SignInSessionsService,
 } from '../sign-in-sessions/sign-in-sessions.service';
 import { EmergencyLockdownService } from '../sign-in-sessions/emergency-lockdown';
+import { CarerWebLoginService } from '../sign-in-sessions/carer-web-login';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
@@ -22,6 +23,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     private readonly employeePortalAccountsService: EmployeePortalAccountsService,
     private readonly sessions: SignInSessionsService,
     private readonly lockdown: EmergencyLockdownService,
+    private readonly carerWebLogin: CarerWebLoginService,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
@@ -63,6 +65,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!user) throw new UnauthorizedException('Invalid token');
     // SET-2: General settings › Emergency lockdown › Web (Super Admins and Admins carry on).
     await this.lockdown.assertWebRequestAllowed(user);
+    // SET-2: General settings › Prevent carer web login.
+    await this.carerWebLogin.assertWebRequestAllowed(user);
     return payload.sid ? { ...user, sessionId: payload.sid } : user;
   }
 }

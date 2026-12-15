@@ -161,6 +161,7 @@ export type LogExportParams = {
  * switched_off: sign-in for this kind of account is switched off in General settings (SET-2).
  * emergency_lockdown: General settings › Emergency lockdown is on (SET-2).
  * outside_shift_times: General settings › Restrict login to shift times refused a Care app sign-in (SET-2).
+ * carer_web_login_off: General settings › Prevent carer web login refused a carer-only website sign-in (SET-2).
  */
 export type FailedLoginReason =
   | 'unknown_user'
@@ -168,7 +169,8 @@ export type FailedLoginReason =
   | 'inactive'
   | 'switched_off'
   | 'emergency_lockdown'
-  | 'outside_shift_times';
+  | 'outside_shift_times'
+  | 'carer_web_login_off';
 
 const FAILED_LOGIN_HISTORY_REASON: Record<FailedLoginReason, string> = {
   unknown_user: 'Unknown user',
@@ -177,6 +179,7 @@ const FAILED_LOGIN_HISTORY_REASON: Record<FailedLoginReason, string> = {
   switched_off: 'Sign-in switched off in General settings',
   emergency_lockdown: 'Emergency lockdown is on',
   outside_shift_times: 'Outside shift times',
+  carer_web_login_off: 'Carer accounts cannot use the website',
 };
 
 export type LogFailedLoginParams = {

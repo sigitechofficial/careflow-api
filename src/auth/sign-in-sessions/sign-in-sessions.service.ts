@@ -14,7 +14,9 @@ export type SignInEndReason =
   | 'ACCOUNT_SUSPENDED'
   | 'ENDED_BY_OFFICE'
   // SET-2: General settings › Emergency lockdown switched on.
-  | 'EMERGENCY_LOCKDOWN';
+  | 'EMERGENCY_LOCKDOWN'
+  // SET-2: General settings › Prevent carer web login switched on.
+  | 'CARER_WEB_LOGIN_OFF';
 
 /** Shown to the person on the device that was signed out (the API's 401 message; the apps show it on sign-in). */
 export const SIGNED_OUT_MESSAGES: Record<SignInEndReason, string> = {
@@ -27,6 +29,8 @@ export const SIGNED_OUT_MESSAGES: Record<SignInEndReason, string> = {
   ENDED_BY_OFFICE: 'You were signed out by the office.',
   EMERGENCY_LOCKDOWN:
     'You were signed out because your organisation has switched on an emergency lockdown. Please contact the office.',
+  CARER_WEB_LOGIN_OFF:
+    'You were signed out because your organisation does not allow carer accounts to use the website. Please use the Care app.',
 };
 
 /**
