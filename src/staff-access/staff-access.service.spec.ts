@@ -68,7 +68,14 @@ function setup(opts: { level?: string | null; email?: string | null; users?: Use
       }),
     },
     passwordResetToken: { findFirst: jest.fn().mockResolvedValue(null) },
-    location: { findFirst: jest.fn().mockResolvedValue({ name: 'Allfor Care Hounslow' }) },
+    // SET-2: shift-time sign-in status (not restricted, never refused).
+    organisationGeneralSettings: {
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+    auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
+    location: {
+      findFirst: jest.fn().mockResolvedValue({ name: 'Allfor Care Hounslow' }),
+    },
     scheduleArea: { findFirst: jest.fn().mockResolvedValue({ phone: '020 8898 2867' }) },
     $transaction: jest.fn((fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
   };

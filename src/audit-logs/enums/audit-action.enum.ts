@@ -191,6 +191,9 @@ export enum AuditAction {
   VISIT_RESET_SETTINGS_CHANGED = 'visit_reset_settings_changed',
   /** SET-2: a General setting that controls who can sign in or see what was changed (inspector login, family portal...). */
   ACCESS_SETTINGS_CHANGED = 'access_settings_changed',
+  /** SET-2: the office let a carer sign in outside shift times (or ended that). */
+  SHIFT_LOGIN_OVERRIDE_SET = 'shift_login_override_set',
+  SHIFT_LOGIN_OVERRIDE_CLEARED = 'shift_login_override_cleared',
   SERVICE_USER_INITIAL_ASSESSMENT_UPDATED = 'service_user_initial_assessment_updated',
   INITIAL_ASSESSMENT_TEMPLATE_CREATED = 'initial_assessment_template_created',
   INITIAL_ASSESSMENT_TEMPLATE_UPDATED = 'initial_assessment_template_updated',

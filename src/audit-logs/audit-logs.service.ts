@@ -160,13 +160,15 @@ export type LogExportParams = {
 /**
  * switched_off: sign-in for this kind of account is switched off in General settings (SET-2).
  * emergency_lockdown: General settings › Emergency lockdown is on (SET-2).
+ * outside_shift_times: General settings › Restrict login to shift times refused a Care app sign-in (SET-2).
  */
 export type FailedLoginReason =
   | 'unknown_user'
   | 'bad_password'
   | 'inactive'
   | 'switched_off'
-  | 'emergency_lockdown';
+  | 'emergency_lockdown'
+  | 'outside_shift_times';
 
 const FAILED_LOGIN_HISTORY_REASON: Record<FailedLoginReason, string> = {
   unknown_user: 'Unknown user',
@@ -174,6 +176,7 @@ const FAILED_LOGIN_HISTORY_REASON: Record<FailedLoginReason, string> = {
   inactive: 'Inactive account',
   switched_off: 'Sign-in switched off in General settings',
   emergency_lockdown: 'Emergency lockdown is on',
+  outside_shift_times: 'Outside shift times',
 };
 
 export type LogFailedLoginParams = {
@@ -195,6 +198,8 @@ export type LogFailedLoginParams = {
   userAgent?: string | null;
   /** Extra non-secret context kept on the security event / audit row. */
   metadata?: Record<string, unknown>;
+  /** Non-sensitive detail also kept on the audit entry, for office staff (e.g. why a Care app sign-in was refused). */
+  auditMetadata?: Record<string, unknown>;
 };
 
 @Injectable()
@@ -441,6 +446,7 @@ export class AuditLogsService {
           recordId: params.recordId,
           description: params.description,
           metadata: {
+            ...params.auditMetadata,
             [identifierKey]: identifier,
             reason: params.reason,
             channel: params.channel,

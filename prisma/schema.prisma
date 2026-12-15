@@ -1861,6 +1861,11 @@ model EmployeePortalAccount {
   approvalDecidedAt   DateTime?
   approvalDecidedById String?                   @db.Uuid
   approvalNote        String?                   @db.Text
+  /// SET-2: the office lets this carer sign in outside their shift times until then (Restrict login to shift
+  /// times). Who set it and why are also in the audit log (shift_login_override_set).
+  shiftLoginOverrideUntil  DateTime?
+  shiftLoginOverrideById   String?   @db.Uuid
+  shiftLoginOverrideReason String?   @db.Text
 
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt

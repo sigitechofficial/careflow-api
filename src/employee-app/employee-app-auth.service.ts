@@ -33,6 +33,11 @@ import {
   loadLockdown,
   lockdownException,
 } from '../auth/sign-in-sessions/emergency-lockdown';
+import {
+  decideShiftLogin,
+  OUTSIDE_SHIFT_CODE,
+  shiftRefusalMetadata,
+} from './shift-login-window';
 
 @Injectable()
 export class EmployeeAppAuthService {
@@ -148,6 +153,28 @@ export class EmployeeAppAuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
+    // SET-2: General settings › Restrict login to shift times (the office can let one carer in for a while).
+    const outsideShift = await this.shiftLoginRefusal(row.id, row.employeeId);
+    if (outsideShift) {
+      await this.auditLogs.logFailedLogin({
+        channel: 'employee_app',
+        reason: 'outside_shift_times',
+        identifier: dto.email.trim().toLowerCase(),
+        recordType: 'EmployeePortalAccount',
+        recordId: row.id,
+        description: `Failed employee app login — outside shift times (${outsideShift.reason})`,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: shiftRefusalMetadata(row.id, outsideShift),
+        auditMetadata: shiftRefusalMetadata(row.id, outsideShift),
+      });
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: OUTSIDE_SHIFT_CODE,
+        message: outsideShift.message,
+      });
+    }
+
     // This phone's own sign-in. Over the organisation's Care app device limit, the oldest phone is signed out
     // (the newest sign-in always wins) and told why.
     const sessionId = this.sessions.newSessionId();
@@ -217,6 +244,27 @@ export class EmployeeAppAuthService {
     const row = await this.portalAccounts.findForRefresh(payload.sub);
     if (!row) throw new UnauthorizedException('Invalid refresh token');
     this.portalAccounts.assertLoginable(row);
+    // SET-2: Restrict login to shift times: renewal stops when the shift window closes.
+    const outsideShift = await this.shiftLoginRefusal(row.id, row.employee.id);
+    if (outsideShift) {
+      await this.auditLogs.logFailedLogin({
+        channel: 'employee_app',
+        reason: 'outside_shift_times',
+        identifier: row.email,
+        recordType: 'EmployeePortalAccount',
+        recordId: row.id,
+        description: `Employee app renewal refused — outside shift times (${outsideShift.reason})`,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: shiftRefusalMetadata(row.id, outsideShift),
+        auditMetadata: shiftRefusalMetadata(row.id, outsideShift),
+      });
+      throw new UnauthorizedException({
+        statusCode: 401,
+        code: OUTSIDE_SHIFT_CODE,
+        message: outsideShift.message,
+      });
+    }
 
     let tokens: { accessToken: string; refreshToken: string };
     if (payload.sid) {
@@ -329,6 +377,39 @@ export class EmployeeAppAuthService {
   }
 
   /** Tokens for one signed-in phone (sid: the AuthSession), checked on every request and renewal. */
+  /**
+   * SET-2: General settings › Restrict login to shift times, with the office's per-carer override
+   * (EmployeePortalAccount.shiftLoginOverrideUntil). Null when the carer may sign in now.
+   */
+  private async shiftLoginRefusal(accountId: string, employeeId: string) {
+    const settings = await this.prisma.organisationGeneralSettings.findFirst({
+      select: {
+        restrictLoginToShiftTimes: true,
+        shiftAccessMinutesBefore: true,
+        shiftAccessMinutesAfter: true,
+      },
+    });
+    if (!settings?.restrictLoginToShiftTimes) return null;
+    const now = new Date();
+    const account = await this.prisma.employeePortalAccount.findUnique({
+      where: { id: accountId },
+      select: { shiftLoginOverrideUntil: true },
+    });
+    if (
+      account?.shiftLoginOverrideUntil &&
+      account.shiftLoginOverrideUntil > now
+    )
+      return null;
+    const decision = await decideShiftLogin(this.prisma, {
+      employeeId,
+      now,
+      timeZone: await this.orgSettings.getOperationalTimezone(),
+      minutesBefore: settings.shiftAccessMinutesBefore,
+      minutesAfter: settings.shiftAccessMinutesAfter,
+    });
+    return decision.allowed ? null : decision;
+  }
+
   private async issueTokens(accountId: string, sessionId: string) {
     const accessToken = await this.jwtService.signAsync({ sub: accountId, typ: 'emp', sid: sessionId });
 

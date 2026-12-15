@@ -42,7 +42,12 @@ import {
 } from './staff-access.util';
 import { FcmPushService } from '../notifications/fcm-push.service';
 import { signedOutCode } from '../auth/sign-in-sessions/sign-in-sessions.service';
-import { SYSTEM_ROLE, isSuperAdmin, systemKeysOf } from '../common/auth/system-roles';
+import {
+  SYSTEM_ROLE,
+  isSuperAdmin,
+  systemKeysOf,
+} from '../common/auth/system-roles';
+import { shiftLoginStatus } from '../employee-app/shift-login-window';
 
 const employeeSelect = {
   id: true,
@@ -69,6 +74,8 @@ const employeeSelect = {
       userId: true,
       lastLoginAt: true,
       approvalStatus: true,
+      shiftLoginOverrideUntil: true,
+      shiftLoginOverrideReason: true,
     },
   },
 } satisfies Prisma.EmployeeSelect;
@@ -113,6 +120,8 @@ export type SignInAccessStatus = {
     lastSignInAt: string | null;
     signedInDevices: number;
     linkSentAt: string | null;
+    /** SET-2: General settings › Restrict login to shift times for this carer (null: no Care app account). */
+    shiftLogin: Awaited<ReturnType<typeof shiftLoginStatus>> | null;
   };
   /** Both exist and share one password (set together, kept in step). */
   onePassword: boolean;
@@ -803,6 +812,7 @@ export class StaffAccessService {
         lastSignInAt: appSessions[0]?.createdAt.toISOString() ?? portal?.lastLoginAt?.toISOString() ?? null,
         signedInDevices: live(appSessions),
         linkSentAt: appLink?.createdAt.toISOString() ?? null,
+        shiftLogin: portal ? await shiftLoginStatus(this.prisma, portal) : null,
       },
       onePassword: Boolean(user && portal && portal.userId === user.id),
       canManageWebsite: Boolean(actor.permissions?.includes('users.create')),
