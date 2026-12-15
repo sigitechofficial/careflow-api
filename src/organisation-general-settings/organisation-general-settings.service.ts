@@ -15,6 +15,7 @@ import {
   visitResetPolicyFromRow,
   type VisitResetPolicy,
 } from './visit-reset-settings.util';
+import { generalSettingsFieldStatus } from './general-settings-status';
 import { hasAnyCheckInMethodEnabled } from '../employee-app/employee-app-check-in-methods.util';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -393,6 +394,8 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     appSettings: parseOrganisationAppSettings(row),
     privacySettings: parseOrganisationPrivacySettings(row),
     employeeVisaTypes: parseEmployeeVisaTypes(row.employeeVisaTypes),
+    /** SET-2: LIVE or COMING_SOON per column; the office screens disable Coming soon controls. */
+    fieldStatus: generalSettingsFieldStatus(),
     updatedAt: toIso(row.updatedAt),
   };
 }
