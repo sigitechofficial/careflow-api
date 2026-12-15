@@ -3,6 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { TextMessageService } from '../text-messages/text-message.service';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { resolveManagerUserIds } from '../notifications/resolve-manager-recipients';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 
 /** How each outside channel is set up, for ECM health and the settings page (D6: never pretend to send). */
 export type OfficeAlertChannelStatus = {
@@ -28,6 +31,7 @@ export class OfficeAlertDeliveryService {
     @Optional() private readonly mail?: MailService,
     @Optional() private readonly text?: TextMessageService,
     @Optional() private readonly config?: ConfigService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
 
   channelStatus(): OfficeAlertChannelStatus {
@@ -130,15 +134,54 @@ export class OfficeAlertDeliveryService {
     return [...new Set(ordered.map((s) => s.employeeId))];
   }
 
-  /** Texts whoever is on call for the branch. */
+  /**
+   * OC-1: who is texted when nobody is on call (Care policies › If nobody is on call, text):
+   * the Registered Manager, or them and the branch's managers, as staff records with a mobile.
+   * Office accounts carry no phone number: the person's staff record is found through their
+   * Care app account.
+   */
+  private async fallbackEmployeeIds(
+    locationId: string | null,
+  ): Promise<{ employeeIds: string[]; who: string | null }> {
+    const mode = this.carePolicies
+      ? await this.carePolicies.value<string>('ON_CALL_FALLBACK_TEXT', { locationId })
+      : 'NOBODY';
+    if (mode === 'NOBODY') return { employeeIds: [], who: null };
+    const roleKeys =
+      mode === 'MANAGERS'
+        ? [SYSTEM_ROLE.REGISTERED_MANAGER, SYSTEM_ROLE.MANAGER]
+        : [SYSTEM_ROLE.REGISTERED_MANAGER];
+    const who = mode === 'MANAGERS' ? 'the Registered Manager and managers' : 'the Registered Manager';
+    const userIds = await resolveManagerUserIds(this.prisma as never, { locationId, roleKeys });
+    if (!userIds.length) return { employeeIds: [], who };
+    const accounts = await this.prisma.employeePortalAccount.findMany({
+      where: { userId: { in: userIds } },
+      select: { employeeId: true },
+    });
+    return { employeeIds: [...new Set(accounts.map((a) => a.employeeId))], who };
+  }
+
+  /** Texts whoever is on call for the branch; when nobody is, the fallback people (OC-1). */
   async textOnCall(
     locationId: string | null,
     body: string,
   ): Promise<OfficeAlertSendOutcome> {
     if (!this.text) return { sent: 0, skipped: 'Texts are not available' };
-    const employeeIds = await this.onCallEmployeeIds(locationId);
-    if (!employeeIds.length)
-      return { sent: 0, skipped: 'Nobody is on call for this branch now' };
+    let employeeIds = await this.onCallEmployeeIds(locationId);
+    let fallbackWho: string | null = null;
+    if (!employeeIds.length) {
+      const fallback = await this.fallbackEmployeeIds(locationId);
+      if (!fallback.who)
+        return { sent: 0, skipped: 'Nobody is on call for this branch now' };
+      if (!fallback.employeeIds.length)
+        return {
+          sent: 0,
+          skipped: `Nobody is on call, and ${fallback.who} could not be texted (no office account linked to a staff record)`,
+        };
+      employeeIds = fallback.employeeIds;
+      fallbackWho = fallback.who;
+      body = `Nobody is on call. ${body}`.slice(0, 480);
+    }
     const people = await this.prisma.employeePersonalDetail.findMany({
       where: { employeeId: { in: employeeIds } },
       select: { mobileTelephone: true },
@@ -151,7 +194,12 @@ export class OfficeAlertDeliveryService {
       ),
     ];
     if (!numbers.length)
-      return { sent: 0, skipped: 'The on-call person has no mobile number' };
+      return {
+        sent: 0,
+        skipped: fallbackWho
+          ? `Nobody is on call, and ${fallbackWho} has no mobile number on their staff record`
+          : 'The on-call person has no mobile number',
+      };
     let sent = 0;
     let lastReason: string | null = null;
     for (const to of numbers) {

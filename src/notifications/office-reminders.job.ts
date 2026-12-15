@@ -14,7 +14,15 @@ import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from './notifications.service';
 import { VisitAlertsService, VISIT_SUBJECT } from './visit-alerts.service';
 import { visitAlertTitle, visitWhen } from './visit-alert-text.util';
-import { CQC_DEADLINE_KIND, MEDICATION_DOSE_NO_VISIT_KIND, VISIT_UNALLOCATED_KIND, kindConfigNumber } from './notification-kinds';
+import {
+  CQC_DEADLINE_KIND,
+  MEDICATION_DOSE_NO_VISIT_KIND,
+  ON_CALL_COVER_GAP_KIND,
+  VISIT_UNALLOCATED_KIND,
+  kindConfigNumber,
+} from './notification-kinds';
+import { OnCallCoverService } from '../on-call/on-call-cover.service';
+import { SYSTEM_ROLE } from '../common/auth/system-roles';
 import { clientDisplayName } from './visit-alert-text.util';
 import { assessVisitCoverage } from '../medication-schedules/medication-visit-coverage.util';
 import { resolveManagerUserIds } from './resolve-manager-recipients';
@@ -56,6 +64,7 @@ export class OfficeRemindersJob {
     @Optional() private readonly visitAlerts?: VisitAlertsService,
     @Optional() private readonly calendar?: ServiceUserCalendarNotificationHook,
     @Optional() private readonly jobRunner?: JobRunner,
+    @Optional() private readonly onCallCover?: OnCallCoverService,
   ) {}
 
   @Cron('*/5 * * * *', { timeZone: 'UTC' })
@@ -82,7 +91,15 @@ export class OfficeRemindersJob {
             return null;
           })
         : null;
-    return jobSuccess({ calendar, unallocated, cqc, doseCoverage });
+    // Hourly too: on-call gaps change only when shifts or the settings change.
+    const onCallGaps =
+      now.getUTCMinutes() < 5
+        ? await this.onCallCoverGaps(now).catch((e) => {
+            this.logger.warn(`On-call cover alerts failed: ${String(e)}`);
+            return null;
+          })
+        : null;
+    return jobSuccess({ calendar, unallocated, cqc, doseCoverage, onCallGaps });
   }
 
   /** Visits starting soon with nobody allocated: one alert per visit and start time, to its branch's office. */
@@ -242,6 +259,55 @@ export class OfficeRemindersJob {
           ? 'Recorded as given by the family or the person'
           : 'Every dose time now falls in a visit';
       out.resolved += await this.notifications.resolve({ ids: [notificationId], reason });
+    }
+    return out;
+  }
+
+  /**
+   * OC-1: out-of-office hours in the coming days with no first-line on-call cover. One notice per
+   * branch and gap to the Registered Manager and managers of the branch; resolved once covered (or
+   * passed, or the warning is switched off in Care policies › On-call cover).
+   */
+  async onCallCoverGaps(now = new Date()): Promise<{ alerted: number; resolved: number }> {
+    const out = { alerted: 0, resolved: 0 };
+    if (!this.notifications || !this.onCallCover) return out;
+    const report = await this.onCallCover.gaps(null, now);
+    // Gaps come whole (real start and end), so a gap keeps its key from one check to the next.
+    const keyOf = (g: { locationId: string; from: Date; to: Date }) =>
+      `on-call-gap:${g.locationId}:${g.from.toISOString()}:${g.to.toISOString()}`;
+    const current = new Set(report.gaps.map(keyOf));
+    const open = await this.prisma.notification.findMany({
+      where: { kind: ON_CALL_COVER_GAP_KIND, resolvedAt: null },
+      select: { id: true, dedupeKey: true },
+      take: 1000,
+    });
+    const stale = open.filter((n) => !n.dedupeKey || !current.has(n.dedupeKey)).map((n) => n.id);
+    if (stale.length) out.resolved += await this.notifications.resolve({ ids: stale, reason: 'Covered or passed' });
+
+    if (!report.gaps.length || !(await this.notifications.isKindEnabled(ON_CALL_COVER_GAP_KIND))) return out;
+    const display = await (this.visitAlerts?.display() ?? Promise.resolve(null));
+    const when = (d: Date) => (display ? formatNotificationDateTime(d, display) : d.toISOString());
+    for (const gap of report.gaps) {
+      const recipients = await resolveManagerUserIds(this.prisma as never, {
+        locationId: gap.locationId,
+        roleKeys: [SYSTEM_ROLE.REGISTERED_MANAGER, SYSTEM_ROLE.MANAGER],
+      });
+      if (!recipients.length) continue;
+      const sent = await this.notifications.notifyUsers({
+        recipientUserIds: recipients,
+        type: NotificationType.SYSTEM_MESSAGE,
+        title: `No on-call cover: ${gap.locationName}`,
+        message: `Nobody is on call from ${when(gap.from)} to ${when(gap.to)}. A carer's SOS would reach nobody. Add an on-call shift.`,
+        module: NotificationModule.SYSTEM,
+        severity: NotificationSeverity.WARNING,
+        recordType: 'Location',
+        recordId: gap.locationId,
+        kind: ON_CALL_COVER_GAP_KIND,
+        subject: { type: 'Location', id: gap.locationId },
+        dedupeKey: keyOf(gap),
+        metadata: { href: '/on-call/rota', locationId: gap.locationId, from: gap.from.toISOString(), to: gap.to.toISOString() },
+      });
+      if (sent.id && !sent.deduped) out.alerted += 1;
     }
     return out;
   }

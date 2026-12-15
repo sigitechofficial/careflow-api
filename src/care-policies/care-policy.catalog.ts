@@ -44,7 +44,8 @@ export type CarePolicyGroup =
   | 'PAY'
   | 'ROTA'
   | 'STAFF'
-  | 'SERVICE_USERS';
+  | 'SERVICE_USERS'
+  | 'ON_CALL';
 
 export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   ALERTS: 'Alerts to the office',
@@ -57,6 +58,7 @@ export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   PAY: 'Pay and charges',
   STAFF: 'Staff records',
   SERVICE_USERS: 'Service user records',
+  ON_CALL: 'On-call cover',
 };
 
 export type CarePolicyOption = { value: string; label: string };
@@ -1791,6 +1793,100 @@ const absenceBookedVisits = choiceRule(
   'Choose ask, take off automatically or leave.',
 );
 
+/** OC-1: who is texted an office alert (SOS, safety) when nobody is on call for the branch. */
+export const ON_CALL_FALLBACK_OPTIONS: CarePolicyOption[] = [
+  { value: 'REGISTERED_MANAGER', label: 'The Registered Manager' },
+  { value: 'MANAGERS', label: 'The Registered Manager and managers of the branch' },
+  { value: 'NOBODY', label: 'Nobody (the alert is only on screen and by email)' },
+];
+
+const onCallFallbackText = choiceRule(
+  {
+    key: 'ON_CALL_FALLBACK_TEXT',
+    group: 'ON_CALL',
+    label: 'If nobody is on call, text',
+    description:
+      "Office alert texts (for example a carer's SOS) go to whoever is on call for the branch. When nobody is, they go to these people instead, at the mobile number on their staff record (their office account must be linked to a staff record through the Care app).",
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'REGISTERED_MANAGER',
+    decision: 'OC-1 (admin findings, 14 Dec 2026)',
+    options: ON_CALL_FALLBACK_OPTIONS,
+  },
+  'Choose who is texted.',
+);
+
+const onCallGapWarningDays = wholeNumberRule(
+  {
+    key: 'ON_CALL_GAP_WARNING_DAYS',
+    group: 'ON_CALL',
+    label: 'Warn when on-call cover is missing',
+    description:
+      'Out-of-office hours with no first-line on-call shift in the coming days are shown on the On-call rota and on Home, and the Registered Manager and managers are told once for each gap. Switch off if the office covers its own phones.',
+    levels: ['ORGANISATION'],
+    default: 7,
+    min: 1,
+    max: 28,
+    unit: 'days ahead',
+    allowOff: true,
+    decision: 'OC-1 (admin findings, 14 Dec 2026)',
+  },
+  'a number of days',
+);
+
+const onCallOfficeOpens = wholeNumberRule(
+  {
+    key: 'ON_CALL_OFFICE_OPENS',
+    group: 'ON_CALL',
+    label: 'Office opens at (hour)',
+    description:
+      "With the closing hour, sets the out-of-office hours that need on-call cover, in the organisation's time zone. 9 means 09:00.",
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 9,
+    min: 0,
+    max: 23,
+    unit: "o'clock",
+    allowOff: false,
+    decision: 'OC-1 (admin findings, 14 Dec 2026)',
+  },
+  'an hour from 0 to 23',
+);
+
+const onCallOfficeCloses = wholeNumberRule(
+  {
+    key: 'ON_CALL_OFFICE_CLOSES',
+    group: 'ON_CALL',
+    label: 'Office closes at (hour)',
+    description: 'The office is out of hours from this hour until it opens the next day. 17 means 17:00.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 17,
+    min: 1,
+    max: 24,
+    unit: "o'clock",
+    allowOff: false,
+    decision: 'OC-1 (admin findings, 14 Dec 2026)',
+  },
+  'an hour from 1 to 24',
+);
+
+export const ON_CALL_WEEKEND_OPTIONS: CarePolicyOption[] = [
+  { value: 'CLOSED', label: 'Closed: weekends need on-call cover all day' },
+  { value: 'OPEN', label: 'Open the same hours as weekdays' },
+];
+
+const onCallWeekendOffice = choiceRule(
+  {
+    key: 'ON_CALL_WEEKEND_OFFICE',
+    group: 'ON_CALL',
+    label: 'Office at weekends',
+    description: 'Whether Saturdays and Sundays count as out of hours all day.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'CLOSED',
+    decision: 'OC-1 (admin findings, 14 Dec 2026)',
+    options: ON_CALL_WEEKEND_OPTIONS,
+  },
+  'Choose open or closed.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
@@ -1845,6 +1941,11 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   serviceUserDuplicateNhs,
   absenceOverlap,
   absenceBookedVisits,
+  onCallFallbackText,
+  onCallGapWarningDays,
+  onCallOfficeOpens,
+  onCallOfficeCloses,
+  onCallWeekendOffice,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));
