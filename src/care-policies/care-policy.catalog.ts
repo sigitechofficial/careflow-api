@@ -1747,6 +1747,50 @@ const serviceUserDuplicateNhs = choiceRule(
   'Choose warn or refuse.',
 );
 
+/** AB-1: two absence records for the same person over the same time. */
+export const ABSENCE_OVERLAP_OPTIONS: CarePolicyOption[] = [
+  { value: 'WARN', label: 'Warn, and let the office save anyway or replace the overlapping part' },
+  { value: 'REFUSE', label: 'Refuse: the office must replace the overlapping part or change the dates' },
+  { value: 'ALLOW', label: 'Allow overlaps without asking' },
+];
+
+const absenceOverlap = choiceRule(
+  {
+    key: 'ABSENCE_OVERLAP',
+    group: 'STAFF',
+    label: 'Overlapping absences',
+    description:
+      'Checked when an absence is recorded or its dates are changed. Overlapping records are counted twice in totals, holiday balance, pay items and the UKVI continuous-days count. "Replace the overlapping part" shortens or splits the earlier record (for example sickness during a holiday, which staff can take back as holiday). A record made from a holiday booking is changed on the holiday instead.',
+    levels: ['ORGANISATION'],
+    default: 'WARN',
+    decision: 'AB-1 (admin findings, 14 Dec 2026)',
+    options: ABSENCE_OVERLAP_OPTIONS,
+  },
+  'Choose warn, refuse or allow.',
+);
+
+/** AB-2: visits the person is booked on during a new absence. */
+export const ABSENCE_BOOKED_VISITS_OPTIONS: CarePolicyOption[] = [
+  { value: 'ASK', label: 'Ask the office whether to take them off their visits' },
+  { value: 'UNASSIGN', label: 'Take them off their visits automatically' },
+  { value: 'LEAVE', label: 'Leave their visits as they are' },
+];
+
+const absenceBookedVisits = choiceRule(
+  {
+    key: 'ABSENCE_BOOKED_VISITS',
+    group: 'STAFF',
+    label: 'When an absence is recorded',
+    description:
+      'What happens to visits the person is booked on during the absence (the exact times recorded). Visits they are taken off show as needing a carer on the rota, and the carer is told in the app. Visits already started, finished or cancelled are never changed.',
+    levels: ['ORGANISATION'],
+    default: 'ASK',
+    decision: 'AB-2 (admin findings, 14 Dec 2026)',
+    options: ABSENCE_BOOKED_VISITS_OPTIONS,
+  },
+  'Choose ask, take off automatically or leave.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
@@ -1799,6 +1843,8 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   carerNotificationRetentionDays,
   employeeDuplicateNi,
   serviceUserDuplicateNhs,
+  absenceOverlap,
+  absenceBookedVisits,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

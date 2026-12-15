@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -8,12 +9,22 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { ScheduleLifecycleImpactService } from '../schedule-lifecycle-impact/schedule-lifecycle-impact.service';
+import type { ScheduleImpactResult } from '../schedule-lifecycle-impact/schedule-lifecycle-impact.util';
+import {
+  describeAbsenceReplacement,
+  planAbsenceReplacement,
+  type AbsenceReplacement,
+} from './absence-overlap.util';
 import { resolveEnterpriseVisaMeta } from '../organisation-general-settings/employee-visa-catalog.constants';
 import {
   MAX_PARENTAL_LEAVE_WEEKS,
   PARENTAL_LEAVE_TYPES,
 } from './dto/employee-absence.dto';
 import type {
+  AbsenceBookedVisitChoice,
+  AbsenceOverlapResolution,
   CreateEmployeeAbsenceDto,
   ListEmployeeAbsencesQueryDto,
   UpdateEmployeeAbsenceDto,
@@ -48,6 +59,11 @@ function addWorkingDays(start: Date, workingDays: number): Date {
     if (dow !== 0 && dow !== 6) remaining -= 1;
   }
   return d;
+}
+
+/** Office reference shown on the Absences page, e.g. ABS-0001. */
+function absenceRef(recordNo: number): string {
+  return `ABS-${String(recordNo).padStart(4, '0')}`;
 }
 
 function isoDate(d: Date | null | undefined): string | null {
@@ -97,6 +113,8 @@ export class EmployeeAbsencesService {
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly carePolicies: CarePolicyService,
+    private readonly scheduleImpact: ScheduleLifecycleImpactService,
     @Optional() private readonly mail?: MailService,
   ) {}
 
@@ -157,7 +175,7 @@ export class EmployeeAbsencesService {
 
     return {
       id: record.id,
-      recordId: `ABS-${String(record.recordNo).padStart(4, '0')}`,
+      recordId: absenceRef(record.recordNo),
       recordNo: record.recordNo,
       employeeId: record.employeeId,
       holidayId: record.holidayId,
@@ -333,8 +351,12 @@ export class EmployeeAbsencesService {
     if (!employee) throw new NotFoundException('Employee not found');
     const { from, to } = EmployeeAbsencesService.parseSpan(dto.fromDateTime, dto.toDateTime);
     EmployeeAbsencesService.enforceParentalLeaveCap(dto.absenceType, from, to);
+    const replacements = await this.checkOverlaps(dto.employeeId, { from, to }, null, dto.overlapResolution);
+    const unassignVisits = await this.checkBookedVisits(dto.employeeId, { from, to }, dto.bookedVisits);
 
-    const record = await this.prisma.employeeAbsenceRecord.create({
+    const { record, scheduleImpact } = await this.prisma.$transaction(async (tx) => {
+      await this.applyReplacements(tx, userId, replacements);
+      const created = await tx.employeeAbsenceRecord.create({
       data: {
         employeeId: dto.employeeId,
         absenceType: dto.absenceType,
@@ -366,12 +388,183 @@ export class EmployeeAbsencesService {
       },
       include: EMPLOYEE_INCLUDE,
     });
+      const impact = unassignVisits
+        ? await this.unassignVisits(tx, userId, dto.employeeId, { from, to }, dto.absenceType)
+        : undefined;
+      return { record: created, scheduleImpact: impact };
+    });
 
     if (dto.notifyByEmail) {
       await this.notifyCarerByEmail(employee.personalDetail, dto.absenceType, from, to, dto.notes);
     }
 
-    return { data: this.serialize(record) };
+    return {
+      data: this.serialize(record),
+      // In meta: the response wrapper keeps only data, message and meta.
+      meta: {
+        ...(replacements.length ? { overlapsReplaced: replacements.length } : {}),
+        ...(scheduleImpact ? { scheduleImpact } : {}),
+      },
+    };
+  }
+
+  /**
+   * AB-1: other absences of the same person over this time (Care policies › Overlapping absences).
+   * Returns the changes to make to them when the office chose to replace the overlapping part;
+   * otherwise refuses with the overlapping records so the office can choose.
+   */
+  private async checkOverlaps(
+    employeeId: string,
+    span: { from: Date; to: Date },
+    excludeId: string | null,
+    resolution: AbsenceOverlapResolution | undefined,
+  ): Promise<AbsenceReplacement[]> {
+    const overlapping = await this.prisma.employeeAbsenceRecord.findMany({
+      where: {
+        employeeId,
+        deletedAt: null,
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+        fromDateTime: { lt: span.to },
+        toDateTime: { gt: span.from },
+      },
+      orderBy: { fromDateTime: 'asc' },
+      select: { id: true, recordNo: true, absenceType: true, fromDateTime: true, toDateTime: true, holidayId: true },
+    });
+    if (!overlapping.length) return [];
+    const mode = await this.carePolicies.value<string>('ABSENCE_OVERLAP');
+    const incoming = { fromDateTime: span.from, toDateTime: span.to };
+    const plans = overlapping.map((row) => ({ row, change: planAbsenceReplacement(incoming, row)! }));
+    const fromHoliday = overlapping.filter((row) => row.holidayId);
+
+    if (resolution === 'REPLACE') {
+      if (fromHoliday.length) {
+        throw new ConflictException({
+          code: 'ABSENCE_OVERLAP_HOLIDAY',
+          message: `${fromHoliday.map((r) => absenceRef(r.recordNo)).join(', ')} comes from a holiday booking. Change the dates on the holiday first, then record this absence.`,
+        });
+      }
+      return plans.map((p) => p.change);
+    }
+    if (mode === 'ALLOW') return [];
+    if (resolution === 'SAVE_ANYWAY' && mode === 'WARN') return [];
+
+    const canSaveAnyway = mode === 'WARN';
+    throw new ConflictException({
+      code: 'ABSENCE_OVERLAP',
+      message: canSaveAnyway
+        ? 'This overlaps another absence for the same person. Both would count in totals, holiday balance and pay.'
+        : 'This overlaps another absence for the same person. Replace the overlapping part or change the dates.',
+      mode,
+      canSaveAnyway,
+      canReplace: fromHoliday.length === 0,
+      overlaps: plans.map(({ row, change }) => ({
+        id: row.id,
+        recordId: absenceRef(row.recordNo),
+        absenceType: row.absenceType,
+        fromDateTime: row.fromDateTime.toISOString(),
+        toDateTime: row.toDateTime.toISOString(),
+        fromHoliday: Boolean(row.holidayId),
+        ifReplaced: describeAbsenceReplacement(change),
+      })),
+    });
+  }
+
+  private async applyReplacements(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    replacements: AbsenceReplacement[],
+  ): Promise<void> {
+    for (const change of replacements) {
+      if (change.kind === 'REMOVE') {
+        await tx.employeeAbsenceRecord.update({
+          where: { id: change.id },
+          data: { deletedAt: new Date(), isActive: false, updatedById: userId },
+        });
+      } else if (change.kind === 'TRIM_END') {
+        await tx.employeeAbsenceRecord.update({
+          where: { id: change.id },
+          data: { toDateTime: change.toDateTime, updatedById: userId },
+        });
+      } else if (change.kind === 'TRIM_START') {
+        await tx.employeeAbsenceRecord.update({
+          where: { id: change.id },
+          data: { fromDateTime: change.fromDateTime, updatedById: userId },
+        });
+      } else {
+        const original = await tx.employeeAbsenceRecord.update({
+          where: { id: change.id },
+          data: { toDateTime: change.toDateTime, updatedById: userId },
+        });
+        const {
+          id: _id,
+          recordNo: _recordNo,
+          holidayId: _holidayId,
+          createdAt: _createdAt,
+          updatedAt: _updatedAt,
+          ...copy
+        } = original;
+        await tx.employeeAbsenceRecord.create({
+          data: {
+            ...copy,
+            fromDateTime: change.secondPart.fromDateTime,
+            toDateTime: change.secondPart.toDateTime,
+            createdById: userId,
+            updatedById: userId,
+          },
+        });
+      }
+    }
+  }
+
+  /**
+   * AB-2: visits the person is booked on during the absence (Care policies › When an absence is
+   * recorded). Returns whether to take them off; when the office must choose, refuses with the visits.
+   */
+  private async checkBookedVisits(
+    employeeId: string,
+    span: { from: Date; to: Date },
+    choice: AbsenceBookedVisitChoice | undefined,
+  ): Promise<boolean> {
+    const mode = await this.carePolicies.value<string>('ABSENCE_BOOKED_VISITS');
+    if (mode === 'LEAVE' || choice === 'KEEP') return false;
+    if (mode === 'UNASSIGN' || choice === 'UNASSIGN') return true;
+    const booked = await this.scheduleImpact.previewEmployeeVisitsInWindow({ employeeId, ...span });
+    if (booked.total === 0) return false;
+    throw new ConflictException({
+      code: 'ABSENCE_HAS_BOOKED_VISITS',
+      message: `They are booked on ${booked.total} visit${booked.total === 1 ? '' : 's'} during this absence. Take them off, or keep the visits as they are?`,
+      total: booked.total,
+      visits: booked.visits.map((v) => ({
+        scheduledJobId: v.scheduledJobId,
+        jobName: v.jobName,
+        serviceUserName: v.serviceUserName,
+        start: v.start.toISOString(),
+        end: v.end?.toISOString() ?? null,
+      })),
+    });
+  }
+
+  private unassignVisits(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    employeeId: string,
+    span: { from: Date; to: Date },
+    absenceType: string,
+  ): Promise<ScheduleImpactResult> {
+    return this.scheduleImpact.unallocateEmployeeJobsInRange(
+      userId,
+      {
+        employeeId,
+        fromDate: span.from,
+        toDate: span.to,
+        reason: `Absence: ${absenceType}`,
+        source: 'employee_absence',
+        // Absences have real start and end times: only visits in that window are affected.
+        exactWindow: true,
+      },
+      undefined,
+      tx,
+    );
   }
 
   /** Best-effort email to the carer that an absence was recorded. Never fails the create. */
@@ -449,6 +642,15 @@ export class EmployeeAbsencesService {
       from,
       to,
     );
+    const spanChanged =
+      from.getTime() !== existing.fromDateTime.getTime() || to.getTime() !== existing.toDateTime.getTime();
+    // Overlaps and booked visits are checked only when the dates change (AB-1, AB-2).
+    const replacements = spanChanged
+      ? await this.checkOverlaps(existing.employeeId, { from, to }, id, dto.overlapResolution)
+      : [];
+    const unassignVisits = spanChanged
+      ? await this.checkBookedVisits(existing.employeeId, { from, to }, dto.bookedVisits)
+      : false;
 
     const data: Prisma.EmployeeAbsenceRecordUncheckedUpdateInput = {
       fromDateTime: from,
@@ -492,12 +694,26 @@ export class EmployeeAbsencesService {
       data.nextReviewDate = EmployeeAbsencesService.optionalDate(dto.nextReviewDate);
     }
 
-    const record = await this.prisma.employeeAbsenceRecord.update({
-      where: { id },
-      data,
-      include: EMPLOYEE_INCLUDE,
+    const { record, scheduleImpact } = await this.prisma.$transaction(async (tx) => {
+      await this.applyReplacements(tx, userId, replacements);
+      const updated = await tx.employeeAbsenceRecord.update({
+        where: { id },
+        data,
+        include: EMPLOYEE_INCLUDE,
+      });
+      const impact = unassignVisits
+        ? await this.unassignVisits(tx, userId, existing.employeeId, { from, to }, updated.absenceType)
+        : undefined;
+      return { record: updated, scheduleImpact: impact };
     });
-    return { data: this.serialize(record) };
+    return {
+      data: this.serialize(record),
+      // In meta: the response wrapper keeps only data, message and meta.
+      meta: {
+        ...(replacements.length ? { overlapsReplaced: replacements.length } : {}),
+        ...(scheduleImpact ? { scheduleImpact } : {}),
+      },
+    };
   }
 
   async remove(userId: string, id: string) {
