@@ -92,7 +92,9 @@ export const MANAGEMENT_OVERSIGHT_KEYS = [
  * - cqc_evidence.export: exporting the CQC evidence pack (and evidence PDFs/CSVs) for an inspector;
  * - policies.approve, policies.publish.
  * The seed never gives these to Manager (it only ever adds, so a Manager that already holds one on an
- * existing organisation keeps it until the office unticks it).
+ * existing organisation keeps it until the office unticks it). On existing organisations Manager
+ * keeps cqc_evidence.export (given since Dec 2026) and gets cqc_notifications.submit from migration
+ * 20270415000400, because it could record submissions before the key existed.
  */
 export const REGISTERED_MANAGER_ONLY_KEYS = [
   'incidents.view_highly_confidential',

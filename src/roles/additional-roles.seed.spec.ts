@@ -98,11 +98,12 @@ describe('management role baseline migration (R-1, R-2)', () => {
     );
   });
 
-  it('never gives Manager the new submit permission', () => {
+  it('keeps "Record submission" for every role that can manage notifications today (Manager included)', () => {
     const step2 = sql.slice(sql.indexOf('-- 2.'), sql.indexOf('-- 3.'));
+    expect(step2).toContain("'cqc_notifications.submit'");
     expect(step2).toContain("r.\"systemKey\" IN ('SUPER_ADMIN', 'ADMIN')");
-    expect(step2).toContain('r."systemKey" IS NULL');
-    expect(step2).not.toContain("'MANAGER'");
+    expect(step2).toMatch(/OR EXISTS \([\s\S]*xp\."key" = 'cqc_notifications\.manage'/);
+    expect(step2).not.toContain('"systemKey" IS NULL');
   });
 
   it('keeps the explicit-grant powers out of the Registered Manager, as the seed does', () => {
