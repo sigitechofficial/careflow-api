@@ -18,7 +18,10 @@ import { ChangePasswordDto } from './dto/change-password.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { TemporaryInspectorLoginDto } from './dto/temporary-inspector-login.dto';
 import { ServiceUserPortalLoginDto } from './dto/service-user-portal-login.dto';
-import { TemporaryInspectorsService } from '../temporary-inspectors/temporary-inspectors.service';
+import {
+  INSPECTOR_LOGIN_OFF_MESSAGE,
+  TemporaryInspectorsService,
+} from '../temporary-inspectors/temporary-inspectors.service';
 import { ServiceUserPortalAccountsService } from '../service-user-portal/service-user-portal-accounts.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import {
@@ -159,7 +162,26 @@ export class AuthService {
 
   async temporaryInspectorLogin(dto: TemporaryInspectorLoginDto, req: Request) {
     const meta = this.auditLogs.getRequestMeta(req);
-    const row = await this.temporaryInspectorsService.findByUsernameForLogin(dto.username);
+    // SET-2: General settings › Allow inspector login. Org-wide, so the message says nothing about the account.
+    if (!(await this.temporaryInspectorsService.isInspectorLoginAllowed())) {
+      await burnPasswordCompare(dto.password);
+      await this.auditLogs.logFailedLogin({
+        channel: 'temporary_inspector',
+        reason: 'switched_off',
+        identifier: dto.username.trim(),
+        identifierType: 'username',
+        recordType: 'TemporaryInspector',
+        description:
+          'Failed temporary inspector login — inspector login is switched off in General settings',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { username: dto.username.trim() },
+      });
+      throw new UnauthorizedException(INSPECTOR_LOGIN_OFF_MESSAGE);
+    }
+    const row = await this.temporaryInspectorsService.findByUsernameForLogin(
+      dto.username,
+    );
     if (!row) {
       await burnPasswordCompare(dto.password);
       await this.auditLogs.logFailedLogin({
@@ -343,6 +365,9 @@ export class AuthService {
       const ok = refreshTokenMatches(dto.refreshToken, row.refreshTokenHash);
       if (!ok) throw new UnauthorizedException('Invalid refresh token');
       this.temporaryInspectorsService.assertLoginable(row);
+      if (!(await this.temporaryInspectorsService.isInspectorLoginAllowed())) {
+        throw new UnauthorizedException(INSPECTOR_LOGIN_OFF_MESSAGE);
+      }
 
       const tokens = await this.issueTemporaryInspectorTokens(row.id);
       const refreshTokenHash = hashRefreshToken(tokens.refreshToken);

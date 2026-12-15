@@ -157,12 +157,18 @@ export type LogExportParams = {
   metadata?: unknown;
 };
 
-export type FailedLoginReason = 'unknown_user' | 'bad_password' | 'inactive';
+/** switched_off: sign-in for this kind of account is switched off in General settings (SET-2). */
+export type FailedLoginReason =
+  | 'unknown_user'
+  | 'bad_password'
+  | 'inactive'
+  | 'switched_off';
 
 const FAILED_LOGIN_HISTORY_REASON: Record<FailedLoginReason, string> = {
   unknown_user: 'Unknown user',
   bad_password: 'Invalid password',
   inactive: 'Inactive account',
+  switched_off: 'Sign-in switched off in General settings',
 };
 
 export type LogFailedLoginParams = {

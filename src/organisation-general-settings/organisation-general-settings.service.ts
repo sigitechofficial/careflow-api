@@ -253,6 +253,45 @@ type SettingsRow = {
   updatedAt: Date;
 };
 
+/**
+ * SET-2: settings that decide who can sign in or see what. Every change is audited (old and new values), so the
+ * office can see who switched a protection on or off and when.
+ */
+const ACCESS_AUDITED_COLUMNS = [
+  'optionalAllowInspectorLogin',
+  'optionalFamilyPortalEnabled',
+  'optionalFamilySharingAuthRequired',
+  'optionalFamilyShareAllActions',
+  'optionalFamilyShareCarePlans',
+  'optionalFamilyShareVisitInfo',
+  'privacySensitiveViewerRoles',
+  'restrictLoginToShiftTimes',
+  'shiftAccessMinutesBefore',
+  'shiftAccessMinutesAfter',
+  'preventCarerWebLogin',
+  'restrictCarerToAllocatedServiceUsers',
+  'criticalLockdownWebAccess',
+  'criticalLockdownCareAppAccess',
+  'appSettingPinCodeRequired',
+  'appSettingFingerprintLoginCareApp',
+] as const satisfies readonly (keyof SettingsRow)[];
+
+/** The access settings that differ between two rows, as old and new values. */
+export function accessSettingsChanges(before: SettingsRow, after: SettingsRow) {
+  const oldValues: Record<string, unknown> = {};
+  const newValues: Record<string, unknown> = {};
+  for (const column of ACCESS_AUDITED_COLUMNS) {
+    if (
+      JSON.stringify(before[column] ?? null) ===
+      JSON.stringify(after[column] ?? null)
+    )
+      continue;
+    oldValues[column] = before[column] ?? null;
+    newValues[column] = after[column] ?? null;
+  }
+  return Object.keys(newValues).length ? { oldValues, newValues } : null;
+}
+
 function toIso(updatedAt: Date | string): string {
   if (updatedAt instanceof Date) return updatedAt.toISOString();
   return new Date(updatedAt).toISOString();
@@ -913,6 +952,24 @@ export class OrganisationGeneralSettingsService {
             description: `Visit reset ${visitResetAfter.enabled ? 'allowed' : 'turned off'}; visits that started more than ${visitResetAfter.windowHours}h ago need the manager override`,
             oldValues: { domVisitResetEnabled: visitResetBefore.enabled, domVisitResetWindowHours: visitResetBefore.windowHours },
             newValues: { domVisitResetEnabled: visitResetAfter.enabled, domVisitResetWindowHours: visitResetAfter.windowHours },
+          });
+        }
+        // SET-2: who switched an access protection on or off, and when.
+        const accessChanges = accessSettingsChanges(
+          existing as SettingsRow,
+          updated as SettingsRow,
+        );
+        if (accessChanges) {
+          await this.audit.logAudit({
+            tx,
+            userId,
+            module: AuditModule.SETTINGS,
+            action: AuditAction.ACCESS_SETTINGS_CHANGED,
+            recordType: 'OrganisationGeneralSettings',
+            recordId: existing.id,
+            description: `Access settings changed: ${Object.keys(accessChanges.newValues).join(', ')}`,
+            oldValues: accessChanges.oldValues,
+            newValues: accessChanges.newValues,
           });
         }
         return updated;
