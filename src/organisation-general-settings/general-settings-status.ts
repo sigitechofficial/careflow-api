@@ -24,8 +24,6 @@ export const COMING_SOON_GENERAL_SETTINGS = [
   'shiftAccessMinutesAfter',
   'preventCarerWebLogin',
   'restrictCarerToAllocatedServiceUsers',
-  'criticalLockdownWebAccess',
-  'criticalLockdownCareAppAccess',
   'privacySensitiveViewerRoles',
   'appSettingPinCodeRequired',
   'appSettingFingerprintLoginCareApp',

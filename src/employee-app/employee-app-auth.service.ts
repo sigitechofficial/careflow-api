@@ -25,7 +25,14 @@ import { burnPasswordCompare } from '../common/utils/password.util';
 import type { EmployeeAppLoginDto, EmployeeAppRefreshDto } from './dto/employee-app-auth.dto';
 import { FcmPushService } from '../notifications/fcm-push.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { SignInSessionsService, signedOutException } from '../auth/sign-in-sessions/sign-in-sessions.service';
+import {
+  SignInSessionsService,
+  signedOutException,
+} from '../auth/sign-in-sessions/sign-in-sessions.service';
+import {
+  loadLockdown,
+  lockdownException,
+} from '../auth/sign-in-sessions/emergency-lockdown';
 
 @Injectable()
 export class EmployeeAppAuthService {
@@ -42,6 +49,21 @@ export class EmployeeAppAuthService {
 
   async login(dto: EmployeeAppLoginDto, req: Request) {
     const meta = this.auditLogs.getRequestMeta(req);
+    // SET-2: General settings › Emergency lockdown › Care app. Org-wide, so it says nothing about the account.
+    if ((await loadLockdown(this.prisma)).app) {
+      await burnPasswordCompare(dto.password);
+      await this.auditLogs.logFailedLogin({
+        channel: 'employee_app',
+        reason: 'emergency_lockdown',
+        identifier: dto.email.trim().toLowerCase(),
+        recordType: 'EmployeePortalAccount',
+        description: 'Failed employee app login — emergency lockdown is on',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { email: dto.email.trim().toLowerCase() },
+      });
+      throw lockdownException('app');
+    }
     const row = await this.portalAccounts.findByEmailForLogin(dto.email);
     if (!row) {
       // A Care app sign-up still waiting for (or refused) office approval: with the right password,
@@ -183,6 +205,8 @@ export class EmployeeAppAuthService {
     if (payload.typ !== 'emp') {
       throw new UnauthorizedException('Invalid refresh token');
     }
+    // SET-2: General settings › Emergency lockdown › Care app.
+    if ((await loadLockdown(this.prisma)).app) throw lockdownException('app');
 
     // A phone signed out by the office (suspension, app access off…) is told why, with a code (3 Dec 2026).
     if (payload.sid) {

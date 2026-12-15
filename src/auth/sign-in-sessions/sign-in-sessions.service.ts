@@ -12,7 +12,9 @@ export type SignInEndReason =
   | 'PASSWORD_CHANGED'
   | 'ACCOUNT_DISABLED'
   | 'ACCOUNT_SUSPENDED'
-  | 'ENDED_BY_OFFICE';
+  | 'ENDED_BY_OFFICE'
+  // SET-2: General settings › Emergency lockdown switched on.
+  | 'EMERGENCY_LOCKDOWN';
 
 /** Shown to the person on the device that was signed out (the API's 401 message; the apps show it on sign-in). */
 export const SIGNED_OUT_MESSAGES: Record<SignInEndReason, string> = {
@@ -23,6 +25,8 @@ export const SIGNED_OUT_MESSAGES: Record<SignInEndReason, string> = {
   ACCOUNT_DISABLED: 'You were signed out because this account was switched off.',
   ACCOUNT_SUSPENDED: 'Unfortunately your account is suspended. Please contact the office.',
   ENDED_BY_OFFICE: 'You were signed out by the office.',
+  EMERGENCY_LOCKDOWN:
+    'You were signed out because your organisation has switched on an emergency lockdown. Please contact the office.',
 };
 
 /**

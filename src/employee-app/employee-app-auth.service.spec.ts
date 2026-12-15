@@ -79,7 +79,10 @@ describe('EmployeeAppAuthService', () => {
       portalAccounts as never,
       fcm as never,
       {} as never,
-      {} as never,
+      // SET-2: no emergency lockdown.
+      {
+        organisationGeneralSettings: { findFirst: () => Promise.resolve(null) },
+      } as never,
       new SignInSessionsService(db as never),
     );
   });

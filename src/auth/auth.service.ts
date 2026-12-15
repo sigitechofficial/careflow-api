@@ -37,7 +37,15 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { SignInSessionsService, endAllSignInSessions } from './sign-in-sessions/sign-in-sessions.service';
 import { loadAccountEmailBranding, type AccountEmailBranding } from '../account-emails/account-email-branding';
-import { buildPasswordResetEmail, setPasswordLink } from '../account-emails/staff-account-emails.content';
+import {
+  buildPasswordResetEmail,
+  setPasswordLink,
+} from '../account-emails/staff-account-emails.content';
+import {
+  isUserLockdownWebExempt,
+  loadLockdown,
+  lockdownException,
+} from './sign-in-sessions/emergency-lockdown';
 
 export const PASSWORD_RESET_REQUESTED_MESSAGE =
   'If the email exists, a reset link will be sent';
@@ -129,6 +137,26 @@ export class AuthService {
         metadata: { email: user.email },
       });
       throw new UnauthorizedException('Invalid credentials');
+    }
+
+    // SET-2: General settings › Emergency lockdown › Web. Super Admins and Admins can still sign in.
+    if (
+      (await loadLockdown(this.prisma)).web &&
+      !(await isUserLockdownWebExempt(this.prisma, user.id))
+    ) {
+      await this.auditLogs.logFailedLogin({
+        channel: 'staff',
+        reason: 'emergency_lockdown',
+        identifier: dto.email,
+        userId: user.id,
+        recordType: 'User',
+        recordId: user.id,
+        description: 'Failed login — emergency lockdown is on',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { email: user.email },
+      });
+      throw lockdownException('web');
     }
 
     // This browser's own sign-in: others stay signed in, up to the organisation's device limit.
@@ -486,7 +514,15 @@ export class AuthService {
     }
 
     const user = await this.usersService.findById(payload.sub);
-    if (!user || !user.isActive || user.deletedAt) throw new UnauthorizedException('Invalid refresh token');
+    if (!user || !user.isActive || user.deletedAt)
+      throw new UnauthorizedException('Invalid refresh token');
+    // SET-2: General settings › Emergency lockdown › Web.
+    if (
+      (await loadLockdown(this.prisma)).web &&
+      !(await isUserLockdownWebExempt(this.prisma, user.id))
+    ) {
+      throw lockdownException('web');
+    }
 
     let tokens: { accessToken: string; refreshToken: string };
     if (payload.sid) {

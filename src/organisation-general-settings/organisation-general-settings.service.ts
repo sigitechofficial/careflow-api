@@ -90,6 +90,7 @@ import {
 } from '../common/utils/organisation-display-format.util';
 import { isSuperAdmin } from '../common/auth/system-roles';
 import { parseMarSettings, type MarDoseWindowMode } from './mar-settings.util';
+import { endSignInsForLockdown } from '../auth/sign-in-sessions/emergency-lockdown';
 
 const DEFAULT_SETTINGS_ID = '00000000-0000-4000-8000-000000000002';
 
@@ -960,6 +961,19 @@ export class OrganisationGeneralSettingsService {
           updated as SettingsRow,
         );
         if (accessChanges) {
+          // SET-2: Emergency lockdown switched on ends the sign-ins it covers (refresh tokens revoked).
+          const lockdownOn = {
+            web:
+              !existing.criticalLockdownWebAccess &&
+              updated.criticalLockdownWebAccess,
+            app:
+              !existing.criticalLockdownCareAppAccess &&
+              updated.criticalLockdownCareAppAccess,
+          };
+          const signInsEnded =
+            lockdownOn.web || lockdownOn.app
+              ? await endSignInsForLockdown(tx, lockdownOn)
+              : null;
           await this.audit.logAudit({
             tx,
             userId,
@@ -970,6 +984,9 @@ export class OrganisationGeneralSettingsService {
             description: `Access settings changed: ${Object.keys(accessChanges.newValues).join(', ')}`,
             oldValues: accessChanges.oldValues,
             newValues: accessChanges.newValues,
+            ...(signInsEnded
+              ? { metadata: { signInsEndedByLockdown: signInsEnded } }
+              : {}),
           });
         }
         return updated;
