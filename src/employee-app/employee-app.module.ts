@@ -48,6 +48,7 @@ import { PoliciesModule } from '../policies/policies.module';
 import { EmployeeAppPoliciesController } from './employee-app-policies.controller';
 import { CarePoliciesModule } from '../care-policies/care-policies.module';
 import { CareAlertsModule } from '../care-alerts/care-alerts.module';
+import { CarerCalendarEventsService } from './carer-calendar-events.service';
 
 @Module({
   imports: [
@@ -102,6 +103,7 @@ import { CareAlertsModule } from '../care-alerts/care-alerts.module';
     EmployeeAppHomeService,
     EmployeeAppScheduleService,
     EmployeeAppClientsService,
+    CarerCalendarEventsService,
     EmployeeAppIncidentsService,
     EmployeeAppClientDetailService,
     EmployeeAppAlertsService,

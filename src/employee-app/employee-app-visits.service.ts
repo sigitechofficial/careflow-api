@@ -388,6 +388,10 @@ import {
 import { visitPurposeForJob } from './visit-purpose.util';
 import { isFluidType, normaliseFluidRecord } from '../service-user-observations/observation-fluid.util';
 import { observationSnapshot } from '../service-user-observations/observation-correction.util';
+import {
+  CarerCalendarEventsService,
+  type CarerVisitEvents,
+} from './carer-calendar-events.service';
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
   AllocationStatus.ALLOCATED,
@@ -560,7 +564,53 @@ export class EmployeeAppVisitsService {
     private readonly obsEscalation: ObservationEscalationService,
     @Optional() private readonly carePolicies?: CarePolicyService,
     @Optional() private readonly careAlerts?: CareAlertService,
+    @Optional() private readonly carerEvents?: CarerCalendarEventsService,
   ) {}
+
+  /**
+   * SU events (P-E3): the person's calendar events on the visit day and coming up, as carers may see
+   * them. `duringVisit` uses this carer's planned time. Null when they can't be read (never blocks the visit).
+   */
+  private async loadServiceUserEvents(
+    ctx: Awaited<ReturnType<typeof this.loadJobForEmployee>>,
+    employeeId: string,
+  ): Promise<CarerVisitEvents | null> {
+    if (!this.carerEvents) return null;
+    const myAllocation = ctx.job.allocations.find(
+      (a) => a.employeeId === employeeId,
+    );
+    const window = resolveAllocationWindow(
+      myAllocation
+        ? {
+            scheduledStartDateTime: myAllocation.scheduledStartDateTime ?? null,
+            scheduledEndDateTime: myAllocation.scheduledEndDateTime ?? null,
+            durationMinutes: myAllocation.durationMinutes ?? null,
+          }
+        : null,
+      {
+        scheduledStartDateTime: ctx.primaryVisit.scheduledStartDateTime,
+        scheduledEndDateTime: ctx.primaryVisit.scheduledEndDateTime,
+        estimatedDurationMinutes: ctx.job.estimatedDurationMinutes,
+      },
+    );
+    try {
+      return await this.carerEvents.forVisit({
+        serviceUserId: ctx.job.serviceUserId,
+        visitDay: dayKeyInTimeZone(
+          ctx.job.scheduledStartDateTime,
+          ctx.timeZone,
+        ),
+        visitStart: window.start,
+        visitEnd: window.end,
+        timeZone: ctx.timeZone,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Service-user events for visit ${ctx.job.id} could not be read: ${String(err)}`,
+      );
+      return null;
+    }
+  }
 
   /** INCIDENT_VISIT_LOOKBACK as the office set it (RC14); the D21 default without the service. */
   private incidentLookbackPolicy(): Promise<IncidentVisitLookback> {
@@ -839,7 +889,8 @@ export class EmployeeAppVisitsService {
         this.loadOfficeContact(),
         this.getEmergencyProtocols(),
         this.loadIncidentCatalog(),
-      ]);
+    ]);
+    const serviceUserEvents = await this.loadServiceUserEvents(ctx, employeeId);
     const nfcTags = await this.loadActiveNfcTags(ctx.job.serviceUserId);
     const nfcTagAvailable = nfcTags.length > 0;
     const nfcVisit = { nfcTagAvailable };
@@ -863,6 +914,8 @@ export class EmployeeAppVisitsService {
           checkInMethod,
         },
         overview: overviewExtras,
+        /** SU events (P-E3): the person's events on the visit day and coming up; null when unavailable. */
+        serviceUserEvents,
         clockInSettings: {
           enabledMethods,
           maxLocationAccuracyMeters: 50,
@@ -1010,6 +1063,7 @@ export class EmployeeAppVisitsService {
         organisationTimezone: ctx.timeZone,
         shell: workspace.data.shell,
         overview: workspace.data.overview,
+        serviceUserEvents: workspace.data.serviceUserEvents,
         tasks: tasks.data,
         medication: medication.data,
         observations: observations.data,

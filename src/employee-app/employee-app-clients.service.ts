@@ -14,6 +14,12 @@ import {
   loadCarerPeopleRule,
   standingRosterServiceUserIds,
 } from './carer-visible-people';
+import { operationalTodayIso } from '../common/utils/operational-day.util';
+import { CarerCalendarEventsService } from './carer-calendar-events.service';
+import {
+  DEFAULT_CARER_CLIENT_EVENT_DAYS,
+  MAX_CARER_CLIENT_EVENT_DAYS,
+} from '../service-user-calendar/carer-calendar-events';
 
 type TagTone = 'danger' | 'warning' | 'primary' | 'success' | 'neutral';
 type ClientTag = { id: string; label: string; tone: TagTone };
@@ -23,7 +29,41 @@ export class EmployeeAppClientsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
+    private readonly carerEvents: CarerCalendarEventsService,
   ) {}
+
+  /**
+   * SU events (P-E5): the person's calendar events carers may see, for `days` organisation days from today
+   * (default 28). Only for people on the carer's round.
+   */
+  async getEvents(
+    employeeId: string,
+    clientId: string,
+    days = DEFAULT_CARER_CLIENT_EVENT_DAYS,
+  ) {
+    await this.assertClientOnRound(employeeId, clientId);
+    const timeZone = await this.orgSettings.getOperationalTimezone();
+    const today = operationalTodayIso(new Date(), timeZone);
+    const span = Math.min(
+      Math.max(1, Math.floor(days)),
+      MAX_CARER_CLIENT_EVENT_DAYS,
+    );
+    const result = await this.carerEvents.forClient(
+      clientId,
+      today,
+      span,
+      timeZone,
+    );
+    return {
+      data: {
+        clientId,
+        organisationTimezone: timeZone,
+        from: result.from,
+        to: result.to,
+        events: result.events,
+      },
+    };
+  }
 
   async getClients(employeeId: string, opts: { search?: string } = {}) {
     const serviceUserIds = await this.resolveRoundClientIds(employeeId);

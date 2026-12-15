@@ -2442,6 +2442,12 @@ async function main() {
     { name: 'Reminder', code: 'REMINDER', color: '#64748B', sortOrder: 110 },
     { name: 'Other', code: 'OTHER', color: '#6B7280', sortOrder: 120 },
   ];
+  // Shown to carers by default (decision 15 Dec 2026; same list as migration 20270415000100). Only set when
+  // the type is first created, so a re-seed never undoes the office's choice.
+  const calendarTypesShownToCarers = new Set([
+    'BIRTHDAY', 'FAMILY_VISIT', 'SOCIAL_ACTIVITY', 'APPOINTMENT', 'GP_APPOINTMENT',
+    'HOSPITAL_APPOINTMENT', 'CUSTOMER_EVENT', 'REMINDER', 'MEDICATION_REVIEW', 'CARE_REVIEW',
+  ]);
   for (const row of calendarEventTypes) {
     await prisma.calendarEventType.upsert({
       where: { code: row.code },
@@ -2458,6 +2464,7 @@ async function main() {
         color: row.color,
         sortOrder: row.sortOrder,
         isActive: true,
+        showToCarers: calendarTypesShownToCarers.has(row.code),
       },
     });
   }

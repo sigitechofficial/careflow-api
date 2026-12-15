@@ -287,6 +287,15 @@ enum ServiceUserCalendarEventStatus {
   @@schema("service_users")
 }
 
+/// Whether carers see a service-user calendar event: the type's "Show to carers" setting, or this event's override.
+enum CalendarEventCarerVisibility {
+  INHERIT
+  SHOW
+  HIDE
+
+  @@schema("service_users")
+}
+
 enum InitialAssessmentStatus {
   DRAFT
   IN_PROGRESS
@@ -4325,6 +4334,8 @@ model CalendarEventType {
   icon        String?
   sortOrder   Int       @default(0)
   isActive    Boolean   @default(true)
+  /// Events of this type are shown to carers in the Care app (on visits that day and coming up), unless an event overrides it.
+  showToCarers Boolean  @default(false)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
@@ -4354,6 +4365,8 @@ model ServiceUserCalendarEvent {
   notifyNamedNurse      Boolean                        @default(false)
   notifyManager         Boolean                        @default(false)
   metadata              Json?
+  /// Carers: INHERIT uses the event type's "Show to carers"; SHOW / HIDE override it for this event.
+  carerVisibility       CalendarEventCarerVisibility   @default(INHERIT)
 
   isActive    Boolean   @default(true)
   createdAt   DateTime  @default(now())
