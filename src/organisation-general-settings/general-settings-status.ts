@@ -30,12 +30,9 @@ export const COMING_SOON_GENERAL_SETTINGS = [
   'appSettingPinCodeRequired',
   'appSettingFingerprintLoginCareApp',
   'criticalMemorableAnswerRequired',
-  // Wave 1: family portal.
-  'optionalFamilyPortalEnabled',
-  'optionalFamilyShareCarePlans',
-  'optionalFamilyShareVisitInfo',
+  // Wave 1: family portal. "Share all actions, pressing share not required" needs a Share step on care actions,
+  // which carers don't have yet.
   'optionalFamilyShareAllActions',
-  'optionalFamilySharingAuthRequired',
   // Wave 2: alerts and incidents.
   'alertActionsOverdueEnabled',
   'alertActionsOverdueMinutes',

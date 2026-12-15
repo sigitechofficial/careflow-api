@@ -29,6 +29,10 @@ import {
   refreshTokenMatches,
 } from '../common/utils/refresh-token-hash.util';
 import { burnPasswordCompare } from '../common/utils/password.util';
+import {
+  loadPortalSharing,
+  PORTAL_SWITCHED_OFF_MESSAGE,
+} from '../service-user-portal/portal-sharing.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { SignInSessionsService, endAllSignInSessions } from './sign-in-sessions/sign-in-sessions.service';
@@ -269,7 +273,25 @@ export class AuthService {
 
   async serviceUserPortalLogin(dto: ServiceUserPortalLoginDto, req: Request) {
     const meta = this.auditLogs.getRequestMeta(req);
-    const row = await this.serviceUserPortalAccountsService.findByEmailForLogin(dto.email);
+    // SET-2: General settings › Family Portal Enabled. Org-wide, so the message says nothing about the account.
+    if (!(await loadPortalSharing(this.prisma)).enabled) {
+      await burnPasswordCompare(dto.password);
+      await this.auditLogs.logFailedLogin({
+        channel: 'service_user_portal',
+        reason: 'switched_off',
+        identifier: dto.email.trim().toLowerCase(),
+        recordType: 'ServiceUserPortalAccount',
+        description:
+          'Failed service user portal login — the family portal is switched off in General settings',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { email: dto.email.trim().toLowerCase() },
+      });
+      throw new UnauthorizedException(PORTAL_SWITCHED_OFF_MESSAGE);
+    }
+    const row = await this.serviceUserPortalAccountsService.findByEmailForLogin(
+      dto.email,
+    );
     if (!row) {
       await burnPasswordCompare(dto.password);
       await this.auditLogs.logFailedLogin({
@@ -317,6 +339,24 @@ export class AuthService {
         metadata: { portalAccountId: row.id },
       });
       throw new UnauthorizedException('Invalid credentials');
+    }
+
+    // SET-2: a sharing authorisation, when required, is checked only after the password (it is about this account).
+    const refusal =
+      await this.serviceUserPortalAccountsService.portalRefusal(row);
+    if (refusal) {
+      await this.auditLogs.logFailedLogin({
+        channel: 'service_user_portal',
+        reason: 'switched_off',
+        identifier: dto.email.trim().toLowerCase(),
+        recordType: 'ServiceUserPortalAccount',
+        recordId: row.id,
+        description: `Failed service user portal login — ${refusal}`,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { portalAccountId: row.id },
+      });
+      throw new UnauthorizedException(refusal);
     }
 
     const tokens = await this.issueServiceUserPortalTokens(row.id);
@@ -406,6 +446,9 @@ export class AuthService {
       const ok = refreshTokenMatches(dto.refreshToken, row.refreshTokenHash);
       if (!ok) throw new UnauthorizedException('Invalid refresh token');
       this.serviceUserPortalAccountsService.assertLoginable(row);
+      const portalRefusal =
+        await this.serviceUserPortalAccountsService.portalRefusal(row);
+      if (portalRefusal) throw new UnauthorizedException(portalRefusal);
 
       const tokens = await this.issueServiceUserPortalTokens(row.id);
       const refreshTokenHash = hashRefreshToken(tokens.refreshToken);
