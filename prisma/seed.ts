@@ -10,6 +10,7 @@ import {
 } from './seed-data/workforce-catalog';
 import { DEFAULT_INCIDENT_CATEGORIES } from './seed-data/incident-categories';
 import { CARE_COMPLIANCE_CATALOG } from './seed-data/care-compliance-catalog';
+import { newOrganisationAllocationMode } from './seed-data/compliance-allocation-defaults';
 import { seedInitialAssessmentChecklist } from './seeds/initial-assessment-checklist.seed';
 import { seedInitialAssessmentEnterprise } from './seeds/initial-assessment-enterprise.seed';
 import { seedBodyMapRecordTypeCatalog } from './seeds/body-map-record-type-catalog.seed';
@@ -1687,7 +1688,10 @@ async function main() {
     if (row) {
       return prisma.complianceType.update({ where: { id: row.id }, data: payload });
     }
-    return prisma.complianceType.create({ data: payload });
+    // W-4: only a newly created type gets the rota default; an existing one keeps its setting.
+    return prisma.complianceType.create({
+      data: { ...payload, allocationMode: newOrganisationAllocationMode(t.code, t.category) },
+    });
   }
 
   const typeByCode: Record<string, string> = {};

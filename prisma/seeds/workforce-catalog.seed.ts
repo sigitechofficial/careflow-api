@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
 import { CARE_COMPLIANCE_CATALOG } from '../seed-data/care-compliance-catalog';
+import { newOrganisationAllocationMode } from '../seed-data/compliance-allocation-defaults';
 import {
   RETIRED_COMPLIANCE_CODES,
   WORKFORCE_CERTIFICATION_NAMES,
@@ -92,7 +93,10 @@ async function upsertComplianceType(prisma: PrismaClient, t: WorkforceCompliance
   if (row) {
     return prisma.complianceType.update({ where: { id: row.id }, data: payload });
   }
-  return prisma.complianceType.create({ data: payload });
+  // W-4: only a newly created type gets the rota default; an existing one keeps its setting.
+  return prisma.complianceType.create({
+    data: { ...payload, allocationMode: newOrganisationAllocationMode(t.code, t.category) },
+  });
 }
 
 export async function softRetireComplianceByCode(prisma: PrismaClient, code: string) {
