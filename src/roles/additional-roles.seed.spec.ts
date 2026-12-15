@@ -3,6 +3,8 @@ import { join } from 'path';
 import {
   ACCOUNTANT_KEYS,
   MANAGEMENT_OVERSIGHT_KEYS,
+  REGISTERED_MANAGER_ONLY_KEYS,
+  isRegisteredManagerOnly,
   ensureAdditionalRoles,
   isExcludedFromRegisteredManager,
   registeredManagerKeys,
@@ -43,6 +45,32 @@ describe('Registered Manager permissions (R-1)', () => {
   });
 });
 
+describe('Registered Manager only keys (R-1 split, 15 Dec 2026)', () => {
+  it('are highly confidential incidents, sending CQC notifications, the evidence pack and policy approval', () => {
+    expect([...REGISTERED_MANAGER_ONLY_KEYS].sort()).toEqual(
+      [
+        'cqc_evidence.export',
+        'cqc_notifications.submit',
+        'incidents.view_highly_confidential',
+        'policies.approve',
+        'policies.publish',
+      ].sort(),
+    );
+  });
+
+  it('Manager oversight holds none of them; the Registered Manager gets all of them on top of Manager', () => {
+    expect(MANAGEMENT_OVERSIGHT_KEYS.filter(isRegisteredManagerOnly)).toEqual([]);
+    expect(registeredManagerKeys(['service_users.read'])).toEqual(
+      expect.arrayContaining([...REGISTERED_MANAGER_ONLY_KEYS, ...MANAGEMENT_OVERSIGHT_KEYS, 'service_users.read']),
+    );
+  });
+
+  it('the seed never gives Manager a Registered Manager only key', () => {
+    const seed = readFileSync(join(__dirname, '../../prisma/seed.ts'), 'utf8');
+    expect(seed).toMatch(/roleName === 'Manager' \? keys\.filter\(\(k\) => !isRegisteredManagerOnly\(k\)\)/);
+  });
+});
+
 describe('management role baseline migration (R-1, R-2)', () => {
   const sql = readFileSync(
     join(__dirname, '../../prisma/migrations/20270415000400_management_role_baseline/migration.sql'),
@@ -50,9 +78,31 @@ describe('management role baseline migration (R-1, R-2)', () => {
   );
   const quoted = (block: string) => [...block.matchAll(/'([a-z_.]+)'/g)].map((m) => m[1]);
 
-  it('gives Manager exactly the oversight keys the seed gives', () => {
-    const block = sql.slice(sql.indexOf('(VALUES'), sql.indexOf(') AS v(k)'));
-    expect(quoted(block).sort()).toEqual([...MANAGEMENT_OVERSIGHT_KEYS].sort());
+  const valuesBlocks = () => {
+    const blocks: string[] = [];
+    let at = 0;
+    while (sql.indexOf('(VALUES', at) >= 0) {
+      const start = sql.indexOf('(VALUES', at);
+      const end = sql.indexOf(') AS v(k)', start);
+      blocks.push(sql.slice(start, end));
+      at = end;
+    }
+    return blocks;
+  };
+
+  it('gives Manager exactly the oversight keys the seed gives, and the Registered Manager those plus its own', () => {
+    const [manager, registeredManager] = valuesBlocks();
+    expect(quoted(manager).sort()).toEqual([...MANAGEMENT_OVERSIGHT_KEYS].sort());
+    expect(quoted(registeredManager).sort()).toEqual(
+      [...MANAGEMENT_OVERSIGHT_KEYS, ...REGISTERED_MANAGER_ONLY_KEYS].sort(),
+    );
+  });
+
+  it('never gives Manager the new submit permission', () => {
+    const step2 = sql.slice(sql.indexOf('-- 2.'), sql.indexOf('-- 3.'));
+    expect(step2).toContain("r.\"systemKey\" IN ('SUPER_ADMIN', 'ADMIN')");
+    expect(step2).toContain('r."systemKey" IS NULL');
+    expect(step2).not.toContain("'MANAGER'");
   });
 
   it('keeps the explicit-grant powers out of the Registered Manager, as the seed does', () => {

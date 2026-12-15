@@ -54,7 +54,7 @@ import { seedVitalAcceptedRanges } from './seeds/vital-accepted-ranges.seed';
 import { seedEcmThresholdLookups } from './seeds/ecm-threshold-lookups.seed';
 import { seedServiceUserFundingTypes } from './seeds/service-user-funding-types.seed';
 import { seedBillingCards } from './seeds/billing-cards.seed';
-import { ensureAdditionalRoles, MANAGEMENT_OVERSIGHT_KEYS } from './seeds/additional-roles.seed';
+import { ensureAdditionalRoles, isRegisteredManagerOnly, MANAGEMENT_OVERSIGHT_KEYS } from './seeds/additional-roles.seed';
 import { ensureSystemRoleKeys } from './seed-lib/system-role-keys';
 import { seedInvoiceTemplates } from './seeds/invoice-templates.seed';
 import { seedLearningCatalog } from './seeds/learning.seed';
@@ -687,6 +687,8 @@ async function main() {
     // CQC statutory notifications (Governance → CQC notifications)
     'cqc_notifications.read',
     'cqc_notifications.manage',
+    // Recording that a notification was sent to the CQC (Registered Manager; R-1 split, 15 Dec 2026)
+    'cqc_notifications.submit',
     // Carer notifications (Settings › Carer notifications)
     'carer_notifications.send',
     // On-call rota and out-of-hours calls (Operations › On-call)
@@ -857,7 +859,7 @@ async function main() {
 
   // CQC statutory notifications — admins and managers prepare and record them; coordinators and
   // the CQC Inspector role read them.
-  await assignPermKeys('Admin', ['cqc_notifications.read', 'cqc_notifications.manage']);
+  await assignPermKeys('Admin', ['cqc_notifications.read', 'cqc_notifications.manage', 'cqc_notifications.submit']);
   await assignPermKeys('Manager', ['cqc_notifications.read', 'cqc_notifications.manage']);
   await assignPermKeys('Care Coordinator', ['cqc_notifications.read']);
   await assignPermKeys('CQC Inspector', ['cqc_notifications.read']);
@@ -1619,8 +1621,11 @@ async function main() {
   async function assignPermKeys(roleName: string, keys: string[]) {
     const role = roles.find((r) => r.name === roleName);
     if (!role) return;
+    // R-1 split: the Registered Manager only keys are never given to Manager (the seed only adds, so
+    // an existing Manager that already holds one keeps it until the office unticks it).
+    const allowed = roleName === 'Manager' ? keys.filter((k) => !isRegisteredManagerOnly(k)) : keys;
     const perms = await prisma.permission.findMany({
-      where: { key: { in: keys }, deletedAt: null },
+      where: { key: { in: allowed }, deletedAt: null },
     });
     for (const p of perms) {
       await prisma.rolePermission.upsert({
