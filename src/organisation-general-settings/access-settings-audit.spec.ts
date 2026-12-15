@@ -23,6 +23,18 @@ describe('accessSettingsChanges', () => {
     });
   });
 
+  it('Roles that can sign in during a lockdown is audited', () => {
+    expect(
+      accessSettingsChanges(
+        row({ criticalLockdownWebRoles: ['SUPER_ADMIN', 'ADMIN'] }),
+        row({ criticalLockdownWebRoles: ['SUPER_ADMIN'] }),
+      ),
+    ).toEqual({
+      oldValues: { criticalLockdownWebRoles: ['SUPER_ADMIN', 'ADMIN'] },
+      newValues: { criticalLockdownWebRoles: ['SUPER_ADMIN'] },
+    });
+  });
+
   it('compares lists and JSON by value', () => {
     expect(
       accessSettingsChanges(

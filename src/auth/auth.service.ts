@@ -144,10 +144,11 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    // SET-2: General settings › Emergency lockdown › Web. Super Admins and Admins can still sign in.
+    // SET-2: General settings › Emergency lockdown › Web. Roles that can sign in during a lockdown still can.
+    const lockdown = await loadLockdown(this.prisma);
     if (
-      (await loadLockdown(this.prisma)).web &&
-      !(await isUserLockdownWebExempt(this.prisma, user.id))
+      lockdown.web &&
+      !(await isUserLockdownWebExempt(this.prisma, user.id, lockdown.webRoles))
     ) {
       await this.auditLogs.logFailedLogin({
         channel: 'staff',
@@ -542,9 +543,10 @@ export class AuthService {
     if (!user || !user.isActive || user.deletedAt)
       throw new UnauthorizedException('Invalid refresh token');
     // SET-2: General settings › Emergency lockdown › Web.
+    const lockdown = await loadLockdown(this.prisma);
     if (
-      (await loadLockdown(this.prisma)).web &&
-      !(await isUserLockdownWebExempt(this.prisma, user.id))
+      lockdown.web &&
+      !(await isUserLockdownWebExempt(this.prisma, user.id, lockdown.webRoles))
     ) {
       throw lockdownException('web');
     }

@@ -1,4 +1,6 @@
 import {
+  countLockdownWebUsers,
+  DEFAULT_LOCKDOWN_WEB_ROLES,
   EmergencyLockdownService,
   endSignInsForLockdown,
   isLockdownWebExempt,
@@ -6,13 +8,17 @@ import {
   LOCKDOWN_CODE,
   LOCKDOWN_WEB_MESSAGE,
   loadLockdown,
+  parseLockdownWebRoles,
 } from './emergency-lockdown';
+
+const ADMINS = DEFAULT_LOCKDOWN_WEB_ROLES;
 
 /** SET-2: General settings › Critical information › Emergency lockdown. */
 function db(
   settings: {
     criticalLockdownWebAccess?: boolean;
     criticalLockdownCareAppAccess?: boolean;
+    criticalLockdownWebRoles?: string[];
   } | null,
   exemptUserIds: string[] = [],
 ) {
@@ -46,16 +52,59 @@ async function rejection(p: Promise<unknown>) {
 
 describe('Emergency lockdown', () => {
   it('no settings row: both switches off', async () => {
-    expect(await loadLockdown(db(null))).toEqual({ web: false, app: false });
+    expect(await loadLockdown(db(null))).toEqual({
+      web: false,
+      app: false,
+      webRoles: ['SUPER_ADMIN', 'ADMIN'],
+    });
   });
 
-  it('Super Admins and Admins are exempt from the web lockdown; other roles are not', () => {
-    expect(isLockdownWebExempt({ roleKeys: ['SUPER_ADMIN'] })).toBe(true);
-    expect(isLockdownWebExempt({ roleKeys: ['ADMIN'] })).toBe(true);
+  it('by default Super Admins and Admins are exempt from the web lockdown; other roles are not', () => {
+    expect(isLockdownWebExempt({ roleKeys: ['SUPER_ADMIN'] }, ADMINS)).toBe(
+      true,
+    );
+    expect(isLockdownWebExempt({ roleKeys: ['ADMIN'] }, ADMINS)).toBe(true);
     expect(
-      isLockdownWebExempt({ roleKeys: ['MANAGER', 'CARE_COORDINATOR'] }),
+      isLockdownWebExempt(
+        { roleKeys: ['MANAGER', 'CARE_COORDINATOR'] },
+        ADMINS,
+      ),
     ).toBe(false);
-    expect(isLockdownWebExempt({ roleKeys: [] })).toBe(false);
+    expect(isLockdownWebExempt({ roleKeys: [] }, ADMINS)).toBe(false);
+  });
+
+  it('Roles that can sign in during a lockdown: the saved list decides, built-in roles only', async () => {
+    expect(
+      parseLockdownWebRoles(['MANAGER', 'Abeeha custom', 'MANAGER']),
+    ).toEqual(['MANAGER']);
+    expect(parseLockdownWebRoles(null)).toEqual(['SUPER_ADMIN', 'ADMIN']);
+    const svc = new EmergencyLockdownService(
+      db({
+        criticalLockdownWebAccess: true,
+        criticalLockdownWebRoles: ['MANAGER'],
+      }) as never,
+    );
+    await expect(
+      svc.assertWebRequestAllowed({ roleKeys: ['MANAGER'] }),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertWebRequestAllowed({ roleKeys: ['ADMIN'] }),
+    ).rejects.toThrow(LOCKDOWN_WEB_MESSAGE);
+  });
+
+  it('counts active people holding the roles (none chosen: nobody)', async () => {
+    const count = jest.fn<Promise<number>, [unknown]>().mockResolvedValue(2);
+    expect(await countLockdownWebUsers({ user: { count } }, ['MANAGER'])).toBe(
+      2,
+    );
+    expect(count.mock.calls[0][0]).toMatchObject({
+      where: {
+        deletedAt: null,
+        isActive: true,
+        userRoles: { some: { role: { systemKey: { in: ['MANAGER'] } } } },
+      },
+    });
+    expect(await countLockdownWebUsers({ user: { count } }, [])).toBe(0);
   });
 
   it('web on: a manager is refused (sign-in and requests) with the reason; an Admin carries on', async () => {
@@ -104,7 +153,9 @@ describe('Emergency lockdown', () => {
 
   it('switching web on ends the website sign-ins of everyone but the exempt; app on ends every app sign-in', async () => {
     const d = db(null, ['u-admin', 'u-super']);
-    expect(await endSignInsForLockdown(d, { web: true, app: true })).toEqual({
+    expect(
+      await endSignInsForLockdown(d, { web: true, app: true }, ADMINS),
+    ).toEqual({
       web: 3,
       app: 3,
     });
@@ -126,7 +177,9 @@ describe('Emergency lockdown', () => {
 
   it('nothing switched on: no sign-in is ended', async () => {
     const d = db(null);
-    expect(await endSignInsForLockdown(d, { web: false, app: false })).toEqual({
+    expect(
+      await endSignInsForLockdown(d, { web: false, app: false }, ADMINS),
+    ).toEqual({
       web: 0,
       app: 0,
     });

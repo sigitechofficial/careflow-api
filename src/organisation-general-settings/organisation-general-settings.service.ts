@@ -90,7 +90,12 @@ import {
 } from '../common/utils/organisation-display-format.util';
 import { isSuperAdmin } from '../common/auth/system-roles';
 import { parseMarSettings, type MarDoseWindowMode } from './mar-settings.util';
-import { endSignInsForLockdown } from '../auth/sign-in-sessions/emergency-lockdown';
+import {
+  LOCKDOWN_ROLES_NOBODY_MESSAGE,
+  countLockdownWebUsers,
+  endSignInsForLockdown,
+  parseLockdownWebRoles,
+} from '../auth/sign-in-sessions/emergency-lockdown';
 import { endCarerWebSignIns } from '../auth/sign-in-sessions/carer-web-login';
 
 const DEFAULT_SETTINGS_ID = '00000000-0000-4000-8000-000000000002';
@@ -238,6 +243,7 @@ type SettingsRow = {
   criticalMemorableAnswerRequired: boolean;
   criticalLockdownWebAccess: boolean;
   criticalLockdownCareAppAccess: boolean;
+  criticalLockdownWebRoles: string[];
   appSettingPinCodeRequired: boolean;
   appSettingViewPoliciesCareApp: boolean;
   appSettingViewPoliciesRosterApp: boolean;
@@ -274,6 +280,7 @@ const ACCESS_AUDITED_COLUMNS = [
   'restrictCarerToAllocatedServiceUsers',
   'criticalLockdownWebAccess',
   'criticalLockdownCareAppAccess',
+  'criticalLockdownWebRoles',
   'appSettingPinCodeRequired',
   'appSettingFingerprintLoginCareApp',
 ] as const satisfies readonly (keyof SettingsRow)[];
@@ -651,6 +658,11 @@ function buildUpdateData(
   set('criticalMemorableAnswerRequired', dto.criticalMemorableAnswerRequired);
   set('criticalLockdownWebAccess', dto.criticalLockdownWebAccess);
   set('criticalLockdownCareAppAccess', dto.criticalLockdownCareAppAccess);
+  if (dto.criticalLockdownWebRoles !== undefined) {
+    data.criticalLockdownWebRoles = parseLockdownWebRoles(
+      dto.criticalLockdownWebRoles,
+    );
+  }
 
   set('appSettingPinCodeRequired', dto.appSettingPinCodeRequired);
   set('appSettingViewPoliciesCareApp', dto.appSettingViewPoliciesCareApp);
@@ -962,18 +974,39 @@ export class OrganisationGeneralSettingsService {
           updated as SettingsRow,
         );
         if (accessChanges) {
-          // SET-2: Emergency lockdown switched on ends the sign-ins it covers (refresh tokens revoked).
+          const webRoles = parseLockdownWebRoles(
+            updated.criticalLockdownWebRoles,
+          );
+          const webRolesChanged =
+            JSON.stringify(
+              parseLockdownWebRoles(existing.criticalLockdownWebRoles),
+            ) !== JSON.stringify(webRoles);
+          // SET-2: Roles that can sign in during a lockdown must leave someone able to sign in to the website.
+          if (
+            (webRolesChanged ||
+              (!existing.criticalLockdownWebAccess &&
+                updated.criticalLockdownWebAccess)) &&
+            (await countLockdownWebUsers(tx, webRoles)) === 0
+          ) {
+            throw new BadRequestException({
+              statusCode: 400,
+              code: 'LOCKDOWN_ROLES_NOBODY',
+              message: LOCKDOWN_ROLES_NOBODY_MESSAGE,
+            });
+          }
+          // SET-2: Emergency lockdown switched on ends the sign-ins it covers (refresh tokens revoked). Changing
+          // the roles while the web lockdown is on ends the sign-ins of anyone no longer covered.
           const lockdownOn = {
             web:
-              !existing.criticalLockdownWebAccess &&
-              updated.criticalLockdownWebAccess,
+              updated.criticalLockdownWebAccess &&
+              (!existing.criticalLockdownWebAccess || webRolesChanged),
             app:
               !existing.criticalLockdownCareAppAccess &&
               updated.criticalLockdownCareAppAccess,
           };
           const signInsEnded =
             lockdownOn.web || lockdownOn.app
-              ? await endSignInsForLockdown(tx, lockdownOn)
+              ? await endSignInsForLockdown(tx, lockdownOn, webRoles)
               : null;
           // SET-2: Prevent carer web login switched on ends carer-only website sign-ins.
           const carerWebSignInsEnded =

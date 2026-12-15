@@ -1,6 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsIn,
@@ -32,6 +33,7 @@ import { EmployeeVisaTypeDto } from './employee-visa-types.dto';
 import { ReviewSettingsDto } from './review-settings.dto';
 import { ORGANISATION_TIMEZONES } from '../organisation-timezone';
 import { BANK_HOLIDAY_REGIONS } from '../../billing/bank-holiday-regions.util';
+import { ALL_SYSTEM_ROLE_KEYS } from '../../common/auth/system-roles';
 
 const TIME_DISPLAY_FORMATS = ['HH_XX', 'HH_MM'] as const;
 const DATE_DISPLAY_FORMATS = ['DD_MM_YYYY', 'MM_DD_YYYY', 'YYYY_MM_DD'] as const;
@@ -904,6 +906,17 @@ export class UpdateOrganisationGeneralSettingsDto {
   @IsOptional()
   @IsBoolean()
   criticalLockdownCareAppAccess?: boolean;
+
+  /** SET-2: Roles that can sign in during a lockdown (built-in role keys). */
+  @ApiPropertyOptional({ type: [String], example: ['SUPER_ADMIN', 'ADMIN'] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsIn(ALL_SYSTEM_ROLE_KEYS, {
+    each: true,
+    message: 'Choose built-in roles only',
+  })
+  criticalLockdownWebRoles?: string[];
 
   @ApiPropertyOptional()
   @IsOptional()

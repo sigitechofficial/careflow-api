@@ -1278,6 +1278,8 @@ model OrganisationGeneralSettings {
   criticalMemorableAnswerRequired      Boolean                    @default(false)
   criticalLockdownWebAccess            Boolean                    @default(false)
   criticalLockdownCareAppAccess        Boolean                    @default(false)
+  /// SET-2: built-in role keys that can still sign in to the website during a web lockdown.
+  criticalLockdownWebRoles             String[]                   @default(["SUPER_ADMIN", "ADMIN"])
   appSettingPinCodeRequired            Boolean                    @default(false)
   appSettingViewPoliciesCareApp        Boolean                    @default(true)
   appSettingViewPoliciesRosterApp      Boolean                    @default(true)
