@@ -42,7 +42,9 @@ export type CarePolicyGroup =
   | 'CARE_RECORDS'
   | 'MEDICINES'
   | 'PAY'
-  | 'ROTA';
+  | 'ROTA'
+  | 'STAFF'
+  | 'SERVICE_USERS';
 
 export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   ALERTS: 'Alerts to the office',
@@ -53,6 +55,8 @@ export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   CARE_RECORDS: 'Tasks and observations',
   MEDICINES: 'Medicines',
   PAY: 'Pay and charges',
+  STAFF: 'Staff records',
+  SERVICE_USERS: 'Service user records',
 };
 
 export type CarePolicyOption = { value: string; label: string };
@@ -1694,6 +1698,31 @@ const serviceUserLeftCareVisits = choiceRule(
   'Choose what happens to future visits.',
 );
 
+/** W-3: a National Insurance number already on another staff record. */
+export const EMPLOYEE_DUPLICATE_NI_OPTIONS: CarePolicyOption[] = [
+  {
+    value: 'WARN',
+    label:
+      'Warn, and let the office save it (for example, the same person re-hired)',
+  },
+  { value: 'REFUSE', label: 'Refuse: one staff record per NI number' },
+];
+
+const employeeDuplicateNi = choiceRule(
+  {
+    key: 'EMPLOYEE_DUPLICATE_NI',
+    group: 'STAFF',
+    label: 'Duplicate National Insurance numbers',
+    description:
+      'Checked when an NI number is saved on Employment and when a Care app sign-up is approved. NI numbers are stored in capitals without spaces, so "qq 12 34 56 c" and "QQ123456C" count as the same number. Payroll and HMRC submissions use it.',
+    levels: ['ORGANISATION'],
+    default: 'WARN',
+    decision: 'W-3 (admin findings, 14 Dec 2026)',
+    options: EMPLOYEE_DUPLICATE_NI_OPTIONS,
+  },
+  'Choose warn or refuse.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
@@ -1744,6 +1773,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   medFullyMetDoses,
   medicationPromptTask,
   carerNotificationRetentionDays,
+  employeeDuplicateNi,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

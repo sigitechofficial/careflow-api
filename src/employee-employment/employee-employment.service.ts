@@ -13,6 +13,8 @@ import { assertEmployeeDefaultPayCard } from '../billing/pay-card-assignment.uti
 import { recordEmployeePayCardChange } from '../billing/employee-pay-card-assignment.util';
 import { syncLeavingRecordFromEmployment } from './employee-leaving-sync.util';
 import { endStaffSignIns, leavingDateHasPassed } from '../staff-access/staff-access.util';
+import { NationalInsuranceCheckService } from './national-insurance-check.service';
+import { normaliseNationalInsuranceNo } from './national-insurance.util';
 
 @Injectable()
 export class EmployeeEmploymentService {
@@ -20,7 +22,16 @@ export class EmployeeEmploymentService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
     private readonly rbacEmploymentSync: RbacEmploymentSyncService,
+    private readonly nationalInsurance: NationalInsuranceCheckService,
   ) {}
+
+  /** W-3: what the admin shows before saving an NI number. */
+  async checkNationalInsurance(employeeId: string, nationalInsuranceNo: string | null | undefined) {
+    return {
+      message: 'National Insurance number checked',
+      data: await this.nationalInsurance.check(nationalInsuranceNo, employeeId),
+    };
+  }
 
   async get(employeeId: string, audit?: RequestAuditMeta & { actorUserId?: string }) {
     const employment = await this.prisma.employeeEmployment.findFirst({
@@ -128,7 +139,29 @@ export class EmployeeEmploymentService {
       }
     }
 
-    const { baseLocationIds, serviceUserAreaIds, defaultPayCardId, ...employmentScalars } = dto;
+    const {
+      baseLocationIds,
+      serviceUserAreaIds,
+      defaultPayCardId,
+      confirmDuplicateNationalInsurance,
+      ...employmentScalars
+    } = dto;
+
+    // W-3: NI numbers are stored in one form; a new or changed number is checked against other
+    // staff records (Care policies › Duplicate National Insurance numbers).
+    if (employmentScalars.nationalInsuranceNo !== undefined) {
+      const typed = normaliseNationalInsuranceNo(employmentScalars.nationalInsuranceNo);
+      const stored = await this.prisma.employeeEmployment.findUnique({
+        where: { employeeId },
+        select: { nationalInsuranceNo: true },
+      });
+      if (typed && typed !== normaliseNationalInsuranceNo(stored?.nationalInsuranceNo)) {
+        await this.nationalInsurance.assertAvailable(typed, employeeId, {
+          confirmed: confirmDuplicateNationalInsurance === true,
+        });
+      }
+      employmentScalars.nationalInsuranceNo = typed;
+    }
 
     const agencyClear =
       dto.isAgencyStaff === false
