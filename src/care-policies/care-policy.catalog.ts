@@ -1723,6 +1723,30 @@ const employeeDuplicateNi = choiceRule(
   'Choose warn or refuse.',
 );
 
+/** SU-2: an NHS number already on another person's record. */
+export const SERVICE_USER_DUPLICATE_NHS_OPTIONS: CarePolicyOption[] = [
+  {
+    value: 'WARN',
+    label: 'Warn, and let the office confirm it is a different person',
+  },
+  { value: 'REFUSE', label: 'Refuse: one person per NHS number' },
+];
+
+const serviceUserDuplicateNhs = choiceRule(
+  {
+    key: 'SERVICE_USER_DUPLICATE_NHS',
+    group: 'SERVICE_USERS',
+    label: 'Duplicate NHS numbers',
+    description:
+      'Checked when a person is added (including from an enquiry) and when an NHS number is changed on their record. An NHS number must also be valid (10 digits with a correct check digit). It is the main identifier for GP, hospital and local authority contact.',
+    levels: ['ORGANISATION'],
+    default: 'WARN',
+    decision: 'SU-2 (admin findings, 14 Dec 2026)',
+    options: SERVICE_USER_DUPLICATE_NHS_OPTIONS,
+  },
+  'Choose warn or refuse.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
@@ -1774,6 +1798,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   medicationPromptTask,
   carerNotificationRetentionDays,
   employeeDuplicateNi,
+  serviceUserDuplicateNhs,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));
