@@ -1,4 +1,5 @@
-import { OmitType, PartialType } from '@nestjs/swagger';
+import { ApiPropertyOptional, OmitType, PartialType } from '@nestjs/swagger';
+import { IsBoolean, IsOptional } from 'class-validator';
 import { CreateServiceUserDto } from './create-service-user.dto';
 
 /**
@@ -8,4 +9,10 @@ import { CreateServiceUserDto } from './create-service-user.dto';
  * each with its own permission, care-start checks and audit. The duplicate confirmation and the
  * care-start override reason belong to creating a person and to those routes, not to an edit.
  */
-export class UpdateServiceUserDto extends PartialType(OmitType(CreateServiceUserDto, ['overrideReason', 'confirmDuplicate'] as const)) {}
+export class UpdateServiceUserDto extends PartialType(OmitType(CreateServiceUserDto, ['overrideReason', 'confirmDuplicate'] as const)) {
+  /** SU-2: save an NHS number that is already on another person's record (setting "warn"). */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  confirmDuplicateNhs?: boolean;
+}

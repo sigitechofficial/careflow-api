@@ -582,7 +582,7 @@ export class ComplianceReportsService {
       expiryDate: string | null;
       daysRemaining: number | null;
       critical: boolean;
-      /** Requirement flags rostering when org policy mode is BLOCK. */
+      /** Requirement flags rostering (blocks when the type, or else the organisation, says BLOCK: W-4). */
       blocksRostering: boolean;
       isMandatory: boolean;
       /** REVIEW: from the staff review schedule (open Staff reviews, not a compliance document). */
@@ -735,7 +735,7 @@ export class ComplianceReportsService {
           }
 
           const alertSeverity =
-            blocksRostering && allocationPolicy.mode === 'BLOCK' ? 'critical' : 'warning';
+            blocksRostering && (type?.allocationMode ?? allocationPolicy.mode) === 'BLOCK' ? 'critical' : 'warning';
 
           const row = emp.complianceRecords.find((c) => c.complianceTypeId === typeId) as CompRow | undefined;
           if (!row) {

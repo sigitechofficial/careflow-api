@@ -50,7 +50,9 @@ export type ScheduleImpactSource =
   | 'employee_inactive'
   | 'employee_hours_reduced'
   /** SU-1: the person is Deceased, Discharged or Inactive. */
-  | 'service_user_left_care';
+  | 'service_user_left_care'
+  /** AB-2: an absence recorded on the Absences page. */
+  | 'employee_absence';
 
 export const SCHEDULE_IMPACT_PREVIEW_MAX = 500;
 

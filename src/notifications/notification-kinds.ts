@@ -93,6 +93,8 @@ export const SCHEDULE_ALLOCATION_CONFIRMATION_KIND = 'schedule.allocation_confir
 export const SCHEDULE_ROTA_IMPACT_KIND = 'schedule.rota_impact';
 export const VISIT_UNALLOCATED_KIND = 'visit.unallocated';
 export const CQC_DEADLINE_KIND = 'cqc.deadline';
+/** OC-1: out-of-office hours coming up with no first-line on-call cover. */
+export const ON_CALL_COVER_GAP_KIND = 'on_call.cover_gap';
 export const MEDICATION_DOSE_NO_VISIT_KIND = 'medication.dose_no_visit';
 /** B2: an enquiry's assessment visit was booked (or changed) with this user as the assessor. */
 export const ASSESSMENT_BOOKED_KIND = 'crm.assessment_booked';
@@ -203,6 +205,15 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     safetyCritical: true,
     defaultEnabled: true,
     params: [{ key: 'hoursBefore', label: 'Hours before the deadline', min: 1, max: 23, default: 6 }],
+  },
+  {
+    key: ON_CALL_COVER_GAP_KIND,
+    label: 'No on-call cover',
+    group: 'Safeguarding',
+    description:
+      'Out-of-office hours in the coming days have no first-line on-call shift, so a carer SOS may reach nobody. Sent once for each gap to the Registered Manager and managers of the branch; resolved when a shift covers it. How far ahead and the office hours are set in Care policies › On-call cover.',
+    safetyCritical: true,
+    defaultEnabled: true,
   },
   {
     key: SCHEDULE_ALLOCATION_CONFIRMATION_KIND,

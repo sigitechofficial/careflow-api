@@ -42,7 +42,11 @@ export type CarePolicyGroup =
   | 'CARE_RECORDS'
   | 'MEDICINES'
   | 'PAY'
-  | 'ROTA';
+  | 'ROTA'
+  | 'STAFF'
+  | 'SERVICE_USERS'
+  | 'ON_CALL'
+  | 'RECRUITMENT';
 
 export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   ALERTS: 'Alerts to the office',
@@ -53,6 +57,10 @@ export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   CARE_RECORDS: 'Tasks and observations',
   MEDICINES: 'Medicines',
   PAY: 'Pay and charges',
+  STAFF: 'Staff records',
+  SERVICE_USERS: 'Service user records',
+  ON_CALL: 'On-call cover',
+  RECRUITMENT: 'Recruitment',
 };
 
 export type CarePolicyOption = { value: string; label: string };
@@ -102,6 +110,12 @@ export type ChoiceRule = RuleBase<string> & {
   options: CarePolicyOption[];
 };
 
+/** Any number of a fixed list of values, e.g. what must be filled in (HR-2). */
+export type MultiChoiceRule = RuleBase<string[]> & {
+  kind: 'multiChoice';
+  options: CarePolicyOption[];
+};
+
 /** TK7: one reason a task was partial or declined. */
 export type TaskOutcomeReason = {
   /** Stored on the task (outcomeReasonCode); never changes once used. */
@@ -124,6 +138,7 @@ export type CarePolicyRule =
   | NumberRule
   | IncidentLookbackRule
   | ChoiceRule
+  | MultiChoiceRule
   | ReasonListRule;
 
 export class CarePolicyValueError extends Error {}
@@ -353,6 +368,26 @@ function choiceRule(
         throw new CarePolicyValueError(invalid);
       }
       return raw;
+    },
+  };
+}
+
+function multiChoiceRule(
+  base: Omit<MultiChoiceRule, 'kind' | 'parse'>,
+  invalid: string,
+): MultiChoiceRule {
+  return {
+    ...base,
+    kind: 'multiChoice',
+    parse(raw) {
+      if (
+        !Array.isArray(raw) ||
+        raw.some((v) => typeof v !== 'string' || !base.options.some((o) => o.value === v))
+      ) {
+        throw new CarePolicyValueError(invalid);
+      }
+      // Kept in the list's own order, each once.
+      return base.options.filter((o) => raw.includes(o.value)).map((o) => o.value);
     },
   };
 }
@@ -1694,6 +1729,237 @@ const serviceUserLeftCareVisits = choiceRule(
   'Choose what happens to future visits.',
 );
 
+/** W-3: a National Insurance number already on another staff record. */
+export const EMPLOYEE_DUPLICATE_NI_OPTIONS: CarePolicyOption[] = [
+  {
+    value: 'WARN',
+    label:
+      'Warn, and let the office save it (for example, the same person re-hired)',
+  },
+  { value: 'REFUSE', label: 'Refuse: one staff record per NI number' },
+];
+
+const employeeDuplicateNi = choiceRule(
+  {
+    key: 'EMPLOYEE_DUPLICATE_NI',
+    group: 'STAFF',
+    label: 'Duplicate National Insurance numbers',
+    description:
+      'Checked when an NI number is saved on Employment and when a Care app sign-up is approved. NI numbers are stored in capitals without spaces, so "qq 12 34 56 c" and "QQ123456C" count as the same number. Payroll and HMRC submissions use it.',
+    levels: ['ORGANISATION'],
+    default: 'WARN',
+    decision: 'W-3 (admin findings, 14 Dec 2026)',
+    options: EMPLOYEE_DUPLICATE_NI_OPTIONS,
+  },
+  'Choose warn or refuse.',
+);
+
+/** SU-2: an NHS number already on another person's record. */
+export const SERVICE_USER_DUPLICATE_NHS_OPTIONS: CarePolicyOption[] = [
+  {
+    value: 'WARN',
+    label: 'Warn, and let the office confirm it is a different person',
+  },
+  { value: 'REFUSE', label: 'Refuse: one person per NHS number' },
+];
+
+const serviceUserDuplicateNhs = choiceRule(
+  {
+    key: 'SERVICE_USER_DUPLICATE_NHS',
+    group: 'SERVICE_USERS',
+    label: 'Duplicate NHS numbers',
+    description:
+      'Checked when a person is added (including from an enquiry) and when an NHS number is changed on their record. An NHS number must also be valid (10 digits with a correct check digit). It is the main identifier for GP, hospital and local authority contact.',
+    levels: ['ORGANISATION'],
+    default: 'WARN',
+    decision: 'SU-2 (admin findings, 14 Dec 2026)',
+    options: SERVICE_USER_DUPLICATE_NHS_OPTIONS,
+  },
+  'Choose warn or refuse.',
+);
+
+/** AB-1: two absence records for the same person over the same time. */
+export const ABSENCE_OVERLAP_OPTIONS: CarePolicyOption[] = [
+  { value: 'WARN', label: 'Warn, and let the office save anyway or replace the overlapping part' },
+  { value: 'REFUSE', label: 'Refuse: the office must replace the overlapping part or change the dates' },
+  { value: 'ALLOW', label: 'Allow overlaps without asking' },
+];
+
+const absenceOverlap = choiceRule(
+  {
+    key: 'ABSENCE_OVERLAP',
+    group: 'STAFF',
+    label: 'Overlapping absences',
+    description:
+      'Checked when an absence is recorded or its dates are changed. Overlapping records are counted twice in totals, holiday balance, pay items and the UKVI continuous-days count. "Replace the overlapping part" shortens or splits the earlier record (for example sickness during a holiday, which staff can take back as holiday). A record made from a holiday booking is changed on the holiday instead.',
+    levels: ['ORGANISATION'],
+    default: 'WARN',
+    decision: 'AB-1 (admin findings, 14 Dec 2026)',
+    options: ABSENCE_OVERLAP_OPTIONS,
+  },
+  'Choose warn, refuse or allow.',
+);
+
+/** AB-2: visits the person is booked on during a new absence. */
+export const ABSENCE_BOOKED_VISITS_OPTIONS: CarePolicyOption[] = [
+  { value: 'ASK', label: 'Ask the office whether to take them off their visits' },
+  { value: 'UNASSIGN', label: 'Take them off their visits automatically' },
+  { value: 'LEAVE', label: 'Leave their visits as they are' },
+];
+
+const absenceBookedVisits = choiceRule(
+  {
+    key: 'ABSENCE_BOOKED_VISITS',
+    group: 'STAFF',
+    label: 'When an absence is recorded',
+    description:
+      'What happens to visits the person is booked on during the absence (the exact times recorded). Visits they are taken off show as needing a carer on the rota, and the carer is told in the app. Visits already started, finished or cancelled are never changed.',
+    levels: ['ORGANISATION'],
+    default: 'ASK',
+    decision: 'AB-2 (admin findings, 14 Dec 2026)',
+    options: ABSENCE_BOOKED_VISITS_OPTIONS,
+  },
+  'Choose ask, take off automatically or leave.',
+);
+
+/** HR-2: what a vacancy must have before it goes on the careers page. */
+export const VACANCY_PUBLISH_REQUIREMENT_OPTIONS: CarePolicyOption[] = [
+  { value: 'DESCRIPTION', label: 'A description of the job' },
+  { value: 'PAY', label: 'The pay' },
+  { value: 'LOCATION', label: 'The branch' },
+  { value: 'HIRING_MANAGER', label: 'The hiring manager' },
+];
+
+const vacancyPublishRequired = multiChoiceRule(
+  {
+    key: 'VACANCY_PUBLISH_REQUIRED',
+    group: 'RECRUITMENT',
+    label: 'Required before publishing a vacancy',
+    description:
+      'A vacancy cannot go on the careers page (or be saved as open) without these, and an open vacancy cannot have them removed. Untick all to allow publishing with only a title.',
+    levels: ['ORGANISATION'],
+    default: VACANCY_PUBLISH_REQUIREMENT_OPTIONS.map((o) => o.value),
+    decision: 'HR-2 (admin findings, 14 Dec 2026)',
+    options: VACANCY_PUBLISH_REQUIREMENT_OPTIONS,
+  },
+  'Choose from the list.',
+);
+
+/** I-1: what happens when an incident appears to need a CQC statutory notification. */
+export const CQC_INCIDENT_DRAFT_OPTIONS: CarePolicyOption[] = [
+  { value: 'DRAFT', label: 'Start a draft notification straight away' },
+  { value: 'PROMPT', label: 'Only suggest it (under Possible notifications)' },
+];
+
+const cqcIncidentDraft = choiceRule(
+  {
+    key: 'CQC_INCIDENT_DRAFT',
+    group: 'INCIDENTS',
+    label: 'When an incident needs a CQC notification',
+    description:
+      'A death, serious injury, abuse allegation, police involvement or an event stopping the service must be notified to CQC without delay. A draft is due 24 hours after the incident was reported and shows as due and overdue on Home until it is sent or marked not required. The person reporting the incident in the office is told either way.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'DRAFT',
+    decision: 'I-1 (admin findings, 14 Dec 2026)',
+    options: CQC_INCIDENT_DRAFT_OPTIONS,
+  },
+  'Choose what happens.',
+);
+
+/** OC-1: who is texted an office alert (SOS, safety) when nobody is on call for the branch. */
+export const ON_CALL_FALLBACK_OPTIONS: CarePolicyOption[] = [
+  { value: 'REGISTERED_MANAGER', label: 'The Registered Manager' },
+  { value: 'MANAGERS', label: 'The Registered Manager and managers of the branch' },
+  { value: 'NOBODY', label: 'Nobody (the alert is only on screen and by email)' },
+];
+
+const onCallFallbackText = choiceRule(
+  {
+    key: 'ON_CALL_FALLBACK_TEXT',
+    group: 'ON_CALL',
+    label: 'If nobody is on call, text',
+    description:
+      "Office alert texts (for example a carer's SOS) go to whoever is on call for the branch. When nobody is, they go to these people instead, at the mobile number on their staff record (their office account must be linked to a staff record through the Care app).",
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'REGISTERED_MANAGER',
+    decision: 'OC-1 (admin findings, 14 Dec 2026)',
+    options: ON_CALL_FALLBACK_OPTIONS,
+  },
+  'Choose who is texted.',
+);
+
+const onCallGapWarningDays = wholeNumberRule(
+  {
+    key: 'ON_CALL_GAP_WARNING_DAYS',
+    group: 'ON_CALL',
+    label: 'Warn when on-call cover is missing',
+    description:
+      'Out-of-office hours with no first-line on-call shift in the coming days are shown on the On-call rota and on Home, and the Registered Manager and managers are told once for each gap. Switch off if the office covers its own phones.',
+    levels: ['ORGANISATION'],
+    default: 7,
+    min: 1,
+    max: 28,
+    unit: 'days ahead',
+    allowOff: true,
+    decision: 'OC-1 (admin findings, 14 Dec 2026)',
+  },
+  'a number of days',
+);
+
+const onCallOfficeOpens = wholeNumberRule(
+  {
+    key: 'ON_CALL_OFFICE_OPENS',
+    group: 'ON_CALL',
+    label: 'Office opens at (hour)',
+    description:
+      "With the closing hour, sets the out-of-office hours that need on-call cover, in the organisation's time zone. 9 means 09:00.",
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 9,
+    min: 0,
+    max: 23,
+    unit: "o'clock",
+    allowOff: false,
+    decision: 'OC-1 (admin findings, 14 Dec 2026)',
+  },
+  'an hour from 0 to 23',
+);
+
+const onCallOfficeCloses = wholeNumberRule(
+  {
+    key: 'ON_CALL_OFFICE_CLOSES',
+    group: 'ON_CALL',
+    label: 'Office closes at (hour)',
+    description: 'The office is out of hours from this hour until it opens the next day. 17 means 17:00.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 17,
+    min: 1,
+    max: 24,
+    unit: "o'clock",
+    allowOff: false,
+    decision: 'OC-1 (admin findings, 14 Dec 2026)',
+  },
+  'an hour from 1 to 24',
+);
+
+export const ON_CALL_WEEKEND_OPTIONS: CarePolicyOption[] = [
+  { value: 'CLOSED', label: 'Closed: weekends need on-call cover all day' },
+  { value: 'OPEN', label: 'Open the same hours as weekdays' },
+];
+
+const onCallWeekendOffice = choiceRule(
+  {
+    key: 'ON_CALL_WEEKEND_OFFICE',
+    group: 'ON_CALL',
+    label: 'Office at weekends',
+    description: 'Whether Saturdays and Sundays count as out of hours all day.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'CLOSED',
+    decision: 'OC-1 (admin findings, 14 Dec 2026)',
+    options: ON_CALL_WEEKEND_OPTIONS,
+  },
+  'Choose open or closed.',
+);
+
 export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
@@ -1744,6 +2010,17 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   medFullyMetDoses,
   medicationPromptTask,
   carerNotificationRetentionDays,
+  employeeDuplicateNi,
+  serviceUserDuplicateNhs,
+  absenceOverlap,
+  absenceBookedVisits,
+  cqcIncidentDraft,
+  vacancyPublishRequired,
+  onCallFallbackText,
+  onCallGapWarningDays,
+  onCallOfficeOpens,
+  onCallOfficeCloses,
+  onCallWeekendOffice,
 ];
 
 const BY_KEY = new Map(CARE_POLICY_RULES.map((r) => [r.key, r]));

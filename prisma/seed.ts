@@ -10,6 +10,7 @@ import {
 } from './seed-data/workforce-catalog';
 import { DEFAULT_INCIDENT_CATEGORIES } from './seed-data/incident-categories';
 import { CARE_COMPLIANCE_CATALOG } from './seed-data/care-compliance-catalog';
+import { newOrganisationAllocationMode } from './seed-data/compliance-allocation-defaults';
 import { seedInitialAssessmentChecklist } from './seeds/initial-assessment-checklist.seed';
 import { seedInitialAssessmentEnterprise } from './seeds/initial-assessment-enterprise.seed';
 import { seedBodyMapRecordTypeCatalog } from './seeds/body-map-record-type-catalog.seed';
@@ -53,7 +54,7 @@ import { seedVitalAcceptedRanges } from './seeds/vital-accepted-ranges.seed';
 import { seedEcmThresholdLookups } from './seeds/ecm-threshold-lookups.seed';
 import { seedServiceUserFundingTypes } from './seeds/service-user-funding-types.seed';
 import { seedBillingCards } from './seeds/billing-cards.seed';
-import { ensureAdditionalRoles } from './seeds/additional-roles.seed';
+import { ensureAdditionalRoles, isRegisteredManagerOnly, MANAGEMENT_OVERSIGHT_KEYS } from './seeds/additional-roles.seed';
 import { ensureSystemRoleKeys } from './seed-lib/system-role-keys';
 import { seedInvoiceTemplates } from './seeds/invoice-templates.seed';
 import { seedLearningCatalog } from './seeds/learning.seed';
@@ -686,6 +687,8 @@ async function main() {
     // CQC statutory notifications (Governance → CQC notifications)
     'cqc_notifications.read',
     'cqc_notifications.manage',
+    // Recording that a notification was sent to the CQC (Registered Manager; R-1 split, 15 Dec 2026)
+    'cqc_notifications.submit',
     // Carer notifications (Settings › Carer notifications)
     'carer_notifications.send',
     // On-call rota and out-of-hours calls (Operations › On-call)
@@ -856,7 +859,7 @@ async function main() {
 
   // CQC statutory notifications — admins and managers prepare and record them; coordinators and
   // the CQC Inspector role read them.
-  await assignPermKeys('Admin', ['cqc_notifications.read', 'cqc_notifications.manage']);
+  await assignPermKeys('Admin', ['cqc_notifications.read', 'cqc_notifications.manage', 'cqc_notifications.submit']);
   await assignPermKeys('Manager', ['cqc_notifications.read', 'cqc_notifications.manage']);
   await assignPermKeys('Care Coordinator', ['cqc_notifications.read']);
   await assignPermKeys('CQC Inspector', ['cqc_notifications.read']);
@@ -1618,8 +1621,11 @@ async function main() {
   async function assignPermKeys(roleName: string, keys: string[]) {
     const role = roles.find((r) => r.name === roleName);
     if (!role) return;
+    // R-1 split: the Registered Manager only keys are never given to Manager (the seed only adds, so
+    // an existing Manager that already holds one keeps it until the office unticks it).
+    const allowed = roleName === 'Manager' ? keys.filter((k) => !isRegisteredManagerOnly(k)) : keys;
     const perms = await prisma.permission.findMany({
-      where: { key: { in: keys }, deletedAt: null },
+      where: { key: { in: allowed }, deletedAt: null },
     });
     for (const p of perms) {
       await prisma.rolePermission.upsert({
@@ -1687,7 +1693,10 @@ async function main() {
     if (row) {
       return prisma.complianceType.update({ where: { id: row.id }, data: payload });
     }
-    return prisma.complianceType.create({ data: payload });
+    // W-4: only a newly created type gets the rota default; an existing one keeps its setting.
+    return prisma.complianceType.create({
+      data: { ...payload, allocationMode: newOrganisationAllocationMode(t.code, t.category) },
+    });
   }
 
   const typeByCode: Record<string, string> = {};
@@ -3031,6 +3040,9 @@ async function main() {
   // Hierarchy roles are reference data (always); Platform Super Admin = every permission.
   // The demo office logins for each hierarchy role are sample people.
   await ensureHierarchyRoles(prisma);
+  // R-2: Manager holds the management oversight keys too (training, policies, compliance checks,
+  // alerts, highly confidential incidents). Before the Registered Manager is created from Manager.
+  await assignPermKeys('Manager', [...MANAGEMENT_OVERSIGHT_KEYS]);
   await ensureAdditionalRoles(prisma);
   // QA-V4-001: built-in roles carry their immutable system key (privilege never comes from a name).
   await ensureSystemRoleKeys(prisma);

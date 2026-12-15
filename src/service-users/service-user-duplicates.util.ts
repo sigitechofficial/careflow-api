@@ -5,6 +5,12 @@ import {
   andWhereFragment,
   type OrgScopeService,
 } from '../common/org-scope/org-scope.service';
+import { carePolicyRule } from '../care-policies/care-policy.catalog';
+import {
+  ORGANISATION_SCOPE,
+  resolveFromRows,
+  type CarePolicyStoredRow,
+} from '../care-policies/care-policy.service';
 
 /**
  * RP-12 / A4: the one "is this person already on the system?" check. Every path that makes a
@@ -178,23 +184,57 @@ export async function findServiceUserDuplicates(
   };
 }
 
-/** The refusal every person-creating path sends; the client resends with `confirmDuplicate: true`. */
+/** SU-2: Care policies › "Duplicate NHS numbers" (organisation level). */
+export type NhsDuplicateMode = 'WARN' | 'REFUSE';
+
+export async function serviceUserNhsDuplicateMode(
+  client: Prisma.TransactionClient,
+): Promise<NhsDuplicateMode> {
+  const rule = carePolicyRule('SERVICE_USER_DUPLICATE_NHS')!;
+  let rows: CarePolicyStoredRow[] = [];
+  try {
+    rows = (await client.carePolicySetting.findMany({
+      where: {
+        ruleKey: rule.key,
+        level: 'ORGANISATION',
+        scopeKey: ORGANISATION_SCOPE,
+      },
+      select: { ruleKey: true, level: true, scopeKey: true, value: true },
+    })) as CarePolicyStoredRow[];
+  } catch {
+    // Settings unreadable: behave as the default (warn), as CarePolicyService.resolve does.
+  }
+  return resolveFromRows(rule, rows, {}).value as NhsDuplicateMode;
+}
+
+/**
+ * The refusal every person-creating path sends; the client resends with `confirmDuplicate: true`.
+ * `canConfirm` is false when the NHS number matches and the setting refuses duplicates (SU-2).
+ */
 export function duplicateServiceUserConflict(
   found: ServiceUserDuplicateResult,
   extra = '',
+  opts: { canConfirm?: boolean } = {},
 ) {
+  const canConfirm = opts.canConfirm ?? true;
   return new ConflictException({
     code: DUPLICATE_SERVICE_USER_CODE,
     message:
       found.basis === 'NHS number'
-        ? `A person with the same NHS number already exists (a strong match, even if the name or date of birth differs). Open the existing record${extra}, or confirm this is a different person.`
+        ? canConfirm
+          ? `A person with the same NHS number already exists (a strong match, even if the name or date of birth differs). Open the existing record${extra}, or confirm this is a different person.`
+          : `A person with the same NHS number already exists. Each NHS number can be on one person's record only (Care policies › Duplicate NHS numbers). Open the existing record${extra}, or check the number.`
         : `A person with this name and ${found.basis} already exists. Open the existing record${extra}, or confirm this is a different person.`,
     matches: found.matches,
     otherBranchMatches: found.otherBranchMatches,
+    canConfirm,
   });
 }
 
-/** Throws the duplicate refusal unless the client confirmed this is a different person. */
+/**
+ * Throws the duplicate refusal unless the client confirmed this is a different person. A same-NHS
+ * match can't be confirmed past when Care policies › Duplicate NHS numbers is "refuse" (SU-2).
+ */
 export async function assertNoServiceUserDuplicate(
   client: Prisma.TransactionClient,
   orgScope: OrgScopeService,
@@ -202,12 +242,46 @@ export async function assertNoServiceUserDuplicate(
   person: ServiceUserDuplicateCandidate,
   opts: { confirmDuplicate?: boolean; linkHint?: string } = {},
 ) {
-  if (opts.confirmDuplicate) return;
+  const hasNhs = Boolean(normaliseNhsNumber(person.nhsNumber));
+  const mode = hasNhs ? await serviceUserNhsDuplicateMode(client) : 'WARN';
+  if (opts.confirmDuplicate && mode !== 'REFUSE') return;
   const found = await findServiceUserDuplicates(
     client,
     orgScope,
     actor,
     person,
   );
-  if (found) throw duplicateServiceUserConflict(found, opts.linkHint ?? '');
+  if (!found) return;
+  const refuseNhs = mode === 'REFUSE' && found.basis === 'NHS number';
+  if (opts.confirmDuplicate && !refuseNhs) return;
+  throw duplicateServiceUserConflict(found, opts.linkHint ?? '', {
+    canConfirm: !refuseNhs,
+  });
+}
+
+/**
+ * SU-2: an NHS number changed on an existing record must not belong to someone else (setting
+ * "warn": the office confirms; "refuse": never). Only the NHS number is compared here.
+ */
+export async function assertNhsNumberNotOnAnotherPerson(
+  client: Prisma.TransactionClient,
+  orgScope: OrgScopeService,
+  actor: RequestUser,
+  nhsNumber: string,
+  serviceUserId: string,
+  opts: { confirmDuplicate?: boolean } = {},
+) {
+  const mode = await serviceUserNhsDuplicateMode(client);
+  if (opts.confirmDuplicate && mode !== 'REFUSE') return;
+  const found = await findServiceUserDuplicates(client, orgScope, actor, {
+    nhsNumber,
+  });
+  if (!found) return;
+  const matches = found.matches.filter((m) => m.id !== serviceUserId);
+  if (!matches.length && !found.otherBranchMatches) return;
+  throw duplicateServiceUserConflict(
+    { ...found, matches },
+    '',
+    { canConfirm: mode !== 'REFUSE' },
+  );
 }

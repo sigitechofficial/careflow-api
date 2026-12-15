@@ -79,6 +79,7 @@ export class ComplianceTypesService {
             requiresDocument: dto.requiresDocument ?? true,
             requiresVerification: dto.requiresVerification ?? true,
             isMandatoryByDefault: dto.isMandatoryByDefault ?? false,
+            allocationMode: dto.allocationMode ?? null,
             createdById: userId,
           },
         });
