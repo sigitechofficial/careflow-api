@@ -152,6 +152,7 @@ type SettingsRow = {
   preventCarerWebLogin: boolean;
   shiftAccessMinutesBefore: number;
   shiftAccessMinutesAfter: number;
+  carerPeopleLookaheadDays: number;
   carePlanMinFieldsToPublish: number;
   assessmentBookingInPast: string;
   domDefaultVisitMinutes: number;
@@ -278,6 +279,7 @@ const ACCESS_AUDITED_COLUMNS = [
   'shiftAccessMinutesAfter',
   'preventCarerWebLogin',
   'restrictCarerToAllocatedServiceUsers',
+  'carerPeopleLookaheadDays',
   'criticalLockdownWebAccess',
   'criticalLockdownCareAppAccess',
   'criticalLockdownWebRoles',
@@ -357,6 +359,7 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     preventCarerWebLogin: row.preventCarerWebLogin,
     shiftAccessMinutesBefore: row.shiftAccessMinutesBefore,
     shiftAccessMinutesAfter: row.shiftAccessMinutesAfter,
+    carerPeopleLookaheadDays: row.carerPeopleLookaheadDays,
     carePlanMinFieldsToPublish: row.carePlanMinFieldsToPublish,
     assessmentBookingInPast:
       row.assessmentBookingInPast === 'BLOCK' ? 'BLOCK' : 'WARN',
@@ -511,6 +514,7 @@ function buildUpdateData(
   set('preventCarerWebLogin', dto.preventCarerWebLogin);
   set('shiftAccessMinutesBefore', dto.shiftAccessMinutesBefore);
   set('shiftAccessMinutesAfter', dto.shiftAccessMinutesAfter);
+  set('carerPeopleLookaheadDays', dto.carerPeopleLookaheadDays);
   set('carePlanMinFieldsToPublish', dto.carePlanMinFieldsToPublish);
   set('assessmentBookingInPast', dto.assessmentBookingInPast);
   set('domDefaultVisitMinutes', dto.domDefaultVisitMinutes);

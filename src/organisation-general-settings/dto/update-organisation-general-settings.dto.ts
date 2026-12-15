@@ -316,6 +316,15 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Max(120)
   shiftAccessMinutesAfter?: number;
 
+  /** SET-2: Also show people the carer visits in the next N days (0 to 28). */
+  @ApiPropertyOptional({ minimum: 0, maximum: 28 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(28)
+  carerPeopleLookaheadDays?: number;
+
   @ApiPropertyOptional({
     minimum: 0,
     maximum: 100,

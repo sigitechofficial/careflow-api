@@ -19,7 +19,6 @@ export type GeneralSettingStatus = 'LIVE' | 'COMING_SOON';
 /** Saved but not used yet. Remove a column from here in the change that makes it work. */
 export const COMING_SOON_GENERAL_SETTINGS = [
   // Wave 1: security and access.
-  'restrictCarerToAllocatedServiceUsers',
   'privacySensitiveViewerRoles',
   'appSettingPinCodeRequired',
   'appSettingFingerprintLoginCareApp',

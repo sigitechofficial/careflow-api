@@ -12,6 +12,7 @@ import {
 } from '../sign-in-sessions/sign-in-sessions.service';
 import { EmergencyLockdownService } from '../sign-in-sessions/emergency-lockdown';
 import { CarerWebLoginService } from '../sign-in-sessions/carer-web-login';
+import { CarerPeopleService } from '../../employee-app/carer-visible-people';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
@@ -24,6 +25,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     private readonly sessions: SignInSessionsService,
     private readonly lockdown: EmergencyLockdownService,
     private readonly carerWebLogin: CarerWebLoginService,
+    private readonly carerPeople: CarerPeopleService,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
@@ -67,7 +69,13 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     await this.lockdown.assertWebRequestAllowed(user);
     // SET-2: General settings › Prevent carer web login.
     await this.carerWebLogin.assertWebRequestAllowed(user);
-    return payload.sid ? { ...user, sessionId: payload.sid } : user;
+    // SET-2: General settings › Restrict carer to allocated service users.
+    const booked = await this.carerPeople.forWebUser(user);
+    return {
+      ...user,
+      ...(booked ? { bookedServiceUserIds: booked } : {}),
+      ...(payload.sid ? { sessionId: payload.sid } : {}),
+    };
   }
 }
 

@@ -26,6 +26,12 @@ export type RequestUser = {
    * JwtAuthGuard (temporary-inspectors/inspector-access.ts) and by the service user list.
    */
   inspectorAccess?: { serviceUserIds: string[]; validTo: string };
+  /**
+   * SET-2: General settings › Restrict carer to allocated service users. Set for a carer-only office login when
+   * the switch is on: the only service users they may see (employee-app/carer-visible-people.ts). Enforced in
+   * JwtAuthGuard (a route about one person), the service user list and OrgScope (lists and search).
+   */
+  bookedServiceUserIds?: string[];
   /** Populated for `service_user` portal sessions. */
   serviceUserId?: string;
   /** Populated for `employee` app sessions. */

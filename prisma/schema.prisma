@@ -1147,6 +1147,8 @@ model OrganisationGeneralSettings {
   preventCarerWebLogin                 Boolean                    @default(false)
   shiftAccessMinutesBefore             Int                        @default(60)
   shiftAccessMinutesAfter              Int                        @default(30)
+  /// SET-2: people a carer sees: their visits today plus the next N days (0 to 28). Also the Care app round's lookahead.
+  carerPeopleLookaheadDays             Int                        @default(14)
   /// B4: "Minimum fields to publish a care plan". 0 = off (default): any plan with content can be published.
   carePlanMinFieldsToPublish           Int                        @default(0)
   /// B2: "Allow booking an assessment in the past": WARN (default, allowed with a warning) or BLOCK.

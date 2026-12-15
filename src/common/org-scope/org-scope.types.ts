@@ -32,6 +32,11 @@ export type OrgScope = {
   permissions: string[];
   /** The signed-in office user (set by `fromRequestUser`); used for "staff I added" visibility. */
   userId?: string;
+  /**
+   * SET-2: a carer limited to the people they are booked to visit (Restrict carer to allocated service users):
+   * only these service users, on top of the branch scope. Absent or null = not narrowed.
+   */
+  serviceUserIds?: string[] | null;
 };
 
 /**
