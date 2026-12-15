@@ -38,7 +38,8 @@ SELECT
     'migration', '20270415090000_set2_carer_restrictions_off'
   ),
   'SUCCESS'::"audit"."AuditStatus",
-  now()
+  -- Stored as UTC like every Prisma DateTime (the database's own time zone may not be UTC).
+  (now() AT TIME ZONE 'UTC')
 FROM "identity"."OrganisationGeneralSettings" s
 WHERE s."restrictLoginToShiftTimes" OR s."preventCarerWebLogin" OR s."restrictCarerToAllocatedServiceUsers";
 
