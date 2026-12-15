@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
+import { EXPLICIT_GRANT_PERMISSIONS } from '../seed-lib/explicit-grant-permissions';
 
 /**
  * Roles requested by the client that the original hierarchy did not have.
@@ -11,19 +12,24 @@ import type { PrismaClient } from '@prisma/client';
 export const REGISTERED_MANAGER_ROLE = 'Registered Manager';
 export const ACCOUNTANT_ROLE = 'Accountant';
 
-/** Manager keys a Registered Manager does NOT inherit: system setup, payroll/billing control, hard deletes. */
+/**
+ * R-1 (admin findings, 14 Dec 2026): the Registered Manager is the person CQC holds accountable, so
+ * the role has at least everything a Manager has (CQC evidence, care plan approval, invoice and rate
+ * approvals, payroll read, record deletes...). Only the powers that are never given by a shortcut
+ * (EXPLICIT_GRANT_PERMISSIONS: authorising pay, settling payouts, closing payroll...) are left out;
+ * a role is given those on purpose.
+ */
 export function isExcludedFromRegisteredManager(key: string): boolean {
-  if (key === 'roles.manage' || key === 'permissions.manage') return true;
-  if (key === 'settings.company.update') return true;
-  if (key.startsWith('payroll.')) return true;
-  if (key.startsWith('billing.') && key.endsWith('.manage')) return true;
-  // Un-allocating a carer is day-to-day rota work, not a record delete.
-  if (key.endsWith('.delete') && key !== 'job_allocations.delete') return true;
-  return false;
+  return EXPLICIT_GRANT_PERMISSIONS.includes(key);
 }
 
-/** Added on top of the (filtered) Manager permissions. */
-export const REGISTERED_MANAGER_EXTRA_KEYS = [
+/**
+ * Oversight both management roles hold (R-2): training, policy approval, staff compliance checks,
+ * alerts and highly confidential incidents. Manager had none of these before 15 Dec 2026; the seed
+ * gives them to Manager and the Registered Manager inherits them. Migration
+ * 20270415000400_management_role_baseline grants the same keys to existing organisations.
+ */
+export const MANAGEMENT_OVERSIGHT_KEYS = [
   // Training for branch staff (Manager has none)
   'learning.dashboard.read',
   'learning.me.read',
@@ -81,6 +87,9 @@ export const REGISTERED_MANAGER_EXTRA_KEYS = [
   'surveys.respond',
   'audit_logs.read',
 ];
+
+/** Added on top of the Manager permissions (the oversight keys; Manager now holds them too). */
+export const REGISTERED_MANAGER_EXTRA_KEYS = MANAGEMENT_OVERSIGHT_KEYS;
 
 /** Read-only finance. Widen to *.manage in Settings once the client confirms the accountant runs invoices/payroll. */
 export const ACCOUNTANT_KEYS = [
@@ -181,7 +190,7 @@ export async function ensureAdditionalRoles(
   await createRoleOnce(
     prisma,
     REGISTERED_MANAGER_ROLE,
-    'CQC Registered Manager for assigned branches: Manager access plus training, policy approval, staff compliance and safeguarding incidents. No system setup, payroll or record deletion.',
+    'CQC Registered Manager for assigned branches: everything a Manager has, plus training, policy approval, staff compliance and safeguarding incidents. Pay authorisation is given separately (Payroll Approver).',
     registeredManagerKeys(managerKeys),
   );
 

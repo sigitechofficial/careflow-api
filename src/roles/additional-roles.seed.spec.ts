@@ -1,48 +1,38 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import {
   ACCOUNTANT_KEYS,
+  MANAGEMENT_OVERSIGHT_KEYS,
   ensureAdditionalRoles,
   isExcludedFromRegisteredManager,
   registeredManagerKeys,
 } from '../../prisma/seeds/additional-roles.seed';
+import { EXPLICIT_GRANT_PERMISSIONS } from '../../prisma/seed-lib/explicit-grant-permissions';
 
-describe('Registered Manager permissions', () => {
-  it('drops system setup, payroll, billing control and record deletes from Manager', () => {
-    for (const key of [
-      'roles.manage',
-      'permissions.manage',
-      'settings.company.update',
+describe('Registered Manager permissions (R-1)', () => {
+  it('has everything a Manager has: CQC evidence, approvals, payroll read and deletes', () => {
+    const manager = [
+      'service_users.read',
+      'cqc_evidence.manage',
+      'service_users.care_plan.approve',
+      'billing.invoice_runs.approve',
+      'billing.rates.approve',
       'payroll.runs.read',
-      'payroll.runs.manage',
-      'billing.invoice_runs.manage',
-      'service_users.documents.delete',
-      'audit_logs.delete',
-    ]) {
-      expect(isExcludedFromRegisteredManager(key)).toBe(true);
-    }
+      'service_users.medications.delete',
+      'settings.company.update',
+    ];
+    expect(registeredManagerKeys(manager)).toEqual(expect.arrayContaining(manager));
   });
 
-  it('keeps day-to-day Manager work, billing read and un-allocating carers', () => {
-    const keys = registeredManagerKeys([
-      'service_users.read',
-      'billing.invoice_runs.read',
-      'job_allocations.delete',
-      'payroll.runs.manage',
-      'roles.manage',
-    ]);
-    expect(keys).toEqual(
-      expect.arrayContaining([
-        'service_users.read',
-        'billing.invoice_runs.read',
-        'job_allocations.delete',
-      ]),
+  it('leaves out only the powers given on purpose (pay authorisation, settling, closing payroll)', () => {
+    for (const key of EXPLICIT_GRANT_PERMISSIONS) expect(isExcludedFromRegisteredManager(key)).toBe(true);
+    expect(registeredManagerKeys(['billing.payroll_runs.approve', 'roles.manage'])).not.toContain(
+      'billing.payroll_runs.approve',
     );
-    expect(keys).not.toContain('payroll.runs.manage');
-    expect(keys).not.toContain('roles.manage');
   });
 
   it('adds training, policy approval, compliance verification and safeguarding', () => {
-    const keys = registeredManagerKeys([]);
-    expect(keys).toEqual(
+    expect(registeredManagerKeys([])).toEqual(
       expect.arrayContaining([
         'learning.assignments.manage',
         'policies.approve',
@@ -50,6 +40,29 @@ describe('Registered Manager permissions', () => {
         'incidents.view_highly_confidential',
       ]),
     );
+  });
+});
+
+describe('management role baseline migration (R-1, R-2)', () => {
+  const sql = readFileSync(
+    join(__dirname, '../../prisma/migrations/20270415000400_management_role_baseline/migration.sql'),
+    'utf8',
+  );
+  const quoted = (block: string) => [...block.matchAll(/'([a-z_.]+)'/g)].map((m) => m[1]);
+
+  it('gives Manager exactly the oversight keys the seed gives', () => {
+    const block = sql.slice(sql.indexOf('(VALUES'), sql.indexOf(') AS v(k)'));
+    expect(quoted(block).sort()).toEqual([...MANAGEMENT_OVERSIGHT_KEYS].sort());
+  });
+
+  it('keeps the explicit-grant powers out of the Registered Manager, as the seed does', () => {
+    const block = sql.slice(sql.indexOf('NOT IN ('), sql.indexOf('AND NOT EXISTS', sql.indexOf('NOT IN (')));
+    expect(quoted(block).sort()).toEqual([...EXPLICIT_GRANT_PERMISSIONS].sort());
+  });
+
+  it('only adds, by system key', () => {
+    expect(sql).not.toMatch(/\bDELETE\b|\bUPDATE\b/);
+    expect(sql).not.toMatch(/r\."name"|rm\."name"/);
   });
 });
 
