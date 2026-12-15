@@ -1,31 +1,19 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import {
-  AllocationStatus,
   InitialAssessmentRiskStatus,
   InitialAssessmentRiskType,
-  ScheduledJobStatus,
   VisitPlanStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
-import {
-  addDaysToOperationalIso,
-  operationalDayBounds,
-  operationalTodayIso,
-} from '../common/utils/operational-day.util';
 import { CARER_VISIBLE_RISK_WHERE } from './employee-app-ia-source.util';
-
-const ACTIVE_ALLOCATION: AllocationStatus[] = [
-  AllocationStatus.PENDING_CONFIRMATION,
-  AllocationStatus.ALLOCATED,
-  AllocationStatus.CONFIRMED,
-];
-
-const EXCLUDED_JOB_STATUSES: ScheduledJobStatus[] = [
-  ScheduledJobStatus.CANCELLED,
-  ScheduledJobStatus.CALLED_OFF,
-  ScheduledJobStatus.DRAFT,
-];
+import {
+  bookedOnlyException,
+  bookedServiceUserIds,
+  isCarerEmployee,
+  loadCarerPeopleRule,
+  standingRosterServiceUserIds,
+} from './carer-visible-people';
 
 type TagTone = 'danger' | 'warning' | 'primary' | 'success' | 'neutral';
 type ClientTag = { id: string; label: string; tone: TagTone };
@@ -195,83 +183,43 @@ export class EmployeeAppClientsService {
     };
   }
 
-  /** Standing visit-plan roster + clients scheduled in the next 14 days. */
+  /**
+   * The people this carer sees (SET-2, one rule in carer-visible-people.ts): with General settings › Restrict
+   * carer to allocated service users on, a carer sees only people booked with them today and in the next N days
+   * (and started visits); otherwise their standing visit-plan roster plus visits in the next N days.
+   */
   async resolveRoundClientIds(employeeId: string): Promise<string[]> {
-    const timeZone = await this.orgSettings.getOperationalTimezone();
-    const today = operationalTodayIso(new Date(), timeZone);
-    const horizonStr = addDaysToOperationalIso(today, 14);
-    const { start } = operationalDayBounds(today, timeZone);
-    const { end } = operationalDayBounds(horizonStr, timeZone);
-
-    const [assignments, legacySlots, allocations] = await Promise.all([
-      this.prisma.visitPlanSlotCarerAssignment.findMany({
-        where: { employeeId },
-        select: {
-          visitPlanSlot: {
-            select: {
-              isEnabled: true,
-              visitPlan: {
-                select: {
-                  serviceUserId: true,
-                  status: true,
-                  deletedAt: true,
-                  isActive: true,
-                },
-              },
-            },
-          },
-        },
-      }),
-      this.prisma.visitPlanSlot.findMany({
-        where: {
-          isEnabled: true,
-          assignedEmployeeIds: { has: employeeId },
-          visitPlan: {
-            status: VisitPlanStatus.ACTIVE,
-            deletedAt: null,
-            isActive: true,
-          },
-        },
-        select: { visitPlan: { select: { serviceUserId: true } } },
-      }),
-      this.prisma.jobAllocation.findMany({
-        where: {
-          employeeId,
-          deletedAt: null,
-          isActive: true,
-          status: { in: ACTIVE_ALLOCATION },
-          scheduledJob: {
-            deletedAt: null,
-            isActive: true,
-            scheduledStartDateTime: { gte: start, lte: end },
-            status: { notIn: EXCLUDED_JOB_STATUSES },
-          },
-        },
-        select: { scheduledJob: { select: { serviceUserId: true } } },
-      }),
-    ]);
-
-    const ids = new Set<string>();
-    for (const row of assignments) {
-      const plan = row.visitPlanSlot.visitPlan;
-      if (
-        plan.deletedAt ||
-        !plan.isActive ||
-        plan.status !== VisitPlanStatus.ACTIVE ||
-        !row.visitPlanSlot.isEnabled
-      ) {
-        continue;
-      }
-      ids.add(plan.serviceUserId);
-    }
-    for (const slot of legacySlots) ids.add(slot.visitPlan.serviceUserId);
-    for (const a of allocations) ids.add(a.scheduledJob.serviceUserId);
-    return [...ids];
+    return (await this.roundFor(employeeId)).ids;
   }
 
-  async assertClientOnRound(employeeId: string, clientId: string): Promise<void> {
-    const ids = await this.resolveRoundClientIds(employeeId);
-    if (!ids.includes(clientId)) {
+  private async roundFor(
+    employeeId: string,
+  ): Promise<{ ids: string[]; bookedOnly: boolean }> {
+    const [rule, timeZone] = await Promise.all([
+      loadCarerPeopleRule(this.prisma),
+      this.orgSettings.getOperationalTimezone(),
+    ]);
+    const bookedOnly =
+      rule.restricted && (await isCarerEmployee(this.prisma, employeeId));
+    const booked = await bookedServiceUserIds(this.prisma, {
+      employeeId,
+      now: new Date(),
+      timeZone,
+      lookaheadDays: rule.lookaheadDays,
+      includeStarted: bookedOnly,
+    });
+    if (bookedOnly) return { ids: booked, bookedOnly };
+    const roster = await standingRosterServiceUserIds(this.prisma, employeeId);
+    return { ids: [...new Set([...roster, ...booked])], bookedOnly };
+  }
+
+  async assertClientOnRound(
+    employeeId: string,
+    clientId: string,
+  ): Promise<void> {
+    const round = await this.roundFor(employeeId);
+    if (!round.ids.includes(clientId)) {
+      if (round.bookedOnly) throw bookedOnlyException();
       throw new ForbiddenException('Client is not on your round');
     }
   }

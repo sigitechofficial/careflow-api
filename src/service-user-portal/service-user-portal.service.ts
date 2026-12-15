@@ -36,7 +36,11 @@ import {
 } from '../visit-tasks/visit-task-window.util';
 
 import { sortTitlesByUse } from '../common/utils/titles-by-use.util';
-import { encryptKeySafeCode, keySafePresentation } from '../service-user-addresses/key-safe.util';
+import {
+  encryptKeySafeCode,
+  keySafePresentation,
+} from '../service-user-addresses/key-safe.util';
+import { loadPortalSharing } from './portal-sharing.util';
 const ABOUT_ME_REF_TYPE = 'SU_ABOUT_ME_V1';
 
 const portalFullInclude = {
@@ -67,6 +71,11 @@ export class ServiceUserPortalService {
     private readonly photosService: ServiceUserPhotosService,
     private readonly allergiesService: ServiceUserAllergiesService,
   ) {}
+
+  /** SET-2: General settings › Family Portal, for the portal's display settings. */
+  sharing() {
+    return loadPortalSharing(this.prisma);
+  }
 
   private async loadScopedUser(serviceUserId: string): Promise<PortalUserRow> {
     const user = await this.prisma.serviceUser.findFirst({
@@ -227,6 +236,7 @@ export class ServiceUserPortalService {
     ]);
 
     const mapped = this.mapPortalProfile(user);
+    const sharing = await loadPortalSharing(this.prisma);
 
     return {
       data: {
@@ -258,12 +268,16 @@ export class ServiceUserPortalService {
           status: e.status,
           eventType: e.eventType ? { id: e.eventType.id, name: e.eventType.name } : null,
         })),
-        carePlans: carePlanInstances.map(cp => ({
-          id: cp.id,
-          status: cp.status,
-          name: cp.carePathwayForm.name,
-          updatedAt: cp.updatedAt.toISOString(),
-        })),
+        // SET-2: General settings › Family Portal › Share care plans.
+        carePlansShared: sharing.shareCarePlans,
+        carePlans: sharing.shareCarePlans
+          ? carePlanInstances.map((cp) => ({
+              id: cp.id,
+              status: cp.status,
+              name: cp.carePathwayForm.name,
+              updatedAt: cp.updatedAt.toISOString(),
+            }))
+          : [],
         aboutMeConfigured: Boolean(aboutMeRef?.referenceValue?.trim()),
       },
     };
@@ -682,6 +696,7 @@ export class ServiceUserPortalService {
 
   async getMedications(serviceUserId: string) {
     await this.loadScopedUser(serviceUserId);
+    const sharing = await loadPortalSharing(this.prisma);
 
     const since = new Date();
     since.setUTCDate(since.getUTCDate() - 30);
@@ -775,7 +790,9 @@ export class ServiceUserPortalService {
             roundName: s.round?.name ?? null,
           })),
         })),
-        timeline: events.map(ev => {
+        // SET-2: General settings › Family Portal › Share the following information › Medications.
+        medicinesGivenShared: sharing.shareMedicinesGiven,
+        timeline: (sharing.shareMedicinesGiven ? events : []).map((ev) => {
           const medicationName =
             ev.medication?.medicationName ?? ev.medicationNameSnapshot ?? 'Medication';
           const reason = ev.notGivenReason?.name ?? ev.reason ?? ev.notes ?? null;
@@ -829,6 +846,8 @@ export class ServiceUserPortalService {
 
   async getCompletedVisits(serviceUserId: string) {
     await this.loadScopedUser(serviceUserId);
+    // SET-2: General settings › Family Portal › Share the following information › Recorded Notes.
+    const { shareVisitNotes } = await loadPortalSharing(this.prisma);
     const since = new Date();
     since.setUTCMonth(since.getUTCMonth() - 6);
 
@@ -886,7 +905,7 @@ export class ServiceUserPortalService {
           actualEndAt: v.actualEndDateTime?.toISOString() ?? null,
           status: v.status,
           carers,
-          notes: v.notes,
+          notes: shareVisitNotes ? v.notes : null,
         };
       }),
     };

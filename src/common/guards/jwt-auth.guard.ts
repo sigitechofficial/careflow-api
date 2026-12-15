@@ -3,8 +3,15 @@ import { AuthGuard } from '@nestjs/passport';
 import { Reflector } from '@nestjs/core';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import type { RequestUser } from '../decorators/current-user.decorator';
-import { REVIEWER_ALLOWED_KEY, isReviewerOnly } from '../auth/independent-reviewer';
-import { inspectorDecision } from '../../temporary-inspectors/inspector-access';
+import {
+  REVIEWER_ALLOWED_KEY,
+  isReviewerOnly,
+} from '../auth/independent-reviewer';
+import {
+  inspectorDecision,
+  serviceUserIdOfRequest,
+} from '../../temporary-inspectors/inspector-access';
+import { bookedOnlyException } from '../../employee-app/carer-visible-people';
 import { rememberInspectorId } from '../../temporary-inspectors/inspector-ids';
 
 const inspectorLog = new Logger('InspectorAccess');
@@ -43,6 +50,18 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       }
       req.inspectorView = decision;
       rememberInspectorId(user.id);
+    }
+    // SET-2: General settings › Restrict carer to allocated service users: a carer opens only the records of
+    // people they are booked to visit (lists and search are narrowed by the list and OrgScope).
+    if (user?.accountKind === 'user' && user.bookedServiceUserIds) {
+      const r = req as {
+        route?: { path?: string };
+        params?: Record<string, string | undefined>;
+        query?: Record<string, unknown>;
+      };
+      const id = serviceUserIdOfRequest(String(r.route?.path ?? ''), r.params ?? {}, r.query ?? {});
+      if (id && !user.bookedServiceUserIds.includes(id))
+        throw bookedOnlyException();
     }
     if (user?.accountKind === 'user' && isReviewerOnly(user)) {
       const allowed = this.reflector.getAllAndOverride<boolean>(REVIEWER_ALLOWED_KEY, [

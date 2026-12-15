@@ -450,6 +450,17 @@ export class ServiceUsersService implements OnModuleInit {
       const ids = actor.inspectorAccess?.serviceUserIds ?? [];
       if (ids.length) where.id = { in: ids };
     }
+    // SET-2: a carer limited to the people they are booked to visit (Restrict carer to allocated service users).
+    if (actor?.bookedServiceUserIds) {
+      where.AND = [
+        ...(Array.isArray(where.AND)
+          ? where.AND
+          : where.AND
+            ? [where.AND]
+            : []),
+        { id: { in: actor.bookedServiceUserIds } },
+      ];
+    }
     if (query.showDeleted) {
       where.deletedAt = { not: null };
     } else {

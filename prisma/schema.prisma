@@ -1142,11 +1142,13 @@ model OrganisationGeneralSettings {
   actionsDefaultView                   ActionsDefaultView         @default(TASK_LIST)
   appDefaultToObservationsTab          Boolean                    @default(true)
   allocateEmployeeBy                   AllocateEmployeeBy         @default(FLOOR)
-  restrictCarerToAllocatedServiceUsers Boolean                    @default(true)
-  restrictLoginToShiftTimes            Boolean                    @default(true)
-  preventCarerWebLogin                 Boolean                    @default(true)
+  restrictCarerToAllocatedServiceUsers Boolean                    @default(false)
+  restrictLoginToShiftTimes            Boolean                    @default(false)
+  preventCarerWebLogin                 Boolean                    @default(false)
   shiftAccessMinutesBefore             Int                        @default(60)
   shiftAccessMinutesAfter              Int                        @default(30)
+  /// SET-2: people a carer sees: their visits today plus the next N days (0 to 28). Also the Care app round's lookahead.
+  carerPeopleLookaheadDays             Int                        @default(14)
   /// B4: "Minimum fields to publish a care plan". 0 = off (default): any plan with content can be published.
   carePlanMinFieldsToPublish           Int                        @default(0)
   /// B2: "Allow booking an assessment in the past": WARN (default, allowed with a warning) or BLOCK.
@@ -1278,6 +1280,8 @@ model OrganisationGeneralSettings {
   criticalMemorableAnswerRequired      Boolean                    @default(false)
   criticalLockdownWebAccess            Boolean                    @default(false)
   criticalLockdownCareAppAccess        Boolean                    @default(false)
+  /// SET-2: built-in role keys that can still sign in to the website during a web lockdown.
+  criticalLockdownWebRoles             String[]                   @default(["SUPER_ADMIN", "ADMIN"])
   appSettingPinCodeRequired            Boolean                    @default(false)
   appSettingViewPoliciesCareApp        Boolean                    @default(true)
   appSettingViewPoliciesRosterApp      Boolean                    @default(true)
@@ -1861,6 +1865,11 @@ model EmployeePortalAccount {
   approvalDecidedAt   DateTime?
   approvalDecidedById String?                   @db.Uuid
   approvalNote        String?                   @db.Text
+  /// SET-2: the office lets this carer sign in outside their shift times until then (Restrict login to shift
+  /// times). Who set it and why are also in the audit log (shift_login_override_set).
+  shiftLoginOverrideUntil  DateTime?
+  shiftLoginOverrideById   String?   @db.Uuid
+  shiftLoginOverrideReason String?   @db.Text
 
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
