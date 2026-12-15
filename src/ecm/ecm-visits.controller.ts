@@ -25,6 +25,7 @@ import { EcmLiveDashboardQueryDto } from './dto/ecm-live-dashboard.dto';
 import {
   EcmServiceUserVisitCountsQueryDto,
   EcmServiceUserVisitPageQueryDto,
+  EcmTimesheetQueryDto,
   EcmVisitsTableQueryDto,
 } from './dto/ecm-visits-table.dto';
 import {
@@ -215,6 +216,16 @@ export class EcmVisitsController {
     @Query() query: EcmVisitsTableQueryDto,
   ) {
     return this.visits.getVisitsTable(query, user);
+  }
+
+  @Get('visits/timesheet')
+  @AnyPermission('ecm.read', 'ecm.monitor')
+  @ApiOperation({
+    summary:
+      'Timesheets: every employee visit at the chosen branches for a period, one page, with card and per-employee counts',
+  })
+  timesheet(@CurrentUser() user: RequestUser, @Query() query: EcmTimesheetQueryDto) {
+    return this.visits.getTimesheet(query, user);
   }
 
   @Get('visits/service-user/counts')
