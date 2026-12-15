@@ -47,7 +47,15 @@ export type IncidentFacts = {
   carerSafeguardingConcern: boolean | null;
 };
 
-export type IncidentSuggestion = { type: CqcNotificationType; reason: string };
+export type IncidentSuggestion = {
+  type: CqcNotificationType;
+  reason: string;
+  /**
+   * I-1: false when the facts only hint at it (severity alone); such a suggestion is never turned
+   * into a draft automatically, only offered.
+   */
+  certain: boolean;
+};
 
 /** Pressure ulcer grades CQC treats as a serious injury (category 3 or worse). */
 export const NOTIFIABLE_PRESSURE_ULCER_GRADES = [
@@ -74,8 +82,10 @@ function pressureUlcerGrade(details: unknown): string | null {
  */
 export function suggestionsForIncident(i: IncidentFacts): IncidentSuggestion[] {
   const out: IncidentSuggestion[] = [];
-  const add = (type: CqcNotificationType, reason: string) => {
-    if (!out.some((s) => s.type === type)) out.push({ type, reason });
+  const add = (type: CqcNotificationType, reason: string, certain = true) => {
+    const at = out.findIndex((s) => s.type === type);
+    if (at < 0) out.push({ type, reason, certain });
+    else if (certain && !out[at]!.certain) out[at] = { type, reason, certain };
   };
   const subtype = i.subtypeKey ?? null;
   if (i.categoryKey === 'DEATH') add(CqcNotificationType.DEATH, 'Death recorded');
@@ -100,8 +110,9 @@ export function suggestionsForIncident(i: IncidentFacts): IncidentSuggestion[] {
       'Pressure ulcer category 3 or worse',
     );
   if (i.takenToAe) add(CqcNotificationType.SERIOUS_INJURY, 'Taken to A&E');
-  if (i.severity === 'CRITICAL' && i.categoryKey !== 'DATA_BREACH')
-    add(CqcNotificationType.SERIOUS_INJURY, 'Critical severity');
+  // Severity alone only hints at an injury; a death is notified as a death, not an injury (I-1).
+  if (i.severity === 'CRITICAL' && i.categoryKey !== 'DATA_BREACH' && i.categoryKey !== 'DEATH')
+    add(CqcNotificationType.SERIOUS_INJURY, 'Critical severity', false);
   if (
     i.categoryKey === 'HEALTH_SAFETY' &&
     subtype &&
@@ -112,6 +123,24 @@ export function suggestionsForIncident(i: IncidentFacts): IncidentSuggestion[] {
       subtype === 'FIRE' ? 'Fire or evacuation' : 'Utility failure',
     );
   return out;
+}
+
+/**
+ * Whether a suggestion for an incident is already dealt with: a notification of that type linked to
+ * the incident, or, for a death, any death notification for the same person (a person dies once,
+ * whichever record it was started from).
+ */
+export function incidentSuggestionSettled(
+  settled: ReturnType<typeof settledByNotifications>,
+  incident: { id: string; primaryServiceUserId: string | null },
+  type: CqcNotificationType,
+): boolean {
+  if (settled.incidentTypes.has(incidentTypeKey(incident.id, type))) return true;
+  return (
+    type === CqcNotificationType.DEATH &&
+    !!incident.primaryServiceUserId &&
+    settled.deathServiceUserIds.has(incident.primaryServiceUserId)
+  );
 }
 
 export type LinkedNotification = {

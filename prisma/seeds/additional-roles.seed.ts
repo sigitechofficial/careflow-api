@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
+import { EXPLICIT_GRANT_PERMISSIONS } from '../seed-lib/explicit-grant-permissions';
 
 /**
  * Roles requested by the client that the original hierarchy did not have.
@@ -11,19 +12,24 @@ import type { PrismaClient } from '@prisma/client';
 export const REGISTERED_MANAGER_ROLE = 'Registered Manager';
 export const ACCOUNTANT_ROLE = 'Accountant';
 
-/** Manager keys a Registered Manager does NOT inherit: system setup, payroll/billing control, hard deletes. */
+/**
+ * R-1 (admin findings, 14 Dec 2026): the Registered Manager is the person CQC holds accountable, so
+ * the role has at least everything a Manager has (CQC evidence, care plan approval, invoice and rate
+ * approvals, payroll read, record deletes...). Only the powers that are never given by a shortcut
+ * (EXPLICIT_GRANT_PERMISSIONS: authorising pay, settling payouts, closing payroll...) are left out;
+ * a role is given those on purpose.
+ */
 export function isExcludedFromRegisteredManager(key: string): boolean {
-  if (key === 'roles.manage' || key === 'permissions.manage') return true;
-  if (key === 'settings.company.update') return true;
-  if (key.startsWith('payroll.')) return true;
-  if (key.startsWith('billing.') && key.endsWith('.manage')) return true;
-  // Un-allocating a carer is day-to-day rota work, not a record delete.
-  if (key.endsWith('.delete') && key !== 'job_allocations.delete') return true;
-  return false;
+  return EXPLICIT_GRANT_PERMISSIONS.includes(key);
 }
 
-/** Added on top of the (filtered) Manager permissions. */
-export const REGISTERED_MANAGER_EXTRA_KEYS = [
+/**
+ * Oversight both management roles hold (R-2): training, policy review and audit, staff compliance
+ * checks and alerts. Manager had none of these before 15 Dec 2026; the seed gives them to Manager
+ * and the Registered Manager inherits them. Migration 20270415000400_management_role_baseline
+ * grants the same keys to existing organisations.
+ */
+export const MANAGEMENT_OVERSIGHT_KEYS = [
   // Training for branch staff (Manager has none)
   'learning.dashboard.read',
   'learning.me.read',
@@ -43,17 +49,14 @@ export const REGISTERED_MANAGER_EXTRA_KEYS = [
   'learning.training_events.manage',
   'learning.reports.read',
   'learning.reports.export',
-  // Policies: approve and audit
+  // Policies: review and audit (approving and publishing are Registered Manager only)
   'policies.read',
   'policies.review',
-  'policies.approve',
-  'policies.publish',
   'policies.audit.read',
   'policies.acknowledgements.me',
   'policies.acknowledgements.manage',
-  // Safeguarding
+  // Safeguarding (highly confidential incidents are Registered Manager only)
   'incidents.view_confidential',
-  'incidents.view_highly_confidential',
   // Staff compliance (DBS, right to work, training evidence)
   'employees.read',
   'employees.documents.read',
@@ -81,6 +84,32 @@ export const REGISTERED_MANAGER_EXTRA_KEYS = [
   'surveys.respond',
   'audit_logs.read',
 ];
+
+/**
+ * R-1 split (decided 15 Dec 2026): what the person CQC holds accountable does and a Manager does not.
+ * - incidents.view_highly_confidential: whistleblowing, allegations against managers;
+ * - cqc_notifications.submit: recording that a statutory notification was sent to the CQC;
+ * - cqc_evidence.export: exporting the CQC evidence pack (and evidence PDFs/CSVs) for an inspector;
+ * - policies.approve, policies.publish.
+ * The seed never gives these to Manager (it only ever adds, so a Manager that already holds one on an
+ * existing organisation keeps it until the office unticks it). On existing organisations Manager
+ * keeps cqc_evidence.export (given since Dec 2026) and gets cqc_notifications.submit from migration
+ * 20270415000400, because it could record submissions before the key existed.
+ */
+export const REGISTERED_MANAGER_ONLY_KEYS = [
+  'incidents.view_highly_confidential',
+  'cqc_notifications.submit',
+  'cqc_evidence.export',
+  'policies.approve',
+  'policies.publish',
+];
+
+export function isRegisteredManagerOnly(key: string): boolean {
+  return REGISTERED_MANAGER_ONLY_KEYS.includes(key);
+}
+
+/** Added on top of the Manager permissions: the oversight keys and the Registered Manager only keys. */
+export const REGISTERED_MANAGER_EXTRA_KEYS = [...MANAGEMENT_OVERSIGHT_KEYS, ...REGISTERED_MANAGER_ONLY_KEYS];
 
 /** Read-only finance. Widen to *.manage in Settings once the client confirms the accountant runs invoices/payroll. */
 export const ACCOUNTANT_KEYS = [
@@ -181,7 +210,7 @@ export async function ensureAdditionalRoles(
   await createRoleOnce(
     prisma,
     REGISTERED_MANAGER_ROLE,
-    'CQC Registered Manager for assigned branches: Manager access plus training, policy approval, staff compliance and safeguarding incidents. No system setup, payroll or record deletion.',
+    'CQC Registered Manager for assigned branches: everything a Manager has, plus highly confidential incidents, sending CQC notifications, the CQC evidence pack and approving and publishing policies. Pay authorisation is given separately (Payroll Approver).',
     registeredManagerKeys(managerKeys),
   );
 

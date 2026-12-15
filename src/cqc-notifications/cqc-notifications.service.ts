@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   CqcNotification,
@@ -19,6 +20,7 @@ import type { OrgScope } from '../common/org-scope/org-scope.types';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { auditSnapshot } from '../common/utils/audit-snapshot.util';
@@ -47,7 +49,7 @@ import {
   POSSIBLE_ABUSE_SUBTYPES,
   SERVICE_DISRUPTION_SUBTYPES,
   abuseTypeForSafeguarding,
-  incidentTypeKey,
+  incidentSuggestionSettled,
   settledByNotifications,
   suggestionsForIncident,
   viewableIncidentPrivacy,
@@ -62,6 +64,14 @@ import type {
 } from './dto/cqc-notifications.dto';
 
 const toIso = (d: Date | null | undefined) => d?.toISOString() ?? null;
+
+/** I-1: what an incident needs from CQC notifications, after it was reported or changed. */
+export type IncidentCqcOutcome = {
+  /** Drafts started now (Care policies › When an incident needs a CQC notification: start a draft). */
+  drafted: Array<{ id: string; referenceNumber: string; type: CqcNotificationType; label: string; reason: string; dueAt: string }>;
+  /** Needed but not started: the setting only asks, or no branch to file it under. */
+  suggested: Array<{ type: CqcNotificationType; label: string; reason: string }>;
+};
 /** How many recent notifiable-looking incidents the "possible notifications" list reads. */
 const CANDIDATE_INCIDENT_SCAN = 500;
 const text = (v: string | undefined) =>
@@ -105,7 +115,127 @@ export class CqcNotificationsService {
     private readonly prisma: PrismaService,
     private readonly orgScope: OrgScopeService,
     private readonly audit: AuditLogsService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
   ) {}
+
+  /**
+   * I-1: the CQC notifications an incident appears to need (death, serious injury, abuse, police,
+   * service disruption) and has not got yet. With Care policies › "When an incident needs a CQC
+   * notification" set to start a draft (the default), a draft is started for each, due 24 hours
+   * after the incident was reported, so it shows as due and overdue until it is sent or marked not
+   * required. Otherwise they are only suggested. Run after an incident is reported or changed; safe
+   * to run again (types already started, sent or marked not required are skipped).
+   */
+  async forIncident(
+    incidentId: string,
+    actorUserId: string | null,
+  ): Promise<IncidentCqcOutcome> {
+    const incident = await this.prisma.incident.findFirst({
+      where: { id: incidentId, deletedAt: null },
+      select: {
+        id: true,
+        referenceNumber: true,
+        locationId: true,
+        primaryServiceUserId: true,
+        admittedToHospital: true,
+        takenToAe: true,
+        severity: true,
+        categoryDetails: true,
+        whoInformedKeys: true,
+        carerSafeguardingConcern: true,
+        category: { select: { key: true } },
+        subtype: { select: { key: true } },
+        externalBodies: { where: { deletedAt: null }, select: { bodyType: true } },
+      },
+    });
+    if (!incident) return { drafted: [], suggested: [] };
+    const suggestions = suggestionsForIncident({
+      categoryKey: incident.category?.key ?? '',
+      subtypeKey: incident.subtype?.key ?? null,
+      categoryDetails: incident.categoryDetails,
+      severity: incident.severity,
+      admittedToHospital: incident.admittedToHospital,
+      takenToAe: incident.takenToAe,
+      whoInformedKeys: incident.whoInformedKeys ?? [],
+      externalBodyTypes: incident.externalBodies.map((b) => b.bodyType),
+      carerSafeguardingConcern: incident.carerSafeguardingConcern,
+    });
+    if (!suggestions.length) return { drafted: [], suggested: [] };
+    const linked = await this.prisma.cqcNotification.findMany({
+      where: {
+        OR: [
+          { incidentId },
+          ...(incident.primaryServiceUserId
+            ? [{ type: CqcNotificationType.DEATH, serviceUserId: incident.primaryServiceUserId }]
+            : []),
+        ],
+      },
+      select: { incidentId: true, safeguardingCaseId: true, serviceUserId: true, type: true, status: true },
+    });
+    const settled = settledByNotifications(linked);
+    const open = suggestions.filter((s) => !incidentSuggestionSettled(settled, incident, s.type));
+    const mode = this.carePolicies
+      ? await this.carePolicies.value<string>('CQC_INCIDENT_DRAFT', { locationId: incident.locationId })
+      : 'PROMPT';
+    const label = (t: CqcNotificationType) => typeSpec(t)?.label ?? t;
+    const drafted: IncidentCqcOutcome['drafted'] = [];
+    const suggested: IncidentCqcOutcome['suggested'] = [];
+    for (const s of open) {
+      // Only what the facts make certain is drafted; a hint (severity alone) is offered instead.
+      if (mode !== 'DRAFT' || !s.certain) {
+        suggested.push({ type: s.type, label: label(s.type), reason: s.reason });
+        continue;
+      }
+      const from = await this.prefill({ type: s.type, incidentId } as CreateCqcNotificationDto);
+      if (!from.locationId || !from.becameAwareAt) {
+        // No branch to file it under: it stays a suggestion for the office to start.
+        suggested.push({ type: s.type, label: label(s.type), reason: s.reason });
+        continue;
+      }
+      const becameAwareAt = from.becameAwareAt;
+      const year = yearInTimeZone(becameAwareAt, await loadOperationalTimeZone(this.prisma));
+      const created = await this.prisma.$transaction(async (tx) => {
+        const referenceNumber = await this.allocateReference(tx, year);
+        return tx.cqcNotification.create({
+          data: {
+            referenceNumber,
+            type: s.type,
+            locationId: from.locationId!,
+            serviceUserId: from.serviceUserId ?? null,
+            incidentId,
+            eventOccurredAt: from.eventOccurredAt ?? null,
+            becameAwareAt,
+            dueAt: dueAtFrom(becameAwareAt),
+            summary: from.summary ?? null,
+            actionsTaken: from.actionsTaken ?? null,
+            othersInformed: [],
+            details: {},
+            createdById: actorUserId,
+            updatedById: actorUserId,
+          },
+        });
+      });
+      await this.audit.logAudit({
+        userId: actorUserId,
+        module: AuditModule.CQC_NOTIFICATIONS,
+        action: AuditAction.CQC_NOTIFICATION_CREATED,
+        recordType: 'CqcNotification',
+        recordId: created.id,
+        description: `Draft started for incident ${incident.referenceNumber}: ${s.reason}`,
+        newValues: auditSnapshot(created),
+        metadata: { automatic: true, incidentId, reason: s.reason },
+      });
+      drafted.push({
+        id: created.id,
+        referenceNumber: created.referenceNumber,
+        type: s.type,
+        label: label(s.type),
+        reason: s.reason,
+        dueAt: created.dueAt.toISOString(),
+      });
+    }
+    return { drafted, suggested };
+  }
 
   // ─── Scope ────────────────────────────────────────────────────────────────
 
@@ -1069,9 +1199,7 @@ export class CqcNotificationsService {
           externalBodyTypes: i.externalBodies.map((b) => b.bodyType),
           carerSafeguardingConcern: i.carerSafeguardingConcern,
         })
-          .filter(
-            (s) => !settled.incidentTypes.has(incidentTypeKey(i.id, s.type)),
-          )
+          .filter((s) => !incidentSuggestionSettled(settled, i, s.type))
           .map((s) => ({
             source: 'INCIDENT' as const,
             id: i.id,

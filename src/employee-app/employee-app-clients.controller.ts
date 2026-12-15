@@ -1,6 +1,23 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiQuery, ApiTags } from '@nestjs/swagger';
-import { IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiQuery,
+  ApiTags,
+} from '@nestjs/swagger';
+import {
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
+import { Type } from 'class-transformer';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
@@ -23,6 +40,21 @@ class EmployeeAppClientDateQueryDto {
   @IsString()
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'date must be YYYY-MM-DD' })
   date?: string;
+}
+
+class EmployeeAppClientEventsQueryDto {
+  @ApiPropertyOptional({
+    example: 28,
+    minimum: 1,
+    maximum: 62,
+    description: 'Days from today (organisation time). Default 28.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(62)
+  days?: number;
 }
 
 class AcknowledgeCarePlanDto {
@@ -63,6 +95,24 @@ export class EmployeeAppClientsController {
   @ApiOperation({ summary: 'Service-user safety alerts (prioritised feed for visit details)' })
   alerts(@CurrentUser() user: RequestUser, @Param('clientId') clientId: string) {
     return this.alertsService.getAlerts(user.employeeId!, clientId);
+  }
+
+  @Get('clients/:clientId/events')
+  @ApiOperation({
+    summary: 'Calendar events carers may see for this person (SU events P-E5)',
+    description:
+      "Read only. The next `days` days (default 28) from today in organisation time, with birthdays from the date of birth. Only for people on the carer's round.",
+  })
+  events(
+    @CurrentUser() user: RequestUser,
+    @Param('clientId') clientId: string,
+    @Query() query: EmployeeAppClientEventsQueryDto,
+  ) {
+    return this.clientsService.getEvents(
+      user.employeeId!,
+      clientId,
+      query.days,
+    );
   }
 
   @Get('clients/:clientId/documents')

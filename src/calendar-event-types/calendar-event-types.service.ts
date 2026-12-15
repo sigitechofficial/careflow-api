@@ -59,6 +59,7 @@ export class CalendarEventTypesService {
             color: dto.color?.trim() ?? null,
             icon: dto.icon?.trim() ?? null,
             sortOrder: dto.sortOrder ?? 0,
+            showToCarers: dto.showToCarers ?? false,
           },
         });
         await this.audit.logAudit({
@@ -95,7 +96,13 @@ export class CalendarEventTypesService {
             ...(dto.description !== undefined ? { description: dto.description?.trim() ?? null } : {}),
             ...(dto.color !== undefined ? { color: dto.color?.trim() ?? null } : {}),
             ...(dto.icon !== undefined ? { icon: dto.icon?.trim() ?? null } : {}),
-            ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
+            ...(dto.sortOrder !== undefined
+              ? { sortOrder: dto.sortOrder }
+              : {}),
+            ...(dto.showToCarers !== undefined
+              ? { showToCarers: dto.showToCarers }
+              : {}),
+            ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
           },
         });
         await this.audit.logAudit({

@@ -15,6 +15,7 @@ import {
   visitResetPolicyFromRow,
   type VisitResetPolicy,
 } from './visit-reset-settings.util';
+import { generalSettingsFieldStatus } from './general-settings-status';
 import { hasAnyCheckInMethodEnabled } from '../employee-app/employee-app-check-in-methods.util';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -89,6 +90,13 @@ import {
 } from '../common/utils/organisation-display-format.util';
 import { isSuperAdmin } from '../common/auth/system-roles';
 import { parseMarSettings, type MarDoseWindowMode } from './mar-settings.util';
+import {
+  LOCKDOWN_ROLES_NOBODY_MESSAGE,
+  countLockdownWebUsers,
+  endSignInsForLockdown,
+  parseLockdownWebRoles,
+} from '../auth/sign-in-sessions/emergency-lockdown';
+import { endCarerWebSignIns } from '../auth/sign-in-sessions/carer-web-login';
 
 const DEFAULT_SETTINGS_ID = '00000000-0000-4000-8000-000000000002';
 
@@ -144,6 +152,7 @@ type SettingsRow = {
   preventCarerWebLogin: boolean;
   shiftAccessMinutesBefore: number;
   shiftAccessMinutesAfter: number;
+  carerPeopleLookaheadDays: number;
   carePlanMinFieldsToPublish: number;
   assessmentBookingInPast: string;
   domDefaultVisitMinutes: number;
@@ -235,6 +244,7 @@ type SettingsRow = {
   criticalMemorableAnswerRequired: boolean;
   criticalLockdownWebAccess: boolean;
   criticalLockdownCareAppAccess: boolean;
+  criticalLockdownWebRoles: string[];
   appSettingPinCodeRequired: boolean;
   appSettingViewPoliciesCareApp: boolean;
   appSettingViewPoliciesRosterApp: boolean;
@@ -251,6 +261,47 @@ type SettingsRow = {
   employeeVisaTypes: unknown;
   updatedAt: Date;
 };
+
+/**
+ * SET-2: settings that decide who can sign in or see what. Every change is audited (old and new values), so the
+ * office can see who switched a protection on or off and when.
+ */
+const ACCESS_AUDITED_COLUMNS = [
+  'optionalAllowInspectorLogin',
+  'optionalFamilyPortalEnabled',
+  'optionalFamilySharingAuthRequired',
+  'optionalFamilyShareAllActions',
+  'optionalFamilyShareCarePlans',
+  'optionalFamilyShareVisitInfo',
+  'privacySensitiveViewerRoles',
+  'restrictLoginToShiftTimes',
+  'shiftAccessMinutesBefore',
+  'shiftAccessMinutesAfter',
+  'preventCarerWebLogin',
+  'restrictCarerToAllocatedServiceUsers',
+  'carerPeopleLookaheadDays',
+  'criticalLockdownWebAccess',
+  'criticalLockdownCareAppAccess',
+  'criticalLockdownWebRoles',
+  'appSettingPinCodeRequired',
+  'appSettingFingerprintLoginCareApp',
+] as const satisfies readonly (keyof SettingsRow)[];
+
+/** The access settings that differ between two rows, as old and new values. */
+export function accessSettingsChanges(before: SettingsRow, after: SettingsRow) {
+  const oldValues: Record<string, unknown> = {};
+  const newValues: Record<string, unknown> = {};
+  for (const column of ACCESS_AUDITED_COLUMNS) {
+    if (
+      JSON.stringify(before[column] ?? null) ===
+      JSON.stringify(after[column] ?? null)
+    )
+      continue;
+    oldValues[column] = before[column] ?? null;
+    newValues[column] = after[column] ?? null;
+  }
+  return Object.keys(newValues).length ? { oldValues, newValues } : null;
+}
 
 function toIso(updatedAt: Date | string): string {
   if (updatedAt instanceof Date) return updatedAt.toISOString();
@@ -308,6 +359,7 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     preventCarerWebLogin: row.preventCarerWebLogin,
     shiftAccessMinutesBefore: row.shiftAccessMinutesBefore,
     shiftAccessMinutesAfter: row.shiftAccessMinutesAfter,
+    carerPeopleLookaheadDays: row.carerPeopleLookaheadDays,
     carePlanMinFieldsToPublish: row.carePlanMinFieldsToPublish,
     assessmentBookingInPast:
       row.assessmentBookingInPast === 'BLOCK' ? 'BLOCK' : 'WARN',
@@ -393,6 +445,8 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     appSettings: parseOrganisationAppSettings(row),
     privacySettings: parseOrganisationPrivacySettings(row),
     employeeVisaTypes: parseEmployeeVisaTypes(row.employeeVisaTypes),
+    /** SET-2: LIVE or COMING_SOON per column; the office screens disable Coming soon controls. */
+    fieldStatus: generalSettingsFieldStatus(),
     updatedAt: toIso(row.updatedAt),
   };
 }
@@ -460,6 +514,7 @@ function buildUpdateData(
   set('preventCarerWebLogin', dto.preventCarerWebLogin);
   set('shiftAccessMinutesBefore', dto.shiftAccessMinutesBefore);
   set('shiftAccessMinutesAfter', dto.shiftAccessMinutesAfter);
+  set('carerPeopleLookaheadDays', dto.carerPeopleLookaheadDays);
   set('carePlanMinFieldsToPublish', dto.carePlanMinFieldsToPublish);
   set('assessmentBookingInPast', dto.assessmentBookingInPast);
   set('domDefaultVisitMinutes', dto.domDefaultVisitMinutes);
@@ -607,6 +662,11 @@ function buildUpdateData(
   set('criticalMemorableAnswerRequired', dto.criticalMemorableAnswerRequired);
   set('criticalLockdownWebAccess', dto.criticalLockdownWebAccess);
   set('criticalLockdownCareAppAccess', dto.criticalLockdownCareAppAccess);
+  if (dto.criticalLockdownWebRoles !== undefined) {
+    data.criticalLockdownWebRoles = parseLockdownWebRoles(
+      dto.criticalLockdownWebRoles,
+    );
+  }
 
   set('appSettingPinCodeRequired', dto.appSettingPinCodeRequired);
   set('appSettingViewPoliciesCareApp', dto.appSettingViewPoliciesCareApp);
@@ -910,6 +970,75 @@ export class OrganisationGeneralSettingsService {
             description: `Visit reset ${visitResetAfter.enabled ? 'allowed' : 'turned off'}; visits that started more than ${visitResetAfter.windowHours}h ago need the manager override`,
             oldValues: { domVisitResetEnabled: visitResetBefore.enabled, domVisitResetWindowHours: visitResetBefore.windowHours },
             newValues: { domVisitResetEnabled: visitResetAfter.enabled, domVisitResetWindowHours: visitResetAfter.windowHours },
+          });
+        }
+        // SET-2: who switched an access protection on or off, and when.
+        const accessChanges = accessSettingsChanges(
+          existing as SettingsRow,
+          updated as SettingsRow,
+        );
+        if (accessChanges) {
+          const webRoles = parseLockdownWebRoles(
+            updated.criticalLockdownWebRoles,
+          );
+          const webRolesChanged =
+            JSON.stringify(
+              parseLockdownWebRoles(existing.criticalLockdownWebRoles),
+            ) !== JSON.stringify(webRoles);
+          // SET-2: Roles that can sign in during a lockdown must leave someone able to sign in to the website.
+          if (
+            (webRolesChanged ||
+              (!existing.criticalLockdownWebAccess &&
+                updated.criticalLockdownWebAccess)) &&
+            (await countLockdownWebUsers(tx, webRoles)) === 0
+          ) {
+            throw new BadRequestException({
+              statusCode: 400,
+              code: 'LOCKDOWN_ROLES_NOBODY',
+              message: LOCKDOWN_ROLES_NOBODY_MESSAGE,
+            });
+          }
+          // SET-2: Emergency lockdown switched on ends the sign-ins it covers (refresh tokens revoked). Changing
+          // the roles while the web lockdown is on ends the sign-ins of anyone no longer covered.
+          const lockdownOn = {
+            web:
+              updated.criticalLockdownWebAccess &&
+              (!existing.criticalLockdownWebAccess || webRolesChanged),
+            app:
+              !existing.criticalLockdownCareAppAccess &&
+              updated.criticalLockdownCareAppAccess,
+          };
+          const signInsEnded =
+            lockdownOn.web || lockdownOn.app
+              ? await endSignInsForLockdown(tx, lockdownOn, webRoles)
+              : null;
+          // SET-2: Prevent carer web login switched on ends carer-only website sign-ins.
+          const carerWebSignInsEnded =
+            !existing.preventCarerWebLogin && updated.preventCarerWebLogin
+              ? await endCarerWebSignIns(tx)
+              : null;
+          await this.audit.logAudit({
+            tx,
+            userId,
+            module: AuditModule.SETTINGS,
+            action: AuditAction.ACCESS_SETTINGS_CHANGED,
+            recordType: 'OrganisationGeneralSettings',
+            recordId: existing.id,
+            description: `Access settings changed: ${Object.keys(accessChanges.newValues).join(', ')}`,
+            oldValues: accessChanges.oldValues,
+            newValues: accessChanges.newValues,
+            ...(signInsEnded || carerWebSignInsEnded !== null
+              ? {
+                  metadata: {
+                    ...(signInsEnded
+                      ? { signInsEndedByLockdown: signInsEnded }
+                      : {}),
+                    ...(carerWebSignInsEnded !== null
+                      ? { carerWebSignInsEnded }
+                      : {}),
+                  },
+                }
+              : {}),
           });
         }
         return updated;

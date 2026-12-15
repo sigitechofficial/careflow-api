@@ -1,6 +1,12 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator';
 
 export class CreateCalendarEventTypeDto {
   @ApiProperty({ maxLength: 100 })
@@ -36,4 +42,13 @@ export class CreateCalendarEventTypeDto {
   @Type(() => Number)
   @IsInt()
   sortOrder?: number;
+
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Events of this type are shown to carers in the Care app, unless an event overrides it.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  showToCarers?: boolean;
 }

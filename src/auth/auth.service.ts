@@ -18,7 +18,10 @@ import { ChangePasswordDto } from './dto/change-password.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { TemporaryInspectorLoginDto } from './dto/temporary-inspector-login.dto';
 import { ServiceUserPortalLoginDto } from './dto/service-user-portal-login.dto';
-import { TemporaryInspectorsService } from '../temporary-inspectors/temporary-inspectors.service';
+import {
+  INSPECTOR_LOGIN_OFF_MESSAGE,
+  TemporaryInspectorsService,
+} from '../temporary-inspectors/temporary-inspectors.service';
 import { ServiceUserPortalAccountsService } from '../service-user-portal/service-user-portal-accounts.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import {
@@ -26,11 +29,28 @@ import {
   refreshTokenMatches,
 } from '../common/utils/refresh-token-hash.util';
 import { burnPasswordCompare } from '../common/utils/password.util';
+import {
+  loadPortalSharing,
+  PORTAL_SWITCHED_OFF_MESSAGE,
+} from '../service-user-portal/portal-sharing.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { SignInSessionsService, endAllSignInSessions } from './sign-in-sessions/sign-in-sessions.service';
 import { loadAccountEmailBranding, type AccountEmailBranding } from '../account-emails/account-email-branding';
-import { buildPasswordResetEmail, setPasswordLink } from '../account-emails/staff-account-emails.content';
+import {
+  buildPasswordResetEmail,
+  setPasswordLink,
+} from '../account-emails/staff-account-emails.content';
+import {
+  isUserLockdownWebExempt,
+  loadLockdown,
+  lockdownException,
+} from './sign-in-sessions/emergency-lockdown';
+import {
+  carerWebLoginException,
+  isCarerWebLoginPrevented,
+  isUserCarerOnly,
+} from './sign-in-sessions/carer-web-login';
 
 export const PASSWORD_RESET_REQUESTED_MESSAGE =
   'If the email exists, a reset link will be sent';
@@ -124,6 +144,47 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
+    // SET-2: General settings › Emergency lockdown › Web. Roles that can sign in during a lockdown still can.
+    const lockdown = await loadLockdown(this.prisma);
+    if (
+      lockdown.web &&
+      !(await isUserLockdownWebExempt(this.prisma, user.id, lockdown.webRoles))
+    ) {
+      await this.auditLogs.logFailedLogin({
+        channel: 'staff',
+        reason: 'emergency_lockdown',
+        identifier: dto.email,
+        userId: user.id,
+        recordType: 'User',
+        recordId: user.id,
+        description: 'Failed login — emergency lockdown is on',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { email: user.email },
+      });
+      throw lockdownException('web');
+    }
+
+    // SET-2: General settings › Prevent carer web login (carer-only logins use the Care app).
+    if (
+      (await isCarerWebLoginPrevented(this.prisma)) &&
+      (await isUserCarerOnly(this.prisma, user.id))
+    ) {
+      await this.auditLogs.logFailedLogin({
+        channel: 'staff',
+        reason: 'carer_web_login_off',
+        identifier: dto.email,
+        userId: user.id,
+        recordType: 'User',
+        recordId: user.id,
+        description: 'Failed login — carer accounts cannot use the website',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { email: user.email },
+      });
+      throw carerWebLoginException();
+    }
+
     // This browser's own sign-in: others stay signed in, up to the organisation's device limit.
     const sessionId = this.sessions.newSessionId();
     const tokens = await this.issueTokens(user.id, sessionId);
@@ -159,7 +220,26 @@ export class AuthService {
 
   async temporaryInspectorLogin(dto: TemporaryInspectorLoginDto, req: Request) {
     const meta = this.auditLogs.getRequestMeta(req);
-    const row = await this.temporaryInspectorsService.findByUsernameForLogin(dto.username);
+    // SET-2: General settings › Allow inspector login. Org-wide, so the message says nothing about the account.
+    if (!(await this.temporaryInspectorsService.isInspectorLoginAllowed())) {
+      await burnPasswordCompare(dto.password);
+      await this.auditLogs.logFailedLogin({
+        channel: 'temporary_inspector',
+        reason: 'switched_off',
+        identifier: dto.username.trim(),
+        identifierType: 'username',
+        recordType: 'TemporaryInspector',
+        description:
+          'Failed temporary inspector login — inspector login is switched off in General settings',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { username: dto.username.trim() },
+      });
+      throw new UnauthorizedException(INSPECTOR_LOGIN_OFF_MESSAGE);
+    }
+    const row = await this.temporaryInspectorsService.findByUsernameForLogin(
+      dto.username,
+    );
     if (!row) {
       await burnPasswordCompare(dto.password);
       await this.auditLogs.logFailedLogin({
@@ -247,7 +327,25 @@ export class AuthService {
 
   async serviceUserPortalLogin(dto: ServiceUserPortalLoginDto, req: Request) {
     const meta = this.auditLogs.getRequestMeta(req);
-    const row = await this.serviceUserPortalAccountsService.findByEmailForLogin(dto.email);
+    // SET-2: General settings › Family Portal Enabled. Org-wide, so the message says nothing about the account.
+    if (!(await loadPortalSharing(this.prisma)).enabled) {
+      await burnPasswordCompare(dto.password);
+      await this.auditLogs.logFailedLogin({
+        channel: 'service_user_portal',
+        reason: 'switched_off',
+        identifier: dto.email.trim().toLowerCase(),
+        recordType: 'ServiceUserPortalAccount',
+        description:
+          'Failed service user portal login — the family portal is switched off in General settings',
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { email: dto.email.trim().toLowerCase() },
+      });
+      throw new UnauthorizedException(PORTAL_SWITCHED_OFF_MESSAGE);
+    }
+    const row = await this.serviceUserPortalAccountsService.findByEmailForLogin(
+      dto.email,
+    );
     if (!row) {
       await burnPasswordCompare(dto.password);
       await this.auditLogs.logFailedLogin({
@@ -297,6 +395,24 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
+    // SET-2: a sharing authorisation, when required, is checked only after the password (it is about this account).
+    const refusal =
+      await this.serviceUserPortalAccountsService.portalRefusal(row);
+    if (refusal) {
+      await this.auditLogs.logFailedLogin({
+        channel: 'service_user_portal',
+        reason: 'switched_off',
+        identifier: dto.email.trim().toLowerCase(),
+        recordType: 'ServiceUserPortalAccount',
+        recordId: row.id,
+        description: `Failed service user portal login — ${refusal}`,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { portalAccountId: row.id },
+      });
+      throw new UnauthorizedException(refusal);
+    }
+
     const tokens = await this.issueServiceUserPortalTokens(row.id);
     const refreshTokenHash = hashRefreshToken(tokens.refreshToken);
     await this.serviceUserPortalAccountsService.setRefreshTokenHash(row.id, refreshTokenHash);
@@ -343,6 +459,9 @@ export class AuthService {
       const ok = refreshTokenMatches(dto.refreshToken, row.refreshTokenHash);
       if (!ok) throw new UnauthorizedException('Invalid refresh token');
       this.temporaryInspectorsService.assertLoginable(row);
+      if (!(await this.temporaryInspectorsService.isInspectorLoginAllowed())) {
+        throw new UnauthorizedException(INSPECTOR_LOGIN_OFF_MESSAGE);
+      }
 
       const tokens = await this.issueTemporaryInspectorTokens(row.id);
       const refreshTokenHash = hashRefreshToken(tokens.refreshToken);
@@ -381,6 +500,9 @@ export class AuthService {
       const ok = refreshTokenMatches(dto.refreshToken, row.refreshTokenHash);
       if (!ok) throw new UnauthorizedException('Invalid refresh token');
       this.serviceUserPortalAccountsService.assertLoginable(row);
+      const portalRefusal =
+        await this.serviceUserPortalAccountsService.portalRefusal(row);
+      if (portalRefusal) throw new UnauthorizedException(portalRefusal);
 
       const tokens = await this.issueServiceUserPortalTokens(row.id);
       const refreshTokenHash = hashRefreshToken(tokens.refreshToken);
@@ -418,7 +540,23 @@ export class AuthService {
     }
 
     const user = await this.usersService.findById(payload.sub);
-    if (!user || !user.isActive || user.deletedAt) throw new UnauthorizedException('Invalid refresh token');
+    if (!user || !user.isActive || user.deletedAt)
+      throw new UnauthorizedException('Invalid refresh token');
+    // SET-2: General settings › Emergency lockdown › Web.
+    const lockdown = await loadLockdown(this.prisma);
+    if (
+      lockdown.web &&
+      !(await isUserLockdownWebExempt(this.prisma, user.id, lockdown.webRoles))
+    ) {
+      throw lockdownException('web');
+    }
+    // SET-2: General settings › Prevent carer web login.
+    if (
+      (await isCarerWebLoginPrevented(this.prisma)) &&
+      (await isUserCarerOnly(this.prisma, user.id))
+    ) {
+      throw carerWebLoginException();
+    }
 
     let tokens: { accessToken: string; refreshToken: string };
     if (payload.sid) {

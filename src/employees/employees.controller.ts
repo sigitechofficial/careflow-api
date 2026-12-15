@@ -30,6 +30,7 @@ import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { UpdateEmployeeStatusDto } from './dto/update-employee-status.dto';
 import {
+  SetShiftLoginOverrideDto,
   UpsertEmployeePortalAccountDto,
 } from './dto/employee-portal-account.dto';
 import { EmployeeVisitsQueryDto } from './dto/employee-visits-query.dto';
@@ -113,6 +114,22 @@ export class EmployeesController {
     @Body() dto: UpsertEmployeePortalAccountDto,
   ) {
     return this.portalAccountsService.upsertAdmin(user.id, id, dto);
+  }
+
+  @Put(':id/portal-account/shift-login-override')
+  @Permissions('employees.update')
+  @ApiOperation({
+    summary:
+      'Let this carer sign in to the Care app outside shift times until a set time (or end that)',
+    description:
+      'SET-2: General settings › Restrict login to shift times. At most 7 days ahead; audited.',
+  })
+  setShiftLoginOverride(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: SetShiftLoginOverrideDto,
+  ) {
+    return this.portalAccountsService.setShiftLoginOverride(user.id, id, dto);
   }
 
   @Post(':id/portal-account/revoke-session')

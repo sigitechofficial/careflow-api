@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import {
   AllocationStatus,
   ScheduledJobStatus,
@@ -21,6 +21,7 @@ import {
 } from '../common/utils/uk-date-label.util';
 import { resolveAllocationWindow } from '../job-allocations/allocation-window.util';
 import { isNotDeliveredStatus } from '../scheduling/visit-status-groups.util';
+import { CarerCalendarEventsService } from './carer-calendar-events.service';
 
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
@@ -42,7 +43,23 @@ export class EmployeeAppScheduleService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
+    @Optional() private readonly carerEvents?: CarerCalendarEventsService,
   ) {}
+
+  /** SU events (P-E4): badge counts per person for the day; empty when they can't be read (never blocks the list). */
+  private async eventCounts(
+    clientIds: string[],
+    day: string,
+    timeZone: string,
+  ) {
+    if (!this.carerEvents)
+      return new Map<string, { today: number; comingUp: number }>();
+    try {
+      return await this.carerEvents.countsForDay(clientIds, day, timeZone);
+    } catch {
+      return new Map<string, { today: number; comingUp: number }>();
+    }
+  }
 
   async getSchedule(
     employeeId: string,
@@ -136,7 +153,18 @@ export class EmployeeAppScheduleService {
       ),
     );
 
-    const dateStrip = buildDateStrip(stripFrom, stripTo, selectedDate, today, daysWithVisits);
+    const dateStrip = buildDateStrip(
+      stripFrom,
+      stripTo,
+      selectedDate,
+      today,
+      daysWithVisits,
+    );
+    const eventCounts = await this.eventCounts(
+      dayAllocations.map((a) => a.scheduledJob.serviceUser.id),
+      selectedDate,
+      timeZone,
+    );
 
     const visits = dayAllocations.map((allocation) => {
       const job = allocation.scheduledJob;
@@ -200,7 +228,15 @@ export class EmployeeAppScheduleService {
         deliveryStatus: notDelivered ? ('not_delivered' as const) : null,
         statusTag,
         requiredCarers,
-        durationMinutes: durationMinutes(startAt, endAt, job.estimatedDurationMinutes),
+        durationMinutes: durationMinutes(
+          startAt,
+          endAt,
+          job.estimatedDurationMinutes,
+        ),
+        /** SU events: the person's events carers may see on the visit day (for the badge). */
+        eventCountToday: eventCounts.get(su.id)?.today ?? 0,
+        /** SU events: their events in the next days (care policy "Events shown to carers: days ahead"). */
+        eventCountComingUp: eventCounts.get(su.id)?.comingUp ?? 0,
       };
     });
 

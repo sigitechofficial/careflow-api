@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class PatchServiceUserFundingRefsDto {
   @ApiPropertyOptional({ maxLength: 120 })
@@ -13,4 +13,10 @@ export class PatchServiceUserFundingRefsDto {
   @IsString()
   @MaxLength(50)
   nhsNumber?: string | null;
+
+  /** SU-2: save an NHS number that is already on another person's record (setting "warn"). */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  confirmDuplicateNhs?: boolean;
 }

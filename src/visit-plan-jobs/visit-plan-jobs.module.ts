@@ -1,4 +1,5 @@
 import { CarePoliciesModule } from '../care-policies/care-policies.module';
+import { OnCallModule } from '../on-call/on-call.module';
 import { OfficeAlertDeliveryService } from '../ecm/office-alert-delivery.service';
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
@@ -26,6 +27,8 @@ import { OfficeRemindersJob } from '../notifications/office-reminders.job';
     EmployeeHoursApprovalsModule,
     ServiceUserHoursModule,
     ServiceUserCalendarModule,
+    // OC-1: on-call cover gaps for the office reminders job.
+    OnCallModule,
   ],
   providers: [
     VisitPlanScheduledEndJob,
