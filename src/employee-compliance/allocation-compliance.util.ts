@@ -52,6 +52,8 @@ export type RequirementForAllocation = {
   zoneId: string | null;
   complianceTypeName?: string | null;
   complianceTypeCode?: string | null;
+  /** W-4: this document type's own block/warn; null = the organisation setting. */
+  complianceTypeAllocationMode?: ComplianceAllocationMode | null;
 };
 
 export type ComplianceRecordForAllocation = EmployeeComplianceCalc & {
@@ -125,9 +127,14 @@ export function parseComplianceAllocationPolicy(input: {
   };
 }
 
+/**
+ * W-4: a document type may set its own block/warn (Compliance types › "On the rota"); otherwise the
+ * organisation's "Compliance and allocation" mode applies.
+ */
 export function classifyEmployeeComplianceForAllocation(
   status: EmployeeComplianceStatus,
   policy: ComplianceAllocationPolicy,
+  typeMode?: ComplianceAllocationMode | null,
 ): 'block' | 'warn' | 'ignore' {
   if (
     status === EmployeeComplianceStatus.NO_LONGER_REQUIRED ||
@@ -139,7 +146,7 @@ export function classifyEmployeeComplianceForAllocation(
 
   const inBlockList = policy.blockStatuses.includes(status);
   if (inBlockList) {
-    return policy.mode === 'BLOCK' ? 'block' : 'warn';
+    return (typeMode ?? policy.mode) === 'BLOCK' ? 'block' : 'warn';
   }
   if (status === EmployeeComplianceStatus.EXPIRING_SOON) {
     return 'warn';
@@ -212,7 +219,11 @@ export function evaluateEmployeeAllocationCompliance(input: {
         )
       : EmployeeComplianceStatus.MISSING;
 
-    const kind = classifyEmployeeComplianceForAllocation(status, input.policy);
+    const kind = classifyEmployeeComplianceForAllocation(
+      status,
+      input.policy,
+      req.complianceTypeAllocationMode,
+    );
     pushIssue(result, kind, {
       source: 'EMPLOYEE_COMPLIANCE',
       status,
@@ -232,7 +243,8 @@ export function evaluateEmployeeAllocationCompliance(input: {
   }
 
   result.attentionCount = result.blockingIssues.length + result.warningIssues.length;
-  result.blocksAllocation = input.policy.mode === 'BLOCK' && result.blockingIssues.length > 0;
+  // A blocking issue only arises where the type or the organisation says "block" (W-4).
+  result.blocksAllocation = result.blockingIssues.length > 0;
   return result;
 }
 

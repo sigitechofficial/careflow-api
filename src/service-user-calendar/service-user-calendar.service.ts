@@ -8,7 +8,10 @@ import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { DataAccessType } from '@prisma/client';
-import { CreateCalendarEventDto } from './dto/create-calendar-event.dto';
+import {
+  CreateCalendarEventDto,
+  END_AFTER_START_MESSAGE,
+} from './dto/create-calendar-event.dto';
 import { UpdateCalendarEventDto } from './dto/update-calendar-event.dto';
 import { CalendarEventQueryDto } from './dto/calendar-event-query.dto';
 import { CalendarViewQueryDto } from './dto/calendar-view-query.dto';
@@ -17,6 +20,7 @@ import { GlobalCalendarEventsQueryDto } from './dto/global-calendar-events-query
 import { CalendarView } from './enums/calendar-view.enum';
 import { CalendarEventStatus } from './enums/calendar-event-status.enum';
 import { ServiceUserCalendarNotificationHook } from './service-user-calendar-notification.hook';
+import { isVisibleToCarers } from './carer-calendar-events';
 
 const eventInclude = {
   eventType: true,
@@ -70,6 +74,10 @@ function mapEvent(row: EventRow) {
     notifyNamedNurse: row.notifyNamedNurse,
     notifyManager: row.notifyManager,
     metadata: row.metadata,
+    /** Carers: INHERIT (the type's setting), SHOW or HIDE. */
+    carerVisibility: row.carerVisibility,
+    /** Whether carers see this event in the Care app (the one rule, P-E2). */
+    visibleToCarers: isVisibleToCarers(row, row.eventType),
     isActive: row.isActive,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -80,6 +88,7 @@ function mapEvent(row: EventRow) {
           code: row.eventType.code,
           color: row.eventType.color,
           icon: row.eventType.icon,
+          showToCarers: row.eventType.showToCarers,
         }
       : null,
     serviceUser: row.serviceUser
@@ -316,7 +325,8 @@ export class ServiceUserCalendarService {
     await this.validateEventType(dto.eventTypeId);
     const start = new Date(dto.startDateTime);
     const end = dto.endDateTime ? new Date(dto.endDateTime) : null;
-    if (end && end <= start) throw new BadRequestException('endDateTime must be after startDateTime');
+    if (end && end <= start)
+      throw new BadRequestException(END_AFTER_START_MESSAGE);
 
     const created = await this.prisma.$transaction(async (tx) => {
       const row = await tx.serviceUserCalendarEvent.create({
@@ -336,7 +346,10 @@ export class ServiceUserCalendarService {
           notifyKeyWorker: dto.notifyKeyWorker ?? false,
           notifyNamedNurse: dto.notifyNamedNurse ?? false,
           notifyManager: dto.notifyManager ?? false,
-          metadata: (dto.metadata ?? undefined) as Prisma.InputJsonValue | undefined,
+          metadata: (dto.metadata ?? undefined) as
+            | Prisma.InputJsonValue
+            | undefined,
+          carerVisibility: dto.carerVisibility ?? 'INHERIT',
           createdById: currentUser.id,
         },
         include: eventInclude,
@@ -385,7 +398,8 @@ export class ServiceUserCalendarService {
           ? new Date(dto.endDateTime)
           : null
         : existing.endDateTime;
-    if (end && end <= start) throw new BadRequestException('endDateTime must be after startDateTime');
+    if (end && end <= start)
+      throw new BadRequestException(END_AFTER_START_MESSAGE);
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const row = await tx.serviceUserCalendarEvent.update({
@@ -409,7 +423,12 @@ export class ServiceUserCalendarService {
           ...(dto.notifyKeyWorker !== undefined ? { notifyKeyWorker: dto.notifyKeyWorker } : {}),
           ...(dto.notifyNamedNurse !== undefined ? { notifyNamedNurse: dto.notifyNamedNurse } : {}),
           ...(dto.notifyManager !== undefined ? { notifyManager: dto.notifyManager } : {}),
-          ...(dto.metadata !== undefined ? { metadata: dto.metadata as Prisma.InputJsonValue } : {}),
+          ...(dto.metadata !== undefined
+            ? { metadata: dto.metadata as Prisma.InputJsonValue }
+            : {}),
+          ...(dto.carerVisibility !== undefined
+            ? { carerVisibility: dto.carerVisibility }
+            : {}),
           updatedById: currentUser.id,
         },
         include: eventInclude,

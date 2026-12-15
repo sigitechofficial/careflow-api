@@ -13,6 +13,7 @@ import {
   ORGANISATION_CONFIGURATION_MESSAGE,
   PAYROLL_ORGANISATION_SCOPE_PERMISSION,
 } from '../scope/organisation-scope-permissions';
+import { bookedOnlyException } from '../../employee-app/carer-visible-people';
 
 /** Reading or changing a record: organisation configuration is readable by every branch, changed only organisation-wide. */
 export type RecordAccess = 'read' | 'write';
@@ -77,6 +78,7 @@ export class OrgScopeService {
       roleKeys,
       permissions: user.permissions ?? [],
       userId: user.id,
+      serviceUserIds: user.bookedServiceUserIds ?? null,
     };
   }
 
@@ -410,7 +412,13 @@ export class OrgScopeService {
     );
   }
 
-  async assertServiceUserInScope(scope: OrgScope, serviceUserId: string): Promise<void> {
+  async assertServiceUserInScope(
+    scope: OrgScope,
+    serviceUserId: string,
+  ): Promise<void> {
+    // SET-2: a carer limited to the people they are booked to visit.
+    if (scope.serviceUserIds && !scope.serviceUserIds.includes(serviceUserId))
+      throw bookedOnlyException();
     if (scope.locationIds === null) return;
 
     const su = await this.prisma.serviceUser.findFirst({
@@ -605,6 +613,18 @@ export class OrgScopeService {
 
   /** Prisma fragment for service users in scope. */
   serviceUserScopeWhere(
+    scope: OrgScope,
+  ): Prisma.ServiceUserWhereInput | { id: { in: [] } } | undefined {
+    const branch = this.serviceUserBranchWhere(scope);
+    // SET-2: a carer limited to the people they are booked to visit.
+    if (!scope.serviceUserIds) return branch;
+    const only: Prisma.ServiceUserWhereInput = {
+      id: { in: scope.serviceUserIds },
+    };
+    return branch ? { AND: [branch, only] } : only;
+  }
+
+  private serviceUserBranchWhere(
     scope: OrgScope,
   ): Prisma.ServiceUserWhereInput | { id: { in: [] } } | undefined {
     if (scope.locationIds === null) return undefined;

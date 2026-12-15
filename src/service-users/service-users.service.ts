@@ -56,7 +56,8 @@ import {
 } from './service-user-date-of-death.util';
 import { syncServiceUserActiveFlag } from './service-user-active-flag.util';
 import { ServiceUserLeftCareService } from './service-user-left-care.service';
-import { assertNoServiceUserDuplicate } from './service-user-duplicates.util';
+import { assertNhsNumberNotOnAnotherPerson, assertNoServiceUserDuplicate } from './service-user-duplicates.util';
+import { parseNhsNumberInput } from './nhs-number.util';
 
 export type ServiceUserAuditMeta = RequestAuditMeta & { actorUserId?: string };
 
@@ -449,6 +450,17 @@ export class ServiceUsersService implements OnModuleInit {
       query = { ...query, showDeleted: false, showInactive: false };
       const ids = actor.inspectorAccess?.serviceUserIds ?? [];
       if (ids.length) where.id = { in: ids };
+    }
+    // SET-2: a carer limited to the people they are booked to visit (Restrict carer to allocated service users).
+    if (actor?.bookedServiceUserIds) {
+      where.AND = [
+        ...(Array.isArray(where.AND)
+          ? where.AND
+          : where.AND
+            ? [where.AND]
+            : []),
+        { id: { in: actor.bookedServiceUserIds } },
+      ];
     }
     if (query.showDeleted) {
       where.deletedAt = { not: null };
@@ -905,6 +917,8 @@ export class ServiceUsersService implements OnModuleInit {
 
   async create(actor: RequestUser, dto: CreateServiceUserDto, meta?: RequestAuditMeta) {
     const userId = actor.id;
+    // SU-2: a valid NHS number (check digit), stored as its 10 digits.
+    dto.nhsNumber = parseNhsNumberInput(dto.nhsNumber) ?? undefined;
     const fromArea = await this.resolveLocationFromServiceUserArea(dto.serviceUserAreaId);
     const scope = this.orgScope.fromRequestUser(actor);
     // A branch user with one branch places new people there by default; with several they must choose.
@@ -1113,6 +1127,11 @@ export class ServiceUsersService implements OnModuleInit {
       namedNurseId: dto.namedNurseId,
       locationId: resolvedLocationId,
     });
+    // SU-2: a changed NHS number must be valid and not on another person (by setting).
+    const nhsToStore =
+      dto.nhsNumber !== undefined
+        ? await this.resolveNhsNumberChange(actor, id, dto.nhsNumber, dto.confirmDuplicateNhs)
+        : undefined;
     // SU-1: a date of death entered here makes the person Deceased.
     const codeBefore = await this.statusCodeOf(id);
     const saved = await this.prisma.$transaction(async (tx) => {
@@ -1144,7 +1163,7 @@ export class ServiceUsersService implements OnModuleInit {
       if (dto.email !== undefined) data.email = dto.email;
       if (dto.phone !== undefined) data.phone = dto.phone;
       if (dto.mobile !== undefined) data.mobile = dto.mobile;
-      if (dto.nhsNumber !== undefined) data.nhsNumber = dto.nhsNumber;
+      if (nhsToStore !== undefined) data.nhsNumber = nhsToStore;
       if (dto.socialServicesRef !== undefined) data.socialServicesRef = dto.socialServicesRef;
       if (dto.nationalInsuranceNumber !== undefined) data.nationalInsuranceNumber = dto.nationalInsuranceNumber;
       if (dto.serviceStartDate !== undefined)
@@ -1528,6 +1547,32 @@ export class ServiceUsersService implements OnModuleInit {
     });
   }
 
+  /**
+   * SU-2: the NHS number to store for an edit. Unchanged (digits the same) is kept as it is, even
+   * if an old record holds an invalid one; a new number must have a correct check digit and, by
+   * Care policies › Duplicate NHS numbers, not belong to another person. Empty clears it.
+   */
+  private async resolveNhsNumberChange(
+    actor: RequestUser,
+    serviceUserId: string,
+    raw: string | null,
+    confirmDuplicate?: boolean,
+  ): Promise<string | null> {
+    const current = await this.prisma.serviceUser.findFirst({
+      where: { id: serviceUserId, deletedAt: null },
+      select: { nhsNumber: true },
+    });
+    const digits = (v: string | null | undefined) => (v ?? '').replace(/[\s-]/g, '') || null;
+    if (digits(raw) === digits(current?.nhsNumber)) return current?.nhsNumber ?? null;
+    const nhs = parseNhsNumberInput(raw);
+    if (nhs) {
+      await assertNhsNumberNotOnAnotherPerson(this.prisma, this.orgScope, actor, nhs, serviceUserId, {
+        confirmDuplicate,
+      });
+    }
+    return nhs;
+  }
+
   /** RP-12: server-side duplicate check on create (the same check every enquiry path uses, A4). */
   private async assertNoDuplicate(actor: RequestUser, dto: CreateServiceUserDto) {
     await assertNoServiceUserDuplicate(this.prisma, this.orgScope, actor, dto, {
@@ -1556,12 +1601,16 @@ export class ServiceUsersService implements OnModuleInit {
       where: { id: serviceUserId, deletedAt: null },
       select: { nhsNumber: true, socialServicesRef: true },
     });
+    const nhsToStore =
+      dto.nhsNumber !== undefined
+        ? await this.resolveNhsNumberChange(actor, serviceUserId, dto.nhsNumber, dto.confirmDuplicateNhs)
+        : undefined;
     const updated = await this.prisma.serviceUser.update({
       where: { id: serviceUserId },
       data: {
         updatedById: userId,
         ...(dto.socialServicesRef !== undefined ? { socialServicesRef: dto.socialServicesRef } : {}),
-        ...(dto.nhsNumber !== undefined ? { nhsNumber: dto.nhsNumber } : {}),
+        ...(nhsToStore !== undefined ? { nhsNumber: nhsToStore } : {}),
       },
       select: { nhsNumber: true, socialServicesRef: true },
     });

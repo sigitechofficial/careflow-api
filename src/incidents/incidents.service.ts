@@ -171,6 +171,10 @@ import {
 import { SYSTEM_ROLE, isSuperAdmin } from '../common/auth/system-roles';
 import { SafeguardingService } from '../safeguarding/safeguarding.service';
 import { CarePolicyService } from '../care-policies/care-policy.service';
+import {
+  CqcNotificationsService,
+  type IncidentCqcOutcome,
+} from '../cqc-notifications/cqc-notifications.service';
 import { incidentIsSafeguardingConcern } from '../safeguarding/safeguarding-from-incident.util';
 import {
   normaliseReporter,
@@ -370,7 +374,25 @@ export class IncidentsService {
     private readonly fcm: FcmPushService,
     @Optional() private readonly safeguarding?: SafeguardingService,
     @Optional() private readonly carePolicies?: CarePolicyService,
+    @Optional() private readonly cqcNotifications?: CqcNotificationsService,
   ) {}
+
+  /**
+   * I-1: start (or suggest) the CQC notifications the incident needs — Care policies › When an
+   * incident needs a CQC notification. Never fails the incident itself.
+   */
+  private async syncCqcNotifications(
+    incidentId: string,
+    userId: string | null,
+  ): Promise<IncidentCqcOutcome | null> {
+    if (!this.cqcNotifications) return null;
+    try {
+      return await this.cqcNotifications.forIncident(incidentId, userId);
+    } catch (e) {
+      this.logger.warn(`CQC notification check failed for incident ${incidentId}: ${String(e)}`);
+      return null;
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // SG-1: safeguarding incidents and the Safeguarding register
@@ -958,8 +980,14 @@ export class IncidentsService {
       ),
     );
     await this.syncSafeguardingCase(created.id, user.id);
+    const cqc = await this.syncCqcNotifications(created.id, user.id);
 
-    return { message: 'Incident reported', data: this.mapIncident(created) };
+    return {
+      message: 'Incident reported',
+      data: this.mapIncident(created),
+      // I-1: what CQC must be told (the office is shown it straight away).
+      meta: { cqcNotifications: cqc },
+    };
   }
 
   /**
@@ -1112,6 +1140,7 @@ export class IncidentsService {
     );
     // The carer is not a platform User: an automatic case has no User author.
     await this.syncSafeguardingCase(created.id, null);
+    await this.syncCqcNotifications(created.id, null);
 
     return created;
   }
@@ -1225,6 +1254,7 @@ export class IncidentsService {
       );
     }
     await this.syncSafeguardingCase(incidentId, null);
+    await this.syncCqcNotifications(incidentId, null);
     return updated;
   }
 
@@ -2673,9 +2703,12 @@ export class IncidentsService {
 
     // A correction can make it a "Safeguarding Concern" incident.
     await this.syncSafeguardingCase(id, user.id);
+    // ...or one CQC must be told about (I-1).
+    const cqc = await this.syncCqcNotifications(id, user.id);
     return {
       message: `Corrected ${changes.length} field${changes.length === 1 ? '' : 's'}`,
       data: this.mapIncident(updated),
+      meta: { cqcNotifications: cqc },
     };
   }
 

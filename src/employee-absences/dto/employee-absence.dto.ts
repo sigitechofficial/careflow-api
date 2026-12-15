@@ -13,6 +13,11 @@ import {
   Min,
 } from 'class-validator';
 
+export const ABSENCE_OVERLAP_RESOLUTIONS = ['SAVE_ANYWAY', 'REPLACE'] as const;
+export type AbsenceOverlapResolution = (typeof ABSENCE_OVERLAP_RESOLUTIONS)[number];
+export const ABSENCE_BOOKED_VISIT_CHOICES = ['UNASSIGN', 'KEEP'] as const;
+export type AbsenceBookedVisitChoice = (typeof ABSENCE_BOOKED_VISIT_CHOICES)[number];
+
 export const ABSENCE_TYPES = [
   'Holiday',
   'Days Off',
@@ -101,6 +106,24 @@ export class ListEmployeeAbsencesQueryDto {
 }
 
 class EmployeeAbsenceFieldsDto {
+  @ApiPropertyOptional({
+    enum: ABSENCE_OVERLAP_RESOLUTIONS,
+    description:
+      'AB-1: when the dates overlap another absence of the same person. SAVE_ANYWAY keeps both (not allowed when Care policies › Overlapping absences is "refuse"); REPLACE shortens or splits the other record(s).',
+  })
+  @IsOptional()
+  @IsIn(ABSENCE_OVERLAP_RESOLUTIONS)
+  overlapResolution?: AbsenceOverlapResolution;
+
+  @ApiPropertyOptional({
+    enum: ABSENCE_BOOKED_VISIT_CHOICES,
+    description:
+      'AB-2: visits the person is booked on during the absence. UNASSIGN takes them off; KEEP leaves them. Asked when Care policies › When an absence is recorded is "ask".',
+  })
+  @IsOptional()
+  @IsIn(ABSENCE_BOOKED_VISIT_CHOICES)
+  bookedVisits?: AbsenceBookedVisitChoice;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsBoolean()

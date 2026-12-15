@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma, VacancyStatus, SalaryPeriod } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { buildPaginationMeta } from '../../../common/utils/pagination.util';
@@ -9,14 +9,64 @@ import { UpdateVacancyStatusDto } from './dto/update-vacancy-status.dto';
 import { VacancyQueryDto } from './dto/vacancy-query.dto';
 import { formatVacancyReference } from '../utils/recruitment-reference.util';
 import { normaliseQuestions, payText, type ScreeningQuestion } from '../utils/vacancy-screening.util';
+import { CarePolicyService } from '../../../care-policies/care-policy.service';
+import {
+  missingForPublish,
+  missingForPublishMessage,
+  type VacancyPublishFields,
+} from '../utils/vacancy-publish.util';
 import {
   resolveRecruitmentScope,
   vacancyScopeWhere,
 } from '../utils/recruitment-scope.util';
 
+const PUBLISH_FIELDS = {
+  status: true,
+  description: true,
+  salaryRange: true,
+  payMin: true,
+  payMax: true,
+  locationId: true,
+  hiringManagerId: true,
+} as const;
+
+/** The publish-relevant fields a change sets (undefined = not sent, left as it was). */
+function pick(v: Record<string, unknown>): VacancyPublishFields {
+  const out: Record<string, unknown> = {};
+  for (const k of ['description', 'salaryRange', 'payMin', 'payMax', 'locationId', 'hiringManagerId']) {
+    if (v[k] !== undefined) out[k] = v[k];
+  }
+  return out as VacancyPublishFields;
+}
+
 @Injectable()
 export class VacanciesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly carePolicies?: CarePolicyService,
+  ) {}
+
+  /**
+   * HR-2: a vacancy on the careers page must have what Care policies › Required before publishing a
+   * vacancy lists. `before` is the vacancy as it was when an open one is changed: then only what the
+   * change would remove is refused, so older open vacancies can still be edited.
+   */
+  private async assertPublishable(after: VacancyPublishFields, before?: VacancyPublishFields): Promise<void> {
+    const required = this.carePolicies
+      ? await this.carePolicies.value<string[]>('VACANCY_PUBLISH_REQUIRED')
+      : [];
+    let missing = missingForPublish(after, required);
+    if (before) {
+      const hadMissing = new Set(missingForPublish(before, required));
+      missing = missing.filter((m) => !hadMissing.has(m));
+    }
+    if (!missing.length) return;
+    throw new BadRequestException({
+      message: missingForPublishMessage(missing, before ? 'keep' : 'publish'),
+      code: 'VACANCY_NOT_READY_TO_PUBLISH',
+      missing,
+    });
+  }
 
   private mapVacancy(row: {
     id: string;
@@ -137,6 +187,17 @@ export class VacanciesService {
   }
 
   async create(user: RequestUser, dto: CreateVacancyDto) {
+    const form = this.formFields(dto);
+    if (dto.status !== 'DRAFT') {
+      await this.assertPublishable({
+        description: dto.description,
+        salaryRange: (form.salaryRange as string | undefined) ?? dto.salaryRange,
+        payMin: form.payMin,
+        payMax: form.payMax,
+        locationId: dto.locationId,
+        hiringManagerId: dto.hiringManagerId,
+      });
+    }
     const created = await this.prisma.vacancy.create({
       data: {
         title: dto.title,
@@ -151,7 +212,7 @@ export class VacanciesService {
         numberOfPositions: dto.numberOfPositions ?? 1,
         hiringManagerId: dto.hiringManagerId,
         status: dto.status === 'DRAFT' ? VacancyStatus.DRAFT : VacancyStatus.OPEN,
-        ...this.formFields(dto),
+        ...form,
         createdById: user.id,
       },
       include: {
@@ -258,11 +319,17 @@ export class VacanciesService {
     await this.getById(user, id);
     // Status changes go through updateStatus (publish, pause, close).
     const { status: _status, screeningQuestions: _q, ...rest } = dto;
+    const form = this.formFields(dto);
+    const current = await this.prisma.vacancy.findUniqueOrThrow({ where: { id }, select: PUBLISH_FIELDS });
+    if (current.status === VacancyStatus.OPEN) {
+      const after = { ...current, ...pick(rest), ...pick(form) };
+      await this.assertPublishable(after, current);
+    }
     const updated = await this.prisma.vacancy.update({
       where: { id },
       data: {
         ...rest,
-        ...this.formFields(dto),
+        ...form,
         updatedById: user.id,
       },
       include: {
@@ -285,6 +352,10 @@ export class VacanciesService {
 
   async updateStatus(user: RequestUser, id: string, dto: UpdateVacancyStatusDto) {
     await this.getById(user, id);
+    if (dto.status === VacancyStatus.OPEN) {
+      const current = await this.prisma.vacancy.findUniqueOrThrow({ where: { id }, select: PUBLISH_FIELDS });
+      if (current.status !== VacancyStatus.OPEN) await this.assertPublishable(current);
+    }
     const updated = await this.prisma.vacancy.update({
       where: { id },
       data: { status: dto.status, updatedById: user.id },

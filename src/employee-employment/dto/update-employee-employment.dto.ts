@@ -59,7 +59,7 @@ export class UpdateEmployeeEmploymentDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
-  nationalInsuranceNo?: string;
+  nationalInsuranceNo?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -262,5 +262,20 @@ export class UpdateEmployeeEmploymentDto {
   @Type(() => Date)
   @IsDate()
   workingPatternCycleAnchorDate?: Date | null;
+
+  /** W-3: the office has seen that another staff record has this NI number and saves anyway. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  confirmDuplicateNationalInsurance?: boolean;
+}
+
+/** W-3: check an NI number before saving (sent in the body, never the web address). */
+export class CheckNationalInsuranceDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  nationalInsuranceNo?: string | null;
 }
 

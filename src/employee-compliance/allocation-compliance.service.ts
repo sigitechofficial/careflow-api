@@ -44,7 +44,7 @@ export class AllocationComplianceService {
     const [requirements, employees, records, learning] = await Promise.all([
       this.prisma.complianceRequirement.findMany({
         where: { deletedAt: null, isActive: true, complianceType: { deletedAt: null, isActive: true } },
-        include: { complianceType: { select: { name: true, code: true } } },
+        include: { complianceType: { select: { name: true, code: true, allocationMode: true } } },
       }),
       this.prisma.employee.findMany({
         where: { id: { in: uniqueIds }, deletedAt: null },
@@ -101,6 +101,7 @@ export class AllocationComplianceService {
       zoneId: row.zoneId,
       complianceTypeName: row.complianceType?.name ?? null,
       complianceTypeCode: row.complianceType?.code ?? null,
+      complianceTypeAllocationMode: row.complianceType?.allocationMode ?? null,
     }));
 
     const recordsByEmployee = new Map<string, ComplianceRecordForAllocation[]>();

@@ -13,6 +13,7 @@ const ROTA_IMPACT_CAUSE: Partial<Record<ScheduleImpactSource, string>> = {
   service_user_left_care: 'person no longer receiving care',
   employee_holiday: 'carer unavailable',
   employee_non_core_activity: 'carer unavailable',
+  employee_absence: 'carer absent',
   employee_inactive: 'carer no longer working',
   employee_hours_reduced: 'carer hours reduced',
 };

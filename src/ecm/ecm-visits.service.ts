@@ -36,7 +36,14 @@ import { EcmEvaluationService } from './ecm-evaluation.service';
 import { EcmScheduleVersionService } from './ecm-schedule-version.service';
 import { EcmThresholdLookupsService } from './ecm-threshold-lookups.service';
 import type { EcmLiveDashboardQueryDto } from './dto/ecm-live-dashboard.dto';
-import type { EcmVisitsTableQueryDto } from './dto/ecm-visits-table.dto';
+import type { EcmTimesheetQueryDto, EcmVisitsTableQueryDto } from './dto/ecm-visits-table.dto';
+import {
+  emptyTimesheetCounts,
+  matchesTimesheetCard,
+  timesheetBucket,
+  type TimesheetCard,
+} from './timesheet-buckets.util';
+import { buildEmployeeListWhere } from '../employees/employee-list-where.util';
 import { localVisitDateFromStart } from './ecm-evaluation.mapper';
 import { scheduledJobLocationScope } from './ecm-location-scope.util';
 import {
@@ -179,6 +186,9 @@ type LiveRowEvaluation = Pick<
 
 /** Upper bound for one service user's / employee's visits table request. */
 const VISITS_TABLE_MAX_JOBS = 500;
+
+/** Upper bound for one Timesheets page period (every employee at the chosen branches). */
+const TIMESHEET_MAX_JOBS = 10000;
 
 function previewToEvaluation(
   data: Prisma.EcmVisitEvaluationUncheckedCreateInput,
@@ -856,9 +866,26 @@ export class EcmVisitsService {
     },
     dayFilter?: { dateFrom: string; dateTo: string },
   ): Promise<EcmLiveVisitRow[]> {
-    const { now, operationalToday, windows } = ctx;
-    const jobIds = jobs.map((job) => job.id);
+    const evaluationByJob = await this.evaluationsForJobs(jobs, ctx.now);
+    const entries = jobs.flatMap((job) => {
+      const ev = evaluationByJob.get(job.id);
+      if (!ev) return [];
+      if (!dayFilter) return [{ job, ev }];
+      const day = formatScheduleDate(ev.localVisitDate);
+      return day >= dayFilter.dateFrom && day <= dayFilter.dateTo ? [{ job, ev }] : [];
+    });
+    return this.rowsForEntries(entries, ctx);
+  }
 
+  /**
+   * Saved evaluation per job, or a fresh preview (not saved) where it is missing or stale.
+   * A job whose preview fails keeps its saved row, or is left out when it has none.
+   */
+  private async evaluationsForJobs(
+    jobs: Array<{ id: string; status: ScheduledJobStatus }>,
+    now: Date,
+  ): Promise<Map<string, LiveRowEvaluation>> {
+    const jobIds = jobs.map((job) => job.id);
     const saved = await this.prisma.ecmVisitEvaluation.findMany({
       where: { scheduledJobId: { in: jobIds } },
     });
@@ -882,14 +909,19 @@ export class EcmVisitsService {
         }),
       );
     }
+    return evaluationByJob;
+  }
 
-    const entries = jobs.flatMap((job) => {
-      const ev = evaluationByJob.get(job.id);
-      if (!ev) return [];
-      if (!dayFilter) return [{ job, ev }];
-      const day = formatScheduleDate(ev.localVisitDate);
-      return day >= dayFilter.dateFrom && day <= dayFilter.dateTo ? [{ job, ev }] : [];
-    });
+  /** Table rows (visit refs, check-in details) for jobs paired with their evaluations. */
+  private async rowsForEntries(
+    entries: Array<{ job: LiveRowJob; ev: LiveRowEvaluation }>,
+    ctx: {
+      now: Date;
+      operationalToday: string;
+      windows: { startingSoonMinutes: number; dueNowWindowMinutes: number };
+    },
+  ): Promise<EcmLiveVisitRow[]> {
+    const { now, operationalToday, windows } = ctx;
     const entryJobIds = entries.map((e) => e.job.id);
     const [
       visitRefs,
@@ -1002,6 +1034,133 @@ export class EcmVisitsService {
         operationalTimezone: timeZone,
         rows,
         truncated: jobs.length === VISITS_TABLE_MAX_JOBS,
+      },
+    };
+  }
+
+  /**
+   * Timesheets page (T-1): visits of every employee at the chosen branches over a period, in one
+   * request. Cards and per-employee counts cover the whole period; only the requested page gets
+   * full table rows. A visit with two carers is listed once and counted for each of them.
+   * Employees are the ones the Employees list shows for the same branches (including new starters
+   * not yet on a branch whom that office added).
+   */
+  async getTimesheet(query: EcmTimesheetQueryDto, actor: RequestUser) {
+    const scope = this.orgScope.fromRequestUser(actor);
+    const timeZone = await this.orgSettings.getOperationalTimezone();
+    const { dateFrom, dateTo } = resolveLiveDateRange(
+      { dateFrom: query.dateFrom, dateTo: query.dateTo },
+      timeZone,
+    );
+    const limit = Math.min(Math.max(query.limit ?? 50, 1), 500);
+    const page = Math.max(query.page ?? 1, 1);
+    const card: TimesheetCard = query.card ?? 'all';
+    const empty = {
+      message: 'Timesheet visits',
+      data: {
+        dateFrom,
+        dateTo,
+        operationalTimezone: timeZone,
+        rows: [] as EcmLiveVisitRow[],
+        total: 0,
+        page,
+        limit,
+        counts: emptyTimesheetCounts(),
+        visitCountsByEmployee: {} as Record<string, number>,
+        truncated: false,
+      },
+    };
+
+    const locationIds = this.orgScope.resolveListLocationIds(scope, undefined, query.locationIds);
+    if (locationIds && locationIds.length === 0) return empty;
+    if (query.employeeId) await this.orgScope.assertEmployeeInScope(scope, query.employeeId);
+    const { listWhere: employeeWhere, isEmpty } = await buildEmployeeListWhere(
+      this.prisma,
+      { locationIds },
+      locationIds?.length
+        ? { unassignedStaffCreatorIds: await this.orgScope.unassignedStaffCreatorIds(locationIds, actor.id) }
+        : {},
+    );
+    if (isEmpty) return empty;
+
+    const now = new Date();
+    const operationalToday = operationalTodayIso(now, timeZone);
+    const allocationWhere: Prisma.JobAllocationWhereInput = {
+      deletedAt: null,
+      isActive: true,
+      unallocatedAt: null,
+      employee: employeeWhere,
+    };
+    const jobScope = this.orgScope.scheduledJobScopeWhere(scope);
+    const jobs = await this.prisma.scheduledJob.findMany({
+      where: {
+        deletedAt: null,
+        isActive: true,
+        scheduledStartDateTime: {
+          gte: operationalDayBounds(addDaysToOperationalIso(dateFrom, -1), timeZone).start,
+          lte: operationalDayBounds(addDaysToOperationalIso(dateTo, 1), timeZone).end,
+        },
+        allocations: { some: allocationWhere },
+        ...(jobScope ? { AND: [jobScope] } : {}),
+      },
+      orderBy: { scheduledStartDateTime: 'asc' },
+      take: TIMESHEET_MAX_JOBS,
+      select: {
+        id: true,
+        status: true,
+        allocations: { where: allocationWhere, select: { employeeId: true } },
+      },
+    });
+    const evaluationByJob = await this.evaluationsForJobs(jobs, now);
+
+    const counts = emptyTimesheetCounts();
+    const visitCountsByEmployee: Record<string, number> = {};
+    const listed: Array<{ jobId: string; ev: LiveRowEvaluation }> = [];
+    for (const job of jobs) {
+      const ev = evaluationByJob.get(job.id);
+      if (!ev) continue;
+      const day = formatScheduleDate(ev.localVisitDate);
+      if (day < dateFrom || day > dateTo) continue;
+      const employeeIds = [...new Set(job.allocations.map((a) => a.employeeId))];
+      for (const id of employeeIds) visitCountsByEmployee[id] = (visitCountsByEmployee[id] ?? 0) + 1;
+      if (query.employeeId && !employeeIds.includes(query.employeeId)) continue;
+      const item = { bucket: timesheetBucket(ev, now), isToday: day === operationalToday };
+      counts.all += 1;
+      counts[item.bucket] += 1;
+      if (item.isToday) counts.today += 1;
+      if (matchesTimesheetCard(item, card)) listed.push({ jobId: job.id, ev });
+    }
+    // Latest first.
+    listed.sort(
+      (a, b) =>
+        b.ev.plannedStartDateTime.getTime() - a.ev.plannedStartDateTime.getTime() ||
+        a.jobId.localeCompare(b.jobId),
+    );
+    const pageItems = listed.slice((page - 1) * limit, page * limit);
+    const fullJobs = pageItems.length
+      ? await this.prisma.scheduledJob.findMany({
+          where: { id: { in: pageItems.map((p) => p.jobId) } },
+          select: EVAL_INCLUDE.scheduledJob.select,
+        })
+      : [];
+    const jobById = new Map(fullJobs.map((job) => [job.id, job]));
+    const rows = await this.rowsForEntries(
+      pageItems.flatMap(({ jobId, ev }) => {
+        const job = jobById.get(jobId);
+        return job ? [{ job, ev }] : [];
+      }),
+      { now, operationalToday, windows: await this.thresholdLookups.getDashboardWindows() },
+    );
+
+    return {
+      message: 'Timesheet visits',
+      data: {
+        ...empty.data,
+        rows,
+        total: listed.length,
+        counts,
+        visitCountsByEmployee,
+        truncated: jobs.length === TIMESHEET_MAX_JOBS,
       },
     };
   }

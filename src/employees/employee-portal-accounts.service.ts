@@ -13,6 +13,9 @@ import { hashPassword } from '../common/utils/password.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { SecurityEventType } from '../audit-logs/enums/security-event.enum';
+import { AuditModule } from '../audit-logs/enums/audit-module.enum';
+import { AuditAction } from '../audit-logs/enums/audit-action.enum';
+import { shiftLoginStatus } from '../employee-app/shift-login-window';
 
 export const EMPLOYEE_PORTAL_SESSION_PERMISSION = 'employee.portal.session' as const;
 
@@ -212,6 +215,8 @@ export class EmployeePortalAccountsService {
         id: true,
         email: true,
         isEnabled: true,
+        shiftLoginOverrideUntil: true,
+        shiftLoginOverrideReason: true,
         lastLoginAt: true,
         lastSeenAt: true,
         lastLoginUserAgent: true,
@@ -244,7 +249,83 @@ export class EmployeePortalAccountsService {
       lastLoginUserAgent: row.lastLoginUserAgent,
       hasActiveSession:
         Boolean(row.refreshTokenHash) ||
-        (await this.prisma.authSession.count({ where: { kind: 'EMPLOYEE_APP', accountId: row.id, revokedAt: null, expiresAt: { gt: new Date() } } })) > 0,
+        (await this.prisma.authSession.count({
+          where: {
+            kind: 'EMPLOYEE_APP',
+            accountId: row.id,
+            revokedAt: null,
+            expiresAt: { gt: new Date() },
+          },
+        })) > 0,
+      shiftLogin: await shiftLoginStatus(this.prisma, row),
+    };
+  }
+
+  /** SET-2: let this carer sign in outside their shift times until a set time (at most 7 days), or end that. */
+  async setShiftLoginOverride(
+    actorUserId: string,
+    employeeId: string,
+    dto: { until?: string | null; reason?: string },
+  ) {
+    await this.ensureEmployeeExists(employeeId);
+    const row = await this.prisma.employeePortalAccount.findFirst({
+      where: { employeeId, deletedAt: null },
+      select: {
+        id: true,
+        shiftLoginOverrideUntil: true,
+        shiftLoginOverrideReason: true,
+      },
+    });
+    if (!row)
+      throw new NotFoundException('This person has no Care app access yet.');
+    const until = dto.until ? new Date(dto.until) : null;
+    const now = new Date();
+    if (
+      until &&
+      (until <= now || until.getTime() - now.getTime() > 7 * 24 * 3_600_000)
+    ) {
+      throw new BadRequestException('Choose a time in the next 7 days.');
+    }
+    const reason = until ? dto.reason?.trim() || null : null;
+    await this.prisma.$transaction(async (tx) => {
+      await tx.employeePortalAccount.update({
+        where: { id: row.id },
+        data: {
+          shiftLoginOverrideUntil: until,
+          shiftLoginOverrideById: until ? actorUserId : null,
+          shiftLoginOverrideReason: reason,
+          updatedById: actorUserId,
+        },
+      });
+      await this.auditLogs.logAudit({
+        tx,
+        userId: actorUserId,
+        module: AuditModule.EMPLOYEE,
+        action: until
+          ? AuditAction.SHIFT_LOGIN_OVERRIDE_SET
+          : AuditAction.SHIFT_LOGIN_OVERRIDE_CLEARED,
+        recordType: 'EmployeePortalAccount',
+        recordId: row.id,
+        description: until
+          ? `Allowed to sign in to the Care app outside shift times until ${until.toISOString()}${reason ? ` — ${reason}` : ''}`
+          : 'Care app sign-in outside shift times ended',
+        oldValues: {
+          shiftLoginOverrideUntil:
+            row.shiftLoginOverrideUntil?.toISOString() ?? null,
+          shiftLoginOverrideReason: row.shiftLoginOverrideReason,
+        },
+        newValues: {
+          shiftLoginOverrideUntil: until?.toISOString() ?? null,
+          shiftLoginOverrideReason: reason,
+        },
+        metadata: { employeeId },
+      });
+    });
+    return {
+      message: until
+        ? 'Carer can sign in until the time chosen'
+        : 'Override ended',
+      data: await this.getAdminStatus(employeeId),
     };
   }
 

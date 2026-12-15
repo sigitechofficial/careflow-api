@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -8,7 +8,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { EmployeeEmploymentService } from './employee-employment.service';
-import { UpdateEmployeeEmploymentDto } from './dto/update-employee-employment.dto';
+import { CheckNationalInsuranceDto, UpdateEmployeeEmploymentDto } from './dto/update-employee-employment.dto';
 
 @ApiTags('Employee Employment')
 @ApiBearerAuth()
@@ -33,5 +33,13 @@ export class EmployeeEmploymentController {
     @Req() req: Request,
   ) {
     return this.service.update(user.id, employeeId, dto, getRequestAuditMeta(req));
+  }
+
+  /** W-3: who else holds this NI number, and whether the setting refuses or warns. */
+  @Post('national-insurance-check')
+  @HttpCode(200)
+  @Permissions('employees.update')
+  checkNationalInsurance(@Param('id') employeeId: string, @Body() dto: CheckNationalInsuranceDto) {
+    return this.service.checkNationalInsurance(employeeId, dto.nationalInsuranceNo);
   }
 }

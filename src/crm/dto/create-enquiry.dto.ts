@@ -14,9 +14,10 @@ import {
   MinLength,
   IsArray,
   ArrayMaxSize,
-  Matches,
+  Validate,
   ValidateIf,
 } from 'class-validator';
+import { IsNhsNumberConstraint } from '../../service-users/nhs-number.util';
 import { Transform } from 'class-transformer';
 import {
   EnquiryFundingType,
@@ -172,7 +173,7 @@ export class CreateEnquiryDto {
     typeof value === 'string' ? value.replace(/[\s-]/g, '') || null : value,
   )
   @ValidateIf((_, v) => v !== null && v !== undefined)
-  @Matches(/^\d{10}$/, { message: 'NHS number must be 10 digits' })
+  @Validate(IsNhsNumberConstraint) // SU-2: 10 digits with a correct check digit
   nhsNumber?: string | null;
 
   @ApiPropertyOptional({ description: 'Map position of the address (from Google Places). Null clears it.' })

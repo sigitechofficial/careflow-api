@@ -149,7 +149,9 @@ export class CqcNotificationsController {
   }
 
   @Post(':id/submit')
-  @Permissions('cqc_notifications.manage')
+  // R-1 split (15 Dec 2026): recording that a statutory notification was sent is the Registered
+  // Manager's (and Admin's); preparing it stays cqc_notifications.manage.
+  @Permissions('cqc_notifications.submit')
   @ApiOperation({
     summary: 'Record that it was submitted to CQC (freezes what was sent)',
   })

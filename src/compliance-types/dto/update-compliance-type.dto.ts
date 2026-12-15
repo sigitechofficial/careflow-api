@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { ComplianceCategory } from '@prisma/client';
+import { ComplianceAllocationMode, ComplianceCategory } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
@@ -59,4 +59,14 @@ export class UpdateComplianceTypeDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional({
+    enum: ComplianceAllocationMode,
+    nullable: true,
+    description:
+      'W-4: on the rota when this document is missing, expired or rejected. Empty = the organisation setting (Compliance and allocation).',
+  })
+  @IsOptional()
+  @IsEnum(ComplianceAllocationMode)
+  allocationMode?: ComplianceAllocationMode | null;
 }

@@ -199,6 +199,10 @@ describe('Portal accounts list is branch-filtered (RP-39)', () => {
     const prisma: any = {
       serviceUser: { count: jest.fn(() => 0), findMany: jest.fn(() => []) },
       serviceUserPortalAccount: { count: jest.fn(() => 0) },
+      // SET-2: the list also reports General settings › Family Portal Enabled.
+      organisationGeneralSettings: {
+        findFirst: jest.fn(() => Promise.resolve(null)),
+      },
       $transaction: jest.fn((ops: unknown[]) => Promise.all(ops)),
     };
     const svc = new ServiceUserPortalAccountsService(prisma, new OrgScopeService(prisma));

@@ -44,6 +44,13 @@ export class OnCallController {
     return this.service.now(user);
   }
 
+  @Get('cover-gaps')
+  @Permissions('on_call.read')
+  @ApiOperation({ summary: 'Out-of-office hours in the coming days with no first-line on-call cover (OC-1)' })
+  coverGaps(@CurrentUser() user: RequestUser) {
+    return this.service.coverGaps(user);
+  }
+
   @Get('shifts')
   @Permissions('on_call.read')
   @ApiOperation({ summary: 'On-call shifts overlapping a period' })
