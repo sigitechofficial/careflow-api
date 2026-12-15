@@ -9,6 +9,7 @@ import { UsersModule } from '../users/users.module';
 import { OrganisationGeneralSettingsModule } from '../organisation-general-settings/organisation-general-settings.module';
 import { SafeguardingModule } from '../safeguarding/safeguarding.module';
 import { CarePoliciesModule } from '../care-policies/care-policies.module';
+import { CqcNotificationsModule } from '../cqc-notifications/cqc-notifications.module';
 import { IncidentsController } from './incidents.controller';
 import { IncidentsService } from './incidents.service';
 import { IncidentCareController } from './incident-care.controller';
@@ -31,6 +32,8 @@ import { InvestigationCoreService } from './investigation-core.service';
     OrganisationGeneralSettingsModule,
     SafeguardingModule,
     CarePoliciesModule,
+    // I-1: a notifiable incident starts its CQC notification draft.
+    CqcNotificationsModule,
   ],
   controllers: [IncidentsController, IncidentCareController, IncidentCandourController],
   providers: [

@@ -1793,6 +1793,27 @@ const absenceBookedVisits = choiceRule(
   'Choose ask, take off automatically or leave.',
 );
 
+/** I-1: what happens when an incident appears to need a CQC statutory notification. */
+export const CQC_INCIDENT_DRAFT_OPTIONS: CarePolicyOption[] = [
+  { value: 'DRAFT', label: 'Start a draft notification straight away' },
+  { value: 'PROMPT', label: 'Only suggest it (under Possible notifications)' },
+];
+
+const cqcIncidentDraft = choiceRule(
+  {
+    key: 'CQC_INCIDENT_DRAFT',
+    group: 'INCIDENTS',
+    label: 'When an incident needs a CQC notification',
+    description:
+      'A death, serious injury, abuse allegation, police involvement or an event stopping the service must be notified to CQC without delay. A draft is due 24 hours after the incident was reported and shows as due and overdue on Home until it is sent or marked not required. The person reporting the incident in the office is told either way.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'DRAFT',
+    decision: 'I-1 (admin findings, 14 Dec 2026)',
+    options: CQC_INCIDENT_DRAFT_OPTIONS,
+  },
+  'Choose what happens.',
+);
+
 /** OC-1: who is texted an office alert (SOS, safety) when nobody is on call for the branch. */
 export const ON_CALL_FALLBACK_OPTIONS: CarePolicyOption[] = [
   { value: 'REGISTERED_MANAGER', label: 'The Registered Manager' },
@@ -1941,6 +1962,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   serviceUserDuplicateNhs,
   absenceOverlap,
   absenceBookedVisits,
+  cqcIncidentDraft,
   onCallFallbackText,
   onCallGapWarningDays,
   onCallOfficeOpens,
