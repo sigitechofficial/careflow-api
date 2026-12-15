@@ -425,7 +425,9 @@ describe('client events access (P-E5)', () => {
       { getOperationalTimezone: jest.fn() } as never,
       carerEvents as never,
     );
-    jest.spyOn(svc, 'resolveRoundClientIds').mockResolvedValue(['su-other']);
+    jest
+      .spyOn(svc as never as { roundFor: () => Promise<unknown> }, 'roundFor')
+      .mockResolvedValue({ ids: ['su-other'], bookedOnly: false });
     await expect(svc.getEvents('emp-1', 'su-1')).rejects.toBeInstanceOf(
       ForbiddenException,
     );
@@ -443,7 +445,9 @@ describe('client events access (P-E5)', () => {
       { getOperationalTimezone: jest.fn().mockResolvedValue(TZ) } as never,
       carerEvents as never,
     );
-    jest.spyOn(svc, 'resolveRoundClientIds').mockResolvedValue(['su-1']);
+    jest
+      .spyOn(svc as never as { roundFor: () => Promise<unknown> }, 'roundFor')
+      .mockResolvedValue({ ids: ['su-1'], bookedOnly: false });
     const res = await svc.getEvents('emp-1', 'su-1');
     expect(carerEvents.forClient).toHaveBeenCalledWith(
       'su-1',
