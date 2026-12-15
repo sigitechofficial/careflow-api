@@ -1,5 +1,6 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { PrismaModule } from '../../prisma/prisma.module';
+import { CarePoliciesModule } from '../../care-policies/care-policies.module';
 import { NotificationsModule } from '../../notifications/notifications.module';
 import { EmployeesModule } from '../../employees/employees.module';
 import { EmployeePersonalDetailsModule } from '../../employee-personal-details/employee-personal-details.module';
@@ -38,6 +39,8 @@ import { OrganisationGeneralSettingsModule } from '../../organisation-general-se
     MailModule,
     CompanyProfileModule,
     OrganisationGeneralSettingsModule,
+    // HR-2: Required before publishing a vacancy.
+    CarePoliciesModule,
     forwardRef(() => HrModule),
   ],
   controllers: [

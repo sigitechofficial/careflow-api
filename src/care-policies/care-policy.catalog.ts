@@ -45,7 +45,8 @@ export type CarePolicyGroup =
   | 'ROTA'
   | 'STAFF'
   | 'SERVICE_USERS'
-  | 'ON_CALL';
+  | 'ON_CALL'
+  | 'RECRUITMENT';
 
 export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   ALERTS: 'Alerts to the office',
@@ -59,6 +60,7 @@ export const CARE_POLICY_GROUP_LABELS: Record<CarePolicyGroup, string> = {
   STAFF: 'Staff records',
   SERVICE_USERS: 'Service user records',
   ON_CALL: 'On-call cover',
+  RECRUITMENT: 'Recruitment',
 };
 
 export type CarePolicyOption = { value: string; label: string };
@@ -108,6 +110,12 @@ export type ChoiceRule = RuleBase<string> & {
   options: CarePolicyOption[];
 };
 
+/** Any number of a fixed list of values, e.g. what must be filled in (HR-2). */
+export type MultiChoiceRule = RuleBase<string[]> & {
+  kind: 'multiChoice';
+  options: CarePolicyOption[];
+};
+
 /** TK7: one reason a task was partial or declined. */
 export type TaskOutcomeReason = {
   /** Stored on the task (outcomeReasonCode); never changes once used. */
@@ -130,6 +138,7 @@ export type CarePolicyRule =
   | NumberRule
   | IncidentLookbackRule
   | ChoiceRule
+  | MultiChoiceRule
   | ReasonListRule;
 
 export class CarePolicyValueError extends Error {}
@@ -359,6 +368,26 @@ function choiceRule(
         throw new CarePolicyValueError(invalid);
       }
       return raw;
+    },
+  };
+}
+
+function multiChoiceRule(
+  base: Omit<MultiChoiceRule, 'kind' | 'parse'>,
+  invalid: string,
+): MultiChoiceRule {
+  return {
+    ...base,
+    kind: 'multiChoice',
+    parse(raw) {
+      if (
+        !Array.isArray(raw) ||
+        raw.some((v) => typeof v !== 'string' || !base.options.some((o) => o.value === v))
+      ) {
+        throw new CarePolicyValueError(invalid);
+      }
+      // Kept in the list's own order, each once.
+      return base.options.filter((o) => raw.includes(o.value)).map((o) => o.value);
     },
   };
 }
@@ -1793,6 +1822,29 @@ const absenceBookedVisits = choiceRule(
   'Choose ask, take off automatically or leave.',
 );
 
+/** HR-2: what a vacancy must have before it goes on the careers page. */
+export const VACANCY_PUBLISH_REQUIREMENT_OPTIONS: CarePolicyOption[] = [
+  { value: 'DESCRIPTION', label: 'A description of the job' },
+  { value: 'PAY', label: 'The pay' },
+  { value: 'LOCATION', label: 'The branch' },
+  { value: 'HIRING_MANAGER', label: 'The hiring manager' },
+];
+
+const vacancyPublishRequired = multiChoiceRule(
+  {
+    key: 'VACANCY_PUBLISH_REQUIRED',
+    group: 'RECRUITMENT',
+    label: 'Required before publishing a vacancy',
+    description:
+      'A vacancy cannot go on the careers page (or be saved as open) without these, and an open vacancy cannot have them removed. Untick all to allow publishing with only a title.',
+    levels: ['ORGANISATION'],
+    default: VACANCY_PUBLISH_REQUIREMENT_OPTIONS.map((o) => o.value),
+    decision: 'HR-2 (admin findings, 14 Dec 2026)',
+    options: VACANCY_PUBLISH_REQUIREMENT_OPTIONS,
+  },
+  'Choose from the list.',
+);
+
 /** I-1: what happens when an incident appears to need a CQC statutory notification. */
 export const CQC_INCIDENT_DRAFT_OPTIONS: CarePolicyOption[] = [
   { value: 'DRAFT', label: 'Start a draft notification straight away' },
@@ -1963,6 +2015,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   absenceOverlap,
   absenceBookedVisits,
   cqcIncidentDraft,
+  vacancyPublishRequired,
   onCallFallbackText,
   onCallGapWarningDays,
   onCallOfficeOpens,
