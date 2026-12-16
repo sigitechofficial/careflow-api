@@ -38,6 +38,8 @@ import { MailService } from '../mail/mail.service';
 import { SignInSessionsService, endAllSignInSessions } from './sign-in-sessions/sign-in-sessions.service';
 import { SignInLockService } from './sign-in-lock/sign-in-lock.service';
 import { afterOfficePasswordSet } from './sign-in-lock/sign-in-protection.util';
+import { TwoStepService } from './two-step/two-step.service';
+import type { ConfirmEnrolSignInDto, VerifySignInCodeDto } from './two-step/dto/two-step.dto';
 import { loadAccountEmailBranding, type AccountEmailBranding } from '../account-emails/account-email-branding';
 import {
   buildPasswordResetEmail,
@@ -103,6 +105,7 @@ export class AuthService {
     private readonly mailService: MailService,
     private readonly sessions: SignInSessionsService,
     private readonly signInLock: SignInLockService,
+    private readonly twoStep: TwoStepService,
   ) {}
 
   async login(dto: LoginDto, req: Request) {
@@ -159,6 +162,50 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
+    await this.assertMaySignIn(user, meta);
+
+    // SEC-1: General settings › Sign-in security › Two-step sign-in. No tokens until the code is right.
+    const step = await this.twoStep.begin(user.id, dto.trustedDevice, meta);
+    if (step) {
+      return {
+        message: step.step === 'SECOND_FACTOR' ? 'Enter your sign-in code' : 'Set up your authenticator app',
+        data: step,
+      };
+    }
+    return { message: 'Login successful', data: await this.completeSignIn(user, meta) };
+  }
+
+  /** SEC-1: the second step of signing in: a code from the authenticator app, by email, or a recovery code. */
+  async verifySignInCode(dto: VerifySignInCodeDto, req: Request) {
+    const meta = this.auditLogs.getRequestMeta(req);
+    const { userId } = await this.twoStep.verify(dto.challengeId, dto.method, dto.code, meta);
+    const tokens = await this.completeSignIn(await this.userAfterSecondStep(userId, meta), meta, dto.method);
+    const trustedDevice = dto.rememberDevice ? await this.twoStep.trustDevice(userId, meta) : null;
+    return { message: 'Login successful', data: { ...tokens, trustedDevice } };
+  }
+
+  /** SEC-1: first sign-in for someone who must use an authenticator app: set it up, then they are signed in. */
+  async confirmEnrolAtSignIn(dto: ConfirmEnrolSignInDto, req: Request) {
+    const meta = this.auditLogs.getRequestMeta(req);
+    const { userId, recoveryCodes } = await this.twoStep.confirmEnrolAtSignIn(dto.challengeId, dto.code, meta);
+    const tokens = await this.completeSignIn(await this.userAfterSecondStep(userId, meta), meta, 'TOTP');
+    const trustedDevice = dto.rememberDevice ? await this.twoStep.trustDevice(userId, meta) : null;
+    return { message: 'Login successful', data: { ...tokens, trustedDevice, recoveryCodes } };
+  }
+
+  /** The account again: it may have been switched off, or a lockdown switched on, while they found the code. */
+  private async userAfterSecondStep(userId: string, meta: { ipAddress?: string | null; userAgent?: string | null }) {
+    const user = await this.usersService.findById(userId);
+    if (!user?.isActive) throw new UnauthorizedException('Invalid credentials');
+    await this.assertMaySignIn(user, meta);
+    return user;
+  }
+
+  /** Organisation settings that keep a person with the right password out. */
+  private async assertMaySignIn(
+    user: { id: string; email: string },
+    meta: { ipAddress?: string | null; userAgent?: string | null },
+  ): Promise<void> {
     // SET-2: General settings › Emergency lockdown › Web. Roles that can sign in during a lockdown still can.
     const lockdown = await loadLockdown(this.prisma);
     if (
@@ -168,7 +215,7 @@ export class AuthService {
       await this.auditLogs.logFailedLogin({
         channel: 'staff',
         reason: 'emergency_lockdown',
-        identifier: dto.email,
+        identifier: user.email,
         userId: user.id,
         recordType: 'User',
         recordId: user.id,
@@ -188,7 +235,7 @@ export class AuthService {
       await this.auditLogs.logFailedLogin({
         channel: 'staff',
         reason: 'carer_web_login_off',
-        identifier: dto.email,
+        identifier: user.email,
         userId: user.id,
         recordType: 'User',
         recordId: user.id,
@@ -200,6 +247,14 @@ export class AuthService {
       throw carerWebLoginException();
     }
 
+  }
+
+  /** Everything was right: clears the failed sign-ins and starts this browser's sign-in. */
+  private async completeSignIn(
+    user: { id: string; email: string },
+    meta: { ipAddress?: string | null; userAgent?: string | null },
+    secondStep?: string,
+  ) {
     const lockedMeanwhile = await this.signInLock.clearAfterSignIn('USER', user.id);
     if (lockedMeanwhile) await this.refuseLockedUser(user, lockedMeanwhile, meta);
 
@@ -225,15 +280,10 @@ export class AuthService {
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
       status: AuditStatus.SUCCESS,
+      ...(secondStep ? { metadata: { secondStep } } : {}),
     });
 
-    return {
-      message: 'Login successful',
-      data: {
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
-      },
-    };
+    return { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken };
   }
 
   private async refuseLockedUser(

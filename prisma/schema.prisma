@@ -720,6 +720,9 @@ model User {
   policyApprovalsAuthored              PolicyApproval[]                      @relation("PolicyApprovalActor")
   policyAcknowledgements               PolicyAcknowledgement[]
   passwordResetTokens                  PasswordResetToken[]
+  twoStep                              UserTwoStep?
+  signInChallenges                     SignInChallenge[]
+  trustedDevices                       TrustedDevice[]
   serviceUserTimebankEntries           ServiceUserTimebankEntry[]            @relation("ServiceUserTimebankEntryBy")
 
   @@index([email])
@@ -1316,6 +1319,12 @@ model OrganisationGeneralSettings {
   signInLockAfterAttempts              Int                        @default(5)
   signInLockMinutes                    Int                        @default(15)
   signInLockEmailPerson                Boolean                    @default(true)
+  /// SEC-1: two-step sign-in for office users: OFF, ADMINS_AND_MANAGERS or EVERYONE.
+  twoStepMode                          String                     @default("OFF")
+  /// Codes by email as well as from an authenticator app.
+  twoStepEmailCodes                    Boolean                    @default(true)
+  /// "Remember this device" lasts this many days (0 = always ask for a code).
+  twoStepTrustedDeviceDays             Int                        @default(14)
   /// SET-2: tell the Privacy Officer when someone left care this many days ago. Off by default.
   privacyNonActiveReviewEnabled        Boolean                    @default(false)
   privacyNonActiveServiceUserDays      Int                        @default(60)
@@ -20238,6 +20247,59 @@ model MessageDeliveryLog {
 
 /// One signed-in browser or phone (office website USER, Care app EMPLOYEE_APP). Each keeps its own refresh token,
 /// so signing in somewhere else never invalidates it, unless the organisation's device limit signs the oldest out.
+/// SEC-1: an office user's authenticator app. The secret is encrypted; recovery codes are kept as keyed hashes.
+model UserTwoStep {
+  userId                 String    @id @db.Uuid
+  encryptedSecret        String?
+  /// Being set up: becomes encryptedSecret once a code from it is confirmed.
+  pendingEncryptedSecret String?
+  enrolledAt             DateTime?
+  /// The last code used (its 30-second step), so a code never works twice.
+  lastTotpStep           Int?
+  recoveryCodeHashes     String[]  @default([])
+  updatedAt              DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@schema("identity")
+}
+
+/// SEC-1: a right password waiting for its second step. No tokens are given until it is answered.
+model SignInChallenge {
+  id            String    @id @db.Uuid
+  userId        String    @db.Uuid
+  /// VERIFY (give a code) or ENROL (set up an authenticator app first).
+  purpose       String
+  attempts      Int       @default(0)
+  emailCodeHash String?
+  emailsSent    Int       @default(0)
+  expiresAt     DateTime
+  consumedAt    DateTime?
+  createdAt     DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@schema("identity")
+}
+
+/// SEC-1: a browser where the person chose "Remember this device": no code is asked for until it expires.
+model TrustedDevice {
+  id         String   @id @db.Uuid
+  userId     String   @db.Uuid
+  tokenHash  String   @unique
+  userAgent  String?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+  lastUsedAt DateTime @default(now())
+  expiresAt  DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@schema("identity")
+}
+
 model SignInLock {
   /// "USER" (office website) or "TEMPORARY_INSPECTOR".
   accountKind   String

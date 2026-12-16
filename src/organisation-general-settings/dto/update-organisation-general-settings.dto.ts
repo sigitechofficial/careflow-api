@@ -1,3 +1,4 @@
+import { TWO_STEP_MODES, type TwoStepMode } from '../../auth/two-step/two-step.util';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
@@ -1022,6 +1023,25 @@ export class UpdateOrganisationGeneralSettingsDto {
   @IsOptional()
   @IsBoolean()
   signInLockEmailPerson?: boolean;
+
+  /** SEC-1: who needs a code as well as their password to sign in to the office website. */
+  @ApiPropertyOptional({ enum: TWO_STEP_MODES })
+  @IsOptional()
+  @IsIn(TWO_STEP_MODES)
+  twoStepMode?: TwoStepMode;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  twoStepEmailCodes?: boolean;
+
+  @ApiPropertyOptional({ minimum: 0, maximum: 30 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(30)
+  twoStepTrustedDeviceDays?: number;
 
   @ApiPropertyOptional({ minimum: 1, maximum: 3650 })
   @IsOptional()

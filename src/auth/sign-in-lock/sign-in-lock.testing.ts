@@ -57,3 +57,6 @@ export function fakeSignInLockDb(settings: Record<string, unknown> | null = null
   };
   return db;
 }
+
+/** Tests only: two-step sign-in that never asks for a code, for specs about something else. */
+export const fakeTwoStep = () => ({ begin: jest.fn(async () => null) });

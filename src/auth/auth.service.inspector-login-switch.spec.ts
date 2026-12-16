@@ -1,7 +1,7 @@
 import { UnauthorizedException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { JwtService } from '@nestjs/jwt';
-import { fakeSignInLock } from './sign-in-lock/sign-in-lock.testing';
+import { fakeSignInLock, fakeTwoStep } from './sign-in-lock/sign-in-lock.testing';
 import { AuthService } from './auth.service';
 import type { AuditLogsService } from '../audit-logs/audit-logs.service';
 import type { TemporaryInspectorsService } from '../temporary-inspectors/temporary-inspectors.service';
@@ -31,6 +31,7 @@ describe('Temporary inspector sign-in and the Allow inspector login setting', ()
       {} as never,
       {} as never,
       fakeSignInLock() as never,
+      fakeTwoStep() as never,
     );
     return { service, auditLogs, inspectors };
   }

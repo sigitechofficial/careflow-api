@@ -480,11 +480,17 @@ export class UsersService {
     });
   }
 
+  /** The user, once it is certain this office user may manage them (a refusal is audited). */
+  async assertCanManageById(actor: UserAdminActor, userId: string, route: string) {
+    const target = await this.loadManagedTarget(userId);
+    await this.assertCanManageTarget(actor, target, route);
+    return { id: target.id, email: target.email, firstName: target.firstName };
+  }
+
   /** SEC-1: another office user takes the lock off before it runs out. Only people you can manage. */
   async unlockSignIn(actor: UserAdminActor, userId: string) {
-    const target = await this.loadManagedTarget(userId);
     if (actor.id === userId) throw new ForbiddenException('Ask another office user to unlock your account.');
-    await this.assertCanManageTarget(actor, target, 'users.unlock');
+    const target = await this.assertCanManageById(actor, userId, 'users.unlock');
     const lock = await clearSignInLock(this.prisma, 'USER', userId);
     if (!lock) return { message: 'This account isn’t locked', data: { id: userId, wasLocked: false } };
     await this.audit.logAudit({
@@ -514,6 +520,7 @@ export class UsersService {
         createdAt: true,
         passwordSetAt: true,
         userRoles: { select: { role: { select: { id: true, name: true, systemKey: true } } } },
+        twoStep: { select: { enrolledAt: true } },
         userLocations: {
           select: { locationId: true, location: { select: { id: true, name: true } } },
         },
@@ -533,6 +540,8 @@ export class UsersService {
       invitePending: !u.passwordSetAt,
       /** SEC-1: locked after too many failed sign-ins: when it unlocks by itself, and how many there were. */
       signInLock: locks.get(u.id) ?? null,
+      /** SEC-1: when they set up an authenticator app for two-step sign-in (null: not set up). */
+      authenticatorSetUpAt: u.twoStep?.enrolledAt ?? null,
       roles: u.userRoles.map((ur) => ur.role),
       locations: u.userLocations.map((ul) => ul.location),
       scopeType: resolveScopeType(systemKeysOf(u.userRoles.map((ur) => ur.role))),

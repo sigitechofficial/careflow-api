@@ -200,6 +200,7 @@ export type FailedLoginReason =
   | 'unknown_user'
   | 'bad_password'
   | 'account_locked'
+  | 'wrong_code'
   | 'inactive'
   | 'switched_off'
   | 'emergency_lockdown'
@@ -210,6 +211,7 @@ const FAILED_LOGIN_HISTORY_REASON: Record<FailedLoginReason, string> = {
   unknown_user: 'Unknown user',
   bad_password: 'Invalid password',
   account_locked: 'Account locked',
+  wrong_code: 'Wrong two-step code',
   inactive: 'Inactive account',
   switched_off: 'Sign-in switched off in General settings',
   emergency_lockdown: 'Emergency lockdown is on',

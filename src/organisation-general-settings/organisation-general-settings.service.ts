@@ -68,6 +68,8 @@ import {
 } from './pre-assessment-settings.util';
 import { parseOrganisationAlertsSettings } from './alerts-settings.util';
 import { parseOrganisationCriticalInformationSettings } from './critical-information-settings.util';
+import { MailService } from '../mail/mail.service';
+import { canEncryptFields } from '../common/utils/field-encryption.util';
 import { parseOrganisationSignInSecuritySettings } from './sign-in-security-settings.util';
 import { parseOrganisationAppSettings } from './app-settings.util';
 import { parseOrganisationPrivacySettings } from './privacy-settings.util';
@@ -263,6 +265,9 @@ type SettingsRow = {
   signInLockAfterAttempts: number;
   signInLockMinutes: number;
   signInLockEmailPerson: boolean;
+  twoStepMode: string;
+  twoStepEmailCodes: boolean;
+  twoStepTrustedDeviceDays: number;
   privacyNonActiveReviewEnabled: boolean;
   privacyNonActiveServiceUserDays: number;
   privacyNotifyInternalMessage: boolean;
@@ -271,6 +276,17 @@ type SettingsRow = {
   employeeVisaTypes: unknown;
   updatedAt: Date;
 };
+
+/** SEC-1: General settings › Sign-in security. Changing them needs the General settings permission itself. */
+const SIGN_IN_SECURITY_COLUMNS = [
+  'signInLockEnabled',
+  'signInLockAfterAttempts',
+  'signInLockMinutes',
+  'signInLockEmailPerson',
+  'twoStepMode',
+  'twoStepEmailCodes',
+  'twoStepTrustedDeviceDays',
+] as const satisfies readonly (keyof SettingsRow)[];
 
 /**
  * SET-2: settings that decide who can sign in or see what. Every change is audited (old and new values), so the
@@ -313,10 +329,7 @@ const ACCESS_AUDITED_COLUMNS = [
   'privacyNonActiveServiceUserDays',
   'privacyNotifyInternalMessage',
   'privacyNotifyEmail',
-  'signInLockEnabled',
-  'signInLockAfterAttempts',
-  'signInLockMinutes',
-  'signInLockEmailPerson',
+  ...SIGN_IN_SECURITY_COLUMNS,
 ] as const satisfies readonly (keyof SettingsRow)[];
 
 /** The access settings that differ between two rows, as old and new values. */
@@ -722,6 +735,9 @@ function buildUpdateData(
   set('signInLockAfterAttempts', dto.signInLockAfterAttempts);
   set('signInLockMinutes', dto.signInLockMinutes);
   set('signInLockEmailPerson', dto.signInLockEmailPerson);
+  set('twoStepMode', dto.twoStepMode);
+  set('twoStepEmailCodes', dto.twoStepEmailCodes);
+  set('twoStepTrustedDeviceDays', dto.twoStepTrustedDeviceDays);
 
   set('privacyNonActiveReviewEnabled', dto.privacyNonActiveReviewEnabled);
   set('privacyNonActiveServiceUserDays', dto.privacyNonActiveServiceUserDays);
@@ -741,6 +757,7 @@ export class OrganisationGeneralSettingsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    private readonly mail: MailService,
   ) {}
 
   private async getOrCreate() {
@@ -976,6 +993,32 @@ export class OrganisationGeneralSettingsService {
     };
     if (!hasAnyCheckInMethodEnabled(mergedCheckIn)) {
       throw new BadRequestException('Leave at least one check-in method on.');
+    }
+    // SEC-1: sign-in security is a safety control too: the same rule as the rota reset switch.
+    if (
+      SIGN_IN_SECURITY_COLUMNS.some((c) => dto[c] !== undefined && dto[c] !== existing[c]) &&
+      !isSuperAdmin(user) &&
+      !user.permissions?.includes(ROTA_RESET_SETTINGS_PERMISSION)
+    ) {
+      throw new ForbiddenException('Only people who can edit General settings can change the sign-in security settings');
+    }
+    // SEC-1: never switch on a second step nobody could answer.
+    const twoStep = {
+      mode: dto.twoStepMode ?? existing.twoStepMode,
+      emailCodes: dto.twoStepEmailCodes ?? existing.twoStepEmailCodes,
+    };
+    const twoStepChanged = twoStep.mode !== existing.twoStepMode || twoStep.emailCodes !== existing.twoStepEmailCodes;
+    if (twoStepChanged && twoStep.mode !== 'OFF') {
+      if (!canEncryptFields()) {
+        throw new BadRequestException(
+          'Two-step sign-in can’t be switched on yet: the server has no encryption key (FIELD_ENCRYPTION_KEY). Ask whoever runs your server.',
+        );
+      }
+      if (twoStep.emailCodes && !this.mail.isConfigured()) {
+        throw new BadRequestException(
+          'Email isn’t set up on this server, so codes can’t be emailed. Set up email first, or switch off codes by email.',
+        );
+      }
     }
     const data = buildUpdateData(userId, dto);
     // SET-2: the rule never reaches back, so it starts the moment it is switched on.

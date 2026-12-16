@@ -5,7 +5,7 @@ import { AuthService } from '../auth.service';
 import { UsersService } from '../../users/users.service';
 import { TemporaryInspectorsService } from '../../temporary-inspectors/temporary-inspectors.service';
 import { SignInLockService } from './sign-in-lock.service';
-import { fakeSignInLockDb } from './sign-in-lock.testing';
+import { fakeSignInLockDb, fakeTwoStep } from './sign-in-lock.testing';
 import { accountLockedException, formatUnlockTime, nextLockState } from './sign-in-lock.util';
 import { unlockAccountByEmail } from './unlock-account';
 import { buildAccountLockedEmail } from './account-security-emails.content';
@@ -97,6 +97,7 @@ describe('office sign-in', () => {
       {} as never,
       { newSessionId: () => 'sid', start } as never,
       s.lock,
+      fakeTwoStep() as never,
     );
     const login = (password: string, email = user.email) => auth.login({ email, password }, {} as never);
     return { ...s, login, start };
@@ -175,6 +176,7 @@ describe('temporary inspector sign-in', () => {
       {} as never,
       {} as never,
       s.lock,
+      fakeTwoStep() as never,
     );
     const go = () => auth.temporaryInspectorLogin({ username: 'abeeha.inspector', password: 'no' } as never, {} as never);
     await expect(go()).rejects.toBeInstanceOf(UnauthorizedException);
@@ -234,11 +236,11 @@ describe('unlocking', () => {
     db.user = { findFirst: async () => ({ id: ID }), update, updateMany: update };
     db.auditLog = { create };
     locked(db);
-    expect(await unlockAccountByEmail(db, ' Abeeha@example.test ', 'Abeeha')).toEqual({ found: true, wasLocked: true });
+    expect(await unlockAccountByEmail(db, ' Abeeha@example.test ', 'Abeeha')).toEqual({ found: true, wasLocked: true, twoStep: 'NOT_ASKED' });
     expect(db.rows).toHaveLength(0);
     expect(update).not.toHaveBeenCalled();
     expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'account_unlocked', metadata: { route: 'server-command', operator: 'Abeeha' } }) });
-    expect(await unlockAccountByEmail(db, 'abeeha@example.test', 'Abeeha')).toEqual({ found: true, wasLocked: false });
+    expect(await unlockAccountByEmail(db, 'abeeha@example.test', 'Abeeha')).toEqual({ found: true, wasLocked: false, twoStep: 'NOT_ASKED' });
     expect(create).toHaveBeenCalledTimes(1);
     db.user.findFirst = async () => null;
     expect((await unlockAccountByEmail(db, 'x@example.test', 'Abeeha')).found).toBe(false);

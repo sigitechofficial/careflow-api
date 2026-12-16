@@ -1,4 +1,4 @@
-import { fakeSignInLock } from './sign-in-lock/sign-in-lock.testing';
+import { fakeSignInLock, fakeTwoStep } from './sign-in-lock/sign-in-lock.testing';
 import { BadRequestException, Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { JwtService } from '@nestjs/jwt';
@@ -95,6 +95,7 @@ function createFakePrisma() {
       ),
     },
     signInLock: { findUnique: jest.fn(async () => null), deleteMany: jest.fn(async () => ({ count: 0 })) },
+    trustedDevice: { deleteMany: jest.fn(async () => ({ count: 0 })) },
     authSession: {
       updateMany: jest.fn(() => Promise.resolve({ count: 0 })),
     },
@@ -185,6 +186,7 @@ function setup(
     mail as unknown as MailService,
     {} as never,
     fakeSignInLock() as never,
+    fakeTwoStep() as never,
   );
   return { service, prisma, mail, auditLogs };
 }

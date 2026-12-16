@@ -61,6 +61,7 @@ function setup(opts: { level?: string | null; email?: string | null; users?: Use
       }),
     },
     signInLock: { findUnique: jest.fn(async () => null), deleteMany: jest.fn(async () => ({ count: 0 })) },
+    trustedDevice: { deleteMany: jest.fn(async () => ({ count: 0 })) },
     authSession: {
       findMany: jest.fn().mockResolvedValue([]),
       updateMany: jest.fn(({ where, data }: { where: { kind: string; accountId: string }; data: { revokedReason: string } }) => {
