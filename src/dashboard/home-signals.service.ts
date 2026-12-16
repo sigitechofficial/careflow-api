@@ -10,6 +10,7 @@ import type {
   StaffOffQueryDto,
   UpcomingWindowQueryDto,
 } from './dto/home-signals-query.dto';
+import { MAR_DUE_SELECT, marDueAt } from '../medications/mar-due-time.util';
 
 /** Doses that were due but not given as planned. */
 const EXCEPTION_STATUSES = [
@@ -151,7 +152,7 @@ export class HomeSignalsService {
         select: {
           id: true,
           status: true,
-          scheduledDateTime: true,
+          ...MAR_DUE_SELECT,
           actualDateTime: true,
           reason: true,
           outcomeLabel: true,
@@ -185,7 +186,7 @@ export class HomeSignalsService {
           serviceUserId: r.serviceUser.id,
           serviceUserName: personName(r.serviceUser),
           medicationName: r.medicationNameSnapshot ?? r.medication.medicationName,
-          dueAt: (r.scheduledDateTime ?? r.actualDateTime)?.toISOString() ?? null,
+          dueAt: (marDueAt(r, timeZone) ?? r.actualDateTime)?.toISOString() ?? null,
           reason: r.reason ?? r.outcomeLabel ?? null,
           notes: r.notes ?? null,
           timeCritical: r.medication.timeCritical,

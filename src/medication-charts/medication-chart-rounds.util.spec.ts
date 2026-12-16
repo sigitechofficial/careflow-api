@@ -94,7 +94,7 @@ describe('medication-chart-rounds.util', () => {
 
   it('chartEventDueHm reads due time from scheduledDateTime', () => {
     expect(
-      chartEventDueHm({ scheduledDateTime: new Date('2026-06-02T08:00:00.000Z') }),
+      chartEventDueHm({ scheduledDateTime: new Date('2026-12-02T08:00:00.000Z') }, 'Europe/London'),
     ).toBe('08:00');
   });
 });

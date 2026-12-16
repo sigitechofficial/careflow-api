@@ -64,6 +64,7 @@ import { fluidAmounts } from '../service-user-observations/observation-fluid.uti
 import {
   loadVisitTaskPlacement,
 } from '../visit-tasks/visit-task-window.util';
+import { MAR_DUE_SELECT, marDueAt } from '../medications/mar-due-time.util';
 
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
@@ -560,6 +561,7 @@ export class EmployeeAppClientDetailService {
 
   async getMedications(employeeId: string, clientId: string) {
     await this.clientsService.assertClientOnRound(employeeId, clientId);
+    const timeZone = await this.orgSettings.getOperationalTimezone();
     const su = await this.loadClientOrThrow(clientId);
 
     const since = new Date();
@@ -621,7 +623,7 @@ export class EmployeeAppClientDetailService {
         select: {
           id: true,
           status: true,
-          scheduledDateTime: true,
+          ...MAR_DUE_SELECT,
           actualDateTime: true,
           isPrn: true,
           medication: { select: { id: true, medicationName: true } },
@@ -709,7 +711,7 @@ export class EmployeeAppClientDetailService {
           medicationId: e.medication?.id ?? null,
           medicationName: e.medication?.medicationName ?? null,
           status: e.status,
-          scheduledAt: e.scheduledDateTime?.toISOString() ?? null,
+          scheduledAt: marDueAt(e, timeZone)?.toISOString() ?? null,
           administeredAt: e.actualDateTime?.toISOString() ?? null,
           isPrn: e.isPrn,
         })),

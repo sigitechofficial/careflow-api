@@ -4,14 +4,14 @@ import {
   marDoseWindowForMedicine,
   type MarSettings,
 } from '../organisation-general-settings/mar-settings.util';
+import { MAR_DUE_SELECT, marDue } from './mar-due-time.util';
 
 /** Columns a given dose needs so its timing can be worked out (one select for every reader). */
 export const GIVEN_DOSE_TIMING_SELECT = {
+  ...MAR_DUE_SELECT,
   isPrn: true,
-  scheduledDateTime: true,
   actualDateTime: true,
   minutesFromDue: true,
-  schedule: { select: { dueTime: true } },
   medication: {
     select: {
       timeCritical: true,
@@ -26,6 +26,8 @@ export type GivenDoseForTiming = {
   scheduledDateTime: Date | null;
   actualDateTime: Date | null;
   minutesFromDue: number | null;
+  dueDate?: Date | null;
+  dueTime?: string | null;
   schedule: { dueTime: string | null } | null;
   medication: {
     timeCritical: boolean;
@@ -55,6 +57,12 @@ export function givenDoseMinutesFromDue(
 ): number | null {
   if (dose.isPrn || !dose.actualDateTime) return null;
   if (dose.minutesFromDue != null) return dose.minutesFromDue;
+  if (dose.dueDate && dose.dueTime) {
+    const at = marDue(dose, timeZone)?.at;
+    return at
+      ? Math.round((dose.actualDateTime.getTime() - at.getTime()) / 60_000)
+      : null;
+  }
   const dueHm = dose.schedule?.dueTime ? formatHm(dose.schedule.dueTime) : null;
   if (!dueHm || !dose.scheduledDateTime) return null;
   const dueAt = doseDueAt(dose.scheduledDateTime, dueHm, timeZone);

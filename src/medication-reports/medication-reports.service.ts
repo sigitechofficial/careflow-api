@@ -12,6 +12,7 @@ import { MedicationEventReportTypeFilter } from '../medication-administration/dt
 import { getOperationalTimeZone } from '../common/utils/operational-day.util';
 import { classifyGivenDose } from '../medications/given-dose-timing.util';
 import { MAR_SETTINGS_SELECT, parseMarSettings } from '../organisation-general-settings/mar-settings.util';
+import { loadMarTimeZone, withMarDue } from '../medications/mar-due-time.util';
 
 @Injectable()
 export class MedicationReportsService {
@@ -98,6 +99,7 @@ export class MedicationReportsService {
         where,
         include: {
           medication: { include: { category: true } },
+          schedule: { select: { dueTime: true } },
           administeredBy: { include: { personalDetail: true } },
           serviceUser: { select: { id: true, firstName: true, lastName: true, serviceUserNumber: true } },
         },
@@ -107,7 +109,8 @@ export class MedicationReportsService {
       }),
       this.prisma.medicationAdministrationEvent.count({ where }),
     ]);
-    return { data: rows, meta: buildPaginationMeta({ page, limit, total }) };
+    const timeZone = await loadMarTimeZone(this.prisma);
+    return { data: rows.map((r) => withMarDue(r, timeZone)), meta: buildPaginationMeta({ page, limit, total }) };
   }
 
   async stockLevels(userId: string, q: MedicationReportQueryDto, meta: RequestAuditMeta) {
@@ -169,7 +172,7 @@ export class MedicationReportsService {
     const timeZone = getOperationalTimeZone(settings?.timezone);
     const lateRows = candidates.flatMap((e) => {
       const { timing, minutesFromDue } = classifyGivenDose(e, marSettings, timeZone);
-      return timing === 'LATE' ? [{ ...e, delayMinutes: minutesFromDue ?? 0, isLate: true }] : [];
+      return timing === 'LATE' ? [{ ...withMarDue(e, timeZone), delayMinutes: minutesFromDue ?? 0, isLate: true }] : [];
     });
 
     const page = q.page ?? 1;
@@ -224,17 +227,19 @@ export class MedicationReportsService {
       where: eventWhere,
       include: {
         medication: true,
+        schedule: { select: { dueTime: true } },
         administeredBy: { include: { personalDetail: true } },
         serviceUser: { select: { id: true, firstName: true, lastName: true } },
       },
       orderBy: { createdAt: 'desc' },
       take: q.limit ?? 200,
     });
+    const timeZone = await loadMarTimeZone(this.prisma);
 
     return {
       data: {
         auditLogs: logs,
-        administrationEvents: events,
+        administrationEvents: events.map((e) => withMarDue(e, timeZone)),
       },
       meta: { auditLogCount: logs.length, eventCount: events.length },
     };

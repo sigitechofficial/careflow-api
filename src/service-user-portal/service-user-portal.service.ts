@@ -41,6 +41,7 @@ import {
   keySafePresentation,
 } from '../service-user-addresses/key-safe.util';
 import { loadPortalSharing } from './portal-sharing.util';
+import { loadMarTimeZone, MAR_DUE_SELECT, marDueAt } from '../medications/mar-due-time.util';
 const ABOUT_ME_REF_TYPE = 'SU_ABOUT_ME_V1';
 
 const portalFullInclude = {
@@ -697,6 +698,7 @@ export class ServiceUserPortalService {
   async getMedications(serviceUserId: string) {
     await this.loadScopedUser(serviceUserId);
     const sharing = await loadPortalSharing(this.prisma);
+    const timeZone = await loadMarTimeZone(this.prisma);
 
     const since = new Date();
     since.setUTCDate(since.getUTCDate() - 30);
@@ -751,7 +753,7 @@ export class ServiceUserPortalService {
           id: true,
           status: true,
           statusCode: true,
-          scheduledDateTime: true,
+          ...MAR_DUE_SELECT,
           actualDateTime: true,
           createdAt: true,
           doseGiven: true,
@@ -803,7 +805,7 @@ export class ServiceUserPortalService {
             status: ev.status,
             statusLabel: portalMedicationStatusLabel(ev.status, ev.statusCode),
             statusCode: ev.statusCode,
-            scheduledAt: ev.scheduledDateTime?.toISOString() ?? null,
+            scheduledAt: marDueAt(ev, timeZone)?.toISOString() ?? null,
             recordedAt: (ev.actualDateTime ?? ev.createdAt).toISOString(),
             dose: ev.doseGiven ?? ev.doseSnapshot ?? ev.schedule?.dose ?? null,
             roundLabel: portalMedicationRoundLabel(ev.round, ev.schedule),

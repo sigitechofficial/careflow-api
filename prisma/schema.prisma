@@ -7504,6 +7504,10 @@ model MedicationAdministrationEvent {
   administeredById        String?                        @db.Uuid
   enteredById             String?                        @db.Uuid
   scheduledDateTime       DateTime?
+  /// M-7: the due day and clock time (HH:mm) in the organisation's time zone. Null on records saved before
+  /// this was added (read them with marDue in mar-due-time.util.ts) and on doses with no due time.
+  dueDate                 DateTime?                      @db.Date
+  dueTime                 String?                        @db.VarChar(5)
   actualDateTime          DateTime?
   status                  MedicationAdministrationStatus
   statusCode              String?                        @db.VarChar(20)

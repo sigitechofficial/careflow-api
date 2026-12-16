@@ -827,4 +827,6 @@ export enum AuditAction {
   OBSERVATION_RANGE_REMOVED = 'observation_range_removed',
   // A5 one-off: a time typed in an old admin form (saved as UTC) moved to the real time.
   BST_FORM_TIME_CORRECTED = 'bst_form_time_corrected',
+  // M-7 one-off: an office dose's due time (saved as UTC) moved to the real time.
+  MAR_DUE_TIME_CORRECTED = 'mar_due_time_corrected',
 }

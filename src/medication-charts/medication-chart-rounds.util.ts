@@ -1,3 +1,6 @@
+import { formatHmInTimeZone } from '../common/utils/operational-day.util';
+import { marDue, type MarDueSource } from '../medications/mar-due-time.util';
+
 /** Resolve MAR time-slot labels from administration rounds + due times (spec §5). */
 
 export type AdministrationRoundRow = {
@@ -128,17 +131,19 @@ export function isPackCompartmentScheduleId(scheduleId: string | null | undefine
   return Boolean(scheduleId?.startsWith('pack-compartment-'));
 }
 
-/** Due time (HH:mm) from an administration event anchor datetime (UTC, as stored for MAR). */
-export function chartEventDueHm(event: {
-  scheduledDateTime?: Date | null;
-  actualDateTime?: Date | null;
-}): string | null {
-  const anchor = event.scheduledDateTime ?? event.actualDateTime;
-  if (!anchor) return null;
-  const d = new Date(anchor);
-  const h = String(d.getUTCHours()).padStart(2, '0');
-  const m = String(d.getUTCMinutes()).padStart(2, '0');
-  return `${h}:${m}`;
+/**
+ * The clock time (HH:mm) of the slot a record belongs to: the medicine's own slot, else the due time saved on
+ * the record (M-7), else when it was given.
+ */
+export function chartEventDueHm(
+  event: MarDueSource & { actualDateTime?: Date | null },
+  timeZone: string,
+): string | null {
+  const slot = formatHm(event.schedule?.dueTime);
+  if (slot) return slot;
+  const due = marDue(event, timeZone);
+  if (due) return due.hm;
+  return event.actualDateTime ? formatHmInTimeZone(event.actualDateTime, timeZone) : null;
 }
 
 export type ChartEventSlotIndexes<T> = {
@@ -158,10 +163,11 @@ export function resolveChartSlotEvent<T>(
   const direct = indexes.eventsBySlotDay.get(slotKey);
   if (direct) return direct;
 
+  // Editing a medicine recreates its slots, so a record of the old 08:00 slot still fills the new one.
   const dueHm = formatHm(dueTime);
+  const byDue = dueHm ? indexes.eventsByMedDueDay.get(`${medId}:${dueHm}:${date}`) : undefined;
+  if (byDue) return byDue;
   if (dueHm && isPackCompartmentScheduleId(scheduleId)) {
-    const byDue = indexes.eventsByMedDueDay.get(`${medId}:${dueHm}:${date}`);
-    if (byDue) return byDue;
     return indexes.eventsBySlotDay.get(`${medId}:none:${date}`);
   }
 

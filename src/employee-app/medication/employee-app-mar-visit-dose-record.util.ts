@@ -4,6 +4,7 @@ import {
   dueTimeFallsInHmWindow,
   parseHmToMinutes,
 } from '../../service-user-visit-plans/visit-medication-window.util';
+import { MAR_DUE_SELECT, marDue } from '../../medications/mar-due-time.util';
 
 /**
  * Finds the current (not superseded) record a carer already saved for one scheduled dose on
@@ -53,9 +54,8 @@ export const VISIT_DOSE_RECORD_SELECT = {
   serviceUserMedicationId: true,
   visitId: true,
   medicationScheduleId: true,
-  scheduledDateTime: true,
   actualDateTime: true,
-  schedule: { select: { dueTime: true } },
+  ...MAR_DUE_SELECT,
 } as const;
 
 export type VisitDoseRecord = {
@@ -63,6 +63,10 @@ export type VisitDoseRecord = {
   visitId: string | null;
   medicationScheduleId?: string | null;
   scheduledDateTime?: Date | null;
+  dueDate?: Date | null;
+  dueTime?: string | null;
+  createdById?: string | null;
+  timeGiven?: string | null;
   actualDateTime?: Date | null;
   schedule?: { dueTime: string | null } | null;
 };
@@ -98,10 +102,10 @@ export function recordIsForVisitDose(
   }
   if (record.visitId) return false;
 
-  const at = record.scheduledDateTime ?? record.actualDateTime;
-  if (!at) return false;
+  const dueHm = marDue(record, ctx.timeZone)?.hm;
+  if (!dueHm && !record.actualDateTime) return false;
   return dueTimeFallsInHmWindow(
-    formatHmInTimeZone(at, ctx.timeZone),
+    dueHm ?? formatHmInTimeZone(record.actualDateTime!, ctx.timeZone),
     ctx.window.startHm,
     ctx.window.endHm,
   );
