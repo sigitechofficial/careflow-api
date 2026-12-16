@@ -324,6 +324,28 @@ const incidentLookback: IncidentLookbackRule = {
   },
 };
 
+/** CAL-2: "Notify key worker / named nurse" on a service user's event also reaches them in the Care app. */
+export const CALENDAR_CARE_APP_NOTICES_KEY = 'CALENDAR_CARE_APP_NOTICES';
+export const DEFAULT_CALENDAR_CARE_APP_NOTICES = 'ON';
+
+const calendarCareAppNotices = choiceRule(
+  {
+    key: CALENDAR_CARE_APP_NOTICES_KEY,
+    group: 'CARER_APP',
+    label: 'Tell key workers and named nurses about events in the Care app',
+    description:
+      'When "Notify" is ticked on a service user\'s event, the key worker or named nurse is also told in the Care app: when it is added, moved or cancelled, and at its reminder time. Off tells them on the website only.',
+    levels: ['ORGANISATION'],
+    default: DEFAULT_CALENDAR_CARE_APP_NOTICES,
+    decision: 'CAL-2 (16 Dec 2026)',
+    options: [
+      { value: 'ON', label: 'On: Care app and website' },
+      { value: 'OFF', label: 'Off: website only' },
+    ],
+  },
+  'Choose on or off.',
+);
+
 /** SU events (decision 15 Dec 2026): carers see events up to 2 days after the visit day. */
 const carerEventsDaysAhead: NumberRule = {
   kind: 'number',
@@ -1595,28 +1617,6 @@ const medFullyMetDoses = choiceRule(
   'Choose what Fully met needs from the doses due on the visit.',
 );
 
-/** CAL-2: "Notify key worker / named nurse" on a service user's event also reaches them in the Care app. */
-export const CALENDAR_CARE_APP_NOTICES_KEY = 'CALENDAR_CARE_APP_NOTICES';
-export const DEFAULT_CALENDAR_CARE_APP_NOTICES = 'ON';
-
-const calendarCareAppNotices = choiceRule(
-  {
-    key: CALENDAR_CARE_APP_NOTICES_KEY,
-    group: 'CARER_APP',
-    label: 'Tell key workers and named nurses about events in the Care app',
-    description:
-      'When "Notify" is ticked on a service user\'s event, the key worker or named nurse is also told in the Care app: when it is added, moved or cancelled, and at its reminder time. Off tells them on the website only.',
-    levels: ['ORGANISATION'],
-    default: DEFAULT_CALENDAR_CARE_APP_NOTICES,
-    decision: 'CAL-2 (16 Dec 2026)',
-    options: [
-      { value: 'ON', label: 'On: Care app and website' },
-      { value: 'OFF', label: 'Off: website only' },
-    ],
-  },
-  'Choose on or off.',
-);
-
 /** NT1: how long a carer's notification inbox keeps each notification. */
 export const CARER_NOTIFICATION_RETENTION_DAYS_KEY = 'CARER_NOTIFICATION_RETENTION_DAYS';
 export const DEFAULT_CARER_NOTIFICATION_RETENTION_DAYS = 90;
@@ -2022,6 +2022,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   serviceUserLeftCareVisits,
   unsyncedReminder,
   carerEventsDaysAhead,
+  calendarCareAppNotices,
   ...leavingCheckRules,
   missingLeavingChecks,
   ...bodyMapReviewRules,
@@ -2065,7 +2066,6 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   medFullyMetDoses,
   medicationPromptTask,
   carerNotificationRetentionDays,
-  calendarCareAppNotices,
   employeeDuplicateNi,
   serviceUserDuplicateNhs,
   absenceOverlap,
