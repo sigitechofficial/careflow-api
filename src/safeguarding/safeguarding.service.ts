@@ -189,6 +189,13 @@ const MISSED_VISIT_JOB_SELECT = {
   },
 } satisfies Prisma.ScheduledJobSelect;
 
+/** A carer who still holds the visit (not taken off it). */
+export const HOLDS_VISIT_WHERE = {
+  deletedAt: null,
+  isActive: true,
+  status: { notIn: [AllocationStatus.CANCELLED, AllocationStatus.UNALLOCATED] },
+} satisfies Prisma.JobAllocationWhereInput;
+
 type MissedVisitJobRow = Prisma.ScheduledJobGetPayload<{ select: typeof MISSED_VISIT_JOB_SELECT }>;
 
 function mapMissedVisitJob(j: MissedVisitJobRow) {
@@ -216,7 +223,7 @@ function mapMissedVisitJob(j: MissedVisitJobRow) {
       name: fullName(a.employee?.personalDetail ?? {}) ?? 'Unnamed carer',
       isLead: a.isLeadCarer,
     })),
-    source: missedVisitSource(j.status, j.ecmEvaluation?.missedClassification),
+    source: missedVisitSource(j.status, j.ecmEvaluation?.missedClassification, j.allocations.length),
     reason: typeof meta.missedReasonLabel === 'string' ? meta.missedReasonLabel : null,
     reasonNotes: typeof meta.missedReasonNotes === 'string' ? meta.missedReasonNotes : null,
   };
@@ -343,13 +350,20 @@ export function missedVisitReviewWhere(now: Date): Prisma.ScheduledJobWhereInput
   };
 }
 
-/** Why a visit is on the missed-visit review list. */
+export type MissedVisitSource = 'MARKED_MISSED' | 'ECM_CONFIRMED' | 'NOT_ALLOCATED' | 'NOT_CHECKED_IN';
+
+/**
+ * Why a visit is on the missed-visit review list. With no carer allocated nobody could check in, so the
+ * visit was not covered: that is a different problem from a carer who did not check in (SG-4).
+ */
 export function missedVisitSource(
   status: ScheduledJobStatus,
   ecm: EcmMissedClassification | null | undefined,
-): 'MARKED_MISSED' | 'ECM_CONFIRMED' | 'NOT_CHECKED_IN' {
+  carerCount: number,
+): MissedVisitSource {
   if (status === ScheduledJobStatus.MISSED) return 'MARKED_MISSED';
   if (ecm === EcmMissedClassification.CONFIRMED_MISSED) return 'ECM_CONFIRMED';
+  if (carerCount === 0) return 'NOT_ALLOCATED';
   return 'NOT_CHECKED_IN';
 }
 
@@ -1147,9 +1161,11 @@ export class SafeguardingService {
         scheduledStartDateTime: true,
         metadata: true,
         ecmEvaluation: { select: { missedClassification: true } },
+        _count: { select: { allocations: { where: HOLDS_VISIT_WHERE } } },
       },
     });
     if (!job) throw new NotFoundException('Visit not found');
+    const source = missedVisitSource(job.status, job.ecmEvaluation?.missedClassification, job._count.allocations);
     const jm = jobMeta(job.metadata);
     if (jm.safeguardingDecision) throw new BadRequestException('A decision has already been recorded for this visit');
 
@@ -1171,9 +1187,11 @@ export class SafeguardingService {
         reasonLabel:
           typeof jm.missedReasonLabel === 'string'
             ? jm.missedReasonLabel
-            : missedVisitSource(job.status, job.ecmEvaluation?.missedClassification) === 'NOT_CHECKED_IN'
+            : source === 'NOT_CHECKED_IN'
               ? 'Visit time passed with no check-in'
-              : null,
+              : source === 'NOT_ALLOCATED'
+                ? 'No carer was allocated, so the visit was not covered'
+                : null,
         reasonNotes: typeof jm.missedReasonNotes === 'string' ? jm.missedReasonNotes : null,
         userId: actor.id,
       });

@@ -83,6 +83,14 @@ describe('visit alert text', () => {
     expectClean(body);
   });
 
+  it('an unallocated visit is "not covered", with no carer to blame or ask (SG-4)', () => {
+    expect(safeguardingMissedTitle(visit, 'NOT_ALLOCATED')).toBe('Visit not covered: safeguarding decision needed — Margaret Okafor-Test');
+    const body = safeguardingMissedBody({ ...visit, carerNames: [] }, display, 'NOT_ALLOCATED');
+    expect(body).toContain('No carer was allocated, so the visit was not covered.');
+    expect(body).not.toContain('check-in');
+    expectClean(body);
+  });
+
   it('opens the visit on its own day, not "today"', () => {
     expect(visitAlertHref(visit, display)).toBe(
       '/ecm/live?tab=exceptions&period=custom&from=2026-12-07&to=2026-12-07&jobId=8faf26bb-f9bc-4c08-96c8-658d0332b9c6',
