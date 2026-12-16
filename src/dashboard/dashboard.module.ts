@@ -8,10 +8,11 @@ import { MedicationOverviewService } from './medication-overview.service';
 import { OperationsOverviewService } from './operations-overview.service';
 import { FinanceOverviewService } from './finance-overview.service';
 import { AdminOverviewService } from './admin-overview.service';
+import { MarCompletionService } from './mar-completion.service';
 
 @Module({
   imports: [PrismaModule, OrganisationGeneralSettingsModule],
   controllers: [DashboardController],
-  providers: [DashboardService, HomeSignalsService, MedicationOverviewService, OperationsOverviewService, FinanceOverviewService, AdminOverviewService],
+  providers: [DashboardService, HomeSignalsService, MedicationOverviewService, MarCompletionService, OperationsOverviewService, FinanceOverviewService, AdminOverviewService],
 })
 export class DashboardModule {}

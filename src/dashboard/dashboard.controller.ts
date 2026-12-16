@@ -20,6 +20,7 @@ import {
 } from './dto/home-signals-query.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { MarCompletionService } from './mar-completion.service';
 
 @ApiTags('Dashboard')
 @ApiBearerAuth()
@@ -30,6 +31,7 @@ export class DashboardController {
     private readonly service: DashboardService,
     private readonly signals: HomeSignalsService,
     private readonly medication: MedicationOverviewService,
+    private readonly marCompletion: MarCompletionService,
     private readonly operations: OperationsOverviewService,
     private readonly finance: FinanceOverviewService,
     private readonly admin: AdminOverviewService,
@@ -98,6 +100,17 @@ export class DashboardController {
   })
   medicationOverview(@CurrentUser() user: RequestUser, @Query() query: MedicationOverviewQueryDto) {
     return this.medication.overview(user, query);
+  }
+
+  @Get('mar-completion')
+  @AnyPermission('service_users.medications.reports.read', 'service_users.read')
+  @ApiOperation({
+    summary: 'MAR completion over the last N days',
+    description:
+      'Doses due on visits (from each medicine’s times as they were at the time) against what is on the MAR. Unrecorded and missed doses count against completion. Doses no visit covers are counted apart. Lists the people with gaps. Scoped to the caller’s branches.',
+  })
+  marCompletionOverview(@CurrentUser() user: RequestUser, @Query() query: MedicationOverviewQueryDto) {
+    return this.marCompletion.completion(user, query);
   }
 
   @Get('medication-people')
