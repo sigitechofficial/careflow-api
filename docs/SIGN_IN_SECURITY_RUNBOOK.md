@@ -2,7 +2,7 @@
 
 Covers office accounts (the CareFlow website) and, for the lockout only, temporary inspector logins. The Care app and the family portal are not covered.
 
-## Settings (Settings › General › Sign-in security)
+## Settings (Settings › General › Critical Information › Sign-in security)
 
 | Setting | Starts at |
 | --- | --- |
@@ -19,7 +19,7 @@ Every change to these settings is in the audit log. Wrong two-step codes are alw
 ## Someone is locked out
 
 1. Wait. The sign-in page says when the account unlocks.
-2. Or another office user unlocks it: Settings › Roles & permissions › Office users › the person › **Unlock account**. A temporary inspector: Employees › Temporary inspector login › **Unlock**.
+2. Or another office user unlocks it: Settings › Roles & permissions › Office users › the person › **Unlock account**. A temporary inspector: Employee › Temporary Inspector Login › **Unlock**.
    - It needs permission to edit office users (for an inspector, to edit employees).
    - Only a Super Admin can unlock a Super Admin.
    - Nobody can unlock themselves.

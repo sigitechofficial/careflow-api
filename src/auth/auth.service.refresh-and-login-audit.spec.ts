@@ -110,7 +110,7 @@ describe('AuthService (staff) — refresh-token revocation and failed-login audi
       { email: user.email, password: PASSWORD },
       req,
     );
-    return res.data.refreshToken;
+    return (res.data as { refreshToken: string }).refreshToken;
   }
 
   describe('refresh token revocation', () => {
