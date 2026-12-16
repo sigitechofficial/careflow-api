@@ -70,6 +70,8 @@ export function mapServiceUserListRow(
   preferredName: string | null;
   dateOfBirth: Date | null;
   isActive: boolean;
+  archivedAt?: Date | null;
+  recordReviewDueAt?: Date | null;
   serviceStartDate: Date | null;
   profilePhotoUrl: string | null;
   createdAt?: Date;
@@ -100,6 +102,8 @@ export function mapServiceUserListRow(
     preferredName: user.preferredName,
     dateOfBirth: user.dateOfBirth,
     isActive: user.isActive,
+    archivedAt: user.archivedAt ?? null,
+    recordReviewDueAt: user.recordReviewDueAt ?? null,
     serviceStartDate: user.serviceStartDate,
     profilePhotoUrl: user.profilePhotoUrl,
     createdAt: user.createdAt ?? null,
@@ -140,6 +144,8 @@ export function mapServiceUserDetail(
   nationalInsuranceNumber: string | null;
   serviceStartDate: Date | null;
   serviceEndDate: Date | null;
+  archivedAt?: Date | null;
+  recordReviewDueAt?: Date | null;
   profilePhotoUrl: string | null;
   notes: string | null;
   defaultChargeCardId: string | null;
@@ -260,6 +266,8 @@ export function mapServiceUserDetail(
     nationalInsuranceNumber: user.nationalInsuranceNumber,
     serviceStartDate: user.serviceStartDate,
     serviceEndDate: user.serviceEndDate,
+    archivedAt: user.archivedAt ?? null,
+    recordReviewDueAt: user.recordReviewDueAt ?? null,
     profilePhotoUrl: user.profilePhotoUrl,
     notes: user.notes,
     defaultChargeCardId: user.defaultChargeCardId,

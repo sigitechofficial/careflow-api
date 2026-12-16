@@ -77,11 +77,6 @@ export const COMING_SOON_GENERAL_SETTINGS = [
   'optionalLearningDevSessionsRequired',
   'appSettingViewPoliciesCareApp',
   'appSettingViewPoliciesRosterApp',
-  // Wave 6: privacy and data.
-  'archiveServiceUserAfterMonths',
-  'privacyNonActiveServiceUserDays',
-  'privacyNotifyInternalMessage',
-  'privacyNotifyEmail',
 ] as const satisfies readonly Prisma.OrganisationGeneralSettingsScalarFieldEnum[];
 
 /**

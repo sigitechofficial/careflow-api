@@ -1090,6 +1090,8 @@ model OrganisationGeneralSettings {
   /// Incidents: Duty of Candour is flagged overdue after this many days without telling the person
   /// in person (organisation policy — the law says "as soon as reasonably practicable"). Null = off.
   incidentCandourOverdueDays           Int?
+  /// SET-2: nightly, mark people who left care this many months ago as archived. Never deletes. Off by default.
+  archiveServiceUsersEnabled           Boolean                    @default(false)
   archiveServiceUserAfterMonths        Int                        @default(3)
   timeDisplayFormat                    TimeDisplayFormat          @default(HH_MM)
   dateDisplayFormat                    DateDisplayFormat          @default(DD_MM_YYYY)
@@ -1309,6 +1311,8 @@ model OrganisationGeneralSettings {
   officeMultipleDeviceLogin            Boolean                    @default(true)
   /// Office website: when allowed, the most at once (0 = no limit). Over it, the oldest is signed out.
   officeMaxDevices                     Int                        @default(0)
+  /// SET-2: tell the Privacy Officer when someone left care this many days ago. Off by default.
+  privacyNonActiveReviewEnabled        Boolean                    @default(false)
   privacyNonActiveServiceUserDays      Int                        @default(60)
   privacyNotifyInternalMessage         Boolean                    @default(true)
   privacyNotifyEmail                   Boolean                    @default(false)
@@ -3723,6 +3727,14 @@ model ServiceUser {
   mobile                       String?
   serviceStartDate             DateTime?
   serviceEndDate               DateTime?
+  /// SET-2: when their status became Discharged, Deceased or Inactive; empty while they receive care.
+  leftCareAt                   DateTime?
+  /// SET-2: archived (kept, but out of the lists). Emptied when restored or back in care.
+  archivedAt                   DateTime?
+  /// SET-2: since when the record of a person who left care is waiting for a privacy review.
+  recordReviewDueAt            DateTime?
+  /// SET-2: when someone last chose to keep or restore the record; the months and days count from here.
+  recordKeptAt                 DateTime?
   /// RP-12: the signed care agreement (private clients) recorded by staff, with its reference.
   careAgreementRecordedAt      DateTime?
   careAgreementRecordedById    String?   @db.Uuid

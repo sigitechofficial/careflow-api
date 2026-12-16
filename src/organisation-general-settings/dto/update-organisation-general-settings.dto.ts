@@ -85,6 +85,11 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Max(120)
   archiveServiceUserAfterMonths?: number;
 
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  archiveServiceUsersEnabled?: boolean;
+
   @ApiPropertyOptional({ enum: TIME_DISPLAY_FORMATS })
   @IsOptional()
   @IsIn(TIME_DISPLAY_FORMATS)
@@ -998,6 +1003,11 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Min(1)
   @Max(3650)
   privacyNonActiveServiceUserDays?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  privacyNonActiveReviewEnabled?: boolean;
 
   @ApiPropertyOptional()
   @IsOptional()

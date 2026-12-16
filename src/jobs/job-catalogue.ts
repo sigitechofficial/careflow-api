@@ -29,6 +29,7 @@ export const JOB_NAMES = [
   'sos-escalation',
   'office-alert-digest',
   'care-chart-checks',
+  'service-user-archive',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -357,6 +358,17 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     expectedIntervalMinutes: 60,
     period: { kind: 'minutes', minutes: 60 },
     retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'service-user-archive',
+    label: 'Archive people who have left care',
+    description:
+      'Archives people who left care the number of months ago set in General settings (never deletes), and reminds the Privacy Officer of records to review. Does nothing until switched on.',
+    trigger: 'function',
+    schedule: { cron: '15 1 * * *', human: 'Daily at 01:15 UTC' },
+    expectedIntervalMinutes: 1440,
+    period: { kind: 'utc-date' },
+    retentionDays: DAILY_JOB_RETENTION_DAYS,
   },
 ];
 

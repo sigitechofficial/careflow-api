@@ -113,6 +113,7 @@ type SettingsRow = {
   id: string;
   handoverReportLastHours: number;
   incidentCandourOverdueDays: number | null;
+  archiveServiceUsersEnabled: boolean;
   archiveServiceUserAfterMonths: number;
   timeDisplayFormat: string;
   dateDisplayFormat: string;
@@ -257,6 +258,7 @@ type SettingsRow = {
   appSettingMaxDevicesCareApp: number;
   officeMultipleDeviceLogin: boolean;
   officeMaxDevices: number;
+  privacyNonActiveReviewEnabled: boolean;
   privacyNonActiveServiceUserDays: number;
   privacyNotifyInternalMessage: boolean;
   privacyNotifyEmail: boolean;
@@ -300,6 +302,12 @@ const ACCESS_AUDITED_COLUMNS = [
   'defaultCarerStatus',
   'sendEmailWhenEmployeeActive',
   'allowMultipleRoles',
+  'archiveServiceUsersEnabled',
+  'archiveServiceUserAfterMonths',
+  'privacyNonActiveReviewEnabled',
+  'privacyNonActiveServiceUserDays',
+  'privacyNotifyInternalMessage',
+  'privacyNotifyEmail',
 ] as const satisfies readonly (keyof SettingsRow)[];
 
 /** The access settings that differ between two rows, as old and new values. */
@@ -328,6 +336,7 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     id: row.id,
     handoverReportLastHours: row.handoverReportLastHours,
     incidentCandourOverdueDays: row.incidentCandourOverdueDays,
+    archiveServiceUsersEnabled: row.archiveServiceUsersEnabled,
     archiveServiceUserAfterMonths: row.archiveServiceUserAfterMonths,
     timeDisplayFormat: row.timeDisplayFormat,
     dateDisplayFormat: row.dateDisplayFormat,
@@ -487,6 +496,7 @@ function buildUpdateData(
 
   set('handoverReportLastHours', dto.handoverReportLastHours);
   set('incidentCandourOverdueDays', dto.incidentCandourOverdueDays);
+  set('archiveServiceUsersEnabled', dto.archiveServiceUsersEnabled);
   set('archiveServiceUserAfterMonths', dto.archiveServiceUserAfterMonths);
   set('timeDisplayFormat', dto.timeDisplayFormat);
   set('dateDisplayFormat', dto.dateDisplayFormat);
@@ -699,6 +709,7 @@ function buildUpdateData(
   set('officeMultipleDeviceLogin', dto.officeMultipleDeviceLogin);
   set('officeMaxDevices', dto.officeMaxDevices);
 
+  set('privacyNonActiveReviewEnabled', dto.privacyNonActiveReviewEnabled);
   set('privacyNonActiveServiceUserDays', dto.privacyNonActiveServiceUserDays);
   set('privacyNotifyInternalMessage', dto.privacyNotifyInternalMessage);
   set('privacyNotifyEmail', dto.privacyNotifyEmail);

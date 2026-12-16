@@ -93,6 +93,8 @@ export const SCHEDULE_ALLOCATION_CONFIRMATION_KIND = 'schedule.allocation_confir
 export const SCHEDULE_ROTA_IMPACT_KIND = 'schedule.rota_impact';
 export const VISIT_UNALLOCATED_KIND = 'visit.unallocated';
 export const INCIDENT_ACTION_OVERDUE_KIND = 'incident.action_overdue';
+export const SERVICE_USERS_ARCHIVED_KIND = 'service_user.archived';
+export const SERVICE_USER_RECORD_REVIEW_KIND = 'service_user.record_review';
 export const CQC_DEADLINE_KIND = 'cqc.deadline';
 /** OC-1: out-of-office hours coming up with no first-line on-call cover. */
 export const ON_CALL_COVER_GAP_KIND = 'on_call.cover_gap';
@@ -392,6 +394,24 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     group: 'Care records',
     description:
       'An action on an open incident is past its due date. To managers who may open the incident. Sent only when "Alert when incident actions are overdue" is Yes (Alerts, above), after the minutes set there. Resolved when the action is done, moved or removed.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  {
+    key: SERVICE_USERS_ARCHIVED_KIND,
+    label: 'Service users archived',
+    group: 'Care records',
+    description:
+      'People who left care were archived overnight. To the Privacy Officers of the branch, or its Registered Managers and Admins when there is none. Sent only when "Archive people who have left care" (General) and "Internal system message" (Privacy) are Yes in General settings.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  {
+    key: SERVICE_USER_RECORD_REVIEW_KIND,
+    label: 'Service user records to review',
+    group: 'Care records',
+    description:
+      'People left care the number of days ago set in General settings › Privacy, and their records are due a review. To the same people as above. Sent only when that reminder and "Internal system message" are Yes.',
     safetyCritical: false,
     defaultEnabled: true,
   },
