@@ -11,10 +11,11 @@ import {
   CarerSignupPublicController,
 } from './carer-signup.controller';
 import { CarerSignupService } from './carer-signup.service';
+import { EmployeePersonalDetailsModule } from '../employee-personal-details/employee-personal-details.module';
 
 /** Care app sign-up (with office approval) and carer account delete requests (with manager approval). */
 @Module({
-  imports: [PrismaModule, AuditLogsModule, NotificationsModule, EmployeesModule, EmployeeComplianceModule, EmployeeEmploymentModule],
+  imports: [PrismaModule, AuditLogsModule, NotificationsModule, EmployeesModule, EmployeeComplianceModule, EmployeeEmploymentModule, EmployeePersonalDetailsModule],
   controllers: [CarerSignupPublicController, CarerDeletionRequestController, CarerAccountReviewController],
   providers: [CarerSignupService],
   exports: [CarerSignupService],

@@ -40,6 +40,7 @@ import {
   assertNoOtherEmployeeWithEmail,
   normaliseEmployeeEmail,
 } from '../common/email/account-email.util';
+import { EmployeeMinimumAgeService } from '../employee-personal-details/employee-minimum-age.service';
 
 export type EmployeeAuditMeta = RequestAuditMeta & { actorUserId: string };
 
@@ -50,6 +51,7 @@ export class EmployeesService {
     private readonly audit: AuditLogsService,
     private readonly scheduleImpact: ScheduleLifecycleImpactService,
     private readonly orgScope: OrgScopeService,
+    private readonly minimumAge: EmployeeMinimumAgeService,
     @Optional() private readonly complianceReports?: ComplianceReportsService,
     @Optional() private readonly orgSettings?: OrganisationGeneralSettingsService,
   ) {}
@@ -240,6 +242,7 @@ export class EmployeesService {
   async create(userId: string, dto: CreateEmployeeDto, meta?: RequestAuditMeta) {
     // U-1: stored lower-case and refused when another employee has it in any case.
     const email = normaliseEmployeeEmail(dto.email);
+    await this.minimumAge.assertOldEnough(dto.dateOfBirth);
     return this.prisma.$transaction(async (tx) => {
       await assertNoOtherEmployeeWithEmail(tx, email);
       const employee = await tx.employee.create({
@@ -256,6 +259,7 @@ export class EmployeesService {
               nationalityId: dto.nationalityId,
               ethnicityId: dto.ethnicityId,
               statusId: dto.statusId,
+              dateOfBirth: dto.dateOfBirth,
               createdById: userId,
             },
           },

@@ -12,12 +12,14 @@ import {
   assertNoOtherEmployeeWithEmail,
   normaliseEmployeeEmail,
 } from '../common/email/account-email.util';
+import { EmployeeMinimumAgeService } from './employee-minimum-age.service';
 
 @Injectable()
 export class EmployeePersonalDetailsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    private readonly minimumAge: EmployeeMinimumAgeService,
   ) {}
 
   async get(employeeId: string, audit?: RequestAuditMeta & { actorUserId?: string }) {
@@ -87,6 +89,7 @@ export class EmployeePersonalDetailsService {
         employeeId,
       );
       const before = await tx.employeePersonalDetail.findUnique({ where: { employeeId } });
+      await this.minimumAge.assertOldEnough(dto.dateOfBirth, before?.dateOfBirth ?? null);
       const fields = this.buildPersonalDetailFields(dto);
       fields.updatedById = userId;
       const pd = await tx.employeePersonalDetail.upsert({

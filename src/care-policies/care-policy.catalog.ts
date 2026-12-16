@@ -1786,6 +1786,31 @@ const employeeDuplicateNi = choiceRule(
   'Choose warn or refuse.',
 );
 
+/** W-2: the youngest a member of staff can be. 16 is the school-leaving age; many providers need 18 for personal care. */
+export const DEFAULT_EMPLOYEE_MIN_AGE = 16;
+
+const employeeMinAge: NumberRule = {
+  kind: 'number',
+  key: 'EMPLOYEE_MIN_AGE',
+  group: 'STAFF',
+  label: 'Minimum employee age',
+  description:
+    'Checked when a date of birth is entered or changed on a staff record, and on a Care app sign-up. Many providers need 18 for personal care. Records already saved stay editable.',
+  levels: ['ORGANISATION'],
+  default: DEFAULT_EMPLOYEE_MIN_AGE,
+  decision: 'W-2 (admin findings, 16 Dec 2026)',
+  min: 16,
+  max: 30,
+  unit: 'years',
+  allowOff: false,
+  parse(raw) {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 16 || raw > 30) {
+      throw new CarePolicyValueError('Enter an age from 16 to 30.');
+    }
+    return raw;
+  },
+};
+
 /** U-2: an office user saved with no role, or with a branch role and no branch. */
 export const OFFICE_USER_NO_ACCESS_OPTIONS: CarePolicyOption[] = [
   {
@@ -2071,6 +2096,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   medicationPromptTask,
   carerNotificationRetentionDays,
   employeeDuplicateNi,
+  employeeMinAge,
   officeUserNoAccess,
   serviceUserDuplicateNhs,
   absenceOverlap,
