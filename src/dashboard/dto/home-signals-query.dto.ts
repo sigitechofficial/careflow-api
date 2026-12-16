@@ -4,7 +4,7 @@ import { MedicationAdministrationStatus } from '@prisma/client';
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, Min } from 'class-validator';
 
 /** Shared branch filter: intersected with the caller's assigned locations. */
-class LocationFilterDto {
+export class LocationFilterDto {
   @ApiPropertyOptional({ description: 'Limit to one branch (must be within the caller’s scope).' })
   @IsOptional()
   @IsUUID()

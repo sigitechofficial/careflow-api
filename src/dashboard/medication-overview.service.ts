@@ -71,7 +71,8 @@ export class MedicationOverviewService {
     private readonly orgSettings: OrganisationGeneralSettingsService,
   ) {}
 
-  private serviceUserWhere(user: RequestUser, locationId?: string): Prisma.ServiceUserWhereInput | null {
+  /** People in the caller's branches who are still with the service. */
+  serviceUserWhere(user: RequestUser, locationId?: string): Prisma.ServiceUserWhereInput | null {
     const scope = this.orgScope.fromRequestUser(user);
     const ids = this.orgScope.resolveListLocationIds(scope, locationId);
     if (ids && ids.length === 0) return null;
