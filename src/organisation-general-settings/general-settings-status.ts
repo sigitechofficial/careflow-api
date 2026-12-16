@@ -69,17 +69,8 @@ export const COMING_SOON_GENERAL_SETTINGS = [
   'allowFastAction',
   'actionsDefaultView',
   'appDefaultToObservationsTab',
-  'optionalMedicationListRequired',
-  'optionalMedicationAmendRoles',
-  'optionalMhaDetentionRequired',
-  'optionalRestraintRecordingRequired',
   'optionalCarePlanReadRequired',
   'optionalCarePlanReadCycleMonths',
-  'optionalRemoveCreateNewCarePlan',
-  'optionalAboutMeFields',
-  'preAssessmentCareRequired',
-  'preAssessmentComponents',
-  'preAssessmentForms',
   'criticalGenerateActions',
   'optionalEmarIntegration',
   'optionalFormBuilderRequired',
@@ -112,6 +103,15 @@ export const GENERAL_SETTINGS_READ_THROUGH: Partial<
 };
 
 /**
+ * COMING_SOON columns the API already acts on, waiting for the Care app to use them. Take a column off this list
+ * and off COMING_SOON_GENERAL_SETTINGS in the change that releases the app part.
+ */
+export const GENERAL_SETTINGS_WAITING_FOR_CARE_APP = [
+  'optionalCarePlanReadRequired',
+  'optionalCarePlanReadCycleMonths',
+] as const;
+
+/**
  * LIVE columns that only the office screens act on (the API serves them; the screen applies them). The API repo
  * can't see the office app, so each one says where it is used.
  */
@@ -120,6 +120,7 @@ export const GENERAL_SETTINGS_USED_BY_OFFICE_SCREENS: Partial<
 > = {
   domDefaultVisitMinutes: 'Visit plan tab: the length a new visit starts with',
   domShowBlockedCarersInSchedule: 'Schedule: whether carers blocked for a visit are listed',
+  optionalRemoveCreateNewCarePlan: 'Care plans: whether plans nobody recommended can be created',
 };
 
 /** Bookkeeping columns, not settings. The two text counters were never counted and are no longer shown. */

@@ -10,6 +10,7 @@ import {
   MaxLength,
   Min,
   ValidateNested,
+  IsUUID,
 } from 'class-validator';
 
 export class OptionalAboutMeFieldDto {
@@ -60,7 +61,7 @@ export class OrganisationOptionalSettingsDto {
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @IsArray()
-  @IsString({ each: true })
+  @IsUUID('all', { each: true })
   optionalMedicationAmendRoles?: string[];
 
   @ApiPropertyOptional()

@@ -1242,14 +1242,14 @@ model OrganisationGeneralSettings {
   /// Carer Report-an-incident "who was informed" chips (defaults + org extras).
   incidentWhoInformedSettings          Json                       @default("[]")
   optionalEmarIntegration              Boolean                    @default(false)
-  optionalMedicationListRequired       Boolean                    @default(true)
+  optionalMedicationListRequired       Boolean                    @default(false)
   optionalMedicationAmendRoles         Json                       @default("[]")
   optionalMhaDetentionRequired         Boolean                    @default(false)
   optionalRestraintRecordingRequired   Boolean                    @default(false)
-  optionalCarePlanReadRequired         Boolean                    @default(true)
+  optionalCarePlanReadRequired         Boolean                    @default(false)
   optionalCarePlanReadCycleMonths      Int                        @default(1)
   optionalFormBuilderRequired          Boolean                    @default(true)
-  optionalRemoveCreateNewCarePlan      Boolean                    @default(true)
+  optionalRemoveCreateNewCarePlan      Boolean                    @default(false)
   optionalAboutMeFields                Json                       @default("[]")
   optionalServiceManagementRequired    Boolean                    @default(true)
   optionalLearningDevSessionsRequired  Boolean                    @default(true)
@@ -1259,7 +1259,7 @@ model OrganisationGeneralSettings {
   optionalFamilyShareCarePlans         Boolean                    @default(true)
   optionalFamilyShareVisitInfo         Json                       @default("{}")
   optionalAllowInspectorLogin          Boolean                    @default(true)
-  preAssessmentCareRequired            Boolean                    @default(true)
+  preAssessmentCareRequired            Boolean                    @default(false)
   /// Initial assessment: "Assessment reviewer must be a different person from the assessor". When on,
   /// the person who submitted an assessment cannot mark it reviewed or approve care start. On by default.
   preAssessmentReviewerMustDiffer      Boolean                    @default(true)
@@ -3833,6 +3833,7 @@ model ServiceUser {
   agreedCharges                  ServiceUserAgreedCharge[]
   quoteBillingCarryOvers         QuoteBillingCarryOver[]
   careStartOverrides             CareStartReadinessOverride[]
+  careStartAnswers               ServiceUserCareStartAnswer[]
   sourceEnquiry                  Enquiry?                         @relation("ServiceUserSourceEnquiry", fields: [sourceEnquiryId], references: [id], onDelete: SetNull)
   conversionSideEffects          ConversionSideEffect[]
 
@@ -3872,6 +3873,23 @@ model CareStartReadinessOverride {
   serviceUser ServiceUser @relation(fields: [serviceUserId], references: [id])
 
   @@index([serviceUserId, revokedAt])
+  @@schema("service_users")
+}
+
+/// SET-2: yes / no answers the care-start checks ask for. Rows are added, never changed; the newest per topic counts.
+model ServiceUserCareStartAnswer {
+  id            String   @id @default(uuid()) @db.Uuid
+  serviceUserId String   @db.Uuid
+  /// MEDICINES (takes medicines), MHA (subject to the Mental Health Act), RESTRAINT (restraint agreed).
+  topic         String   @db.VarChar(20)
+  answer        Boolean
+  details       String?  @db.VarChar(2000)
+  recordedById  String   @db.Uuid
+  recordedAt    DateTime @default(now())
+
+  serviceUser ServiceUser @relation(fields: [serviceUserId], references: [id])
+
+  @@index([serviceUserId, topic, recordedAt])
   @@schema("service_users")
 }
 

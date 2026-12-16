@@ -42,10 +42,11 @@ import {
 } from './dto/service-user-medication-response.dto';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
 import { ServiceUserScope } from '../common/scope/record-scope.decorator';
+import { MedicationAmendGuard } from '../common/guards/medication-amend.guard';
 
 @ApiTags('Service User Medications')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard, MedicationAmendGuard)
 @ServiceUserScope('id')
 @Controller('service-users/:id/medications')
 export class ServiceUserMedicationsController {

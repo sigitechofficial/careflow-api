@@ -12,6 +12,7 @@ import {
   MaxLength,
   Min,
   ValidateNested,
+  IsUUID,
 } from 'class-validator';
 import {
   DomCareAllocationRuleDto,
@@ -748,7 +749,7 @@ export class UpdateOrganisationGeneralSettingsDto {
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @IsArray()
-  @IsString({ each: true })
+  @IsUUID('all', { each: true })
   optionalMedicationAmendRoles?: string[];
 
   @ApiPropertyOptional()

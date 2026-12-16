@@ -651,6 +651,8 @@ export enum AuditAction {
   ENQUIRY_MERGED = 'enquiry_merged',
   ENQUIRY_FURTHER_REFERRAL_ADDED = 'enquiry_further_referral_added',
   CARE_START_READINESS_POLICY_UPDATED = 'care_start_readiness_policy_updated',
+  /** SET-2: "takes no medicines", Mental Health Act status or restraint recorded for a person. */
+  CARE_START_ANSWER_RECORDED = 'care_start_answer_recorded',
   CARE_START_READINESS_OVERRIDDEN = 'care_start_readiness_overridden',
   CARE_START_READINESS_OVERRIDE_REVOKED = 'care_start_readiness_override_revoked',
   SERVICE_USER_CARE_AGREEMENT_RECORDED = 'service_user_care_agreement_recorded',

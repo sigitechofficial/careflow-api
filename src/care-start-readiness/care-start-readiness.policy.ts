@@ -11,7 +11,16 @@ import type { Prisma } from '@prisma/client';
  * Pre-admission person is never rostered.
  */
 export const CARE_START_GATES = ['ASSESSMENT', 'FUNDING', 'CHARGE_CARD', 'CARE_PLAN', 'AGREEMENT'] as const;
-export type CareStartGateCode = (typeof CARE_START_GATES)[number];
+/** The gates whose mode is set in the policy. */
+export type CareStartPolicyGateCode = (typeof CARE_START_GATES)[number];
+/**
+ * SET-2: checks on what the person's record holds, each switched on in General settings (Pre-assessment and
+ * Optional). Required for a person whose care has not started; for someone already receiving care the gap is
+ * shown but never stops their visits. Absent from the result when switched off.
+ */
+export const CARE_START_RECORD_GATES = ['PRE_ASSESSMENT', 'MEDICINE_LIST', 'MHA_STATUS', 'RESTRAINT'] as const;
+export type CareStartRecordGateCode = (typeof CARE_START_RECORD_GATES)[number];
+export type CareStartGateCode = CareStartPolicyGateCode | CareStartRecordGateCode;
 export type CareStartGateMode = 'BLOCK' | 'WARN' | 'OFF';
 
 export const CARE_START_GATE_LABELS: Record<CareStartGateCode, string> = {
@@ -20,10 +29,14 @@ export const CARE_START_GATE_LABELS: Record<CareStartGateCode, string> = {
   CHARGE_CARD: 'Charge card that prices the visits',
   CARE_PLAN: 'Current published care plan',
   AGREEMENT: 'Signed care agreement (private clients)',
+  PRE_ASSESSMENT: 'Pre-assessment done',
+  MEDICINE_LIST: 'Medicine list recorded',
+  MHA_STATUS: 'Mental Health Act status recorded',
+  RESTRAINT: 'Restraint and restrictive practice recorded',
 };
 
 export type CareStartReadinessPolicy = {
-  gates: Record<CareStartGateCode, CareStartGateMode>;
+  gates: Record<CareStartPolicyGateCode, CareStartGateMode>;
   /** Minimum length of the reason a manager gives to override a hard gate. */
   overrideReasonMinLength: number;
   /** How many days a manager override stays in force before the gate applies again. */

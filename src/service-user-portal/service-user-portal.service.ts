@@ -42,6 +42,7 @@ import {
 } from '../service-user-addresses/key-safe.util';
 import { loadPortalSharing } from './portal-sharing.util';
 import { loadMarTimeZone, MAR_DUE_SELECT, marDueAt } from '../medications/mar-due-time.util';
+import { parseOrganisationOptionalSettings } from '../organisation-general-settings/optional-settings.util';
 const ABOUT_ME_REF_TYPE = 'SU_ABOUT_ME_V1';
 
 const portalFullInclude = {
@@ -548,7 +549,10 @@ export class ServiceUserPortalService {
         aboutMe = null;
       }
     }
-    return { data: { aboutMe } };
+    // SET-2: General settings › About Me Settings; a switched-off section still shows when it holds information.
+    const settings = await this.prisma.organisationGeneralSettings.findFirst({ select: { optionalAboutMeFields: true } });
+    const { aboutMeFields } = parseOrganisationOptionalSettings({ optionalAboutMeFields: settings?.optionalAboutMeFields });
+    return { data: { aboutMe, sections: aboutMeFields } };
   }
 
   async patchAboutMe(serviceUserId: string, dto: PatchPortalAboutMeDto) {

@@ -19,6 +19,7 @@ import { CareStartReadinessService } from './care-start-readiness.service';
 import type { CareStartReadinessPolicy } from './care-start-readiness.policy';
 import {
   RecordCareAgreementDto,
+  RecordCareStartAnswerDto,
   RevokeCareStartOverrideDto,
   UpdateCareStartReadinessPolicyDto,
 } from './dto/care-start-readiness.dto';
@@ -60,6 +61,19 @@ export class CareStartReadinessController {
     @Req() req: Request,
   ) {
     return this.service.recordAgreement(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Post(':id/care-start-answers')
+  @ServiceUserScope('id')
+  @Permissions('service_users.update')
+  @ApiOperation({ summary: 'Record "takes no medicines", Mental Health Act status, or restraint (care-start checks)' })
+  recordAnswer(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() dto: RecordCareStartAnswerDto,
+    @Req() req: Request,
+  ) {
+    return this.service.recordAnswer(user, id, dto, getRequestAuditMeta(req));
   }
 
   @Post(':id/care-start-overrides/:overrideId/revoke')

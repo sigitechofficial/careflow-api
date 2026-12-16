@@ -34,12 +34,6 @@ export type OrganisationOptionalSettings = {
   allowInspectorLogin: boolean;
 };
 
-export const MEDICATION_AMEND_ROLE_OPTIONS = [
-  { key: 'area_supervisor', label: 'Area Supervisor' },
-  { key: 'allocator_coordinator', label: 'Allocator Coordinator' },
-  { key: 'care_manager', label: 'Care Manager' },
-] as const;
-
 export const DEFAULT_OPTIONAL_ABOUT_ME_FIELDS: OptionalAboutMeField[] = [
   { key: 'interests', label: 'Interests', enabled: true },
   { key: 'life_history', label: 'My Life History', enabled: true },
@@ -51,14 +45,15 @@ export const DEFAULT_OPTIONAL_ABOUT_ME_FIELDS: OptionalAboutMeField[] = [
 
 export const DEFAULT_OPTIONAL_SETTINGS: OrganisationOptionalSettings = {
   emarIntegration: false,
-  medicationListRequired: true,
-  medicationAmendRoles: MEDICATION_AMEND_ROLE_OPTIONS.map((r) => r.key),
+  medicationListRequired: false,
+  /** Role ids (`identity.Role`); none = anyone with the permission. */
+  medicationAmendRoles: [],
   mhaDetentionRequired: false,
   restraintRecordingRequired: false,
-  carePlanReadRequired: true,
+  carePlanReadRequired: false,
   carePlanReadCycleMonths: 1,
   formBuilderRequired: true,
-  removeCreateNewCarePlan: true,
+  removeCreateNewCarePlan: false,
   aboutMeFields: DEFAULT_OPTIONAL_ABOUT_ME_FIELDS.map((f) => ({ ...f })),
   serviceManagementRequired: true,
   learningDevSessionsRequired: true,
@@ -112,9 +107,7 @@ function parseVisitInfo(raw: unknown): OptionalFamilyShareVisitInfo {
 }
 
 function parseRoles(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [...DEFAULT_OPTIONAL_SETTINGS.medicationAmendRoles];
-  const allowed = new Set<string>(MEDICATION_AMEND_ROLE_OPTIONS.map((r) => r.key));
-  return raw.filter((id): id is string => typeof id === 'string' && allowed.has(id));
+  return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : [];
 }
 
 export type OptionalSettingsRow = {

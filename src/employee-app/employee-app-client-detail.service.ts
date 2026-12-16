@@ -65,6 +65,7 @@ import {
   loadVisitTaskPlacement,
 } from '../visit-tasks/visit-task-window.util';
 import { MAR_DUE_SELECT, marDueAt } from '../medications/mar-due-time.util';
+import { carePlanReadAgainFrom, carePlanReadDue, loadCarePlanReadRule } from './care-plan-read-rule';
 
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
@@ -1121,8 +1122,9 @@ export class EmployeeAppClientDetailService {
   }
 
   /**
-   * The carer confirms they have read this exact published version. Idempotent; a superseded
-   * version cannot be acknowledged. Reading the plan never depends on this.
+   * The carer confirms they have read this exact published version. Idempotent until a new
+   * confirmation is due (General settings › Care plan read cycle); a superseded version cannot be
+   * acknowledged. Reading the plan never depends on this.
    */
   async acknowledgeCarePlan(
     employeeId: string,
@@ -1159,11 +1161,12 @@ export class EmployeeAppClientDetailService {
       },
       update: {},
     });
-    let acknowledgedAt = row.acknowledgedAt;
-    if (!acknowledgedAt) {
-      const now = new Date();
+    const acknowledgedBefore = row.acknowledgedAt;
+    let acknowledgedAt = acknowledgedBefore;
+    const now = new Date();
+    if (!acknowledgedAt || carePlanReadDue(acknowledgedAt, await loadCarePlanReadRule(this.prisma), now)) {
       const claimed = await this.prisma.carePlanVersionAcknowledgement.updateMany({
-        where: { id: row.id, acknowledgedAt: null },
+        where: { id: row.id, acknowledgedAt },
         data: { acknowledgedAt: now, acknowledgedById: userId },
       });
       if (claimed.count === 1) {
@@ -1180,6 +1183,7 @@ export class EmployeeAppClientDetailService {
             versionNumber: current.versionNumber,
             acknowledgedAt: now.toISOString(),
           },
+          ...(acknowledgedBefore ? { oldValues: { acknowledgedAt: acknowledgedBefore.toISOString() } } : {}),
           metadata: { serviceUserId: clientId, carePlanInstanceId: instance.id, publishedVersionId: current.id },
         });
       } else {
@@ -1205,10 +1209,18 @@ export class EmployeeAppClientDetailService {
           select: { publishedVersionId: true, acknowledgedAt: true },
         })
       : [];
+    const rule = await loadCarePlanReadRule(this.prisma);
     const byId = new Map(rows.map((r) => [r.publishedVersionId, r.acknowledgedAt]));
     return (versionId: string) => {
       const at = byId.get(versionId) ?? null;
-      return { required: !at, acknowledgedAt: at?.toISOString() ?? null, publishedVersionId: versionId };
+      return {
+        required: carePlanReadDue(at, rule),
+        acknowledgedAt: at?.toISOString() ?? null,
+        publishedVersionId: versionId,
+        /** SET-2: the office asks carers to confirm before their first visit, and again from `readAgainFrom`. */
+        beforeVisit: rule.required,
+        readAgainFrom: carePlanReadAgainFrom(at, rule)?.toISOString() ?? null,
+      };
     };
   }
 

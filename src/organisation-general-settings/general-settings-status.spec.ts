@@ -6,6 +6,7 @@ import {
   GENERAL_SETTINGS_META_COLUMNS,
   GENERAL_SETTINGS_READ_THROUGH,
   GENERAL_SETTINGS_USED_BY_OFFICE_SCREENS,
+  GENERAL_SETTINGS_WAITING_FOR_CARE_APP,
   generalSettingsFieldStatus,
 } from './general-settings-status';
 
@@ -52,7 +53,8 @@ describe('General settings status (SET-2 guard)', () => {
   });
 
   it('a Coming soon setting is not used yet (take it off the list when you build it)', () => {
-    const used = COMING_SOON_GENERAL_SETTINGS.map((c) => ({ column: c, files: namedOutside(c) })).filter(
+    const waiting = new Set<string>(GENERAL_SETTINGS_WAITING_FOR_CARE_APP);
+    const used = COMING_SOON_GENERAL_SETTINGS.filter((c) => !waiting.has(c)).map((c) => ({ column: c, files: namedOutside(c) })).filter(
       (u) => u.files.length > 0,
     );
     expect(used).toEqual([]);

@@ -33,6 +33,8 @@ import {
   type CareStartReadinessResult,
 } from './care-start-readiness.util';
 import { personEnquiryOrder, pickPersonEnquiry } from '../crm/person-enquiry.util';
+import { assessmentFormAvailable, assessmentFormNames, loadRecordGates, type CareStartAnswerTopic } from './care-start-record-checks';
+import { DEFAULT_PRE_ASSESSMENT_FORMS } from '../organisation-general-settings/pre-assessment-settings.util';
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -106,8 +108,15 @@ export class CareStartReadinessService {
   }
 
   async getPolicy() {
-    const policy = await this.policy();
-    return { data: { ...policy, labels: CARE_START_GATE_LABELS } };
+    const [policy, formNames] = await Promise.all([this.policy(), assessmentFormNames(this.prisma)]);
+    return {
+      data: {
+        ...policy,
+        labels: CARE_START_GATE_LABELS,
+        /** SET-2: pre-assessment forms nobody can complete yet (no such form is set up), so they are never required. */
+        unavailableForms: DEFAULT_PRE_ASSESSMENT_FORMS.filter((f) => !assessmentFormAvailable(f, formNames)).map((f) => f.key),
+      },
+    };
   }
 
   async updatePolicy(actor: RequestUser, input: Partial<CareStartReadinessPolicy>, meta?: RequestAuditMeta) {
@@ -169,7 +178,8 @@ export class CareStartReadinessService {
     const today = await this.today(db);
     const now = new Date();
 
-    const [people, assessments, fundings, cards, carePlans, enquiries, overrides] = await Promise.all([
+    const [recordGates, people, assessments, fundings, cards, carePlans, enquiries, overrides] = await Promise.all([
+      loadRecordGates(db, ids),
       db.serviceUser.findMany({
         where: { id: { in: ids }, deletedAt: null },
         select: {
@@ -289,6 +299,7 @@ export class CareStartReadinessService {
         },
         agreement: { quoteAgreementAt, recordedAt: su.careAgreementRecordedAt, reference: su.careAgreementReference },
         overrides: overrides.filter((o) => o.serviceUserId === su.id),
+        recordGates: recordGates.get(su.id),
         at: opts.at ?? start,
         establishedBeforePolicy:
           policy.enforceFrom != null &&
@@ -540,6 +551,50 @@ export class CareStartReadinessService {
         userAgent: meta?.userAgent ?? undefined,
       });
       return { message: signedOn ? 'Care agreement recorded' : 'Care agreement cleared', data: { serviceUserId } };
+    });
+  }
+
+  /**
+   * SET-2: records a yes / no answer a care-start check asks for: takes medicines (only "no" can be recorded; a
+   * person who takes medicines has a medicine list), subject to the Mental Health Act, restraint agreed. Answers
+   * are added, never changed, so the history stays; the newest one counts.
+   */
+  async recordAnswer(
+    actor: RequestUser,
+    serviceUserId: string,
+    dto: { topic: CareStartAnswerTopic; answer: boolean; details?: string | null },
+    meta?: RequestAuditMeta,
+  ) {
+    await this.orgScope.assertServiceUserInScope(this.orgScope.fromRequestUser(actor), serviceUserId);
+    const details = dto.details?.trim() || null;
+    if (dto.topic === 'MEDICINES' && dto.answer) throw new BadRequestException('Add their medicines to the medicine list instead');
+    if (dto.answer && !details) throw new BadRequestException('Say what applies and who agreed it');
+    return this.prisma.$transaction(async (tx) => {
+      const person = await tx.serviceUser.findFirst({ where: { id: serviceUserId, deletedAt: null }, select: { id: true } });
+      if (!person) throw new NotFoundException('Service user not found');
+      if (dto.topic === 'MEDICINES') {
+        const taking = await tx.serviceUserMedication.count({
+          where: { serviceUserId, deletedAt: null, status: { in: ['ACTIVE', 'PAUSED'] } },
+        });
+        if (taking) throw new ConflictException('This person has current medicines on their list');
+      }
+      const row = await tx.serviceUserCareStartAnswer.create({
+        data: { serviceUserId, topic: dto.topic, answer: dto.answer, details, recordedById: actor.id },
+      });
+      await this.audit.logAudit({
+        tx,
+        userId: actor.id,
+        module: AuditModule.SERVICE_USER,
+        action: AuditAction.CARE_START_ANSWER_RECORDED,
+        eventType: AuditEventType.CREATE,
+        recordType: 'ServiceUser',
+        recordId: serviceUserId,
+        description: 'Care start record added',
+        newValues: auditSnapshot({ topic: dto.topic, answer: dto.answer, details }),
+        ipAddress: meta?.ipAddress ?? undefined,
+        userAgent: meta?.userAgent ?? undefined,
+      });
+      return { message: 'Recorded', data: { id: row.id, serviceUserId } };
     });
   }
 
