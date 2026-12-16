@@ -1,3 +1,4 @@
+import { ORGANISATION_GENERAL_SETTINGS_ID } from '../organisation-general-settings/organisation-general-settings.constants';
 import {
   BadRequestException,
   ConflictException,
@@ -595,6 +596,13 @@ export class UsersService {
       throw new BadRequestException('An independent reviewer account cannot be given staff roles. Make a separate staff account.');
     }
 
+    // SET-2: General settings › Employee › Allow more than one role. Saving the roles they already have is allowed.
+    if (uniqueNames.length > 1 && uniqueNames.some((n) => !oldRoles.includes(n)) && !(await this.moreThanOneRoleAllowed())) {
+      throw new BadRequestException(
+        'Choose one role. Your organisation allows one role per person (General settings › Employee › Allow more than one role).',
+      );
+    }
+
     await this.prisma.$transaction(async (tx) => {
       await tx.userRole.deleteMany({ where: { userId } });
       if (roles.length) {
@@ -628,6 +636,14 @@ export class UsersService {
         requiresBranchAssignment: needsBranch,
       },
     };
+  }
+
+  private async moreThanOneRoleAllowed(): Promise<boolean> {
+    const settings = await this.prisma.organisationGeneralSettings.findUnique({
+      where: { id: ORGANISATION_GENERAL_SETTINGS_ID },
+      select: { allowMultipleRoles: true },
+    });
+    return settings?.allowMultipleRoles !== false;
   }
 
   /** Replace UserLocation rows for branch-scoped authorization. */

@@ -12,6 +12,11 @@ import {
   type LearningRowForAllocation,
   type RequirementForAllocation,
 } from './allocation-compliance.util';
+import {
+  isUnderNewEmployeeRule,
+  NEW_EMPLOYEE_COMPLIANCE_SELECT,
+  parseNewEmployeeComplianceRule,
+} from './new-employee-compliance';
 
 const ORG_SETTINGS_ID = '00000000-0000-4000-8000-000000000002';
 
@@ -20,15 +25,20 @@ export class AllocationComplianceService {
   constructor(private readonly prisma: PrismaService) {}
 
   async loadPolicy(): Promise<ComplianceAllocationPolicy> {
+    return parseComplianceAllocationPolicy((await this.loadSettings()) ?? {});
+  }
+
+  private async loadSettings() {
     const row = await this.prisma.organisationGeneralSettings.findUnique({
       where: { id: ORG_SETTINGS_ID },
       select: {
         complianceAllocationMode: true,
         complianceBlockStatuses: true,
         includeLearningInAllocationBlock: true,
+        ...NEW_EMPLOYEE_COMPLIANCE_SELECT,
       },
     });
-    return parseComplianceAllocationPolicy(row ?? {});
+    return row;
   }
 
   async evaluateForEmployees(
@@ -39,7 +49,9 @@ export class AllocationComplianceService {
     const results = new Map<string, ComplianceAllocationResult>();
     if (uniqueIds.length === 0) return results;
 
-    const policy = await this.loadPolicy();
+    const settings = await this.loadSettings();
+    const policy = parseComplianceAllocationPolicy(settings ?? {});
+    const newEmployeeRule = parseNewEmployeeComplianceRule(settings);
 
     const [requirements, employees, records, learning] = await Promise.all([
       this.prisma.complianceRequirement.findMany({
@@ -50,6 +62,7 @@ export class AllocationComplianceService {
         where: { id: { in: uniqueIds }, deletedAt: null },
         select: {
           id: true,
+          createdAt: true,
           employment: {
             select: {
               roleId: true,
@@ -166,6 +179,9 @@ export class AllocationComplianceService {
           records: recordsByEmployee.get(employeeId) ?? [],
           learning: learningByEmployee.get(employeeId) ?? [],
           today,
+          newEmployee: isUnderNewEmployeeRule(newEmployeeRule, employee?.createdAt)
+            ? { rule: newEmployeeRule, visaTypeId }
+            : null,
         }),
       );
     }

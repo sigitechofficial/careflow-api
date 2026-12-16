@@ -35,6 +35,8 @@ import type { ScheduleImpactPreviewQueryDto } from '../schedule-lifecycle-impact
 import { mapEmployeeListRow } from './mappers/employee.mapper';
 import { loadEmployeeListHolidaySnapshots } from './employee-list-enrichment.util';
 import { parseEmployeeVisaTypes } from '../organisation-general-settings/employee-visa-types.util';
+import { ORGANISATION_GENERAL_SETTINGS_ID } from '../organisation-general-settings/organisation-general-settings.constants';
+import { EmployeeBecameActive } from './employee-became-active';
 import { endStaffSignIns, type EndAccessReason } from '../staff-access/staff-access.util';
 import {
   assertNoOtherEmployeeWithEmail,
@@ -52,7 +54,24 @@ export class EmployeesService {
     private readonly orgScope: OrgScopeService,
     @Optional() private readonly complianceReports?: ComplianceReportsService,
     @Optional() private readonly orgSettings?: OrganisationGeneralSettingsService,
+    @Optional() private readonly becameActive?: EmployeeBecameActive,
   ) {}
+
+  /** SET-2: the status a new employee starts with when none was chosen (General settings › Employee). */
+  private async defaultStatusId(): Promise<string | undefined> {
+    const settings = await this.prisma.organisationGeneralSettings.findUnique({
+      where: { id: ORGANISATION_GENERAL_SETTINGS_ID },
+      select: { defaultCarerStatus: true },
+    });
+    const status = await this.prisma.employeeStatus.findFirst({
+      where: {
+        deletedAt: null,
+        name: { equals: settings?.defaultCarerStatus === 'INACTIVE' ? 'Inactive' : 'Active', mode: 'insensitive' },
+      },
+      select: { id: true },
+    });
+    return status?.id;
+  }
 
   async list(query: EmployeeQueryDto, actor?: RequestUser) {
     const page = query.page ?? 1;
@@ -240,6 +259,7 @@ export class EmployeesService {
   async create(userId: string, dto: CreateEmployeeDto, meta?: RequestAuditMeta) {
     // U-1: stored lower-case and refused when another employee has it in any case.
     const email = normaliseEmployeeEmail(dto.email);
+    const statusId = dto.statusId ?? (await this.defaultStatusId());
     return this.prisma.$transaction(async (tx) => {
       await assertNoOtherEmployeeWithEmail(tx, email);
       const employee = await tx.employee.create({
@@ -255,7 +275,7 @@ export class EmployeesService {
               username: dto.username,
               nationalityId: dto.nationalityId,
               ethnicityId: dto.ethnicityId,
-              statusId: dto.statusId,
+              statusId,
               createdById: userId,
             },
           },
@@ -274,7 +294,7 @@ export class EmployeesService {
           firstName: dto.firstName,
           lastName: dto.lastName,
           email: dto.email,
-          statusId: dto.statusId,
+          statusId: statusId ?? null,
         }),
         ipAddress: meta?.ipAddress ?? undefined,
         userAgent: meta?.userAgent ?? undefined,
@@ -286,8 +306,10 @@ export class EmployeesService {
 
   async update(userId: string, id: string, dto: UpdateEmployeeDto, meta?: RequestAuditMeta) {
     await this.ensureExists(id);
-    return this.prisma.$transaction(async (tx) => {
+    let switchedOn = false;
+    const result = await this.prisma.$transaction(async (tx) => {
       const before = await tx.employee.findFirst({ where: { id, deletedAt: null } });
+      switchedOn = before?.isActive === false && dto.isActive === true;
       const updated = await tx.employee.update({
         where: { id },
         data: {
@@ -333,6 +355,8 @@ export class EmployeesService {
         ...(scheduleImpact ? { scheduleImpact } : {}),
       };
     });
+    if (switchedOn) await this.becameActive?.afterReactivated(id);
+    return result;
   }
 
   async softDelete(userId: string, id: string, meta?: RequestAuditMeta, reason?: string) {
@@ -412,7 +436,8 @@ export class EmployeesService {
       select: { id: true },
     });
 
-    return this.prisma.$transaction(async (tx) => {
+    let statusBefore: string | null = null;
+    const result = await this.prisma.$transaction(async (tx) => {
       let scheduleImpact: ScheduleImpactResult | undefined;
       if (inactiveStatus && dto.statusId === inactiveStatus.id) {
         scheduleImpact = await this.scheduleImpact.unallocateEmployeeFutureJobs(
@@ -432,6 +457,7 @@ export class EmployeesService {
       const beforePd = await tx.employeePersonalDetail.findUnique({
         where: { employeeId: id },
       });
+      statusBefore = beforePd?.statusId ?? null;
       await tx.employeePersonalDetail.upsert({
         where: { employeeId: id },
         update: { statusId: dto.statusId, updatedById: userId },
@@ -469,6 +495,8 @@ export class EmployeesService {
         ...(scheduleImpact?.jobsUnallocated ? { scheduleImpact } : {}),
       };
     });
+    await this.becameActive?.afterStatusChange(id, statusBefore, dto.statusId);
+    return result;
   }
 
   /** All employees with active skill type names (for skills overview table). */

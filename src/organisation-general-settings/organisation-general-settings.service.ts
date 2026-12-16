@@ -123,6 +123,7 @@ type SettingsRow = {
   allowMultipleRoles: boolean;
   allowWeekendDaysInHoliday: boolean;
   mandateComplianceForNewEmployees: boolean;
+  mandateComplianceForNewEmployeesFrom: Date | null;
   defaultHolidaysUnit: string;
   salaryCalculationBasis: string;
   multiCarerFunderChargeMode: string;
@@ -293,6 +294,12 @@ const ACCESS_AUDITED_COLUMNS = [
   'incidentDetailsEditableMinutes',
   'incidentDisplayLimitEnabled',
   'incidentDisplayHours',
+  'mandateComplianceForNewEmployees',
+  'complianceRequiredBy',
+  'complianceApprovalForNewEmployee',
+  'defaultCarerStatus',
+  'sendEmailWhenEmployeeActive',
+  'allowMultipleRoles',
 ] as const satisfies readonly (keyof SettingsRow)[];
 
 /** The access settings that differ between two rows, as old and new values. */
@@ -334,6 +341,8 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     allowMultipleRoles: row.allowMultipleRoles,
     allowWeekendDaysInHoliday: row.allowWeekendDaysInHoliday,
     mandateComplianceForNewEmployees: row.mandateComplianceForNewEmployees,
+    /** Employees added from this moment are held to it (null while it is off). */
+    mandateComplianceForNewEmployeesFrom: row.mandateComplianceForNewEmployeesFrom?.toISOString() ?? null,
     defaultHolidaysUnit: row.defaultHolidaysUnit,
     salaryCalculationBasis: row.salaryCalculationBasis,
     multiCarerFunderChargeMode: row.multiCarerFunderChargeMode,
@@ -944,6 +953,13 @@ export class OrganisationGeneralSettingsService {
       throw new BadRequestException('Leave at least one check-in method on.');
     }
     const data = buildUpdateData(userId, dto);
+    // SET-2: the rule never reaches back, so it starts the moment it is switched on.
+    if (
+      dto.mandateComplianceForNewEmployees !== undefined &&
+      dto.mandateComplianceForNewEmployees !== existing.mandateComplianceForNewEmployees
+    ) {
+      data.mandateComplianceForNewEmployeesFrom = dto.mandateComplianceForNewEmployees ? new Date() : null;
+    }
     if (data.serviceUserWeeklyHoursSettings !== undefined) {
       // The over care start day is the server's to keep (docs/SU_OVER_CARE_ADJUST_PLAN.md).
       const next = data.serviceUserWeeklyHoursSettings as ServiceUserWeeklyHoursSettings;

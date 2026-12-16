@@ -1,3 +1,4 @@
+import { loadBradfordFactors, type BradfordFactor } from './bradford-factor';
 import {
   BadRequestException,
   Injectable,
@@ -108,7 +109,7 @@ export class EmployeeAbsencesService {
     this.checks = new AbsenceChecks(prisma, carePolicies, scheduleImpact);
   }
 
-  private serialize(record: AbsenceWithEmployee) {
+  private serialize(record: AbsenceWithEmployee, bradford?: Map<string, BradfordFactor> | null) {
     const firstName = record.employee.personalDetail?.firstName ?? '';
     const surname = record.employee.personalDetail?.lastName ?? '';
     const fullName = [firstName, surname].filter(Boolean).join(' ').trim() || 'Unknown';
@@ -184,6 +185,8 @@ export class EmployeeAbsencesService {
       monthYear: `${monthShort}-${year}`,
       monthKey: `${year}-${String(record.fromDateTime.getUTCMonth() + 1).padStart(2, '0')}`,
       sicknessFlag: record.sicknessFlag,
+      /** The employee's factor today, on sickness records, when General settings › Employee shows it. */
+      bradford: record.sicknessFlag ? (bradford?.get(record.employeeId) ?? null) : null,
       lastMinuteFlag: record.lastMinuteFlag,
       notes: record.notes,
       countryVisited: record.countryVisited,
@@ -251,7 +254,11 @@ export class EmployeeAbsencesService {
       take: 2000,
     });
 
-    let rows = records.map((r) => this.serialize(r));
+    const bradford = await loadBradfordFactors(this.prisma, [
+      ...(query.employeeId ? [query.employeeId] : []),
+      ...records.map((r) => r.employeeId),
+    ]);
+    let rows = records.map((r) => this.serialize(r, bradford));
 
     const search = query.search?.trim().toLowerCase() ?? '';
     if (search) {
@@ -291,6 +298,9 @@ export class EmployeeAbsencesService {
     return {
       data: {
         recordCount: rows.length,
+        /** Is the Bradford factor shown at all, and this one employee's when the list is for one. */
+        bradfordShown: bradford !== null,
+        employeeBradford: query.employeeId ? (bradford?.get(query.employeeId) ?? null) : null,
         totals: {
           durationDays: totals.durationDays,
           durationHours: round2(totals.durationHours),

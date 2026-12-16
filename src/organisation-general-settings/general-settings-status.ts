@@ -44,13 +44,6 @@ export const COMING_SOON_GENERAL_SETTINGS = [
   'domTextAlertsSentThisMonth',
   'domTextAlertsSentLastMonth',
   // Wave 4: workforce.
-  'mandateComplianceForNewEmployees',
-  'complianceApprovalForNewEmployee',
-  'complianceRequiredBy',
-  'defaultCarerStatus',
-  'sendEmailWhenEmployeeActive',
-  'allowMultipleRoles',
-  'calculateSicknessBradfordScale',
   'recruitmentFunctionalityRequired',
   // Wave 5: care records.
   'recordServiceUserWellbeing',

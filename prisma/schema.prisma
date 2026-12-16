@@ -1119,10 +1119,12 @@ model OrganisationGeneralSettings {
   /// Travel between visits: gaps from this many minutes are treated as the carer going home (not paid).
   travelWentHomeGapMinutes             Int                        @default(90)
   defaultCarerStatus                   DefaultCarerStatus         @default(ACTIVE)
-  sendEmailWhenEmployeeActive          Boolean                    @default(true)
+  sendEmailWhenEmployeeActive          Boolean                    @default(false)
   allowMultipleRoles                   Boolean                    @default(true)
   allowWeekendDaysInHoliday            Boolean                    @default(true)
   mandateComplianceForNewEmployees     Boolean                    @default(false)
+  /// When the rule was switched on (set by the API); only employees added from then on are held to it.
+  mandateComplianceForNewEmployeesFrom DateTime?
   defaultHolidaysUnit                  HolidayUnit                @default(DAYS)
   /// How employee salary is periodised in admin (visit pay + fines/penalties).
   salaryCalculationBasis               SalaryCalculationBasis     @default(MONTHLY)
