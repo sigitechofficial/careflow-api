@@ -279,6 +279,8 @@ export class CreateIncidentDto {
   @ApiPropertyOptional({
     enum: IncidentPrivacyLevel,
     default: IncidentPrivacyLevel.NORMAL,
+    description:
+      'Needs incidents.set_privacy; never above what the user can view. Care policies may raise it.',
   })
   @IsOptional()
   @IsEnum(IncidentPrivacyLevel)

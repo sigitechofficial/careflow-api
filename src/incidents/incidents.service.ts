@@ -152,11 +152,21 @@ import {
   loadNotificationDisplay,
 } from '../common/utils/notification-display.util';
 import { assertIncidentEditable } from './incident-access.util';
+import {
+  DEFAULT_PRIVACY_RULES,
+  assertCanSetPrivacy,
+  automaticPrivacyLevel,
+  correctedPrivacyLevel,
+  higherPrivacy,
+  isStaffAllegation,
+  type AutomaticPrivacyRules,
+} from './incident-privacy.util';
 import { describeReviewChanges, immediateRiskError } from './incident-review.util';
 import { operationalTodayIso } from '../common/utils/operational-day.util';
 import {
   IMMEDIATE_ACTION_LABELS,
   INCIDENT_LOCATION_LABELS,
+  INCIDENT_PRIVACY_LABELS,
   INCIDENT_PRIVACY_RANK,
   INCIDENT_SEVERITY_LABELS,
   type ImmediateActionCode,
@@ -355,6 +365,10 @@ export function carerAppInvolvedServiceUserIds(params: {
   ];
 }
 
+/** Notifications never carry what a confidential incident says. */
+const CONFIDENTIAL_INCIDENT_MESSAGE =
+  'A confidential incident has been reported. Open it to view the details.';
+
 @Injectable()
 export class IncidentsService {
   private readonly logger = new Logger(IncidentsService.name);
@@ -465,6 +479,94 @@ export class IncidentsService {
     };
   }
 
+  // ---------------------------------------------------------------------------
+  // I-7: privacy level
+  // ---------------------------------------------------------------------------
+
+  /** Settings › Care policies › Incidents: the level an incident about staff starts with. */
+  private async privacyRules(): Promise<AutomaticPrivacyRules> {
+    if (!this.carePolicies) return DEFAULT_PRIVACY_RULES;
+    const level = (v: string) =>
+      v === 'HIGHLY_CONFIDENTIAL'
+        ? IncidentPrivacyLevel.HIGHLY_CONFIDENTIAL
+        : IncidentPrivacyLevel.RESTRICTED;
+    const [allegation, safeguarding] = await Promise.all([
+      this.carePolicies.value<string>('INCIDENT_PRIVACY_STAFF_ALLEGATION'),
+      this.carePolicies.value<string>('INCIDENT_PRIVACY_SAFEGUARDING_STAFF'),
+    ]);
+    return { staffAllegation: level(allegation), safeguardingWithStaff: level(safeguarding) };
+  }
+
+  /**
+   * The level was raised after the incident was first saved: copies made while more people could
+   * read it are closed too (the safeguarding case text, the "incident reported" notifications).
+   * Returns what the office still has to act on. Never fails the save that called it.
+   */
+  private async afterPrivacyRaised(incident: IncidentWithRefs): Promise<string[]> {
+    const notes: string[] = [];
+    try {
+      const sent = await this.prisma.notification.findMany({
+        where: {
+          recordType: 'Incident',
+          recordId: incident.id,
+          type: NotificationType.INCIDENT_REPORTED,
+        },
+        select: { id: true, metadata: true },
+      });
+      for (const n of sent) {
+        await this.prisma.notification.update({
+          where: { id: n.id },
+          data: {
+            message: CONFIDENTIAL_INCIDENT_MESSAGE,
+            metadata: {
+              ...((n.metadata ?? {}) as Prisma.JsonObject),
+              personName: null,
+            } as Prisma.InputJsonObject,
+          },
+        });
+      }
+      const kase = await this.safeguarding?.hideConfidentialIncidentText(incident.id);
+      if (kase && !kase.hidden) {
+        notes.push(
+          `Safeguarding case ${kase.referenceNumber} has its own description: check it does not give away confidential details.`,
+        );
+      }
+      if (incident.ownerId && !(await this.userCanOpenIncident(incident.ownerId, incident))) {
+        notes.push('The current owner can no longer open this incident. Assign someone who can.');
+      }
+    } catch (e) {
+      this.logger.warn(`After raising privacy of ${incident.referenceNumber}: ${String(e)}`);
+      notes.push(
+        'Earlier notifications or the safeguarding case may still show the details. Check them.',
+      );
+    }
+    return notes;
+  }
+
+  /** Can this office user open the incident (clearance and branch), by the rules of their own login? */
+  private async userCanOpenIncident(
+    userId: string,
+    incident: { id: string; privacyLevel: IncidentPrivacyLevel },
+  ): Promise<boolean> {
+    const ctx = await this.users.getAuthContext(userId);
+    if (!ctx) return false;
+    const asUser: RequestUser = {
+      id: ctx.id,
+      email: ctx.email,
+      roles: ctx.roles,
+      permissions: ctx.permissions,
+      accountKind: ctx.accountKind,
+      assignedLocationIds: ctx.assignedLocationIds,
+    };
+    if (!this.canViewIncident(asUser, incident)) return false;
+    try {
+      await this.orgScope.assertIncidentInScope(this.orgScope.fromRequestUser(asUser), incident.id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** SG-1: open a case for the incident, or link it to an open case (`caseId`). */
   async openOrLinkSafeguardingCase(
     user: RequestUser,
@@ -472,10 +574,8 @@ export class IncidentsService {
     caseId: string | undefined,
     meta?: RequestAuditMeta,
   ) {
-    await this.orgScope.assertIncidentInScope(
-      this.orgScope.fromRequestUser(user),
-      id,
-    );
+    // Branch and privacy: a confidential incident can't be reached this way either (I-7).
+    await this.loadForManage(user, id);
     if (!this.safeguarding) {
       throw new BadRequestException(
         'The Safeguarding register is not available',
@@ -501,10 +601,7 @@ export class IncidentsService {
 
   /** SG-1: open cases this incident can be linked to (the same person's). */
   async safeguardingCasesForIncident(user: RequestUser, id: string) {
-    await this.orgScope.assertIncidentInScope(
-      this.orgScope.fromRequestUser(user),
-      id,
-    );
+    await this.loadForManage(user, id);
     if (!this.safeguarding) return { data: [] };
     return this.safeguarding.openCasesForIncident(user, id);
   }
@@ -848,13 +945,22 @@ export class IncidentsService {
     }
 
     const severity = dto.severity ?? IncidentSeverity.LOW;
-    // An allegation against a colleague must not be readable by every carer in the branch.
-    const allegedStaff =
-      (categoryDetails?.allegedPerson as { kind?: string } | undefined)
-        ?.kind === 'STAFF';
-    const privacyLevel = allegedStaff
-      ? IncidentPrivacyLevel.RESTRICTED
-      : (dto.privacyLevel ?? IncidentPrivacyLevel.NORMAL);
+    // I-7: chosen by someone allowed to, and never below what the settings give it (an allegation
+    // against a colleague must not be readable by every carer in the branch).
+    const chosenPrivacy = dto.privacyLevel ?? IncidentPrivacyLevel.NORMAL;
+    assertCanSetPrivacy(user, IncidentPrivacyLevel.NORMAL, chosenPrivacy);
+    const privacyLevel = higherPrivacy(
+      chosenPrivacy,
+      automaticPrivacyLevel(
+        {
+          categoryKey,
+          categoryDetails,
+          employeeIds: [dto.primaryEmployeeId, ...involved.employeeIds],
+          reporterEmployeeId: reporter.reporterEmployeeId,
+        },
+        await this.privacyRules(),
+      ),
+    );
     // Hospital outcome only applies when someone was affected (null = not known), and never
     // to a death (the death is the outcome) or a data breach.
     const outcomeApplies =
@@ -1183,10 +1289,7 @@ export class IncidentsService {
           subtypeId,
           severity: params.severity,
           // Privacy is never lowered by an edit.
-          privacyLevel:
-            existing.privacyLevel === IncidentPrivacyLevel.NORMAL
-              ? reg.privacyLevel
-              : existing.privacyLevel,
+          privacyLevel: higherPrivacy(existing.privacyLevel, reg.privacyLevel),
           occurredAt: reg.occurredAt,
           locationId: reg.locationId,
           locationKey: reg.locationKey,
@@ -1253,6 +1356,9 @@ export class IncidentsService {
         this.logger.warn(`Failed to update carer-app injuries for ${updated.referenceNumber}: ${e}`),
       );
     }
+    if (INCIDENT_PRIVACY_RANK[updated.privacyLevel] > INCIDENT_PRIVACY_RANK[existing.privacyLevel]) {
+      await this.afterPrivacyRaised(updated);
+    }
     await this.syncSafeguardingCase(incidentId, null);
     await this.syncCqcNotifications(incidentId, null);
     return updated;
@@ -1282,10 +1388,17 @@ export class IncidentsService {
       params.categoryDetails ?? null,
       { strict: false, today: dayKeyInTimeZone(now, timeZone) },
     );
-    const allegedKind = (details?.allegedPerson as { kind?: string } | undefined)?.kind;
     // A suspected colleague — or the carer isn't sure who — must not be readable by every carer.
-    const restricted =
-      categoryKey === 'SAFEGUARDING' && (allegedKind === 'STAFF' || allegedKind === 'UNKNOWN');
+    const privacyLevel = automaticPrivacyLevel(
+      {
+        categoryKey,
+        categoryDetails: details,
+        employeeIds: [params.primaryEmployeeId, ...(params.involvedEmployeeIds ?? [])],
+        reporterEmployeeId: params.employeeId,
+        unknownMayBeStaff: true,
+      },
+      await this.privacyRules(),
+    );
     const kinds = params.affectedPersonKinds ?? [];
     const outcomeApplies = kinds.length > 0 && !NO_HOSPITAL_OUTCOME_CATEGORIES.has(categoryKey);
     const outcome = (v?: boolean | null) => (outcomeApplies ? (v ?? null) : null);
@@ -1303,7 +1416,7 @@ export class IncidentsService {
       categoryDetails: details
         ? (details as Prisma.InputJsonObject)
         : (Prisma.DbNull as typeof Prisma.DbNull),
-      privacyLevel: restricted ? IncidentPrivacyLevel.RESTRICTED : IncidentPrivacyLevel.NORMAL,
+      privacyLevel,
       ambulanceAttended: outcome(params.ambulanceAttended),
       takenToAe: outcome(params.takenToAe),
       admittedToHospital: outcome(params.admittedToHospital),
@@ -2361,6 +2474,14 @@ export class IncidentsService {
     });
     if (!owner)
       throw new BadRequestException('Owner is not a valid active user');
+    if (
+      incident.privacyLevel !== IncidentPrivacyLevel.NORMAL &&
+      !(await this.userCanOpenIncident(dto.ownerId, incident))
+    ) {
+      throw new BadRequestException(
+        `This person cannot open ${INCIDENT_PRIVACY_LABELS[incident.privacyLevel].toLowerCase()} incidents. Choose someone who can, or change their role in Roles & permissions.`,
+      );
+    }
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const next = await tx.incident.update({
@@ -2589,13 +2710,33 @@ export class IncidentsService {
 
     if (errors.length) throw new BadRequestException(errors);
 
-    // An allegation against a colleague must not be readable by every carer in the branch.
-    const allegedStaff =
-      (categoryDetails?.allegedPerson as { kind?: string } | undefined)?.kind === 'STAFF';
-    const privacyLevel =
-      allegedStaff && incident.privacyLevel === IncidentPrivacyLevel.NORMAL
-        ? IncidentPrivacyLevel.RESTRICTED
-        : incident.privacyLevel;
+    // I-7: a chosen level (checked against what this user may set), or the settings when this
+    // correction brings the incident under them; otherwise the level stays.
+    if (dto.privacyLevel) assertCanSetPrivacy(user, incident.privacyLevel, dto.privacyLevel);
+    const rules = await this.privacyRules();
+    const privacyLevel = correctedPrivacyLevel({
+      current: incident.privacyLevel,
+      requested: dto.privacyLevel,
+      automaticBefore: automaticPrivacyLevel(
+        {
+          categoryKey: incident.category.key,
+          categoryDetails: incident.categoryDetails,
+          employeeIds: incident.involvedEmployeeIds,
+          reporterEmployeeId: incident.reporterEmployeeId,
+        },
+        rules,
+      ),
+      automaticAfter: automaticPrivacyLevel(
+        {
+          categoryKey: category.key,
+          categoryDetails,
+          employeeIds: involvedEmployeeIds,
+          reporterEmployeeId: incident.reporterEmployeeId,
+        },
+        rules,
+      ),
+      staffAllegation: isStaffAllegation({ categoryDetails }),
+    });
 
     const after: CorrectableIncidentState = {
       occurredAt: occurredAt.toISOString(),
@@ -2701,6 +2842,10 @@ export class IncidentsService {
       return next;
     });
 
+    const privacyNotes =
+      INCIDENT_PRIVACY_RANK[privacyLevel] > INCIDENT_PRIVACY_RANK[incident.privacyLevel]
+        ? await this.afterPrivacyRaised(updated)
+        : [];
     // A correction can make it a "Safeguarding Concern" incident.
     await this.syncSafeguardingCase(id, user.id);
     // ...or one CQC must be told about (I-1).
@@ -2708,7 +2853,7 @@ export class IncidentsService {
     return {
       message: `Corrected ${changes.length} field${changes.length === 1 ? '' : 's'}`,
       data: this.mapIncident(updated),
-      meta: { cqcNotifications: cqc },
+      meta: { cqcNotifications: cqc, privacyNotes },
     };
   }
 
@@ -3103,7 +3248,7 @@ export class IncidentsService {
         case 'severity':
           return INCIDENT_SEVERITY_LABELS[value as IncidentSeverity] ?? String(value);
         case 'privacyLevel':
-          return String(value).charAt(0) + String(value).slice(1).toLowerCase().replace(/_/g, ' ');
+          return INCIDENT_PRIVACY_LABELS[value as IncidentPrivacyLevel] ?? String(value);
         case 'primaryPersonName':
         case 'locationDetail':
           return String(value);
@@ -5735,23 +5880,7 @@ export class IncidentsService {
     const candidates = (await this.managerUserIds()).filter((uid) => uid !== excludeUserId);
     const allowed: string[] = [];
     for (const uid of candidates) {
-      const ctx = await this.users.getAuthContext(uid);
-      if (!ctx) continue;
-      const asUser: RequestUser = {
-        id: ctx.id,
-        email: ctx.email,
-        roles: ctx.roles,
-        permissions: ctx.permissions,
-        accountKind: ctx.accountKind,
-        assignedLocationIds: ctx.assignedLocationIds,
-      };
-      if (!this.canViewIncident(asUser, incident)) continue;
-      try {
-        await this.orgScope.assertIncidentInScope(this.orgScope.fromRequestUser(asUser), incident.id);
-      } catch {
-        continue;
-      }
-      allowed.push(uid);
+      if (await this.userCanOpenIncident(uid, incident)) allowed.push(uid);
     }
     return allowed;
   }
@@ -5759,7 +5888,16 @@ export class IncidentsService {
   private async managerUserIds(): Promise<string[]> {
     const roles = await this.prisma.role.findMany({
       where: {
-        systemKey: { in: [SYSTEM_ROLE.ADMIN, SYSTEM_ROLE.MANAGER, SYSTEM_ROLE.CARE_COORDINATOR, SYSTEM_ROLE.SUPER_ADMIN] },
+        // The Registered Manager is often the only one who may open a highly confidential one (I-7).
+        systemKey: {
+          in: [
+            SYSTEM_ROLE.ADMIN,
+            SYSTEM_ROLE.MANAGER,
+            SYSTEM_ROLE.REGISTERED_MANAGER,
+            SYSTEM_ROLE.CARE_COORDINATOR,
+            SYSTEM_ROLE.SUPER_ADMIN,
+          ],
+        },
         deletedAt: null,
       },
       select: { id: true },
@@ -5832,7 +5970,7 @@ export class IncidentsService {
       title: `${incident.category.label} reported — ${incident.referenceNumber}`,
       message: normal
         ? incidentSnippet(incident.description, 240) || 'A new incident has been reported.'
-        : 'A confidential incident has been reported. Open it to view the details.',
+        : CONFIDENTIAL_INCIDENT_MESSAGE,
       module: NotificationModule.SERVICE_CARE,
       severity: severityToNotify[incident.severity],
       recordType: 'Incident',

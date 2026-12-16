@@ -112,6 +112,25 @@ export class IncidentCareService {
     return incident;
   }
 
+  /**
+   * Adding evidence (injury, witness, file). The office user who reported the incident can add to it
+   * until the review starts, even when it was saved at a level they can't open (I-7: an allegation
+   * against staff made highly confidential): what they captured on the form must not be lost.
+   */
+  private async loadIncidentForAdding(user: RequestUser, incidentId: string) {
+    const own = await this.prisma.incident.findFirst({
+      where: {
+        id: incidentId,
+        createdById: user.id,
+        status: IncidentStatus.REPORTED,
+        deletedAt: null,
+      },
+      select: { id: true },
+    });
+    if (own) return;
+    await this.loadIncidentForEdit(user, incidentId);
+  }
+
   private requirePermission(user: RequestUser, permission: string) {
     if (!hasIncidentPermission(user, permission)) {
       throw new ForbiddenException('Insufficient permissions');
@@ -175,7 +194,7 @@ export class IncidentCareService {
     dto: CreateIncidentInjuryDto,
     meta?: RequestAuditMeta,
   ) {
-    await this.loadIncidentForEdit(user, incidentId);
+    await this.loadIncidentForAdding(user, incidentId);
     this.requirePermission(user, 'incidents.update');
     await this.assertServiceUser(dto.personServiceUserId);
     await this.assertEmployee(dto.personEmployeeId);
@@ -504,7 +523,7 @@ export class IncidentCareService {
     dto: CreateIncidentWitnessDto,
     meta?: RequestAuditMeta,
   ) {
-    await this.loadIncidentForEdit(user, incidentId);
+    await this.loadIncidentForAdding(user, incidentId);
     this.requirePermission(user, 'incidents.update');
     await this.assertServiceUser(dto.personServiceUserId);
     await this.assertEmployee(dto.personEmployeeId);
@@ -844,7 +863,7 @@ export class IncidentCareService {
       if (file) await fsp.unlink(file.path).catch(() => undefined);
     };
     try {
-      await this.loadIncidentForEdit(user, incidentId);
+      await this.loadIncidentForAdding(user, incidentId);
       this.requirePermission(user, 'incidents.update');
     } catch (e) {
       await discard();

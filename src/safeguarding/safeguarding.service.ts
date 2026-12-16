@@ -9,6 +9,7 @@ import {
   AuditEventType,
   CqcNotificationStatus,
   EcmMissedClassification,
+  IncidentPrivacyLevel,
   Prisma,
   SafeguardingCategory,
   SafeguardingReferralDecision,
@@ -49,11 +50,17 @@ import { CarePolicyService } from '../care-policies/care-policy.service';
 /** SG-1: event on a case when an incident is linked to it. */
 const INCIDENT_LINKED_EVENT = 'Incident linked';
 
+const incidentCasePrefix = (reference: string) => `From incident ${reference}`;
+/** I-7: what a case says about an incident its readers may not be able to open. */
+const confidentialCaseDescription = (reference: string) =>
+  `${incidentCasePrefix(reference)}. The incident is confidential: the details are on its record, for people who can open it.`;
+
 const INCIDENT_FOR_CASE_SELECT = {
   id: true,
   referenceNumber: true,
   description: true,
   severity: true,
+  privacyLevel: true,
   occurredAt: true,
   locationId: true,
   primaryServiceUserId: true,
@@ -848,7 +855,11 @@ export class SafeguardingService {
     const what = [incident.category?.label, incident.subtype?.label]
       .filter(Boolean)
       .join(' — ');
-    const description = `From incident ${incident.referenceNumber}${what ? ` (${what})` : ''}: ${incident.description}`;
+    // The register is read by more people than a confidential incident (I-7): the case points to it.
+    const description =
+      incident.privacyLevel === IncidentPrivacyLevel.NORMAL
+        ? `${incidentCasePrefix(incident.referenceNumber)}${what ? ` (${what})` : ''}: ${incident.description}`
+        : confidentialCaseDescription(incident.referenceNumber);
     const linkNote = `Incident ${incident.referenceNumber}${userId ? '' : ' (opened automatically)'}`;
 
     return this.prisma.$transaction(async (tx) => {
@@ -923,6 +934,50 @@ export class SafeguardingService {
       });
       return { id: created.id, referenceNumber, created: true };
     });
+  }
+
+  /**
+   * I-7: an incident became confidential after its case was opened. The text copied from it is
+   * replaced by a pointer. `hidden` false: the office wrote the case text itself, so it is left alone.
+   */
+  async hideConfidentialIncidentText(
+    incidentId: string,
+  ): Promise<{ referenceNumber: string; hidden: boolean } | null> {
+    const incident = await this.prisma.incident.findFirst({
+      where: { id: incidentId, deletedAt: null },
+      select: INCIDENT_FOR_CASE_SELECT,
+    });
+    if (!incident?.safeguardingCaseId || incident.privacyLevel === IncidentPrivacyLevel.NORMAL) {
+      return null;
+    }
+    const kase = await this.prisma.safeguardingCase.findFirst({
+      where: { id: incident.safeguardingCaseId, deletedAt: null },
+      select: { id: true, referenceNumber: true, description: true },
+    });
+    if (!kase) return null;
+    const pointer = confidentialCaseDescription(incident.referenceNumber);
+    if (kase.description === pointer) {
+      return { referenceNumber: kase.referenceNumber, hidden: true };
+    }
+    const copied =
+      kase.description.startsWith(incidentCasePrefix(incident.referenceNumber)) &&
+      kase.description.endsWith(incident.description);
+    if (!copied) return { referenceNumber: kase.referenceNumber, hidden: false };
+    await this.prisma.safeguardingCase.update({
+      where: { id: kase.id },
+      data: {
+        description: pointer,
+        events: {
+          create: [
+            {
+              action: 'Incident details hidden',
+              note: `Incident ${incident.referenceNumber} is now confidential`,
+            },
+          ],
+        },
+      },
+    });
+    return { referenceNumber: kase.referenceNumber, hidden: true };
   }
 
   /** SG-1: link an incident to a case already on the register (in the user's branches, not closed). */

@@ -18,6 +18,7 @@ describe('audit log: survey entries limited to people with results access', () =
   function setup(rowForId?: any) {
     const prisma: any = {
       survey: { findMany: jest.fn(async () => surveys), findFirst: jest.fn(async () => null), findUnique: jest.fn(async () => null) },
+      incident: { findMany: jest.fn(async () => []) },
       role: { findMany: jest.fn(async () => []) },
       surveyAlertOwnerRole: { findMany: jest.fn(async () => []) },
       auditLog: { count: jest.fn(), findMany: jest.fn(), findUnique: jest.fn(async () => rowForId) },

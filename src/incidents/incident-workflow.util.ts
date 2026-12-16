@@ -130,7 +130,7 @@ export const INCIDENT_SEVERITY_RANK: Record<IncidentSeverity, number> = {
 export const INCIDENT_PRIVACY_LABELS: Record<IncidentPrivacyLevel, string> = {
   NORMAL: 'Normal',
   RESTRICTED: 'Restricted',
-  HIGHLY_CONFIDENTIAL: 'Highly Confidential',
+  HIGHLY_CONFIDENTIAL: 'Highly confidential',
 };
 
 /** Rank used for privacy access checks (higher = needs more clearance). */
