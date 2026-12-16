@@ -494,7 +494,11 @@ export class IncidentsService {
       this.carePolicies.value<string>('INCIDENT_PRIVACY_STAFF_ALLEGATION'),
       this.carePolicies.value<string>('INCIDENT_PRIVACY_SAFEGUARDING_STAFF'),
     ]);
-    return { staffAllegation: level(allegation), safeguardingWithStaff: level(safeguarding) };
+    return {
+      // Never Normal: an allegation against staff is always at least Restricted.
+      staffAllegation: level(allegation),
+      safeguardingWithStaff: safeguarding === 'NORMAL' ? IncidentPrivacyLevel.NORMAL : level(safeguarding),
+    };
   }
 
   /**

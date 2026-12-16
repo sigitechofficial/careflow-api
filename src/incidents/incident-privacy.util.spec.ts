@@ -44,6 +44,20 @@ describe('incident privacy', () => {
       expect(automaticPrivacyLevel(about({}), highSafeguarding)).toBe('NORMAL');
     });
 
+    it('safeguarding incidents involving staff can stay Normal, but an allegation still wins', () => {
+      const normal = { staffAllegation: 'RESTRICTED', safeguardingWithStaff: 'NORMAL' } as const;
+      expect(automaticPrivacyLevel(about({ employeeIds: ['e1'] }), normal)).toBe('NORMAL');
+      const alleged = about({ employeeIds: ['e1'], categoryDetails: { allegedPerson: { kind: 'STAFF', employeeId: 'e1' } } });
+      expect(automaticPrivacyLevel(alleged, normal)).toBe('RESTRICTED');
+      expect(automaticPrivacyLevel(alleged, { ...normal, staffAllegation: 'HIGHLY_CONFIDENTIAL' })).toBe('HIGHLY_CONFIDENTIAL');
+    });
+
+    it('only the safeguarding setting offers Normal', () => {
+      const values = (key: string) => carePolicyRule(key)?.options?.map((o) => o.value);
+      expect(values('INCIDENT_PRIVACY_SAFEGUARDING_STAFF')).toEqual(['NORMAL', 'RESTRICTED', 'HIGHLY_CONFIDENTIAL']);
+      expect(values('INCIDENT_PRIVACY_STAFF_ALLEGATION')).toEqual(['RESTRICTED', 'HIGHLY_CONFIDENTIAL']);
+    });
+
     it('other incidents involving staff stay normal', () => {
       expect(automaticPrivacyLevel(about({ categoryKey: 'FALL', employeeIds: ['e1'] }), highSafeguarding)).toBe('NORMAL');
     });
