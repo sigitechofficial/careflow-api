@@ -24,7 +24,7 @@ import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { EmployeesService } from './employees.service';
 import { EmployeePortalAccountsService } from './employee-portal-accounts.service';
 import { EmployeeVisitsService } from './employee-visits.service';
-import { DeleteReasonDto } from '../common/dto/delete-reason.dto';
+import { DeleteReasonDto, LegacyDeleteReasonQueryDto, deleteReason } from '../common/dto/delete-reason.dto';
 import { EmployeeQueryDto } from './dto/employee-query.dto';
 import { EmployeeDocumentsRegistryQueryDto } from './dto/employee-documents-registry-query.dto';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
@@ -172,8 +172,9 @@ export class EmployeesController {
     @Param('id') id: string,
     @Req() req: Request,
     @Body() dto?: DeleteReasonDto,
+    @Query() legacy?: LegacyDeleteReasonQueryDto,
   ) {
-    return this.employeesService.softDelete(user.id, id, getRequestAuditMeta(req), dto?.reason);
+    return this.employeesService.softDelete(user.id, id, getRequestAuditMeta(req), deleteReason(dto, legacy));
   }
 
   @Patch(':id/status')

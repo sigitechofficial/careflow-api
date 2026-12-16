@@ -3,6 +3,7 @@ import { DataAccessType } from '@prisma/client';
 import { Observable, tap } from 'rxjs';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { withoutQuery } from '../common/utils/url-without-query.util';
 import type { InspectorDecision } from './inspector-access';
 
 /** One record view logged per inspector, service user and area in this window (a screen loads many parts at once). */
@@ -47,7 +48,7 @@ export class InspectorViewAuditInterceptor implements NestInterceptor {
         reason: `Temporary inspector ${name} viewed ${area ?? 'the record'}`,
         ipAddress: req.ip ?? null,
         userAgent: typeof req.headers?.['user-agent'] === 'string' ? (req.headers['user-agent'] as string) : null,
-        metadata: { temporaryInspectorId: user.id, username: user.username, area: area ?? 'record', path: req.originalUrl },
+        metadata: { temporaryInspectorId: user.id, username: user.username, area: area ?? 'record', path: withoutQuery(req.originalUrl) },
       })
       .catch((e: unknown) => this.logger.warn(`Inspector view audit failed: ${(e as Error)?.message ?? e}`));
   }
