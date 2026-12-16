@@ -12184,10 +12184,10 @@ model InvoiceDocument {
   id            String    @id @default(uuid()) @db.Uuid
   invoiceRunId  String    @db.Uuid
   serviceUserId String    @db.Uuid
-  /// Display number, e.g. INV-1001 — unique across the organisation.
-  invoiceNumber String    @unique
+  /// Display number, e.g. INV-1001 — unique across the organisation. Null until the run is approved (BL-4).
+  invoiceNumber String?   @unique
   /// Numeric sequence used to allocate invoiceNumber.
-  sequenceValue Int
+  sequenceValue Int?
   /// QBO-style invoice date (date the document was created / issued).
   invoiceDate   DateTime  @db.Date
   /// QBO-style due date = invoiceDate + payment term days.
