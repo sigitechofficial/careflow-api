@@ -6,6 +6,7 @@ import {
   type LatLng,
   type RouteLeg,
 } from '../billing/visit-travel-distance.util';
+import { loadTravelGapSettings, travelEstimateFigures } from '../billing/travel-gap-settings.store';
 
 /**
  * Driving distance and time between two map points, shared by the rota and visit billing.
@@ -85,6 +86,7 @@ export class DrivingTravelService {
 
     const missing = [...toLookUp.entries()].filter(([key]) => !found.has(key));
     const apiKey = this.apiKey();
+    const figures = missing.length ? travelEstimateFigures(await loadTravelGapSettings(this.prisma)) : undefined;
     await forEachLimited(missing, MAX_PARALLEL_GOOGLE_CALLS, async ([key, p]) => {
       let leg: RouteLeg | null = null;
       if (apiKey) {
@@ -95,7 +97,7 @@ export class DrivingTravelService {
         }
         if (leg) await this.save(p, leg);
       }
-      found.set(key, leg ?? estimateRoute(p.from, p.to));
+      found.set(key, leg ?? estimateRoute(p.from, p.to, figures));
     });
 
     return pairs.map((p) => found.get(pairKey(p)) ?? null);

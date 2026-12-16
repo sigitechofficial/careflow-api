@@ -38,21 +38,14 @@ export const COMING_SOON_GENERAL_SETTINGS = [
   'incidentTypeSettings',
   'incidentWhoInformedSettings',
   // Wave 3: rota and dom care.
-  'domFutureVisitsDays',
-  'travelAverageSpeedMph',
-  'travelRoadFactor',
+  // Floor, ward, zone or unit: for shifts in a care home, which needs the shift rota.
   'allocateEmployeeBy',
-  'domLateVisitZoneAlerts',
-  'domEmailTomorrowsSchedule',
   'domAppShowHoursBefore',
   'domShowServiceUserName',
   'domShowWeeklyHours',
   'domDownloadAllServiceUsers',
-  'domShowAllEmployeesAcrossZones',
   'domWorkPatternCycles',
   'domCareShiftDefinitions',
-  'domTextAlertsSentThisMonth',
-  'domTextAlertsSentLastMonth',
   // Wave 4: workforce.
   'mandateComplianceForNewEmployees',
   'complianceApprovalForNewEmployee',
@@ -129,8 +122,15 @@ export const GENERAL_SETTINGS_USED_BY_OFFICE_SCREENS: Partial<
   domShowBlockedCarersInSchedule: 'Schedule: whether carers blocked for a visit are listed',
 };
 
-/** Bookkeeping columns, not settings. */
-export const GENERAL_SETTINGS_META_COLUMNS = ['id', 'createdAt', 'updatedAt', 'updatedById'] as const;
+/** Bookkeeping columns, not settings. The two text counters were never counted and are no longer shown. */
+export const GENERAL_SETTINGS_META_COLUMNS = [
+  'id',
+  'createdAt',
+  'updatedAt',
+  'updatedById',
+  'domTextAlertsSentThisMonth',
+  'domTextAlertsSentLastMonth',
+] as const;
 
 const COMING_SOON = new Set<string>(COMING_SOON_GENERAL_SETTINGS);
 

@@ -15,6 +15,7 @@ import {
   type InterVisitWindow,
   type TravelPayBasis,
 } from './pay-inter-visit-travel.util';
+import { BUILT_IN_ESTIMATE, mphToKmh, type TravelEstimateFigures } from './visit-travel-distance.util';
 
 type Db = PrismaService | Prisma.TransactionClient;
 
@@ -29,6 +30,10 @@ export type TravelGapSettings = {
   breakGapMinutes: number;
   /** Gaps from this are treated as the carer going home (not paid). */
   wentHomeGapMinutes: number;
+  /** Estimate journeys with the speed and road factor below; false = the built-in figures. */
+  useOwnEstimate: boolean;
+  averageSpeedMph: number;
+  roadFactor: number;
 };
 
 export const DEFAULT_TRAVEL_GAP_SETTINGS: TravelGapSettings = {
@@ -37,6 +42,9 @@ export const DEFAULT_TRAVEL_GAP_SETTINGS: TravelGapSettings = {
   waitingGapMinutes: DEFAULT_SHORT_GAP_MINUTES,
   breakGapMinutes: DEFAULT_LONG_BREAK_MINUTES,
   wentHomeGapMinutes: DEFAULT_MAX_AUTO_TRAVEL_GAP_MINUTES,
+  useOwnEstimate: false,
+  averageSpeedMph: 20,
+  roadFactor: 1.3,
 };
 
 /** Longest gap the limits may cover (12 hours, the same cap as a recorded travel interval). */
@@ -50,6 +58,9 @@ export async function loadTravelGapSettings(db: Db): Promise<TravelGapSettings> 
       travelWaitingGapMinutes: true,
       travelBreakGapMinutes: true,
       travelWentHomeGapMinutes: true,
+      travelUseOwnEstimate: true,
+      travelAverageSpeedMph: true,
+      travelRoadFactor: true,
     },
   });
   if (!row) return DEFAULT_TRAVEL_GAP_SETTINGS;
@@ -61,7 +72,15 @@ export async function loadTravelGapSettings(db: Db): Promise<TravelGapSettings> 
     waitingGapMinutes: row.travelWaitingGapMinutes,
     breakGapMinutes: row.travelBreakGapMinutes,
     wentHomeGapMinutes: row.travelWentHomeGapMinutes,
+    useOwnEstimate: row.travelUseOwnEstimate ?? false,
+    averageSpeedMph: row.travelAverageSpeedMph ?? DEFAULT_TRAVEL_GAP_SETTINGS.averageSpeedMph,
+    roadFactor: Number(row.travelRoadFactor ?? DEFAULT_TRAVEL_GAP_SETTINGS.roadFactor),
   };
+}
+
+/** The figures a journey is estimated with when Google gives no route. */
+export function travelEstimateFigures(s: TravelGapSettings): TravelEstimateFigures {
+  return s.useOwnEstimate ? { roadFactor: s.roadFactor, speedKmh: mphToKmh(s.averageSpeedMph) } : BUILT_IN_ESTIMATE;
 }
 
 /** The settings as options for `detectInterVisitTravel`. */
@@ -106,6 +125,12 @@ export function assertValidTravelGapSettings(s: TravelGapSettings): void {
   const values = [s.waitingGapMinutes, s.breakGapMinutes, s.wentHomeGapMinutes];
   if (values.some((v) => !Number.isInteger(v) || v < 1 || v > MAX_TRAVEL_GAP_MINUTES)) {
     throw new BadRequestException(`Each limit must be a whole number of minutes from 1 to ${MAX_TRAVEL_GAP_MINUTES}`);
+  }
+  if (!Number.isInteger(s.averageSpeedMph) || s.averageSpeedMph < 5 || s.averageSpeedMph > 70) {
+    throw new BadRequestException('The average speed must be a whole number from 5 to 70 mph');
+  }
+  if (!(s.roadFactor >= 1 && s.roadFactor <= 3)) {
+    throw new BadRequestException('The road factor must be from 1 to 3');
   }
   if (s.waitingGapMinutes >= s.breakGapMinutes) {
     throw new BadRequestException('The waiting time limit must be shorter than the break limit');

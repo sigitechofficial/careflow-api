@@ -166,6 +166,7 @@ describe('job catalogue', () => {
         ['sos-escalation', '0 * * * * *'],
         ['office-alert-digest', '0 50 * * * *'],
         ['care-chart-checks', '0 10 * * * *'],
+        ['tomorrow-schedule-email', '0 55 * * * *'],
       ],
     );
   });

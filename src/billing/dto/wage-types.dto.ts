@@ -4,6 +4,7 @@ import {
   IsDateString,
   IsIn,
   IsInt,
+  IsNumber,
   IsObject,
   IsOptional,
   IsString,
@@ -114,6 +115,21 @@ export class SetTravelGapSettingsDto {
   @ApiProperty({ description: 'Gaps from this many minutes are treated as the carer going home' })
   @IsInt()
   wentHomeGapMinutes!: number;
+
+  @ApiPropertyOptional({ description: 'Estimate journeys with the speed and road factor below (false = the built-in figures). Left out = unchanged.' })
+  @IsOptional()
+  @IsBoolean()
+  useOwnEstimate?: boolean;
+
+  @ApiPropertyOptional({ minimum: 5, maximum: 70 })
+  @IsOptional()
+  @IsInt()
+  averageSpeedMph?: number;
+
+  @ApiPropertyOptional({ minimum: 1, maximum: 3, description: 'Straight-line distance × this = road distance' })
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  roadFactor?: number;
 
   @ApiProperty({ description: 'Who decided this and why (kept in the audit log)' })
   @IsString()

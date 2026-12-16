@@ -79,7 +79,7 @@ describe('General settings status (SET-2 guard)', () => {
     const status = generalSettingsFieldStatus();
     expect(Object.keys(status).sort()).toEqual([...columns].sort());
     expect(Object.values(status).filter((s) => s === 'COMING_SOON')).toHaveLength(comingSoon.size);
-    expect(status.travelRoadFactor).toBe('COMING_SOON');
+    expect(status.domWorkPatternCycles).toBe('COMING_SOON');
     expect(status.timezone).toBe('LIVE');
   });
 });

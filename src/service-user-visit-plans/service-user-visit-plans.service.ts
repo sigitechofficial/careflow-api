@@ -162,6 +162,9 @@ import type {
 import { hoursAboveQuote, quotedWeeklyHours } from '../crm/quotations/quoted-hours.util';
 import { utcDayIso, visitPlanActivationStart, visitPlanCareStartsOn } from './visit-plan-care-start.util';
 import { personEnquiryOrder } from '../crm/person-enquiry.util';
+import { compareCarers, type CarerOrderFigures } from './carer-picker-order.util';
+import type { CarerPickerOrder } from '../organisation-general-settings/carer-picker-order';
+import { haversineKm, latLngOf } from '../billing/visit-travel-distance.util';
 
 const planInclude = {
   // Care starts on the later of the plan start and the person's Service Start Date.
@@ -754,12 +757,31 @@ export class ServiceUserVisitPlansService {
     const includeIds = [...new Set((dto.includeEmployeeIds ?? []).filter((id) => id.trim()))];
     const knownIds = new Set(baseEmployees.map((row) => row.id));
     const missingIds = includeIds.filter((id) => !knownIds.has(id));
-    const extraEmployees = missingIds.length
+    const listSettings = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { domShowAllEmployeesAcrossZones: true, carerPickerOrder: true },
+    });
+    const namedEmployees = missingIds.length
       ? await this.prisma.employee.findMany({
           where: { id: { in: missingIds }, deletedAt: null, isActive: true },
           include: employeeInclude,
         })
       : [];
+    // SET-2 "Show carers from all branches": the person's own branches first, then everyone else, marked as such.
+    const everyBranch =
+      !forBranch && employmentLocationWhere && listSettings?.domShowAllEmployeesAcrossZones
+        ? await this.prisma.employee.findMany({
+            where: {
+              id: { notIn: [...knownIds, ...namedEmployees.map((e) => e.id)] },
+              deletedAt: null,
+              isActive: true,
+            },
+            include: employeeInclude,
+            orderBy: { createdAt: 'asc' },
+            take: 200,
+          })
+        : [];
+    const everyBranchIds = new Set(everyBranch.map((e) => e.id));
+    const extraEmployees = [...namedEmployees, ...everyBranch];
     const employees = [...baseEmployees, ...extraEmployees];
     // S-2: carers asked for by name may work in other branches; the rota board says so before they are chosen.
     const otherBranchIds = new Set<string>();
@@ -1056,6 +1078,7 @@ export class ServiceUserVisitPlansService {
       const warnings: string[] = [];
       if (isBlocked) warnings.push('Blocked for this service user');
       if (isPreferred) warnings.push('Preferred carer');
+      if (everyBranchIds.has(emp.id)) warnings.push('Works in another branch');
       if (hasRotaConflict) {
         warnings.push(CARER_ROTA_CONFLICT_MESSAGE);
       }
@@ -1196,13 +1219,8 @@ export class ServiceUserVisitPlansService {
       });
     }
 
-    const fitOrder = { good: 0, partial: 1, poor: 2 };
-    candidates.sort((a, b) => {
-      if (a.isPreferred !== b.isPreferred) return a.isPreferred ? -1 : 1;
-      const fo = fitOrder[a.fit] - fitOrder[b.fit];
-      if (fo !== 0) return fo;
-      return a.displayName.localeCompare(b.displayName);
-    });
+    const order = (listSettings?.carerPickerOrder ?? 'NAME') as CarerPickerOrder;
+    candidates.sort(compareCarers(order, await this.carerOrderFigures(order, serviceUserId, employees)));
 
     return {
       data: {
@@ -1215,6 +1233,53 @@ export class ServiceUserVisitPlansService {
         serviceUserLocationIds,
       },
     };
+  }
+
+  /** What the carer list order chosen in General settings needs: visits to the person in 90 days, or km from home. */
+  private async carerOrderFigures(
+    order: CarerPickerOrder,
+    serviceUserId: string,
+    employees: Array<{
+      id: string;
+      personalDetail: { latitude: Prisma.Decimal | null; longitude: Prisma.Decimal | null } | null;
+    }>,
+  ): Promise<CarerOrderFigures> {
+    if (!serviceUserId || !employees.length) return {};
+    if (order === 'CONTINUITY') {
+      const rows = await this.prisma.jobAllocation.groupBy({
+        by: ['employeeId'],
+        where: {
+          employeeId: { in: employees.map((e) => e.id) },
+          deletedAt: null,
+          isActive: true,
+          scheduledJob: {
+            serviceUserId,
+            deletedAt: null,
+            status: { in: [ScheduledJobStatus.COMPLETED, ScheduledJobStatus.PARTIALLY_COMPLETED] },
+            scheduledStartDateTime: { gte: new Date(Date.now() - 90 * 86_400_000) },
+          },
+        },
+        _count: { _all: true },
+      });
+      return { visitsToPerson: new Map(rows.map((r) => [r.employeeId, r._count._all])) };
+    }
+    if (order === 'DISTANCE') {
+      const address = await this.prisma.serviceUserAddress.findFirst({
+        where: { serviceUserId, deletedAt: null },
+        select: { latitude: true, longitude: true },
+      });
+      const home = latLngOf(address?.latitude, address?.longitude);
+      if (!home) return {};
+      return {
+        kmFromHome: new Map(
+          employees.flatMap((e) => {
+            const from = latLngOf(e.personalDetail?.latitude, e.personalDetail?.longitude);
+            return from ? [[e.id, haversineKm(from, home)] as [string, number]] : [];
+          }),
+        ),
+      };
+    }
+    return {};
   }
 
   /**

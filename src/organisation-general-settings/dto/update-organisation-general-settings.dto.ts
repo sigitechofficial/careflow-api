@@ -34,6 +34,7 @@ import { ReviewSettingsDto } from './review-settings.dto';
 import { ORGANISATION_TIMEZONES } from '../organisation-timezone';
 import { BANK_HOLIDAY_REGIONS } from '../../billing/bank-holiday-regions.util';
 import { ALL_SYSTEM_ROLE_KEYS } from '../../common/auth/system-roles';
+import { CARER_PICKER_ORDERS, type CarerPickerOrder } from '../carer-picker-order';
 
 const TIME_DISPLAY_FORMATS = ['HH_XX', 'HH_MM'] as const;
 const DATE_DISPLAY_FORMATS = ['DD_MM_YYYY', 'MM_DD_YYYY', 'YYYY_MM_DD'] as const;
@@ -394,6 +395,16 @@ export class UpdateOrganisationGeneralSettingsDto {
   @IsOptional()
   @IsBoolean()
   domShowAllEmployeesAcrossZones?: boolean;
+
+  @ApiPropertyOptional({ enum: CARER_PICKER_ORDERS, description: 'How carers who fit a visit equally well are ordered' })
+  @IsOptional()
+  @IsIn(CARER_PICKER_ORDERS)
+  carerPickerOrder?: CarerPickerOrder;
+
+  @ApiPropertyOptional({ description: 'Also alert the people chosen for each branch about late visits' })
+  @IsOptional()
+  @IsBoolean()
+  domLateVisitZoneAlertsEnabled?: boolean;
 
   @ApiPropertyOptional()
   @IsOptional()

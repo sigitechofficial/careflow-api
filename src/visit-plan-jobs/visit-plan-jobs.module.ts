@@ -15,6 +15,7 @@ import { VisitStartReminderJob } from '../visit-attendance/visit-start-reminder.
 import { ServiceUserHoursModule } from '../service-user-hours/service-user-hours.module';
 import { ServiceUserCalendarModule } from '../service-user-calendar/service-user-calendar.module';
 import { OfficeRemindersJob } from '../notifications/office-reminders.job';
+import { TomorrowScheduleEmailJob } from '../visit-attendance/tomorrow-schedule-email.job';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { OfficeRemindersJob } from '../notifications/office-reminders.job';
     VisitPlanScheduledEndJob,
     VisitPlanRollingRotaJob,
     LateVisitAlertJob,
+    TomorrowScheduleEmailJob,
     // A6: stateless (Prisma, mail, texts); provided here to avoid importing all of ECM.
     OfficeAlertDeliveryService,
     VisitStartReminderJob,

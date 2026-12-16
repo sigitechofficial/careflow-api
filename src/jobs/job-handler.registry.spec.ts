@@ -33,6 +33,7 @@ import { SosEscalationJob } from '../ecm/sos-escalation.job';
 import { OfficeAlertDigestJob } from '../ecm/office-alert-digest.job';
 import { CareChartChecksJob } from '../service-user-observations/care-chart-checks.job';
 import { jobSuccess } from './job-run.types';
+import { TomorrowScheduleEmailJob } from '../visit-attendance/tomorrow-schedule-email.job';
 
 @Injectable()
 class FakeLateAlertJob {
@@ -94,6 +95,7 @@ describe('job classes', () => {
       SosEscalationJob,
       OfficeAlertDigestJob,
       CareChartChecksJob,
+      TomorrowScheduleEmailJob,
     ];
     const found: string[] = [];
     for (const cls of classes) {

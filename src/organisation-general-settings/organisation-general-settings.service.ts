@@ -161,6 +161,8 @@ type SettingsRow = {
   domGeofenceDistanceMeters: number;
   domWorkPatternCycles: number;
   domShowAllEmployeesAcrossZones: boolean;
+  carerPickerOrder: string;
+  domLateVisitZoneAlertsEnabled: boolean;
   domEmailTomorrowsSchedule: boolean;
   domAppShowHoursBefore: number;
   domRestrictJobOutsideGeofence: boolean;
@@ -196,8 +198,6 @@ type SettingsRow = {
   domLateVisitAlertEmail: boolean;
   domLateVisitAlertText: boolean;
   domLateVisitAlertNotification: boolean;
-  domTextAlertsSentThisMonth: number;
-  domTextAlertsSentLastMonth: number;
   domLateVisitZoneAlerts: unknown;
   domCareShiftDefinitions: unknown;
   domCareAllocationRules: unknown;
@@ -280,6 +280,8 @@ const ACCESS_AUDITED_COLUMNS = [
   'preventCarerWebLogin',
   'restrictCarerToAllocatedServiceUsers',
   'carerPeopleLookaheadDays',
+  'domFutureVisitsDays',
+  'domShowAllEmployeesAcrossZones',
   'criticalLockdownWebAccess',
   'criticalLockdownCareAppAccess',
   'criticalLockdownWebRoles',
@@ -371,6 +373,8 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     domGeofenceDistanceMeters: row.domGeofenceDistanceMeters,
     domWorkPatternCycles: row.domWorkPatternCycles,
     domShowAllEmployeesAcrossZones: row.domShowAllEmployeesAcrossZones,
+    carerPickerOrder: row.carerPickerOrder,
+    domLateVisitZoneAlertsEnabled: row.domLateVisitZoneAlertsEnabled,
     domEmailTomorrowsSchedule: row.domEmailTomorrowsSchedule,
     domAppShowHoursBefore: row.domAppShowHoursBefore,
     domRestrictJobOutsideGeofence: row.domRestrictJobOutsideGeofence,
@@ -406,8 +410,6 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     domLateVisitAlertEmail: row.domLateVisitAlertEmail,
     domLateVisitAlertText: row.domLateVisitAlertText,
     domLateVisitAlertNotification: row.domLateVisitAlertNotification,
-    domTextAlertsSentThisMonth: row.domTextAlertsSentThisMonth,
-    domTextAlertsSentLastMonth: row.domTextAlertsSentLastMonth,
     domLateVisitZoneAlerts: parseDomLateVisitZoneAlerts(
       row.domLateVisitZoneAlerts as Parameters<typeof parseDomLateVisitZoneAlerts>[0],
       lateVisitBranches,
@@ -528,6 +530,8 @@ function buildUpdateData(
   set('domGeofenceDistanceMeters', dto.domGeofenceDistanceMeters);
   set('domWorkPatternCycles', dto.domWorkPatternCycles);
   set('domShowAllEmployeesAcrossZones', dto.domShowAllEmployeesAcrossZones);
+  set('carerPickerOrder', dto.carerPickerOrder);
+  set('domLateVisitZoneAlertsEnabled', dto.domLateVisitZoneAlertsEnabled);
   set('domEmailTomorrowsSchedule', dto.domEmailTomorrowsSchedule);
   set('domAppShowHoursBefore', dto.domAppShowHoursBefore);
   set('domRestrictJobOutsideGeofence', dto.domRestrictJobOutsideGeofence);

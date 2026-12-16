@@ -29,6 +29,7 @@ export const JOB_NAMES = [
   'sos-escalation',
   'office-alert-digest',
   'care-chart-checks',
+  'tomorrow-schedule-email',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -354,6 +355,17 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
       'Hourly: clients below their daily fluid target after the check hour (FLUID_DAILY_TARGET_ML, FLUID_BELOW_TARGET_CHECK_HOUR), and bowels not opened for BOWEL_NOT_OPENED_DAYS. Each alert once per day / per run of days (D41).',
     trigger: 'function',
     schedule: { cron: '10 * * * *', human: 'Hourly at :10' },
+    expectedIntervalMinutes: 60,
+    period: { kind: 'minutes', minutes: 60 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'tomorrow-schedule-email',
+    label: 'Tomorrow’s visits by email',
+    description:
+      'Hourly check; at 18:00 (organisation time) emails each carer their visits for the next day, when “Email carers tomorrow’s visits” is on in General settings (SET-2).',
+    trigger: 'function',
+    schedule: { cron: '55 * * * *', human: 'Hourly at :55 (sends in the 18:00 hour, organisation time)' },
     expectedIntervalMinutes: 60,
     period: { kind: 'minutes', minutes: 60 },
     retentionDays: MINUTE_JOB_RETENTION_DAYS,

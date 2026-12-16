@@ -50,11 +50,19 @@ export function travelOfLeg(leg: RouteLeg): TravelBetween {
   };
 }
 
+/** What an estimate is worked out with. */
+export type TravelEstimateFigures = { roadFactor: number; speedKmh: number };
+export const BUILT_IN_ESTIMATE: TravelEstimateFigures = {
+  roadFactor: ROAD_DISTANCE_FACTOR,
+  speedKmh: AVERAGE_DRIVING_SPEED_KMH,
+};
+export const mphToKmh = (mph: number) => mph * KM_PER_MILE;
+
 /** Road km and driving minutes estimated from the coordinates; null when they are the same place. */
-export function estimateRoute(from: LatLng, to: LatLng): RouteLeg | null {
-  const km = haversineKm(from, to) * ROAD_DISTANCE_FACTOR;
+export function estimateRoute(from: LatLng, to: LatLng, figures = BUILT_IN_ESTIMATE): RouteLeg | null {
+  const km = haversineKm(from, to) * figures.roadFactor;
   if (!(km > 0)) return null;
-  return { km, minutes: (km / AVERAGE_DRIVING_SPEED_KMH) * 60, source: 'ESTIMATE' };
+  return { km, minutes: (km / figures.speedKmh) * 60, source: 'ESTIMATE' };
 }
 
 /** Road miles (1 decimal) and driving minutes from one home to another; null when they are the same place. */

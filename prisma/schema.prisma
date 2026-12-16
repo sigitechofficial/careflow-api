@@ -1112,6 +1112,8 @@ model OrganisationGeneralSettings {
   travelAverageSpeedMph                Int                        @default(20)
   /// Travel between visits (DISTANCE): straight-line miles × this, as roads are not straight.
   travelRoadFactor                     Decimal                    @default(1.3) @db.Decimal(4, 2)
+  /// SET-2: estimate journeys with the two figures above; off = the built-in ones (28 km/h, × 1.35).
+  travelUseOwnEstimate                 Boolean                    @default(false)
   /// Travel between visits: gaps up to this many minutes are paid as waiting time.
   travelWaitingGapMinutes              Int                        @default(15)
   /// Travel between visits: gaps from this many minutes between visits to the same service user are a break (not paid).
@@ -1168,7 +1170,12 @@ model OrganisationGeneralSettings {
   domGlobalToleranceMinutes            Int                        @default(30)
   domGeofenceDistanceMeters            Int                        @default(100)
   domWorkPatternCycles                 Int                        @default(2)
-  domShowAllEmployeesAcrossZones       Boolean                    @default(true)
+  /// SET-2: list carers from every branch when choosing a carer (off = the person's own branches).
+  domShowAllEmployeesAcrossZones       Boolean                    @default(false)
+  /// SET-2: how carers who fit a visit equally well are ordered: NAME, FREE_HOURS, CONTINUITY or DISTANCE.
+  carerPickerOrder                     String                     @default("NAME") @db.VarChar(20)
+  /// SET-2: also alert the people chosen for each branch in domLateVisitZoneAlerts.
+  domLateVisitZoneAlertsEnabled        Boolean                    @default(false)
   domEmailTomorrowsSchedule            Boolean                    @default(false)
   domAppShowHoursBefore                Int                        @default(48)
   domRestrictJobOutsideGeofence        Boolean                    @default(true)
@@ -1180,7 +1187,8 @@ model OrganisationGeneralSettings {
   domCheckInQrEnabled                  Boolean                    @default(false)
   domGeofenceToleranceMeters           Int                        @default(150)
   domDownloadAllServiceUsers           Boolean                    @default(false)
-  domFutureVisitsDays                  Int                        @default(14)
+  /// SET-2: how many days ahead the Care app shows visits. 0 = no limit.
+  domFutureVisitsDays                  Int                        @default(0)
   domAutoExtendRotaEnabled             Boolean                    @default(true)
   /// Visit cancellation policy: emergency hospital admission is never charged to the service user.
   domCancellationHospitalExemption     Boolean                    @default(true)
