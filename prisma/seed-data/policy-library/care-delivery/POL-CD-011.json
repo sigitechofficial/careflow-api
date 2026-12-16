@@ -32,6 +32,9 @@
     "MEDICATION",
     "TRAINING"
   ],
+  "incidentCategories": [
+    "DEATH"
+  ],
   "relatedReferences": [
     "POL-CD-012",
     "POL-CD-004",

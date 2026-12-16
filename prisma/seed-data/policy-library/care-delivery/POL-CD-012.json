@@ -32,6 +32,9 @@
     "INCIDENT",
     "TRAINING"
   ],
+  "incidentCategories": [
+    "DEATH"
+  ],
   "relatedReferences": [
     "POL-CD-011",
     "POL-HS-008",
