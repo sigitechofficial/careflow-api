@@ -22,6 +22,7 @@ import {
   kindConfigNumber,
 } from './notification-kinds';
 import { OnCallCoverService } from '../on-call/on-call-cover.service';
+import { IncidentActionOverdueService } from '../incidents/incident-action-overdue.service';
 import { SYSTEM_ROLE } from '../common/auth/system-roles';
 import { clientDisplayName } from './visit-alert-text.util';
 import { assessVisitCoverage } from '../medication-schedules/medication-visit-coverage.util';
@@ -52,6 +53,7 @@ const CQC_SUBJECT = 'CqcNotification';
  * - client calendar reminders at their reminder time;
  * - "Visit has no carer" a set time before an unallocated visit (Settings › Alerts, default 24 hours),
  *   so the problem is seen before it turns into a "potential missed visit";
+ * - incident actions past their due date, when the organisation switched that alert on (SET-2);
  * - CQC statutory notifications coming due (default 6 hours before) and overdue, until submitted.
  */
 @Injectable()
@@ -65,6 +67,7 @@ export class OfficeRemindersJob {
     @Optional() private readonly calendar?: ServiceUserCalendarNotificationHook,
     @Optional() private readonly jobRunner?: JobRunner,
     @Optional() private readonly onCallCover?: OnCallCoverService,
+    @Optional() private readonly incidentActions?: IncidentActionOverdueService,
   ) {}
 
   @Cron('*/5 * * * *', { timeZone: 'UTC' })
@@ -99,7 +102,12 @@ export class OfficeRemindersJob {
             return null;
           })
         : null;
-    return jobSuccess({ calendar, unallocated, cqc, doseCoverage, onCallGaps });
+    const incidentActions =
+      (await this.incidentActions?.run(now).catch((e) => {
+        this.logger.warn(`Overdue incident action alerts failed: ${String(e)}`);
+        return null;
+      })) ?? null;
+    return jobSuccess({ calendar, unallocated, cqc, doseCoverage, onCallGaps, incidentActions });
   }
 
   /** Visits starting soon with nobody allocated: one alert per visit and start time, to its branch's office. */

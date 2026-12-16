@@ -109,6 +109,9 @@ describe('secret column coverage (schema guard)', () => {
     'ServiceUserCarePlanDraft.approvalContentHash': 'content fingerprint of a care plan draft, not a credential',
     'SurveyLinkRate.linkHash': 'one-way hash of a shared survey link, used only as a per-minute rate-limit key; never returned by any API',
     'CqcFrameworkVersion.contentHash': 'content fingerprint of a CQC framework version, not a credential',
+    'ApprovalRequest.snapshotHash': 'fingerprint of the values sent for approval, to notice a change before the decision; the list never returns it',
+    'CqcMockInspectionTemplate.contentHash': 'fingerprint of a ready-made mock inspection, so the seed knows when to add a new version',
+    'QualityAuditTemplate.contentHash': 'fingerprint of a ready-made audit, so the seed knows when to add a new version',
     'SurveyBenchmarkContribution.contributorHash': 'one-way hash identifying a contributing organisation in pooled benchmarks (so a resend replaces its own row), not a credential',
   };
 

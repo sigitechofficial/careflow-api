@@ -1724,6 +1724,49 @@ const incidentSafeguardingCase = choiceRule(
   'Choose what happens to a safeguarding incident.',
 );
 
+/** I-7: the privacy level an incident about staff starts with. */
+export const INCIDENT_STAFF_PRIVACY_OPTIONS: CarePolicyOption[] = [
+  { value: 'RESTRICTED', label: 'Restricted' },
+  { value: 'HIGHLY_CONFIDENTIAL', label: 'Highly confidential' },
+];
+
+/** Safeguarding incidents that only involve staff may also stay Normal; an allegation never may. */
+export const INCIDENT_SAFEGUARDING_STAFF_PRIVACY_OPTIONS: CarePolicyOption[] = [
+  { value: 'NORMAL', label: 'Normal (no automatic restriction)' },
+  ...INCIDENT_STAFF_PRIVACY_OPTIONS,
+];
+
+const INCIDENT_PRIVACY_NOTE =
+  'Who can open each level is set by role in Roles & permissions (highly confidential: the Registered Manager and admins by default). Applies to new incidents; existing ones keep their level.';
+
+const incidentPrivacyStaffAllegation = choiceRule(
+  {
+    key: 'INCIDENT_PRIVACY_STAFF_ALLEGATION',
+    group: 'INCIDENTS',
+    label: 'Allegations against staff are',
+    description: `An incident that names a staff member as the person alleged to have caused harm (or, from the carer app, when the carer is not sure who). ${INCIDENT_PRIVACY_NOTE}`,
+    levels: ['ORGANISATION'],
+    default: 'RESTRICTED',
+    decision: 'I-7 (admin findings, 15 Dec 2026)',
+    options: INCIDENT_STAFF_PRIVACY_OPTIONS,
+  },
+  'Choose a privacy level.',
+);
+
+const incidentPrivacySafeguardingStaff = choiceRule(
+  {
+    key: 'INCIDENT_PRIVACY_SAFEGUARDING_STAFF',
+    group: 'INCIDENTS',
+    label: 'Safeguarding incidents involving staff are',
+    description: `A "Safeguarding Concern" incident where a staff member is affected or involved (the person reporting it does not count). Restricted: Care Coordinators, senior carers and anyone else whose role cannot view confidential incidents will not see it. Highly confidential: managers and branch admins whose role cannot view highly confidential incidents will not see it either. Normal: everyone who can see incidents in the branch sees it. If a staff member is the person alleged to have caused harm, it is never lower than "Allegations against staff are". ${INCIDENT_PRIVACY_NOTE}`,
+    levels: ['ORGANISATION'],
+    default: 'RESTRICTED',
+    decision: 'I-7 (admin findings, 15 Dec 2026)',
+    options: INCIDENT_SAFEGUARDING_STAFF_PRIVACY_OPTIONS,
+  },
+  'Choose a privacy level.',
+);
+
 /** SG-2: what must be filled in to raise a safeguarding concern (register form and missed visits). */
 export const SAFEGUARDING_RAISE_REQUIRED_OPTIONS: CarePolicyOption[] = [
   {
@@ -2069,6 +2112,8 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
   incidentSafeguardingCase,
+  incidentPrivacyStaffAllegation,
+  incidentPrivacySafeguardingStaff,
   safeguardingRaiseRequired,
   serviceUserLeftCareVisits,
   unsyncedReminder,

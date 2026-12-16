@@ -670,6 +670,7 @@ async function main() {
     'incidents.delete',
     'incidents.view_confidential',
     'incidents.view_highly_confidential',
+    'incidents.set_privacy',
     'incidents.view_analytics',
     'incidents.manage_settings',
     // Complaints & compliments
@@ -810,6 +811,8 @@ async function main() {
     'incidents.reopen',
     'incidents.correct',
     'incidents.view_confidential',
+    // I-7: up to the level they can view themselves (a Manager: Restricted).
+    'incidents.set_privacy',
     'incidents.view_analytics',
   ];
   const incidentAdminKeys = [

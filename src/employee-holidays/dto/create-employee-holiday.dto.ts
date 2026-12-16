@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsDate,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -11,6 +12,13 @@ import {
   ValidatorConstraintInterface,
   ValidationArguments,
 } from 'class-validator';
+
+import {
+  ABSENCE_BOOKED_VISIT_CHOICES,
+  ABSENCE_OVERLAP_RESOLUTIONS,
+  type AbsenceBookedVisitChoice,
+  type AbsenceOverlapResolution,
+} from '../../employee-absences/dto/employee-absence.dto';
 
 @ValidatorConstraint({ name: 'holidayEndAfterStart', async: false })
 class HolidayEndAfterStart implements ValidatorConstraintInterface {
@@ -46,8 +54,26 @@ export class CreateEmployeeHolidayDto {
   notes?: string;
 
   @ApiPropertyOptional({
-    description: 'When true (default), unallocate this employee from jobs in the holiday date range',
-    default: true,
+    enum: ABSENCE_OVERLAP_RESOLUTIONS,
+    description:
+      'When the dates overlap another absence of the same person (Care policies › Overlapping absences): SAVE_ANYWAY keeps both; REPLACE shortens or splits the other record.',
+  })
+  @IsOptional()
+  @IsIn(ABSENCE_OVERLAP_RESOLUTIONS)
+  overlapResolution?: AbsenceOverlapResolution;
+
+  @ApiPropertyOptional({
+    enum: ABSENCE_BOOKED_VISIT_CHOICES,
+    description:
+      'Visits booked during the holiday (Care policies › When an absence is recorded): UNASSIGN takes the person off them; KEEP leaves them.',
+  })
+  @IsOptional()
+  @IsIn(ABSENCE_BOOKED_VISIT_CHOICES)
+  bookedVisits?: AbsenceBookedVisitChoice;
+
+  @ApiPropertyOptional({
+    deprecated: true,
+    description: 'Older admin tabs only: true = bookedVisits UNASSIGN, false = KEEP. Use bookedVisits.',
   })
   @IsOptional()
   @IsBoolean()

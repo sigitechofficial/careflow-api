@@ -167,6 +167,7 @@ describe('job catalogue', () => {
         ['office-alert-digest', '0 50 * * * *'],
         ['care-chart-checks', '0 10 * * * *'],
         ['tomorrow-schedule-email', '0 55 * * * *'],
+        ['service-user-archive', '0 15 1 * * *'],
       ],
     );
   });

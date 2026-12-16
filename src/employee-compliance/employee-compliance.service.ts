@@ -1,5 +1,15 @@
+import { ORGANISATION_GENERAL_SETTINGS_ID } from '../organisation-general-settings/organisation-general-settings.constants';
+import type { HasRoleKeys } from '../common/auth/system-roles';
+import {
+  approverRefusal,
+  isUnderNewEmployeeRule,
+  mayApproveNewEmployeeItem,
+  NEW_EMPLOYEE_COMPLIANCE_SELECT,
+  parseNewEmployeeComplianceRule,
+} from './new-employee-compliance';
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -426,14 +436,34 @@ export class EmployeeComplianceService {
     });
   }
 
+  /**
+   * SET-2: who may approve (or waive) the items of a new employee held back by "New employees must complete their
+   * compliance first". Everyone else follows the usual permissions alone.
+   */
+  private async assertMayApprove(actor: HasRoleKeys, employeeId: string): Promise<void> {
+    const [settings, employee] = await Promise.all([
+      this.prisma.organisationGeneralSettings.findUnique({
+        where: { id: ORGANISATION_GENERAL_SETTINGS_ID },
+        select: NEW_EMPLOYEE_COMPLIANCE_SELECT,
+      }),
+      this.prisma.employee.findFirst({ where: { id: employeeId }, select: { createdAt: true } }),
+    ]);
+    const rule = parseNewEmployeeComplianceRule(settings);
+    if (isUnderNewEmployeeRule(rule, employee?.createdAt) && !mayApproveNewEmployeeItem(rule, actor)) {
+      throw new ForbiddenException(approverRefusal(rule));
+    }
+  }
+
   async verify(
-    userId: string,
+    actor: { id: string } & HasRoleKeys,
     employeeId: string,
     complianceId: string,
     notes: string | undefined,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
     await this.ensureEmployee(employeeId);
+    await this.assertMayApprove(actor, employeeId);
     return this.prisma.$transaction(async (tx) => {
       const existing = await tx.employeeCompliance.findFirst({
         where: { id: complianceId, employeeId, deletedAt: null },
@@ -543,13 +573,15 @@ export class EmployeeComplianceService {
   }
 
   async markNoLongerRequired(
-    userId: string,
+    actor: { id: string } & HasRoleKeys,
     employeeId: string,
     complianceId: string,
     reason: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
     await this.ensureEmployee(employeeId);
+    await this.assertMayApprove(actor, employeeId);
     return this.prisma.$transaction(async (tx) => {
       const existing = await tx.employeeCompliance.findFirst({
         where: { id: complianceId, employeeId, deletedAt: null },

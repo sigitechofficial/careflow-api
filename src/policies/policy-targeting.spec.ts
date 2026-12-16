@@ -13,6 +13,7 @@ import {
   findDuplicatePolicyLink,
   locationAclAllows,
   policyIsVisible,
+  policyLinkIsSpecific,
   policyLinkMatches,
 } from './policy-targeting';
 
@@ -205,6 +206,20 @@ describe('policy-targeting', () => {
         }),
       ).toBe(true);
       expect(policyLinkMatches(links, { moduleType: PolicyLinkModuleType.INCIDENT })).toBe(false);
+    });
+
+    it('shows a policy linked to one incident type only on that type, and knows it is specific (I-3)', () => {
+      const death = [{ moduleType: PolicyLinkModuleType.INCIDENT, scope: PolicyLinkScope.SECTION, recordId: null, sectionKey: 'DEATH' }];
+      const whole = [{ moduleType: PolicyLinkModuleType.INCIDENT, scope: PolicyLinkScope.MODULE, recordId: null, sectionKey: null }];
+      const on = (sectionKey: string) => ({ moduleType: PolicyLinkModuleType.INCIDENT, recordId: 'inc-1', sectionKey });
+      expect(assertLinkScopeAllowed(death[0]!)).toBeNull();
+      expect(policyLinkMatches(death, on('DEATH'))).toBe(true);
+      expect(policyLinkMatches(death, on('ACCIDENT'))).toBe(false);
+      expect(policyLinkMatches(death, { moduleType: PolicyLinkModuleType.INCIDENT })).toBe(false);
+      expect(policyLinkMatches(whole, on('DEATH'))).toBe(true);
+      expect(policyLinkIsSpecific(death, on('DEATH'))).toBe(true);
+      expect(policyLinkIsSpecific(whole, on('DEATH'))).toBe(false);
+      expect(policyLinkIsSpecific(death, null)).toBe(false);
     });
 
     it('matches whole care-plan (FORM_TEMPLATE) and individual RECORD', () => {

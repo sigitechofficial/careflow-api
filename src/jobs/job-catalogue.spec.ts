@@ -37,6 +37,7 @@ describe('job catalogue', () => {
       'office-alert-digest',
       'care-chart-checks',
       'tomorrow-schedule-email',
+      'service-user-archive',
     ]);
     expect(
       JOB_CATALOGUE.filter((j) => j.trigger === 'container-job').map(

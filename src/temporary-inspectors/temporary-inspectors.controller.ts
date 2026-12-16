@@ -34,6 +34,13 @@ export class TemporaryInspectorsController {
     return { message: 'Temporary inspector created', data: { id } };
   }
 
+  /** SEC-1: take off the lock before it runs out (too many wrong passwords). */
+  @Post(':id/unlock')
+  @Permissions('employees.update')
+  unlock(@CurrentUser() user: RequestUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.unlockSignIn(user.id, id);
+  }
+
   @Delete(':id')
   @Permissions('employees.update')
   async remove(@Param('id', ParseUUIDPipe) id: string) {

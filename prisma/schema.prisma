@@ -720,6 +720,9 @@ model User {
   policyApprovalsAuthored              PolicyApproval[]                      @relation("PolicyApprovalActor")
   policyAcknowledgements               PolicyAcknowledgement[]
   passwordResetTokens                  PasswordResetToken[]
+  twoStep                              UserTwoStep?
+  signInChallenges                     SignInChallenge[]
+  trustedDevices                       TrustedDevice[]
   serviceUserTimebankEntries           ServiceUserTimebankEntry[]            @relation("ServiceUserTimebankEntryBy")
 
   @@index([email])
@@ -1090,6 +1093,8 @@ model OrganisationGeneralSettings {
   /// Incidents: Duty of Candour is flagged overdue after this many days without telling the person
   /// in person (organisation policy — the law says "as soon as reasonably practicable"). Null = off.
   incidentCandourOverdueDays           Int?
+  /// SET-2: nightly, mark people who left care this many months ago as archived. Never deletes. Off by default.
+  archiveServiceUsersEnabled           Boolean                    @default(false)
   archiveServiceUserAfterMonths        Int                        @default(3)
   timeDisplayFormat                    TimeDisplayFormat          @default(HH_MM)
   dateDisplayFormat                    DateDisplayFormat          @default(DD_MM_YYYY)
@@ -1121,10 +1126,12 @@ model OrganisationGeneralSettings {
   /// Travel between visits: gaps from this many minutes are treated as the carer going home (not paid).
   travelWentHomeGapMinutes             Int                        @default(90)
   defaultCarerStatus                   DefaultCarerStatus         @default(ACTIVE)
-  sendEmailWhenEmployeeActive          Boolean                    @default(true)
+  sendEmailWhenEmployeeActive          Boolean                    @default(false)
   allowMultipleRoles                   Boolean                    @default(true)
   allowWeekendDaysInHoliday            Boolean                    @default(true)
   mandateComplianceForNewEmployees     Boolean                    @default(false)
+  /// When the rule was switched on (set by the API); only employees added from then on are held to it.
+  mandateComplianceForNewEmployeesFrom DateTime?
   defaultHolidaysUnit                  HolidayUnit                @default(DAYS)
   /// How employee salary is periodised in admin (visit pay + fines/penalties).
   salaryCalculationBasis               SalaryCalculationBasis     @default(MONTHLY)
@@ -1235,6 +1242,9 @@ model OrganisationGeneralSettings {
   reviewSettings                       Json                       @default("{}")
   incidentDetailsEditableMinutes       Int                        @default(60)
   incidentDisplayHours                 Int                        @default(12)
+  /// SET-2: the two carer incident limits above apply only when switched on (off = no limit).
+  incidentEditLimitEnabled             Boolean                    @default(false)
+  incidentDisplayLimitEnabled          Boolean                    @default(false)
   incidentDefaultStatus                String                     @default("REPORTED")
   incidentTypeSettings                 Json                       @default("[]")
   /// Carer Report-an-incident severity chips (fixed keys: low/medium/high/critical).
@@ -1268,7 +1278,7 @@ model OrganisationGeneralSettings {
   preAssessmentAllowNoConsentSignOff   Boolean                    @default(false)
   preAssessmentComponents              Json                       @default("[]")
   preAssessmentForms                   Json                       @default("[]")
-  alertActionsOverdueEnabled           Boolean                    @default(true)
+  alertActionsOverdueEnabled           Boolean                    @default(false)
   alertActionsOverdueMinutes           Int                        @default(30)
   alertRequiredCheckNotTicked          Boolean                    @default(true)
   alertRequiredMedicationNotGiven      Boolean                    @default(true)
@@ -1312,6 +1322,19 @@ model OrganisationGeneralSettings {
   officeMultipleDeviceLogin            Boolean                    @default(true)
   /// Office website: when allowed, the most at once (0 = no limit). Over it, the oldest is signed out.
   officeMaxDevices                     Int                        @default(0)
+  /// SEC-1: lock an office account or inspector login after this many failed sign-ins in a row, for this long.
+  signInLockEnabled                    Boolean                    @default(true)
+  signInLockAfterAttempts              Int                        @default(5)
+  signInLockMinutes                    Int                        @default(15)
+  signInLockEmailPerson                Boolean                    @default(true)
+  /// SEC-1: two-step sign-in for office users: OFF, ADMINS_AND_MANAGERS or EVERYONE.
+  twoStepMode                          String                     @default("OFF")
+  /// Codes by email as well as from an authenticator app.
+  twoStepEmailCodes                    Boolean                    @default(true)
+  /// "Remember this device" lasts this many days (0 = always ask for a code).
+  twoStepTrustedDeviceDays             Int                        @default(14)
+  /// SET-2: tell the Privacy Officer when someone left care this many days ago. Off by default.
+  privacyNonActiveReviewEnabled        Boolean                    @default(false)
   privacyNonActiveServiceUserDays      Int                        @default(60)
   privacyNotifyInternalMessage         Boolean                    @default(true)
   privacyNotifyEmail                   Boolean                    @default(false)
@@ -3660,6 +3683,9 @@ model ServiceUserFunding {
   @@index([deletedAt])
   @@index([status])
   @@schema("service_users")
+  @@index([funderId])
+  @@index([fundingRouteId])
+  @@index([fundingTypeId])
 }
 
 model ServiceUserRiskLevel {
@@ -3725,6 +3751,14 @@ model ServiceUser {
   mobile                       String?
   serviceStartDate             DateTime?
   serviceEndDate               DateTime?
+  /// SET-2: when their status became Discharged, Deceased or Inactive; empty while they receive care.
+  leftCareAt                   DateTime?
+  /// SET-2: archived (kept, but out of the lists). Emptied when restored or back in care.
+  archivedAt                   DateTime?
+  /// SET-2: since when the record of a person who left care is waiting for a privacy review.
+  recordReviewDueAt            DateTime?
+  /// SET-2: when someone last chose to keep or restore the record; the months and days count from here.
+  recordKeptAt                 DateTime?
   /// RP-12: the signed care agreement (private clients) recorded by staff, with its reference.
   careAgreementRecordedAt      DateTime?
   careAgreementRecordedById    String?   @db.Uuid
@@ -4023,7 +4057,7 @@ model ServiceUserPortalAccount {
 }
 
 model BodyMapAlert {
-  id              String               @id @default(uuid()) @db.Uuid
+  id              String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   serviceUserId   String               @db.Uuid
   bodyMapRecordId String?              @db.Uuid
   alertType       String               @db.VarChar(80)
@@ -4039,7 +4073,7 @@ model BodyMapAlert {
   dismissedBy   User?          @relation("BodyMapAlertDismissedBy", fields: [dismissedById], references: [id])
 
   @@index([serviceUserId])
-  @@index([bodyMapRecordId])
+  // No index listed on (bodyMapRecordId): the database has only partial ones, which Prisma cannot describe.
   @@index([dismissedAt])
   @@index([severity])
   @@schema("service_users")
@@ -4110,7 +4144,7 @@ model BodyMapRecord {
 }
 
 model BodyMapSafeguardingCheck {
-  id                    String   @id @default(uuid()) @db.Uuid
+  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   bodyMapRecordId       String   @unique @db.Uuid
   causeKnown            String?
   explanationConsistent String?
@@ -4134,7 +4168,7 @@ model BodyMapSafeguardingCheck {
 }
 
 model BodyMapPhoto {
-  id              String                    @id @default(uuid()) @db.Uuid
+  id              String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   bodyMapRecordId String                    @db.Uuid
   fileName        String
   originalName    String?
@@ -4254,7 +4288,7 @@ model BodyMapAuditLog {
 }
 
 model BodyMapWoundAssessment {
-  id                      String    @id @default(uuid()) @db.Uuid
+  id                      String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   bodyMapRecordId         String    @unique @db.Uuid
   woundType               String?
   exudate                 String?
@@ -4275,7 +4309,7 @@ model BodyMapWoundAssessment {
 }
 
 model BodyMapPressureAssessment {
-  id                     String   @id @default(uuid()) @db.Uuid
+  id                     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   bodyMapRecordId        String   @unique @db.Uuid
   riskTool               String?
   blanching              String?
@@ -4296,7 +4330,7 @@ model BodyMapPressureAssessment {
 }
 
 model BodyMapLink {
-  id              String              @id @default(uuid()) @db.Uuid
+  id              String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   bodyMapRecordId String              @db.Uuid
   linkedModule    BodyMapLinkedModule
   linkedRecordId  String              @db.Uuid
@@ -4418,7 +4452,7 @@ model ServiceUserCalendarEvent {
 }
 
 model InitialAssessmentTemplate {
-  id          String    @id @default(uuid()) @db.Uuid
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name        String
   description String?   @db.Text
   version     Int       @default(1)
@@ -4441,7 +4475,7 @@ model InitialAssessmentTemplate {
 }
 
 model InitialAssessmentSection {
-  id            String    @id @default(uuid()) @db.Uuid
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   templateId    String    @db.Uuid
   sectionNumber Int
   title         String
@@ -4463,7 +4497,7 @@ model InitialAssessmentSection {
 }
 
 model InitialAssessmentQuestion {
-  id              String                        @id @default(uuid()) @db.Uuid
+  id              String                        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   sectionId       String                        @db.Uuid
   questionText    String                        @db.Text
   helpText        String?                       @db.Text
@@ -4491,7 +4525,7 @@ model InitialAssessmentQuestion {
 }
 
 model InitialAssessmentSubmission {
-  id            String                  @id @default(uuid()) @db.Uuid
+  id            String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   serviceUserId String                  @db.Uuid
   templateId    String                  @db.Uuid
   status        InitialAssessmentStatus @default(DRAFT)
@@ -4535,7 +4569,7 @@ model InitialAssessmentSubmission {
 }
 
 model InitialAssessmentAnswer {
-  id              String    @id @default(uuid()) @db.Uuid
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   submissionId    String    @db.Uuid
   questionId      String    @db.Uuid
   checked         Boolean?
@@ -4571,10 +4605,10 @@ model InitialAssessmentCarePlanRecommendationRule {
   sortOrder          Int                                    @default(0)
   isActive           Boolean                                @default(true)
   createdAt          DateTime                               @default(now())
-  updatedAt          DateTime                               @updatedAt
+  updatedAt          DateTime                               @default(now()) @updatedAt
   deletedAt          DateTime?
 
-  @@index([carePathwayFormId])
+  @@index([carePathwayFormId], map: "InitialAssessmentCarePlanRecommendationRule_carePathwayFormId_i")
   @@index([isActive])
   @@index([deletedAt])
   @@schema("service_users")
@@ -5084,6 +5118,7 @@ model ServiceUserContact {
   @@index([serviceUserId])
   @@index([deletedAt])
   @@schema("service_users")
+  @@index([sourceEnquiryId])
 }
 
 model ServiceUserAddress {
@@ -6336,7 +6371,7 @@ model VisitPlanPauseReasonCatalog {
 }
 
 model ServiceUserVisitPlan {
-  id                    String          @id @default(uuid()) @db.Uuid
+  id                    String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   serviceUserId         String          @db.Uuid
   status                VisitPlanStatus @default(DRAFT)
   effectiveFrom         DateTime        @default(now())
@@ -6411,7 +6446,7 @@ model VisitPlanStatusEvent {
 }
 
 model VisitPlanSlot {
-  id                     String                     @id @default(uuid()) @db.Uuid
+  id                     String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   visitPlanId            String                     @db.Uuid
   slotCode               String
   /// The visit's own name (e.g. "Morning call" from the accepted quote). Empty = the time slot's name.
@@ -6627,7 +6662,7 @@ model ServiceUserVisitTaskAssignment {
 }
 
 model VisitPlanAmendment {
-  id             String   @id @default(uuid()) @db.Uuid
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   visitPlanId    String   @db.Uuid
   reason         String   @db.Text
   snapshotBefore Json
@@ -7076,7 +7111,7 @@ model MedicationStatusCode {
   textColor                String                               @db.VarChar(7)
   category                 MedicationStatusCodeCategory
   /// Coarse Prisma enum derived from this code on write (reporting / legacy APIs).
-  administrationStatus     MedicationAdministrationStatus
+  administrationStatus     MedicationAdministrationStatus @default(PENDING)
   reasonRequirement        MedicationStatusCodeFieldRequirement @default(NOT_REQUIRED)
   managerReviewRequirement MedicationStatusCodeFieldRequirement @default(NOT_REQUIRED)
   sortOrder                Int                                  @default(0)
@@ -7195,7 +7230,7 @@ model MedicationPackMember {
   medicationPack        MedicationPack        @relation(fields: [medicationPackId], references: [id])
   serviceUserMedication ServiceUserMedication @relation(fields: [serviceUserMedicationId], references: [id])
 
-  @@unique([medicationPackId, serviceUserMedicationId])
+  @@unique([medicationPackId, serviceUserMedicationId], map: "MedicationPackMember_medicationPackId_serviceUserMedicationI_ke")
   @@index([medicationPackId])
   @@index([serviceUserMedicationId])
   @@index([status])
@@ -7242,7 +7277,7 @@ model MedicationPackContentsSnapshotLine {
   sortOrder               Int      @default(0)
   createdAt               DateTime @default(now())
 
-  snapshot MedicationPackContentsSnapshot @relation(fields: [snapshotId], references: [id])
+  snapshot MedicationPackContentsSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
 
   @@index([snapshotId])
   @@schema("service_users")
@@ -7318,7 +7353,7 @@ model MedicationPackDeliveryLine {
   createdAt               DateTime                        @default(now())
   updatedAt               DateTime                        @updatedAt
 
-  delivery MedicationPackDelivery @relation(fields: [deliveryId], references: [id])
+  delivery MedicationPackDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
 
   @@index([deliveryId])
   @@schema("service_users")
@@ -7729,7 +7764,7 @@ model MedicationSupportProfile {
   serviceUser ServiceUser @relation(fields: [serviceUserId], references: [id])
 
   // Partial unique (serviceUserId) WHERE deletedAt IS NULL — see migration 20260528190000
-  @@index([serviceUserId])
+  // No index listed on (serviceUserId): the database has only partial ones, which Prisma cannot describe.
   @@index([deletedAt])
   @@schema("service_users")
 }
@@ -8041,7 +8076,7 @@ model ServiceUserObservationCorrection {
 }
 
 model ServiceUserObservationPhoto {
-  id                   String                    @id @default(uuid()) @db.Uuid
+  id                   String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   observationId        String                    @db.Uuid
   fileName             String
   originalName         String?
@@ -8415,7 +8450,7 @@ model ScheduleArea {
   zoneId                 String?          @db.Uuid
   sortOrder              Int              @default(0)
   isActive               Boolean          @default(true)
-  markerColorHex         String?
+  markerColorHex         String? @db.VarChar(16)
   incidentMessageUserIds Json             @default("[]")
   incidentEmailUserIds   Json             @default("[]")
   parentZoneName         String?
@@ -8530,7 +8565,7 @@ model ServiceUserAreaPostcode {
 
   serviceUserArea ServiceUserArea @relation(fields: [serviceUserAreaId], references: [id], onDelete: Cascade)
 
-  @@unique([serviceUserAreaId, normalizedPostcode])
+  @@unique([serviceUserAreaId, normalizedPostcode], map: "ServiceUserAreaPostcode_serviceUserAreaId_normalizedPostcode_ke")
   @@index([serviceUserAreaId])
   @@schema("scheduling")
 }
@@ -8804,7 +8839,7 @@ model VisitDeliveryReset {
   supersededReconciliations      VisitReconciliation[]          @relation("supersededReconciliations")
   supersededVerifications        VisitAttendanceVerification[]  @relation("supersededVerifications")
 
-  @@index([scheduledJobId])
+  // No index listed on (scheduledJobId): the database has only partial ones, which Prisma cannot describe.
   @@index([resetAt])
   @@schema("scheduling")
 }
@@ -8842,7 +8877,7 @@ model CarerVisitPushReceipt {
   supersededByReset   VisitDeliveryReset? @relation("supersededPushReceipts", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
   /// Unique among current rows only (partial index CarerVisitPushReceipt_employeeId_scheduledJobId_kind_key).
-  @@index([employeeId, scheduledJobId, kind])
+  // No index listed on (employeeId, scheduledJobId, kind): the database has only partial ones, which Prisma cannot describe.
   @@index([scheduledJobId])
   @@index([supersededByResetId])
   @@schema("scheduling")
@@ -8850,7 +8885,7 @@ model CarerVisitPushReceipt {
 
 /// Durable carer-app visit activity timeline (GET details → data.log.timeline).
 model VisitTimelineEvent {
-  id                  String   @id @default(uuid()) @db.Uuid
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   scheduledJobId      String   @db.Uuid
   scheduledVisitId    String?  @db.Uuid
   /// clock_in | clock_out | task | medication | observation | visit_note | handover | concern | incident
@@ -8873,7 +8908,7 @@ model VisitTimelineEvent {
   /// Office user who did the action (actorKind = office)
   createdByUserId     String?  @db.Uuid
   createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
+  updatedAt           DateTime @default(now()) @updatedAt
 
   scheduledJob ScheduledJob @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
 
@@ -8883,7 +8918,7 @@ model VisitTimelineEvent {
   supersededByReset   VisitDeliveryReset? @relation("supersededTimelineEvents", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
   /// Unique among current rows only (partial index VisitTimelineEvent_current_source_key).
-  @@index([scheduledJobId, sourceType, sourceId, eventType])
+  // No index listed on (scheduledJobId, sourceType, sourceId, eventType): the database has only partial ones, which Prisma cannot describe.
   @@index([scheduledJobId, occurredAt])
   @@index([scheduledJobId, isDraft])
   @@index([supersededByResetId])
@@ -9585,7 +9620,7 @@ model VisitCareConsent {
   @@index([capturedByEmployeeId])
   @@index([voidedAt])
   /// Unique among current, not voided rows only (partial index VisitCareConsent_scheduledVisitId_key).
-  @@index([scheduledVisitId])
+  // No index listed on (scheduledVisitId): the database has only partial ones, which Prisma cannot describe.
   @@index([supersededByResetId])
   @@schema("scheduling")
 }
@@ -9612,7 +9647,7 @@ model LateVisitAlertLog {
   supersededByReset   VisitDeliveryReset? @relation("supersededLateAlerts", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
   /// Unique among current rows only (partial index LateVisitAlertLog_scheduledJobId_alertKind_key).
-  @@index([scheduledJobId, alertKind])
+  // No index listed on (scheduledJobId, alertKind): the database has only partial ones, which Prisma cannot describe.
   @@index([alertedAt])
   @@index([supersededByResetId])
   @@schema("scheduling")
@@ -9990,7 +10025,7 @@ model VisitCheckInMethodGrant {
   consumedAt          DateTime?
   ecmExceptionId      String?                       @unique @db.Uuid
   createdAt           DateTime                      @default(now())
-  updatedAt           DateTime                      @updatedAt
+  updatedAt           DateTime                      @default(now()) @updatedAt
 
   scheduledJob     ScheduledJob                           @relation(fields: [scheduledJobId], references: [id], onDelete: Cascade)
   ecmException     EcmException?                          @relation(fields: [ecmExceptionId], references: [id], onDelete: SetNull)
@@ -10002,7 +10037,7 @@ model VisitCheckInMethodGrant {
   supersededAt        DateTime?
   supersededByReset   VisitDeliveryReset? @relation("supersededCheckInGrants", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
-  @@index([scheduledJobId, employeeId, operationalDay])
+  @@index([scheduledJobId, employeeId, operationalDay], map: "VisitCheckInMethodGrant_scheduledJobId_employeeId_operationalDa")
   @@index([scheduledJobId, status])
   @@index([employeeId, status])
   @@index([supersededByResetId])
@@ -10218,7 +10253,7 @@ model ScheduledVisitTaskCompletion {
   supersededByReset   VisitDeliveryReset? @relation("supersededTaskCompletions", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
   /// Unique among current rows only (partial index ScheduledVisitTaskCompletion_scheduledJobId_assignmentId_key).
-  @@index([scheduledJobId, assignmentId])
+  // No index listed on (scheduledJobId, assignmentId): the database has only partial ones, which Prisma cannot describe.
   @@index([scheduledJobId])
   @@index([assignmentId])
   @@index([outcome])
@@ -11517,7 +11552,7 @@ model VisitReconciliation {
   supersededByReset   VisitDeliveryReset? @relation("supersededReconciliations", fields: [supersededByResetId], references: [id], onDelete: NoAction)
 
   /// Unique among current rows only (partial index VisitReconciliation_scheduledVisitId_jobAllocationId_key).
-  @@index([scheduledVisitId, jobAllocationId])
+  // No index listed on (scheduledVisitId, jobAllocationId): the database has only partial ones, which Prisma cannot describe.
   @@index([scheduledVisitId])
   @@index([scheduledJobId])
   @@index([serviceUserId])
@@ -12278,10 +12313,10 @@ model InvoiceDocument {
   id            String    @id @default(uuid()) @db.Uuid
   invoiceRunId  String    @db.Uuid
   serviceUserId String    @db.Uuid
-  /// Display number, e.g. INV-1001 — unique across the organisation.
-  invoiceNumber String    @unique
+  /// Display number, e.g. INV-1001 — unique across the organisation. Null until the run is approved (BL-4).
+  invoiceNumber String?   @unique
   /// Numeric sequence used to allocate invoiceNumber.
-  sequenceValue Int
+  sequenceValue Int?
   /// QBO-style invoice date (date the document was created / issued).
   invoiceDate   DateTime  @db.Date
   /// QBO-style due date = invoiceDate + payment term days.
@@ -14912,7 +14947,7 @@ model Incident {
   primaryPersonKind      IncidentPersonKind?
   primaryPersonName      String?              @db.Text
   /// All kinds of person affected (multi-select). primaryPersonKind holds the first for back-compat.
-  affectedPersonKinds    IncidentPersonKind[]
+  affectedPersonKinds    IncidentPersonKind[] @default([])
   /// Everyone involved (multi-select), primary person first. Ids only — no cross-schema FKs.
   involvedServiceUserIds String[]             @default([]) @db.Uuid
   involvedEmployeeIds    String[]             @default([]) @db.Uuid
@@ -14951,7 +14986,7 @@ model Incident {
   reopenCount              Int       @default(0)
   lastReopenedAt           DateTime?
   /// Keys of parties the carer informed (office, gp, emergency_999, family_nok, etc.).
-  whoInformedKeys          String[]
+  whoInformedKeys          String[] @default([])
   /// Whether the carer flagged a safeguarding concern at time of report.
   carerSafeguardingConcern Boolean?
   /// Whether the carer flagged follow-up as required.
@@ -15027,6 +15062,7 @@ model Incident {
   @@index([safeguardingCaseId])
   @@index([deletedAt])
   @@schema("incidents")
+  @@index([scheduledJobId])
 }
 
 /// Append-only workflow-status transitions for an incident.
@@ -15497,7 +15533,7 @@ model IncidentCarerCourseRecommendation {
 
   incident Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
 
-  @@unique([incidentId, employeeId, courseId])
+  @@unique([incidentId, employeeId, courseId], map: "IncidentCarerCourseRecommendation_incidentId_employeeId_courseI")
   @@index([incidentId])
   @@index([employeeId])
   @@index([courseId])
@@ -19832,7 +19868,7 @@ model CqcNotificationPolicy {
 /// Phase 3: a survey in another language or easy read. `content` holds the translated texts by what they
 /// translate (see survey-translation.util.ts); answers are always stored in English.
 model SurveyTranslation {
-  id          String    @id @default(uuid()) @db.Uuid
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   surveyId    String    @db.Uuid
   /// BCP 47 code ("pl", "ur", "pa-Arab" …); easy read is "en-x-easyread".
   language    String
@@ -19841,7 +19877,7 @@ model SurveyTranslation {
   content     Json      @default("{}")
   publishedAt DateTime?
   createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  updatedAt   DateTime  @default(now()) @updatedAt
   createdById String?   @db.Uuid
   updatedById String?   @db.Uuid
 
@@ -19925,7 +19961,7 @@ model SurveyBenchmarkContribution {
   band            String
   receivedAt      DateTime
 
-  @@unique([contributorHash, reference, questionKey])
+  @@unique([contributorHash, reference, questionKey], map: "SurveyBenchmarkContribution_contributorHash_reference_questionK")
   @@index([reference, questionKey])
   @@schema("surveys")
 }
@@ -20305,6 +20341,73 @@ model MessageDeliveryLog {
 
 /// One signed-in browser or phone (office website USER, Care app EMPLOYEE_APP). Each keeps its own refresh token,
 /// so signing in somewhere else never invalidates it, unless the organisation's device limit signs the oldest out.
+/// SEC-1: an office user's authenticator app. The secret is encrypted; recovery codes are kept as keyed hashes.
+model UserTwoStep {
+  userId                 String    @id @db.Uuid
+  encryptedSecret        String?
+  /// Being set up: becomes encryptedSecret once a code from it is confirmed.
+  pendingEncryptedSecret String?
+  enrolledAt             DateTime?
+  /// The last code used (its 30-second step), so a code never works twice.
+  lastTotpStep           Int?
+  recoveryCodeHashes     String[]  @default([])
+  updatedAt              DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@schema("identity")
+}
+
+/// SEC-1: a right password waiting for its second step. No tokens are given until it is answered.
+model SignInChallenge {
+  id            String    @id @db.Uuid
+  userId        String    @db.Uuid
+  /// VERIFY (give a code) or ENROL (set up an authenticator app first).
+  purpose       String
+  attempts      Int       @default(0)
+  emailCodeHash String?
+  emailsSent    Int       @default(0)
+  expiresAt     DateTime
+  consumedAt    DateTime?
+  createdAt     DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@schema("identity")
+}
+
+/// SEC-1: a browser where the person chose "Remember this device": no code is asked for until it expires.
+model TrustedDevice {
+  id         String   @id @db.Uuid
+  userId     String   @db.Uuid
+  tokenHash  String   @unique
+  userAgent  String?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+  lastUsedAt DateTime @default(now())
+  expiresAt  DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@schema("identity")
+}
+
+model SignInLock {
+  /// "USER" (office website) or "TEMPORARY_INSPECTOR".
+  accountKind   String
+  /// identity.User id or employees.TemporaryInspector id, by kind.
+  accountId     String    @db.Uuid
+  failedCount   Int       @default(0)
+  firstFailedAt DateTime?
+  lockedUntil   DateTime?
+  updatedAt     DateTime  @updatedAt
+
+  @@id([accountKind, accountId])
+  @@schema("identity")
+}
+
 model AuthSession {
   id               String    @id @db.Uuid
   /// "USER" (office website) or "EMPLOYEE_APP" (Care app).

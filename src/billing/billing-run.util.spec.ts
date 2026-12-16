@@ -1,4 +1,4 @@
-import { buildFunderSplitPreview, buildFundingSplits, type FundingSplitLine } from './billing-run.util';
+import { buildFunderSplitPreview, buildFundingSplits, formatPeriodLabel, type FundingSplitLine } from './billing-run.util';
 import { FundingStatus } from '@prisma/client';
 
 function fundingLine(overrides: Partial<FundingSplitLine> & { id: string }): FundingSplitLine {
@@ -11,6 +11,17 @@ function fundingLine(overrides: Partial<FundingSplitLine> & { id: string }): Fun
     ...overrides,
   };
 }
+
+describe('formatPeriodLabel (BL-2)', () => {
+  const label = (a: string, b: string) => formatPeriodLabel(new Date(`${a}T00:00:00Z`), new Date(`${b}T00:00:00Z`));
+  it('names a whole month, a week, and shows both dates for anything else', () => {
+    expect(label('2026-11-01', '2026-11-30')).toBe('November 2026');
+    expect(label('2028-02-01', '2028-02-29')).toBe('February 2028');
+    expect(label('2026-11-24', '2026-11-30')).toBe('Week ending 30 Nov 2026');
+    expect(label('2026-11-15', '2026-12-14')).toBe('15 Nov 2026 to 14 Dec 2026');
+    expect(label('2026-11-30', '2026-11-30')).toBe('30 Nov 2026');
+  });
+});
 
 describe('buildFunderSplitPreview', () => {
   it('returns null for a single funder', () => {

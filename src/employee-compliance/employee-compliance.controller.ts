@@ -159,7 +159,7 @@ export class EmployeeComplianceController {
     @Body() dto: VerifyEmployeeComplianceDto,
     @Req() req: Request,
   ) {
-    return this.service.verify(user.id, employeeId, complianceId, dto.notes, getRequestAuditMeta(req));
+    return this.service.verify(user, employeeId, complianceId, dto.notes, getRequestAuditMeta(req));
   }
 
   @Patch(':complianceId/reject')
@@ -183,7 +183,7 @@ export class EmployeeComplianceController {
     @Body() dto: NoLongerRequiredEmployeeComplianceDto,
     @Req() req: Request,
   ) {
-    return this.service.markNoLongerRequired(user.id, employeeId, complianceId, dto.reason, getRequestAuditMeta(req));
+    return this.service.markNoLongerRequired(user, employeeId, complianceId, dto.reason, getRequestAuditMeta(req));
   }
 
   @Get(':complianceId')

@@ -81,6 +81,7 @@ describe('RP-24 approving a run sets the charge lock in the approval transaction
         }),
       },
       invoiceRunLine: { findMany: jest.fn(async () => []) },
+      invoiceDocument: { findMany: jest.fn(async () => []) },
       visitReconciliation: { updateMany: reconUpdateMany },
       invoiceRunAuditEvent: { create: jest.fn(async () => ({})) },
     };

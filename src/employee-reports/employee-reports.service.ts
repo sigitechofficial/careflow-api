@@ -1,3 +1,4 @@
+import { loadBradfordFactors } from '../employee-absences/bradford-factor';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataAccessType, Prisma, ScheduledJobStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -958,6 +959,11 @@ export class EmployeeReportsService {
         },
       }),
     ]);
+    // SET-2: the Bradford factor beside sickness, when General settings › Employee shows it.
+    const bradford = await loadBradfordFactors(
+      this.prisma,
+      absences.filter((a) => a.sicknessFlag).map((a) => a.employee.id),
+    );
     const days = (a: Date, b: Date) =>
       Math.max(
         1,
@@ -976,6 +982,7 @@ export class EmployeeReportsService {
         to: iso(a.toDateTime)!,
         days: days(a.fromDateTime, a.toDateTime),
         sickness: a.sicknessFlag,
+        bradford: a.sicknessFlag ? (bradford?.get(a.employee.id) ?? null) : null,
         status: a.permissionStatus,
         notes: a.notes ?? null,
       })),
@@ -987,6 +994,7 @@ export class EmployeeReportsService {
         to: iso(h.endDate)!,
         days: days(h.startDate, h.endDate),
         sickness: false,
+        bradford: null,
         status: 'Authorised',
         notes: h.notes ?? null,
       })),
@@ -1001,6 +1009,7 @@ export class EmployeeReportsService {
         dateFrom: range.fromIso,
         dateTo: range.toIso,
         totalsByType,
+        bradfordShown: bradford !== null,
         rows,
       },
       meta,

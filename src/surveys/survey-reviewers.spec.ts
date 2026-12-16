@@ -339,7 +339,7 @@ describe('reviewer accounts: the permission follows the grant', () => {
         findFirst: jest.fn(async () => ({ optionalAllowInspectorLogin: true })),
       },
     };
-    expect((await new TemporaryInspectorsService(prisma, {} as never).getAuthContextForJwt('ti-1'))?.permissions).not.toContain(SURVEY_REVIEW_PERMISSION);
+    expect((await new TemporaryInspectorsService(prisma, {} as never, {} as never).getAuthContextForJwt('ti-1'))?.permissions).not.toContain(SURVEY_REVIEW_PERMISSION);
   });
 });
 

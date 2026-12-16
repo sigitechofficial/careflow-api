@@ -26,6 +26,7 @@ type LibraryPolicy = {
   acknowledgementRequired: boolean;
   audience: string[];
   moduleLinks: string[];
+  incidentCategories?: string[];
   relatedReferences: string[];
   regulatoryBasis: Array<{ source: string; url: string }>;
   sections: Array<{ heading: string; subsections?: Array<{ heading: string }> }>;
@@ -153,6 +154,7 @@ export class PolicyLibraryService {
       docs.map((d) => ({ id: d.id, reference: libraryContent(versionById.get(d.currentVersionId ?? '')?.contentJson)?.policy.reference })),
     );
 
+    const incidentLinks = await this.incidentTypeLinks([...versionById.values()].map((v) => libraryContent(v.contentJson)));
     const created: Array<{ libraryId: string; policyId: string; reference: string; title: string }> = [];
     const skipped: Array<{ libraryId: string; reference: string; title: string; reason: string }> = [];
     for (const doc of docs) {
@@ -186,7 +188,10 @@ export class PolicyLibraryService {
         contentJson: { type: 'text', version: 1, text: html, libraryReference: p.reference, researchedOn: content.researchedOn },
         applicability: [{ organisationWide: true }],
         audiences: audiences.length ? audiences : [{ targetType: PolicyAudienceTargetType.ALL_EMPLOYEES }],
-        links: p.moduleLinks.map((m) => ({ moduleType: m as PolicyLinkModuleType, scope: PolicyLinkScope.MODULE })),
+        links: [
+          ...p.moduleLinks.map((m) => ({ moduleType: m as PolicyLinkModuleType, scope: PolicyLinkScope.MODULE })),
+          ...(p.incidentCategories ?? []).flatMap((key) => incidentLinks.get(key) ?? []),
+        ],
       } as unknown as CreatePolicyDto;
       try {
         const policy = (await this.policies.create(user, dto, meta)) as { id: string };
@@ -213,6 +218,77 @@ export class PolicyLibraryService {
     return {
       message: `${created.length} draft polic${created.length === 1 ? 'y' : 'ies'} created`,
       data: { created, skipped },
+    };
+  }
+
+  /** A CareFlow link for each incident type the policies name and the organisation still has. */
+  private async incidentTypeLinks(contents: Array<LibraryContent | null>) {
+    const keys = [...new Set(contents.flatMap((c) => c?.policy.incidentCategories ?? []))];
+    if (!keys.length) return new Map<string, { moduleType: PolicyLinkModuleType; scope: PolicyLinkScope; sectionKey: string; label: string }>();
+    const categories = await this.prisma.incidentCategory.findMany({
+      where: { key: { in: keys }, deletedAt: null },
+      select: { key: true, label: true },
+    });
+    return new Map(
+      categories.map((c) => [
+        c.key,
+        { moduleType: PolicyLinkModuleType.INCIDENT, scope: PolicyLinkScope.SECTION, sectionKey: c.key, label: c.label },
+      ]),
+    );
+  }
+
+  /**
+   * Ready-made policies for one type of incident (e.g. End of Life Care Policy for a death) that staff
+   * do not see on those incidents yet, and what is missing. Empty once any published policy is linked
+   * to the type, so an organisation that uses its own policy is not prompted (I-3).
+   */
+  async forIncidentCategory(key: string) {
+    const covered = await this.prisma.policyDocument.findMany({
+      where: { isCatalogue: false, deletedAt: null, status: PolicyStatus.PUBLISHED },
+      select: { currentVersionId: true },
+    });
+    const linked = await this.prisma.policyLink.count({
+      where: {
+        versionId: { in: covered.flatMap((d) => d.currentVersionId ?? []) },
+        version: { status: PolicyStatus.PUBLISHED },
+        moduleType: PolicyLinkModuleType.INCIDENT,
+        scope: PolicyLinkScope.SECTION,
+        sectionKey: key,
+      },
+    });
+    if (linked) return { data: [] };
+
+    const versions = await this.prisma.policyVersion.findMany({
+      where: { contentJson: { path: ['policy', 'incidentCategories'], array_contains: [key] } },
+      select: { id: true, contentJson: true },
+    });
+    const contentById = new Map(versions.flatMap((v) => {
+      const c = libraryContent(v.contentJson);
+      return c ? [[v.id, c] as const] : [];
+    }));
+    const docs = await this.prisma.policyDocument.findMany({
+      where: { isCatalogue: true, deletedAt: null, isActive: true, currentVersionId: { in: [...contentById.keys()] } },
+      orderBy: { reference: 'asc' },
+      select: { id: true, title: true, currentVersionId: true },
+    });
+    const rows = docs.map((d) => ({ ...d, reference: contentById.get(d.currentVersionId!)!.policy.reference }));
+    const adopted = await this.adoptedCopies(rows);
+    const copies = await this.prisma.policyDocument.findMany({
+      where: { id: { in: [...adopted.values()].map((c) => c.policyId) } },
+      select: { id: true, status: true },
+    });
+    const statusById = new Map(copies.map((c) => [c.id, c.status]));
+    return {
+      data: rows.map((d) => {
+        const policyId = adopted.get(d.id)?.policyId ?? null;
+        return {
+          libraryId: d.id,
+          reference: d.reference,
+          title: d.title,
+          policyId,
+          state: !policyId ? 'NOT_ADOPTED' : statusById.get(policyId) === PolicyStatus.PUBLISHED ? 'NOT_LINKED' : 'NOT_PUBLISHED',
+        };
+      }),
     };
   }
 

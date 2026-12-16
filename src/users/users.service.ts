@@ -1,3 +1,4 @@
+import { ORGANISATION_GENERAL_SETTINGS_ID } from '../organisation-general-settings/organisation-general-settings.constants';
 import {
   BadRequestException,
   ConflictException,
@@ -9,6 +10,8 @@ import { randomBytes } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { hashPassword } from '../common/utils/password.util';
 import { endAllSignInSessions } from '../auth/sign-in-sessions/sign-in-sessions.service';
+import { activeSignInLocks, clearSignInLock } from '../auth/sign-in-lock/sign-in-lock.util';
+import { afterOfficePasswordSet } from '../auth/sign-in-lock/sign-in-protection.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
@@ -246,6 +249,7 @@ export class UsersService {
       data: { passwordHash, refreshTokenHash: null },
     });
     await endAllSignInSessions(this.prisma, 'USER', userId, 'PASSWORD_CHANGED');
+    await afterOfficePasswordSet(this.prisma, userId);
   }
 
   async updateProfile(userId: string, data: { firstName?: string; lastName?: string }) {
@@ -312,6 +316,8 @@ export class UsersService {
     if (passwordHash) {
       // A new password signs them out on every device; one password: their linked Care app account gets it too.
       await endAllSignInSessions(this.prisma, 'USER', userId, 'PASSWORD_CHANGED');
+      // SEC-1: the office gave them a new password, so a lock from wrong passwords ends too.
+      await afterOfficePasswordSet(this.prisma, userId);
       const linked = await this.prisma.employeePortalAccount.findFirst({ where: { userId, deletedAt: null }, select: { id: true } });
       if (linked) {
         await this.prisma.employeePortalAccount.update({
@@ -543,6 +549,32 @@ export class UsersService {
     });
   }
 
+  /** The user, once it is certain this office user may manage them (a refusal is audited). */
+  async assertCanManageById(actor: UserAdminActor, userId: string, route: string) {
+    const target = await this.loadManagedTarget(userId);
+    await this.assertCanManageTarget(actor, target, route);
+    return { id: target.id, email: target.email, firstName: target.firstName };
+  }
+
+  /** SEC-1: another office user takes the lock off before it runs out. Only people you can manage. */
+  async unlockSignIn(actor: UserAdminActor, userId: string) {
+    if (actor.id === userId) throw new ForbiddenException('Ask another office user to unlock your account.');
+    const target = await this.assertCanManageById(actor, userId, 'users.unlock');
+    const lock = await clearSignInLock(this.prisma, 'USER', userId);
+    if (!lock) return { message: 'This account isn’t locked', data: { id: userId, wasLocked: false } };
+    await this.audit.logAudit({
+      userId: actor.id,
+      module: AuditModule.USER,
+      action: AuditAction.ACCOUNT_UNLOCKED,
+      recordType: 'User',
+      recordId: userId,
+      description: `Office user ${target.email} unlocked`,
+      oldValues: { lockedUntil: lock.lockedUntil.toISOString(), failedCount: lock.failedCount },
+      metadata: { route: 'users.unlock' },
+    });
+    return { message: 'Account unlocked', data: { id: userId, wasLocked: true } };
+  }
+
   async listUsers(actor?: UserAdminActor) {
     const rows = await this.prisma.user.findMany({
       where: { deletedAt: null },
@@ -557,6 +589,7 @@ export class UsersService {
         createdAt: true,
         passwordSetAt: true,
         userRoles: { select: { role: { select: { id: true, name: true, systemKey: true } } } },
+        twoStep: { select: { enrolledAt: true } },
         userLocations: {
           select: { locationId: true, location: { select: { id: true, name: true } } },
         },
@@ -576,6 +609,7 @@ export class UsersService {
       branchesFromStaffRecord.set(u.id, (await this.employmentLocationIdsForEmail(u.email))?.length ?? 0);
     }
 
+    const locks = await activeSignInLocks(this.prisma, 'USER');
     let mapped = rows.map((u) => ({
       id: u.id,
       email: u.email,
@@ -588,6 +622,10 @@ export class UsersService {
       invitePending: !u.passwordSetAt,
       /** U-2: they can sign in but see nothing (no role, or no branch for a role that works by branch). */
       accessGap: gapOf(u, branchesFromStaffRecord.get(u.id)),
+      /** SEC-1: locked after too many failed sign-ins: when it unlocks by itself, and how many there were. */
+      signInLock: locks.get(u.id) ?? null,
+      /** SEC-1: when they set up an authenticator app for two-step sign-in (null: not set up). */
+      authenticatorSetUpAt: u.twoStep?.enrolledAt ?? null,
       roles: u.userRoles.map((ur) => ur.role),
       locations: u.userLocations.map((ul) => ul.location),
       scopeType: resolveScopeType(systemKeysOf(u.userRoles.map((ur) => ur.role))),
@@ -683,6 +721,12 @@ export class UsersService {
     if (!roles.length) {
       assertOfficeUserAccess('NO_ROLE', await this.noAccessMode(), confirmNoAccess);
     }
+    // SET-2: General settings › Employee › Allow more than one role. Saving the roles they already have is allowed.
+    if (uniqueNames.length > 1 && uniqueNames.some((n) => !oldRoles.includes(n)) && !(await this.moreThanOneRoleAllowed())) {
+      throw new BadRequestException(
+        'Choose one role. Your organisation allows one role per person (General settings › Employee › Allow more than one role).',
+      );
+    }
 
     await this.prisma.$transaction(async (tx) => {
       await tx.userRole.deleteMany({ where: { userId } });
@@ -717,6 +761,14 @@ export class UsersService {
         requiresBranchAssignment: needsBranch,
       },
     };
+  }
+
+  private async moreThanOneRoleAllowed(): Promise<boolean> {
+    const settings = await this.prisma.organisationGeneralSettings.findUnique({
+      where: { id: ORGANISATION_GENERAL_SETTINGS_ID },
+      select: { allowMultipleRoles: true },
+    });
+    return settings?.allowMultipleRoles !== false;
   }
 
   /** Replace UserLocation rows for branch-scoped authorization. */

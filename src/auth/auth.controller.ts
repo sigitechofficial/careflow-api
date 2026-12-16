@@ -8,6 +8,8 @@ import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { AllowIndependentReviewer } from '../common/auth/independent-reviewer';
 import { AuthService } from './auth.service';
+import { TwoStepService } from './two-step/two-step.service';
+import { ConfirmEnrolSignInDto, SignInChallengeDto, VerifySignInCodeDto } from './two-step/dto/two-step.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
@@ -20,13 +22,50 @@ import { ServiceUserPortalLoginDto } from './dto/service-user-portal-login.dto';
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly twoStep: TwoStepService,
+  ) {}
 
   @Public()
   @Post('login')
   @Throttle({ default: { limit: 21, ttl: 60_000 } })
   login(@Body() dto: LoginDto, @Req() req: Request) {
     return this.authService.login(dto, req);
+  }
+
+  // SEC-1: the second step, after a right password (POST login answers with a challengeId and no tokens).
+
+  @Public()
+  @Post('login/verify')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 21, ttl: 60_000 } })
+  verifySignInCode(@Body() dto: VerifySignInCodeDto, @Req() req: Request) {
+    return this.authService.verifySignInCode(dto, req);
+  }
+
+  @Public()
+  @Post('login/email-code')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  async emailSignInCode(@Body() dto: SignInChallengeDto) {
+    return { message: 'Code sent', data: await this.twoStep.sendEmailCode(dto.challengeId) };
+  }
+
+  @Public()
+  @Post('login/set-up')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  async beginEnrolAtSignIn(@Body() dto: SignInChallengeDto) {
+    return { data: await this.twoStep.beginEnrolAtSignIn(dto.challengeId) };
+  }
+
+  @Public()
+  @Post('login/set-up/confirm')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 21, ttl: 60_000 } })
+  confirmEnrolAtSignIn(@Body() dto: ConfirmEnrolSignInDto, @Req() req: Request) {
+    return this.authService.confirmEnrolAtSignIn(dto, req);
   }
 
   @Public()

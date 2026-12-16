@@ -7,6 +7,7 @@ import {
   GENERAL_SETTINGS_READ_THROUGH,
   GENERAL_SETTINGS_USED_BY_OFFICE_SCREENS,
   GENERAL_SETTINGS_WAITING_FOR_CARE_APP,
+  REPLACED_GENERAL_SETTINGS,
   generalSettingsFieldStatus,
 } from './general-settings-status';
 
@@ -44,6 +45,7 @@ describe('General settings status (SET-2 guard)', () => {
     const unused = columns.filter(
       (c) =>
         !comingSoon.has(c) &&
+        !(c in REPLACED_GENERAL_SETTINGS) &&
         !GENERAL_SETTINGS_READ_THROUGH[c] &&
         !GENERAL_SETTINGS_USED_BY_OFFICE_SCREENS[c] &&
         namedOutside(c).length === 0,
@@ -60,6 +62,10 @@ describe('General settings status (SET-2 guard)', () => {
     expect(used).toEqual([]);
   });
 
+  it('a replaced setting is not used', () => {
+    expect(Object.keys(REPLACED_GENERAL_SETTINGS).filter((c) => namedOutside(c).length > 0)).toEqual([]);
+  });
+
   it('each read-through helper is called from outside the settings folder', () => {
     const notCalled = Object.entries(GENERAL_SETTINGS_READ_THROUGH)
       .filter(([, helper]) => namedOutside(helper!).length === 0)
@@ -70,6 +76,7 @@ describe('General settings status (SET-2 guard)', () => {
   it('lists name real columns only, and a column is on one list at most', () => {
     const listed = [
       ...COMING_SOON_GENERAL_SETTINGS,
+      ...Object.keys(REPLACED_GENERAL_SETTINGS),
       ...Object.keys(GENERAL_SETTINGS_READ_THROUGH),
       ...Object.keys(GENERAL_SETTINGS_USED_BY_OFFICE_SCREENS),
     ];
@@ -82,6 +89,7 @@ describe('General settings status (SET-2 guard)', () => {
     expect(Object.keys(status).sort()).toEqual([...columns].sort());
     expect(Object.values(status).filter((s) => s === 'COMING_SOON')).toHaveLength(comingSoon.size);
     expect(status.domWorkPatternCycles).toBe('COMING_SOON');
+    expect(status.alertBeepOnNewAlert).toBe('REPLACED');
     expect(status.timezone).toBe('LIVE');
   });
 });

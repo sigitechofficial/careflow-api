@@ -73,7 +73,8 @@ export const POLICY_LINK_ALLOWED_SCOPES: Record<PolicyLinkModuleType, readonly P
     PolicyLinkScope.RECORD,
   ],
   [PolicyLinkModuleType.MEDICATION]: [PolicyLinkScope.MODULE, PolicyLinkScope.RECORD],
-  [PolicyLinkModuleType.INCIDENT]: [PolicyLinkScope.MODULE, PolicyLinkScope.RECORD],
+  // SECTION = one incident type; sectionKey is the incident category key, e.g. DEATH (I-3).
+  [PolicyLinkModuleType.INCIDENT]: [PolicyLinkScope.MODULE, PolicyLinkScope.SECTION, PolicyLinkScope.RECORD],
   [PolicyLinkModuleType.VISIT]: [PolicyLinkScope.MODULE, PolicyLinkScope.RECORD],
   [PolicyLinkModuleType.EMPLOYEE]: [PolicyLinkScope.MODULE, PolicyLinkScope.RECORD],
   [PolicyLinkModuleType.HR]: [PolicyLinkScope.MODULE, PolicyLinkScope.RECORD],
@@ -337,6 +338,12 @@ export function policyLinkMatches(links: PolicyLinkRow[], query?: PolicyLinkQuer
 
     return false;
   });
+}
+
+/** Linked to this record, form or section itself, not only to the whole module: these are listed first. */
+export function policyLinkIsSpecific(links: PolicyLinkRow[], query?: PolicyLinkQuery | null): boolean {
+  if (!query?.moduleType) return false;
+  return policyLinkMatches(links.filter((l) => l.scope !== PolicyLinkScope.MODULE), query);
 }
 
 export function policyIsVisible(params: {

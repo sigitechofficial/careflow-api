@@ -716,7 +716,7 @@ export class PayrollRunsService {
 
     const created = await this.prisma.payrollRun.create({
       data: {
-        periodLabel: formatPeriodLabel(periodEnd),
+        periodLabel: formatPeriodLabel(periodStart, periodEnd),
         periodStart,
         periodEnd,
         notes: dto.notes?.trim() || null,
