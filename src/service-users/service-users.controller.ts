@@ -8,6 +8,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUsersService } from './service-users.service';
+import { DeleteReasonDto } from '../common/dto/delete-reason.dto';
 import { ServiceUserQueryDto } from './dto/service-user-query.dto';
 import { CreateServiceUserDto } from './dto/create-service-user.dto';
 import { UpdateServiceUserDto } from './dto/update-service-user.dto';
@@ -145,9 +146,9 @@ export class ServiceUsersController {
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
     @Req() req: Request,
-    @Query('reason') reason?: string,
+    @Body() dto?: DeleteReasonDto,
   ) {
-    return this.serviceUsersService.softDelete(user, id, getRequestAuditMeta(req), reason?.slice(0, 500));
+    return this.serviceUsersService.softDelete(user, id, getRequestAuditMeta(req), dto?.reason);
   }
 
   @Get(':id/left-care-visits')

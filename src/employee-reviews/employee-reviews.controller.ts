@@ -8,6 +8,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { EmployeeReviewsService } from './employee-reviews.service';
+import { DeleteReasonDto } from '../common/dto/delete-reason.dto';
 import { CreateEmployeeReviewDto, NextDuePreviewQueryDto } from './dto/create-employee-review.dto';
 import { UpdateEmployeeReviewDto } from './dto/update-employee-review.dto';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
@@ -77,10 +78,10 @@ export class EmployeeReviewsController {
     @CurrentUser() user: RequestUser,
     @Param('id') employeeId: string,
     @Param('reviewId') reviewId: string,
-    @Query('reason') reason: string | undefined,
+    @Body() dto: DeleteReasonDto,
     @Req() req: Request,
   ) {
-    return this.service.remove(user.id, employeeId, reviewId, reason, getRequestAuditMeta(req));
+    return this.service.remove(user.id, employeeId, reviewId, dto?.reason, getRequestAuditMeta(req));
   }
 
   /** Who recorded and changed this review, when and why, and the supervision sessions held for it. */
