@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { Request } from 'express';
 import * as bcrypt from 'bcrypt';
+import { fakeSignInLock } from './sign-in-lock/sign-in-lock.testing';
 import { AuthService, PASSWORD_RESET_INVALID_MESSAGE, PASSWORD_RESET_REQUESTED_MESSAGE } from './auth.service';
 import type { SendMailInput } from '../mail/mail.service';
 
@@ -65,6 +66,7 @@ function fakeDb() {
         return Promise.resolve(p);
       }),
     },
+    signInLock: { findUnique: jest.fn(async () => null), deleteMany: jest.fn(async () => ({ count: 0 })) },
     authSession: {
       updateMany: jest.fn(({ where, data }: { where: { kind: string; accountId: string }; data: { revokedReason: string } }) => {
         s.sessionsEnded.push({ kind: where.kind, accountId: where.accountId, reason: data.revokedReason });
@@ -114,7 +116,7 @@ function setup() {
   const env: Record<string, string> = { PASSWORD_RESET_URL_BASE: 'https://careflow.example.test', ADMIN_APP_URL: 'https://careflow.example.test' };
   const config = { get: jest.fn((k: string) => env[k]) };
   const users = { findById: jest.fn((id: string) => Promise.resolve(db.state.users.find((u) => u.id === id))), updatePassword: jest.fn() };
-  const service = new AuthService(users as never, {} as never, config as never, audit as never, {} as never, {} as never, db as never, mail as never, {} as never);
+  const service = new AuthService(users as never, {} as never, config as never, audit as never, {} as never, {} as never, db as never, mail as never, {} as never, fakeSignInLock() as never);
   db.state.users.push({ id: 'u1', email: 'grace@example.test', firstName: 'Grace', isActive: true, deletedAt: null, passwordHash: hash('OfficeOld1'), refreshTokenHash: 'r', passwordSetAt: new Date() });
   db.state.portals.push({ id: 'p1', email: 'grace@example.test', isEnabled: true, deletedAt: null, userId: 'u1', passwordHash: hash('AppOld111'), refreshTokenHash: 'r', passwordSetAt: new Date(), employeeActive: true, firstName: 'Grace' });
   db.state.portals.push({ id: 'p2', email: 'amir@example.test', isEnabled: true, deletedAt: null, userId: null, passwordHash: hash('AppOld222'), refreshTokenHash: null, passwordSetAt: null, employeeActive: true, firstName: 'Amir' });

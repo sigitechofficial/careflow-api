@@ -996,6 +996,33 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Max(20)
   officeMaxDevices?: number;
 
+  /** SEC-1: lock an office account or inspector login after too many failed sign-ins in a row. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  signInLockEnabled?: boolean;
+
+  @ApiPropertyOptional({ minimum: 3, maximum: 20 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(3)
+  @Max(20)
+  signInLockAfterAttempts?: number;
+
+  @ApiPropertyOptional({ minimum: 5, maximum: 1440 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(5)
+  @Max(1440)
+  signInLockMinutes?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  signInLockEmailPerson?: boolean;
+
   @ApiPropertyOptional({ minimum: 1, maximum: 3650 })
   @IsOptional()
   @Type(() => Number)

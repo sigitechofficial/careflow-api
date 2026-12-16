@@ -10,6 +10,7 @@ export enum AuditAction {
   PASSWORD_RESET_REQUESTED = 'password_reset_requested',
   PASSWORD_RESET_COMPLETED = 'password_reset_completed',
   ACCOUNT_LOCKED = 'account_locked',
+  ACCOUNT_UNLOCKED = 'account_unlocked',
   ROLE_CREATED = 'role_created',
   ROLE_UPDATED = 'role_updated',
   ROLE_DELETED = 'role_deleted',

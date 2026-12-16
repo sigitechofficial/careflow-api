@@ -36,6 +36,8 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { SignInSessionsService, endAllSignInSessions } from './sign-in-sessions/sign-in-sessions.service';
+import { SignInLockService } from './sign-in-lock/sign-in-lock.service';
+import { afterOfficePasswordSet } from './sign-in-lock/sign-in-protection.util';
 import { loadAccountEmailBranding, type AccountEmailBranding } from '../account-emails/account-email-branding';
 import {
   buildPasswordResetEmail,
@@ -100,6 +102,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly mailService: MailService,
     private readonly sessions: SignInSessionsService,
+    private readonly signInLock: SignInLockService,
   ) {}
 
   async login(dto: LoginDto, req: Request) {
@@ -127,6 +130,13 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
+    // SEC-1: General settings › Sign-in security. A locked account is refused whatever the password.
+    const lockedUntil = await this.signInLock.lockedUntil('USER', user.id);
+    if (lockedUntil) {
+      await burnPasswordCompare(dto.password);
+      await this.refuseLockedUser(user, lockedUntil, meta);
+    }
+
     const ok = await bcrypt.compare(dto.password, user.passwordHash);
     if (!ok) {
       await this.auditLogs.logFailedLogin({
@@ -141,6 +151,11 @@ export class AuthService {
         userAgent: meta.userAgent,
         metadata: { email: user.email },
       });
+      const nowLocked = await this.signInLock.recordFailure(
+        { kind: 'USER', id: user.id, email: user.email, firstName: user.firstName },
+        meta,
+      );
+      if (nowLocked) throw await this.signInLock.exception('USER', nowLocked);
       throw new UnauthorizedException('Invalid credentials');
     }
 
@@ -185,6 +200,9 @@ export class AuthService {
       throw carerWebLoginException();
     }
 
+    const lockedMeanwhile = await this.signInLock.clearAfterSignIn('USER', user.id);
+    if (lockedMeanwhile) await this.refuseLockedUser(user, lockedMeanwhile, meta);
+
     // This browser's own sign-in: others stay signed in, up to the organisation's device limit.
     const sessionId = this.sessions.newSessionId();
     const tokens = await this.issueTokens(user.id, sessionId);
@@ -216,6 +234,46 @@ export class AuthService {
         refreshToken: tokens.refreshToken,
       },
     };
+  }
+
+  private async refuseLockedUser(
+    user: { id: string; email: string },
+    lockedUntil: Date,
+    meta: { ipAddress?: string | null; userAgent?: string | null },
+  ): Promise<never> {
+    await this.auditLogs.logFailedLogin({
+      channel: 'staff',
+      reason: 'account_locked',
+      identifier: user.email,
+      userId: user.id,
+      recordType: 'User',
+      recordId: user.id,
+      description: 'Failed login — account is locked after too many failed sign-ins',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      metadata: { email: user.email, lockedUntil: lockedUntil.toISOString() },
+    });
+    throw await this.signInLock.exception('USER', lockedUntil);
+  }
+
+  private async refuseLockedInspector(
+    row: { id: string; username: string },
+    lockedUntil: Date,
+    meta: { ipAddress?: string | null; userAgent?: string | null },
+  ): Promise<never> {
+    await this.auditLogs.logFailedLogin({
+      channel: 'temporary_inspector',
+      reason: 'account_locked',
+      identifier: row.username,
+      identifierType: 'username',
+      recordType: 'TemporaryInspector',
+      recordId: row.id,
+      description: 'Failed temporary inspector login — locked after too many failed sign-ins',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      metadata: { temporaryInspectorId: row.id, lockedUntil: lockedUntil.toISOString() },
+    });
+    throw await this.signInLock.exception('TEMPORARY_INSPECTOR', lockedUntil);
   }
 
   async temporaryInspectorLogin(dto: TemporaryInspectorLoginDto, req: Request) {
@@ -275,6 +333,13 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
+    // SEC-1: the same lockout as office accounts (no two-step sign-in for inspectors).
+    const lockedUntil = await this.signInLock.lockedUntil('TEMPORARY_INSPECTOR', row.id);
+    if (lockedUntil) {
+      await burnPasswordCompare(dto.password);
+      await this.refuseLockedInspector(row, lockedUntil, meta);
+    }
+
     const ok = await this.temporaryInspectorsService.verifyPassword(row, dto.password);
     if (!ok) {
       await this.auditLogs.logFailedLogin({
@@ -289,8 +354,12 @@ export class AuthService {
         userAgent: meta.userAgent,
         metadata: { temporaryInspectorId: row.id },
       });
+      const nowLocked = await this.signInLock.recordFailure({ kind: 'TEMPORARY_INSPECTOR', id: row.id }, meta);
+      if (nowLocked) throw await this.signInLock.exception('TEMPORARY_INSPECTOR', nowLocked);
       throw new UnauthorizedException('Invalid credentials');
     }
+    const lockedMeanwhile = await this.signInLock.clearAfterSignIn('TEMPORARY_INSPECTOR', row.id);
+    if (lockedMeanwhile) await this.refuseLockedInspector(row, lockedMeanwhile, meta);
 
     const tokens = await this.issueTemporaryInspectorTokens(row.id);
     const refreshTokenHash = hashRefreshToken(tokens.refreshToken);
@@ -840,6 +909,8 @@ export class AuthService {
           throw new BadRequestException(PASSWORD_RESET_INVALID_MESSAGE);
         }
         await endAllSignInSessions(tx, 'USER', userId, 'PASSWORD_CHANGED');
+        // SEC-1: they proved they own the email address, so a lock from wrong passwords ends too.
+        await afterOfficePasswordSet(tx, userId);
         await tx.passwordResetToken.updateMany({
           where: { userId, usedAt: null },
           data: { usedAt: now },

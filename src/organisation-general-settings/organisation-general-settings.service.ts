@@ -68,6 +68,7 @@ import {
 } from './pre-assessment-settings.util';
 import { parseOrganisationAlertsSettings } from './alerts-settings.util';
 import { parseOrganisationCriticalInformationSettings } from './critical-information-settings.util';
+import { parseOrganisationSignInSecuritySettings } from './sign-in-security-settings.util';
 import { parseOrganisationAppSettings } from './app-settings.util';
 import { parseOrganisationPrivacySettings } from './privacy-settings.util';
 import {
@@ -258,6 +259,10 @@ type SettingsRow = {
   appSettingMaxDevicesCareApp: number;
   officeMultipleDeviceLogin: boolean;
   officeMaxDevices: number;
+  signInLockEnabled: boolean;
+  signInLockAfterAttempts: number;
+  signInLockMinutes: number;
+  signInLockEmailPerson: boolean;
   privacyNonActiveReviewEnabled: boolean;
   privacyNonActiveServiceUserDays: number;
   privacyNotifyInternalMessage: boolean;
@@ -308,6 +313,10 @@ const ACCESS_AUDITED_COLUMNS = [
   'privacyNonActiveServiceUserDays',
   'privacyNotifyInternalMessage',
   'privacyNotifyEmail',
+  'signInLockEnabled',
+  'signInLockAfterAttempts',
+  'signInLockMinutes',
+  'signInLockEmailPerson',
 ] as const satisfies readonly (keyof SettingsRow)[];
 
 /** The access settings that differ between two rows, as old and new values. */
@@ -472,6 +481,7 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     criticalInformationSettings: parseOrganisationCriticalInformationSettings(row),
     appSettings: parseOrganisationAppSettings(row),
     privacySettings: parseOrganisationPrivacySettings(row),
+    signInSecuritySettings: parseOrganisationSignInSecuritySettings(row),
     employeeVisaTypes: parseEmployeeVisaTypes(row.employeeVisaTypes),
     /** SET-2: LIVE or COMING_SOON per column; the office screens disable Coming soon controls. */
     fieldStatus: generalSettingsFieldStatus(),
@@ -708,6 +718,10 @@ function buildUpdateData(
   set('appSettingMaxDevicesCareApp', dto.appSettingMaxDevicesCareApp);
   set('officeMultipleDeviceLogin', dto.officeMultipleDeviceLogin);
   set('officeMaxDevices', dto.officeMaxDevices);
+  set('signInLockEnabled', dto.signInLockEnabled);
+  set('signInLockAfterAttempts', dto.signInLockAfterAttempts);
+  set('signInLockMinutes', dto.signInLockMinutes);
+  set('signInLockEmailPerson', dto.signInLockEmailPerson);
 
   set('privacyNonActiveReviewEnabled', dto.privacyNonActiveReviewEnabled);
   set('privacyNonActiveServiceUserDays', dto.privacyNonActiveServiceUserDays);

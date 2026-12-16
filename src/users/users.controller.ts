@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
@@ -67,6 +67,13 @@ export class UsersController {
       message: 'User updated',
       data: { id: user.id, email: user.email },
     };
+  }
+
+  @Post(':id/unlock')
+  @Permissions('users.create')
+  @ApiOperation({ summary: 'Unlock an office account locked after too many failed sign-ins (audited)' })
+  unlock(@CurrentUser() actor: RequestUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.usersService.unlockSignIn(actor, id);
   }
 
   @Put(':id/roles')

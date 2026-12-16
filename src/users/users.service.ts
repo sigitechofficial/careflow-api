@@ -10,6 +10,8 @@ import { randomBytes } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { hashPassword } from '../common/utils/password.util';
 import { endAllSignInSessions } from '../auth/sign-in-sessions/sign-in-sessions.service';
+import { activeSignInLocks, clearSignInLock } from '../auth/sign-in-lock/sign-in-lock.util';
+import { afterOfficePasswordSet } from '../auth/sign-in-lock/sign-in-protection.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
@@ -178,6 +180,7 @@ export class UsersService {
       data: { passwordHash, refreshTokenHash: null },
     });
     await endAllSignInSessions(this.prisma, 'USER', userId, 'PASSWORD_CHANGED');
+    await afterOfficePasswordSet(this.prisma, userId);
   }
 
   async updateProfile(userId: string, data: { firstName?: string; lastName?: string }) {
@@ -244,6 +247,8 @@ export class UsersService {
     if (passwordHash) {
       // A new password signs them out on every device; one password: their linked Care app account gets it too.
       await endAllSignInSessions(this.prisma, 'USER', userId, 'PASSWORD_CHANGED');
+      // SEC-1: the office gave them a new password, so a lock from wrong passwords ends too.
+      await afterOfficePasswordSet(this.prisma, userId);
       const linked = await this.prisma.employeePortalAccount.findFirst({ where: { userId, deletedAt: null }, select: { id: true } });
       if (linked) {
         await this.prisma.employeePortalAccount.update({
@@ -475,6 +480,26 @@ export class UsersService {
     });
   }
 
+  /** SEC-1: another office user takes the lock off before it runs out. Only people you can manage. */
+  async unlockSignIn(actor: UserAdminActor, userId: string) {
+    const target = await this.loadManagedTarget(userId);
+    if (actor.id === userId) throw new ForbiddenException('Ask another office user to unlock your account.');
+    await this.assertCanManageTarget(actor, target, 'users.unlock');
+    const lock = await clearSignInLock(this.prisma, 'USER', userId);
+    if (!lock) return { message: 'This account isn’t locked', data: { id: userId, wasLocked: false } };
+    await this.audit.logAudit({
+      userId: actor.id,
+      module: AuditModule.USER,
+      action: AuditAction.ACCOUNT_UNLOCKED,
+      recordType: 'User',
+      recordId: userId,
+      description: `Office user ${target.email} unlocked`,
+      oldValues: { lockedUntil: lock.lockedUntil.toISOString(), failedCount: lock.failedCount },
+      metadata: { route: 'users.unlock' },
+    });
+    return { message: 'Account unlocked', data: { id: userId, wasLocked: true } };
+  }
+
   async listUsers(actor?: UserAdminActor) {
     const rows = await this.prisma.user.findMany({
       where: { deletedAt: null },
@@ -495,6 +520,7 @@ export class UsersService {
       },
     });
 
+    const locks = await activeSignInLocks(this.prisma, 'USER');
     let mapped = rows.map((u) => ({
       id: u.id,
       email: u.email,
@@ -505,6 +531,8 @@ export class UsersService {
       createdAt: u.createdAt,
       /** Invited, and has not chosen a password yet. */
       invitePending: !u.passwordSetAt,
+      /** SEC-1: locked after too many failed sign-ins: when it unlocks by itself, and how many there were. */
+      signInLock: locks.get(u.id) ?? null,
       roles: u.userRoles.map((ur) => ur.role),
       locations: u.userLocations.map((ul) => ul.location),
       scopeType: resolveScopeType(systemKeysOf(u.userRoles.map((ur) => ur.role))),

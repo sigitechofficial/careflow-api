@@ -9,6 +9,7 @@ import { UsersModule } from '../users/users.module';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module';
 import { TemporaryInspectorsModule } from '../temporary-inspectors/temporary-inspectors.module';
 import { ServiceUserPortalModule } from '../service-user-portal/service-user-portal.module';
+import { SignInLockModule } from './sign-in-lock/sign-in-lock.module';
 import { EmployeesModule } from '../employees/employees.module';
 
 @Module({
@@ -18,6 +19,7 @@ import { EmployeesModule } from '../employees/employees.module';
     ServiceUserPortalModule,
     EmployeesModule,
     AuditLogsModule,
+    SignInLockModule,
     PassportModule,
     JwtModule.registerAsync({
       inject: [ConfigService],

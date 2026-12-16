@@ -1311,6 +1311,11 @@ model OrganisationGeneralSettings {
   officeMultipleDeviceLogin            Boolean                    @default(true)
   /// Office website: when allowed, the most at once (0 = no limit). Over it, the oldest is signed out.
   officeMaxDevices                     Int                        @default(0)
+  /// SEC-1: lock an office account or inspector login after this many failed sign-ins in a row, for this long.
+  signInLockEnabled                    Boolean                    @default(true)
+  signInLockAfterAttempts              Int                        @default(5)
+  signInLockMinutes                    Int                        @default(15)
+  signInLockEmailPerson                Boolean                    @default(true)
   /// SET-2: tell the Privacy Officer when someone left care this many days ago. Off by default.
   privacyNonActiveReviewEnabled        Boolean                    @default(false)
   privacyNonActiveServiceUserDays      Int                        @default(60)
@@ -20233,6 +20238,20 @@ model MessageDeliveryLog {
 
 /// One signed-in browser or phone (office website USER, Care app EMPLOYEE_APP). Each keeps its own refresh token,
 /// so signing in somewhere else never invalidates it, unless the organisation's device limit signs the oldest out.
+model SignInLock {
+  /// "USER" (office website) or "TEMPORARY_INSPECTOR".
+  accountKind   String
+  /// identity.User id or employees.TemporaryInspector id, by kind.
+  accountId     String    @db.Uuid
+  failedCount   Int       @default(0)
+  firstFailedAt DateTime?
+  lockedUntil   DateTime?
+  updatedAt     DateTime  @updatedAt
+
+  @@id([accountKind, accountId])
+  @@schema("identity")
+}
+
 model AuthSession {
   id               String    @id @db.Uuid
   /// "USER" (office website) or "EMPLOYEE_APP" (Care app).
