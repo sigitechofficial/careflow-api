@@ -113,6 +113,8 @@ export async function recordDeliveryReceived(
 export type StockBalance = {
   /** Units in stock by the ledger; null until a receipt opens the register. */
   balance: number | null;
+  /** The movements added up, whether or not the register is open: what a count is compared with. */
+  net: number;
   received: number;
   used: number;
   /** Dose rows whose amount could not be counted. */
@@ -162,8 +164,10 @@ export function ledgerBalance(rows: StockLedgerRow[]): StockBalance {
       opened = true;
     }
   }
+  const net = Math.round((received + adjusted - used - wasted) * 100) / 100;
   return {
-    balance: opened ? Math.round((received + adjusted - used - wasted) * 100) / 100 : null,
+    balance: opened ? net : null,
+    net,
     received,
     used,
     uncounted,
