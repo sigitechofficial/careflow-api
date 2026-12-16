@@ -59,6 +59,16 @@ export class MedicationOverviewQueryDto extends LocationFilterDto {
   days?: number;
 }
 
+export const MEDICATION_PEOPLE_FILTERS = ['NO_SUPPORT_LEVEL', 'REVIEW_OVERDUE', 'REVIEW_DUE_SOON', 'NEVER_REVIEWED'] as const;
+export type MedicationPeopleFilter = (typeof MEDICATION_PEOPLE_FILTERS)[number];
+
+export class MedicationPeopleQueryDto extends LocationFilterDto {
+  @ApiPropertyOptional({ enum: MEDICATION_PEOPLE_FILTERS, description: 'Only people with this gap (counts always cover everyone).' })
+  @IsOptional()
+  @IsIn(MEDICATION_PEOPLE_FILTERS)
+  filter?: MedicationPeopleFilter;
+}
+
 export class OperationsOverviewQueryDto extends LocationFilterDto {}
 
 export class UpcomingWindowQueryDto extends LocationFilterDto {

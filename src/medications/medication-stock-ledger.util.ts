@@ -119,12 +119,23 @@ export type StockBalance = {
   uncounted: number;
 };
 
+export type StockLedgerRow = {
+  movementType: MedicationStockMovementType;
+  quantity: unknown;
+  administrationEventId: string | null;
+};
+
 /** Ledger balance for one medicine: received + adjustments − used − wasted. */
 export async function stockBalance(db: Db, medicationId: string): Promise<StockBalance> {
   const rows = await db.medicationStockRecord.findMany({
     where: { serviceUserMedicationId: medicationId, deletedAt: null, isActive: true },
     select: { movementType: true, quantity: true, administrationEventId: true },
   });
+  return ledgerBalance(rows);
+}
+
+/** The balance of one medicine's ledger rows (shared by the register and the medication dashboard). */
+export function ledgerBalance(rows: StockLedgerRow[]): StockBalance {
   let received = 0;
   let used = 0;
   let adjusted = 0;

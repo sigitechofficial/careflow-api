@@ -13,6 +13,7 @@ import { AdminOverviewService } from './admin-overview.service';
 import {
   MedicationExceptionsQueryDto,
   MedicationOverviewQueryDto,
+  MedicationPeopleQueryDto,
   OperationsOverviewQueryDto,
   StaffOffQueryDto,
   UpcomingWindowQueryDto,
@@ -97,6 +98,17 @@ export class DashboardController {
   })
   medicationOverview(@CurrentUser() user: RequestUser, @Query() query: MedicationOverviewQueryDto) {
     return this.medication.overview(user, query);
+  }
+
+  @Get('medication-people')
+  @AnyPermission('service_users.medications.reports.read', 'service_users.read')
+  @ApiOperation({
+    summary: 'People on medication: support level and medication review',
+    description:
+      'Everyone with an active medicine, with their support level (assessment §9.2, else the support profile) and review dates. Filter to the gaps. Scoped to the caller’s branches.',
+  })
+  medicationPeople(@CurrentUser() user: RequestUser, @Query() query: MedicationPeopleQueryDto) {
+    return this.medication.people(user, query);
   }
 
   @Get('service-user-upcoming')
