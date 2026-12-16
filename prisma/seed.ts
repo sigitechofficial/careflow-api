@@ -130,8 +130,14 @@ async function main() {
   for (const name of ['Care', 'Kitchen', 'Domestic', 'Maintenance', 'Administration'])
     await upsertLookup(prisma.workArea, name);
 
-  for (const name of ['Carer', 'Senior Carer', 'Care Coordinator', 'Field Supervisor', 'Office Administrator', 'Branch Manager', 'Registered Manager'])
-    await upsertLookup(prisma.employeeRoleLookup, name);
+  // Office roles start off the rota board (S-3); seeding again never changes what the office chose.
+  const officeRoles = ['Office Administrator', 'Branch Manager', 'Registered Manager'];
+  for (const name of ['Carer', 'Senior Carer', 'Care Coordinator', 'Field Supervisor', ...officeRoles])
+    await prisma.employeeRoleLookup.upsert({
+      where: { name },
+      update: { isActive: true, deletedAt: null },
+      create: { name, isActive: true, showOnRotaBoard: !officeRoles.includes(name) },
+    });
 
   for (const name of defaultJobTitles) await upsertLookup(prisma.jobTitle, name);
 

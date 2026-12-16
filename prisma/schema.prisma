@@ -3034,6 +3034,8 @@ model EmployeeRoleLookup {
   id        String    @id @default(uuid()) @db.Uuid
   name      String    @unique
   isActive  Boolean   @default(true)
+  /// S-3: listed as a row on the rota board. Anyone with a visit that day is always shown.
+  showOnRotaBoard Boolean @default(true)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?

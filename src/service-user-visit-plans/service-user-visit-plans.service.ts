@@ -761,6 +761,17 @@ export class ServiceUserVisitPlansService {
         })
       : [];
     const employees = [...baseEmployees, ...extraEmployees];
+    // S-2: carers asked for by name may work in other branches; the rota board says so before they are chosen.
+    const otherBranchIds = new Set<string>();
+    if (employmentLocationWhere && extraEmployees.length) {
+      const extraIds = extraEmployees.map((e) => e.id);
+      const here = await this.prisma.employee.findMany({
+        where: { id: { in: extraIds }, employment: employmentLocationWhere },
+        select: { id: true },
+      });
+      const hereIds = new Set(here.map((e) => e.id));
+      for (const id of extraIds) if (!hereIds.has(id)) otherBranchIds.add(id);
+    }
 
     const slotDays = [...new Set(dto.daysOfWeek)].sort();
     const rotaConflictByEmployee = await this.loadRotaConflictJobNamesByEmployee(
@@ -1164,6 +1175,7 @@ export class ServiceUserVisitPlansService {
         isBlocked,
         hasRotaConflict,
         rotaConflictJobs,
+        otherBranch: otherBranchIds.has(emp.id),
         availability,
         skills,
         complianceIssues,
