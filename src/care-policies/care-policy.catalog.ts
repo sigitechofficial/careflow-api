@@ -1595,6 +1595,27 @@ const medFullyMetDoses = choiceRule(
   'Choose what Fully met needs from the doses due on the visit.',
 );
 
+/** M-2: how often the stock of each controlled drug is counted. Off until the office chooses, as before. */
+export const CONTROLLED_DRUG_COUNT_DAYS_KEY = 'CONTROLLED_DRUG_COUNT_DAYS';
+
+const controlledDrugCountDays = wholeNumberRule(
+  {
+    key: CONTROLLED_DRUG_COUNT_DAYS_KEY,
+    group: 'MEDICINES',
+    label: 'Count controlled drugs every',
+    description:
+      'Each controlled drug not counted within this many days is listed as due a count on the Medication dashboard. It does not stop a dose being given. Off: counts are kept but none are shown as due.',
+    levels: ['ORGANISATION', 'BRANCH', 'SERVICE_USER'],
+    default: null,
+    decision: 'M-2 (admin findings, 16 Dec 2026)',
+    unit: 'days',
+    min: 1,
+    max: 90,
+    allowOff: true,
+  },
+  'a number of days',
+);
+
 /** NT1: how long a carer's notification inbox keeps each notification. */
 export const CARER_NOTIFICATION_RETENTION_DAYS_KEY = 'CARER_NOTIFICATION_RETENTION_DAYS';
 export const DEFAULT_CARER_NOTIFICATION_RETENTION_DAYS = 90;
@@ -2097,6 +2118,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   carerNotificationRetentionDays,
   employeeDuplicateNi,
   employeeMinAge,
+  controlledDrugCountDays,
   officeUserNoAccess,
   serviceUserDuplicateNhs,
   absenceOverlap,

@@ -3796,6 +3796,8 @@ model ServiceUser {
   medicationAdministrationEvents MedicationAdministrationEvent[]
   medicationSupplyDeliveries     MedicationSupplyDelivery[]
   medicationReviews              MedicationReview[]
+  medicationCovertAgreements     MedicationCovertAgreement[]
+  medicationOrders               MedicationOrder[]
   calendarEvents                 ServiceUserCalendarEvent[]
   initialAssessmentSubmissions   InitialAssessmentSubmission[]
   initialAssessmentActions       InitialAssessmentAction[]
@@ -7413,6 +7415,7 @@ model ServiceUserMedication {
   supplyDeliveries       MedicationSupplyDelivery[]
   packMemberships        MedicationPackMember[]
   bodyMapMedicationSites BodyMapMedicationSite[]
+  covertAgreements       MedicationCovertAgreement[]
 
   @@index([serviceUserId])
   @@index([medicationPackId])
@@ -7737,6 +7740,63 @@ model MedicationReview {
   @@schema("service_users")
 }
 
+/// M-2: the best-interests decision to give a medicine covertly. Never edited: a review is a new row that ends
+/// the one in force. One in force per medicine (partial unique index in migration 20270417051000).
+model MedicationCovertAgreement {
+  id                      String    @id @default(uuid()) @db.Uuid
+  serviceUserId           String    @db.Uuid
+  serviceUserMedicationId String    @db.Uuid
+  decisionDate            DateTime  @db.Date
+  reviewDate              DateTime  @db.Date
+  /// Why it is in the person's best interests, including what capacity was found.
+  bestInterestsReason     String    @db.VarChar(2000)
+  peopleInvolved          String    @db.VarChar(1000)
+  prescriberName          String    @db.VarChar(200)
+  pharmacistName          String?   @db.VarChar(200)
+  howGiven                String    @db.VarChar(1000)
+  endedAt                 DateTime?
+  endedReason             String?   @db.VarChar(500)
+  endedById               String?   @db.Uuid
+  createdById             String?   @db.Uuid
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  serviceUser ServiceUser           @relation(fields: [serviceUserId], references: [id])
+  medication  ServiceUserMedication @relation(fields: [serviceUserMedicationId], references: [id])
+
+  @@index([serviceUserId])
+  @@index([serviceUserMedicationId])
+  @@index([reviewDate])
+  @@schema("service_users")
+}
+
+/// M-2: medicines ordered from the pharmacy. Outstanding until receivedOn or cancelledAt is set.
+/// Stock is added by the delivery record, not by receiving the order.
+model MedicationOrder {
+  id            String    @id @default(uuid()) @db.Uuid
+  serviceUserId String    @db.Uuid
+  medicationIds String[]  @default([]) @db.Uuid
+  pharmacyName  String    @db.VarChar(200)
+  orderedOn     DateTime  @db.Date
+  dueOn         DateTime  @db.Date
+  notes         String?   @db.VarChar(1000)
+  receivedOn    DateTime? @db.Date
+  receivedNotes String?   @db.VarChar(1000)
+  receivedById  String?   @db.Uuid
+  cancelledAt   DateTime?
+  cancelReason  String?   @db.VarChar(500)
+  cancelledById String?   @db.Uuid
+  createdById   String?   @db.Uuid
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  serviceUser ServiceUser @relation(fields: [serviceUserId], references: [id])
+
+  @@index([serviceUserId])
+  @@index([dueOn])
+  @@schema("service_users")
+}
+
 model MedicationStockRecord {
   id                      String                      @id @default(uuid()) @db.Uuid
   serviceUserMedicationId String                      @db.Uuid
@@ -7750,6 +7810,8 @@ model MedicationStockRecord {
   deliveryId              String?                     @unique @db.Uuid
   /// Stock ledger (JRY-81): the MAR event this dose came from (USED), or that a correction reversed (ADJUSTED).
   administrationEventId   String?                     @db.Uuid
+  /// M-2: units physically counted; set on a stock count only (quantity is the difference from the ledger).
+  countedQuantity         Decimal?                    @db.Decimal(12, 2)
   /// Why stock was adjusted, returned or destroyed; required for manual movements.
   reason                  String?                     @db.VarChar(500)
   /// Second person for a controlled-drug manual movement (return, destruction, count correction).

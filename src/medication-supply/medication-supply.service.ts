@@ -412,6 +412,7 @@ export class MedicationSupplyService {
             serviceUserMedicationId: med.id,
             movementType: isCount ? MedicationStockMovementType.ADJUSTED : MedicationStockMovementType.WASTED,
             quantity,
+            countedQuantity: isCount ? dto.countedQuantity : null,
             reason: `${label}${counted}: ${dto.reason.trim()}`.slice(0, 500),
             witnessName: dto.witnessName?.trim() || null,
             recordedByUserId: userId,

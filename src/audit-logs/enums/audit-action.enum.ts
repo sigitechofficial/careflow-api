@@ -308,6 +308,11 @@ export enum AuditAction {
   MEDICATION_REVIEW_ADDED = 'medication_review_added',
   MEDICATION_REVIEW_UPDATED = 'medication_review_updated',
   MEDICATION_REVIEW_DELETED = 'medication_review_deleted',
+  MEDICATION_COVERT_AGREEMENT_RECORDED = 'medication_covert_agreement_recorded',
+  MEDICATION_COVERT_AGREEMENT_ENDED = 'medication_covert_agreement_ended',
+  MEDICATION_ORDER_PLACED = 'medication_order_placed',
+  MEDICATION_ORDER_RECEIVED = 'medication_order_received',
+  MEDICATION_ORDER_CANCELLED = 'medication_order_cancelled',
   MEDICATION_SUPPORT_PROFILE_UPDATED = 'medication_support_profile_updated',
 
   NOTIFICATION_CREATED = 'notification_created',
