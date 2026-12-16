@@ -69,7 +69,7 @@ describe('JobHandlerRegistry', () => {
 });
 
 describe('job classes', () => {
-  it('each of the 26 jobs has exactly one @JobHandler method', () => {
+  it('each of the 27 jobs has exactly one @JobHandler method', () => {
     const classes = [
       SurveyDistributionJob,
       VisitStartReminderJob,
