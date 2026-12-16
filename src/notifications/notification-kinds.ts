@@ -92,6 +92,7 @@ export const SAFEGUARDING_MISSED_VISIT_KIND = 'safeguarding.missed_visit';
 export const SCHEDULE_ALLOCATION_CONFIRMATION_KIND = 'schedule.allocation_confirmation';
 export const SCHEDULE_ROTA_IMPACT_KIND = 'schedule.rota_impact';
 export const VISIT_UNALLOCATED_KIND = 'visit.unallocated';
+export const INCIDENT_ACTION_OVERDUE_KIND = 'incident.action_overdue';
 export const CQC_DEADLINE_KIND = 'cqc.deadline';
 /** OC-1: out-of-office hours coming up with no first-line on-call cover. */
 export const ON_CALL_COVER_GAP_KIND = 'on_call.cover_gap';
@@ -383,6 +384,15 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     group: 'Safeguarding',
     description: 'A review flagged a safeguarding concern or an escalation.',
     safetyCritical: true,
+    defaultEnabled: true,
+  },
+  {
+    key: INCIDENT_ACTION_OVERDUE_KIND,
+    label: 'Incident action overdue',
+    group: 'Care records',
+    description:
+      'An action on an open incident is past its due date. To managers who may open the incident. Sent only when "Alert when incident actions are overdue" is Yes (Alerts, above), after the minutes set there. Resolved when the action is done, moved or removed.',
+    safetyCritical: false,
     defaultEnabled: true,
   },
   {

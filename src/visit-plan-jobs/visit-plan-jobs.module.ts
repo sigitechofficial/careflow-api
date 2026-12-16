@@ -14,6 +14,7 @@ import { LateVisitAlertJob } from '../visit-attendance/late-visit-alert.job';
 import { VisitStartReminderJob } from '../visit-attendance/visit-start-reminder.job';
 import { ServiceUserHoursModule } from '../service-user-hours/service-user-hours.module';
 import { ServiceUserCalendarModule } from '../service-user-calendar/service-user-calendar.module';
+import { IncidentsModule } from '../incidents/incidents.module';
 import { OfficeRemindersJob } from '../notifications/office-reminders.job';
 
 @Module({
@@ -29,6 +30,8 @@ import { OfficeRemindersJob } from '../notifications/office-reminders.job';
     ServiceUserCalendarModule,
     // OC-1: on-call cover gaps for the office reminders job.
     OnCallModule,
+    // SET-2: overdue incident actions, also in the office reminders job.
+    IncidentsModule,
   ],
   providers: [
     VisitPlanScheduledEndJob,

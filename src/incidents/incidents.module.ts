@@ -18,6 +18,7 @@ import { IncidentAnalyticsService } from './incident-analytics.service';
 import { IncidentCandourController } from './incident-candour.controller';
 import { IncidentCandourService } from './incident-candour.service';
 import { IncidentSuspensionStartJob } from './incident-suspension-start.job';
+import { IncidentActionOverdueService } from './incident-action-overdue.service';
 import { InvestigationCoreService } from './investigation-core.service';
 
 @Module({
@@ -43,7 +44,8 @@ import { InvestigationCoreService } from './investigation-core.service';
     IncidentCandourService,
     IncidentSuspensionStartJob,
     InvestigationCoreService,
+    IncidentActionOverdueService,
   ],
-  exports: [IncidentsService, InvestigationCoreService],
+  exports: [IncidentsService, InvestigationCoreService, IncidentActionOverdueService],
 })
 export class IncidentsModule {}

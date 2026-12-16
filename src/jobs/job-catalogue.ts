@@ -318,7 +318,7 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     name: 'office-reminders',
     label: 'Office reminders',
     description:
-      'Client calendar reminders at their reminder time; "visit has no carer" before unallocated visits; CQC notifications coming due or overdue; hourly, out-of-hours periods with nobody on call. Each once, and resolved when no longer true.',
+      'Client calendar reminders at their reminder time; "visit has no carer" before unallocated visits; CQC notifications coming due or overdue; overdue incident actions (when switched on); hourly, out-of-hours periods with nobody on call. Each once, and resolved when no longer true.',
     trigger: 'function',
     schedule: { cron: '*/5 * * * *', human: 'Every 5 minutes' },
     expectedIntervalMinutes: 5,

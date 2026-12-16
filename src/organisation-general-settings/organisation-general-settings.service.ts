@@ -206,6 +206,8 @@ type SettingsRow = {
   reviewSettings: unknown;
   incidentDetailsEditableMinutes: number;
   incidentDisplayHours: number;
+  incidentEditLimitEnabled: boolean;
+  incidentDisplayLimitEnabled: boolean;
   incidentDefaultStatus: string;
   incidentTypeSettings: unknown;
   incidentSeveritySettings: unknown;
@@ -285,6 +287,12 @@ const ACCESS_AUDITED_COLUMNS = [
   'criticalLockdownWebRoles',
   'appSettingPinCodeRequired',
   'appSettingFingerprintLoginCareApp',
+  'alertActionsOverdueEnabled',
+  'alertActionsOverdueMinutes',
+  'incidentEditLimitEnabled',
+  'incidentDetailsEditableMinutes',
+  'incidentDisplayLimitEnabled',
+  'incidentDisplayHours',
 ] as const satisfies readonly (keyof SettingsRow)[];
 
 /** The access settings that differ between two rows, as old and new values. */
@@ -427,6 +435,8 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     reviewSettings: parseReviewSettings(row.reviewSettings as Parameters<typeof parseReviewSettings>[0]),
     incidentDetailsEditableMinutes: row.incidentDetailsEditableMinutes,
     incidentDisplayHours: row.incidentDisplayHours,
+    incidentEditLimitEnabled: row.incidentEditLimitEnabled,
+    incidentDisplayLimitEnabled: row.incidentDisplayLimitEnabled,
     incidentDefaultStatus: parseIncidentDefaultStatus(row.incidentDefaultStatus),
     incidentDefaultStatusLabel: incidentStatusLabel(parseIncidentDefaultStatus(row.incidentDefaultStatus)),
     incidentTypeSettings: parseIncidentTypeSettings(
@@ -593,6 +603,8 @@ function buildUpdateData(
   }
   set('incidentDetailsEditableMinutes', dto.incidentDetailsEditableMinutes);
   set('incidentDisplayHours', dto.incidentDisplayHours);
+  set('incidentEditLimitEnabled', dto.incidentEditLimitEnabled);
+  set('incidentDisplayLimitEnabled', dto.incidentDisplayLimitEnabled);
   set('incidentDefaultStatus', dto.incidentDefaultStatus);
   if (dto.incidentTypeSettings !== undefined) {
     data.incidentTypeSettings = serializeIncidentTypeSettings(

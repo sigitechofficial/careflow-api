@@ -698,6 +698,16 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Max(8760)
   incidentDisplayHours?: number;
 
+  @ApiPropertyOptional({ description: 'Carers can change their incident report only for incidentDetailsEditableMinutes' })
+  @IsOptional()
+  @IsBoolean()
+  incidentEditLimitEnabled?: boolean;
+
+  @ApiPropertyOptional({ description: 'Closed incidents leave the carer’s list incidentDisplayHours after they close' })
+  @IsOptional()
+  @IsBoolean()
+  incidentDisplayLimitEnabled?: boolean;
+
   @ApiPropertyOptional({ enum: INCIDENT_DEFAULT_STATUSES })
   @IsOptional()
   @IsIn([...INCIDENT_DEFAULT_STATUSES])

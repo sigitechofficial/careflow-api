@@ -1255,6 +1255,19 @@ export class IncidentsService {
     return created;
   }
 
+  /** General settings › Incident Management: how long a carer can change their own report (off = until the review starts). */
+  private async assertInsideCarerEditTime(reportedAt: Date): Promise<void> {
+    const limit = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { incidentEditLimitEnabled: true, incidentDetailsEditableMinutes: true },
+    });
+    if (!limit?.incidentEditLimitEnabled) return;
+    const minutes = limit.incidentDetailsEditableMinutes;
+    if (Date.now() <= reportedAt.getTime() + minutes * 60_000) return;
+    throw new ConflictException(
+      `This incident was reported more than ${minutes} minute${minutes === 1 ? '' : 's'} ago, so it can no longer be changed from the app. Call the office to add information.`,
+    );
+  }
+
   /**
    * A carer edits their own report from the app. Allowed only until the office starts the
    * review — after that the record belongs to the review and the carer calls the office.
@@ -1276,6 +1289,7 @@ export class IncidentsService {
         'The office has started reviewing this incident, so it can no longer be changed from the app. Call the office to add information.',
       );
     }
+    await this.assertInsideCarerEditTime(existing.reportedAt);
     const { categoryId, subtypeId, categoryKey, subtypeKey } = await this.resolveCarerAppCategory(
       params.categoryRef,
       params.subtypeRef,
@@ -5877,7 +5891,7 @@ export class IncidentsService {
    * Managers who may actually open this incident: active account, confidentiality clearance and
    * branch scope — resolved with the same rules as their login session.
    */
-  private async notifiableManagerIds(
+  async notifiableManagerIds(
     incident: { id: string; privacyLevel: IncidentPrivacyLevel },
     excludeUserId: string | null,
   ): Promise<string[]> {

@@ -1227,6 +1227,9 @@ model OrganisationGeneralSettings {
   reviewSettings                       Json                       @default("{}")
   incidentDetailsEditableMinutes       Int                        @default(60)
   incidentDisplayHours                 Int                        @default(12)
+  /// SET-2: the two carer incident limits above apply only when switched on (off = no limit).
+  incidentEditLimitEnabled             Boolean                    @default(false)
+  incidentDisplayLimitEnabled          Boolean                    @default(false)
   incidentDefaultStatus                String                     @default("REPORTED")
   incidentTypeSettings                 Json                       @default("[]")
   /// Carer Report-an-incident severity chips (fixed keys: low/medium/high/critical).
@@ -1260,7 +1263,7 @@ model OrganisationGeneralSettings {
   preAssessmentAllowNoConsentSignOff   Boolean                    @default(false)
   preAssessmentComponents              Json                       @default("[]")
   preAssessmentForms                   Json                       @default("[]")
-  alertActionsOverdueEnabled           Boolean                    @default(true)
+  alertActionsOverdueEnabled           Boolean                    @default(false)
   alertActionsOverdueMinutes           Int                        @default(30)
   alertRequiredCheckNotTicked          Boolean                    @default(true)
   alertRequiredMedicationNotGiven      Boolean                    @default(true)
