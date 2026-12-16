@@ -39,13 +39,16 @@ export class UsersController {
     description: 'They choose their own password from the welcome email: save their roles and branches, then POST /users/:id/send-invite.',
   })
   async create(@CurrentUser() actor: RequestUser, @Body() dto: CreateUserDto) {
-    const user = await this.usersService.createInvited({
+    const user = await this.usersService.createOfficeUser(actor, {
       createdById: actor.id,
       email: dto.email,
       username: dto.username,
       firstName: dto.firstName,
       lastName: dto.lastName,
       password: dto.password,
+      roleNames: dto.roleNames,
+      locationIds: dto.locationIds,
+      confirmNoAccess: dto.confirmNoAccess,
     });
     return { message: 'User created', data: { id: user.id } };
   }
@@ -81,6 +84,7 @@ export class UsersController {
       actor,
       id,
       dto.roleNames,
+      Boolean(dto.confirmNoAccess),
     );
   }
 
@@ -96,6 +100,7 @@ export class UsersController {
       actor,
       id,
       dto.locationIds,
+      Boolean(dto.confirmNoAccess),
     );
   }
 }

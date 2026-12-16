@@ -1786,6 +1786,33 @@ const employeeDuplicateNi = choiceRule(
   'Choose warn or refuse.',
 );
 
+/** U-2: an office user saved with no role, or with a branch role and no branch. */
+export const OFFICE_USER_NO_ACCESS_OPTIONS: CarePolicyOption[] = [
+  {
+    value: 'WARN',
+    label: 'Warn, and let the office save it (for example, to finish later)',
+  },
+  {
+    value: 'REFUSE',
+    label: 'Refuse: every office user needs a role, and a branch when the role works by branch',
+  },
+];
+
+const officeUserNoAccess = choiceRule(
+  {
+    key: 'OFFICE_USER_NO_ACCESS',
+    group: 'STAFF',
+    label: 'Office users with no access',
+    description:
+      'Checked when an office user is added and when their roles or branches are changed. A person with no role, or with a role that works by branch and no branch, can sign in but sees nothing. With "Refuse", only someone who can manage roles can add an office user.',
+    levels: ['ORGANISATION'],
+    default: 'WARN',
+    decision: 'U-2 (admin findings, 16 Dec 2026)',
+    options: OFFICE_USER_NO_ACCESS_OPTIONS,
+  },
+  'Choose warn or refuse.',
+);
+
 /** SU-2: an NHS number already on another person's record. */
 export const SERVICE_USER_DUPLICATE_NHS_OPTIONS: CarePolicyOption[] = [
   {
@@ -2044,6 +2071,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   medicationPromptTask,
   carerNotificationRetentionDays,
   employeeDuplicateNi,
+  officeUserNoAccess,
   serviceUserDuplicateNhs,
   absenceOverlap,
   absenceBookedVisits,

@@ -35,6 +35,13 @@ import {
   isBranchLimited,
   type PrivilegeActor,
 } from '../roles/role-privilege.util';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import {
+  assertOfficeUserAccess,
+  officeUserAccessGap,
+  OFFICE_USER_NO_ACCESS_RULE,
+  type OfficeUserNoAccessMode,
+} from './office-user-access.util';
 
 /** An office user acting on another (from the signed-in RequestUser). */
 export type UserAdminActor = PrivilegeActor & { roles?: string[] };
@@ -59,7 +66,69 @@ export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    private readonly carePolicies: CarePolicyService,
   ) {}
+
+  private noAccessMode(): Promise<OfficeUserNoAccessMode> {
+    return this.carePolicies.value<OfficeUserNoAccessMode>(OFFICE_USER_NO_ACCESS_RULE);
+  }
+
+  /**
+   * A new office user with their roles and branches in one go (U-2). The roles and branches are checked before
+   * anything is saved, and the person is taken out again if giving them fails, so nobody is left behind with an
+   * account that opens an empty system.
+   */
+  async createOfficeUser(
+    actor: UserAdminActor & { permissions?: string[] },
+    data: Parameters<UsersService['createInvited']>[0] & {
+      roleNames?: string[];
+      locationIds?: string[];
+      confirmNoAccess?: boolean;
+    },
+  ) {
+    const { roleNames, locationIds = [], confirmNoAccess = false, ...profile } = data;
+    const names = [...new Set((roleNames ?? []).map((n) => n.trim()).filter(Boolean))];
+    if ((names.length || locationIds.length) && !(actor.permissions ?? []).includes('roles.manage')) {
+      throw new ForbiddenException('You cannot give roles or branches. Ask someone who manages roles.');
+    }
+    const mode = await this.noAccessMode();
+    // A caller that says nothing about roles (older screens) gives them in a second step: only "Refuse" stops it.
+    if (roleNames || mode === 'REFUSE') {
+      const roles = names.length
+        ? await this.prisma.role.findMany({
+            where: { name: { in: names }, deletedAt: null, isActive: true },
+            select: { systemKey: true },
+          })
+        : [];
+      const staffRecordBranches = locationIds.length
+        ? null
+        : await this.employmentLocationIdsForEmail(normaliseAccountEmail(profile.email));
+      assertOfficeUserAccess(
+        officeUserAccessGap({
+          roleCount: names.length,
+          roleKeys: systemKeysOf(roles),
+          branchCount: locationIds.length,
+          staffRecordBranchCount: staffRecordBranches?.length ?? 0,
+        }),
+        mode,
+        confirmNoAccess,
+      );
+    }
+
+    const user = await this.createInvited(profile);
+    try {
+      if (names.length) await this.setUserRoles(actor, user.id, names, true);
+      if (locationIds.length) await this.setUserLocations(actor, user.id, locationIds, true);
+    } catch (e) {
+      await this.prisma.$transaction([
+        this.prisma.userLocation.deleteMany({ where: { userId: user.id } }),
+        this.prisma.userRole.deleteMany({ where: { userId: user.id } }),
+        this.prisma.user.delete({ where: { id: user.id } }),
+      ]);
+      throw e;
+    }
+    return user;
+  }
 
   async create(data: {
     email: string;
@@ -494,6 +563,19 @@ export class UsersService {
       },
     });
 
+    const gapOf = (u: (typeof rows)[number], staffRecordBranchCount = 0) =>
+      officeUserAccessGap({
+        roleCount: u.userRoles.length,
+        roleKeys: systemKeysOf(u.userRoles.map((ur) => ur.role)),
+        branchCount: u.userLocations.length,
+        staffRecordBranchCount,
+      });
+    // Only those who look like they have no branch need their staff record checked.
+    const branchesFromStaffRecord = new Map<string, number>();
+    for (const u of rows.filter((r) => gapOf(r) === 'NO_BRANCH')) {
+      branchesFromStaffRecord.set(u.id, (await this.employmentLocationIdsForEmail(u.email))?.length ?? 0);
+    }
+
     let mapped = rows.map((u) => ({
       id: u.id,
       email: u.email,
@@ -504,6 +586,8 @@ export class UsersService {
       createdAt: u.createdAt,
       /** Invited, and has not chosen a password yet. */
       invitePending: !u.passwordSetAt,
+      /** U-2: they can sign in but see nothing (no role, or no branch for a role that works by branch). */
+      accessGap: gapOf(u, branchesFromStaffRecord.get(u.id)),
       roles: u.userRoles.map((ur) => ur.role),
       locations: u.userLocations.map((ul) => ul.location),
       scopeType: resolveScopeType(systemKeysOf(u.userRoles.map((ur) => ur.role))),
@@ -527,7 +611,7 @@ export class UsersService {
   /**
    * Replace identity roles for a user. Enforces privilege escalation rules.
    */
-  async setUserRoles(actor: UserAdminActor, userId: string, roleNames: string[]) {
+  async setUserRoles(actor: UserAdminActor, userId: string, roleNames: string[], confirmNoAccess = false) {
     const target = await this.loadManagedTarget(userId);
     await this.assertCanManageTarget(actor, target, 'users.setRoles');
 
@@ -595,6 +679,11 @@ export class UsersService {
       throw new BadRequestException('An independent reviewer account cannot be given staff roles. Make a separate staff account.');
     }
 
+    // U-2: taking every role away leaves someone who can sign in and open nothing. Branches are saved separately.
+    if (!roles.length) {
+      assertOfficeUserAccess('NO_ROLE', await this.noAccessMode(), confirmNoAccess);
+    }
+
     await this.prisma.$transaction(async (tx) => {
       await tx.userRole.deleteMany({ where: { userId } });
       if (roles.length) {
@@ -635,6 +724,7 @@ export class UsersService {
     actor: UserAdminActor,
     userId: string,
     locationIds: string[],
+    confirmNoAccess = false,
   ) {
     const target = await this.loadManagedTarget(userId);
     await this.assertCanManageTarget(actor, target, 'users.setLocations');
@@ -662,6 +752,18 @@ export class UsersService {
       if (uniqueIds.length === 0) {
         throw new BadRequestException('Select at least one branch in your scope');
       }
+    }
+
+    // U-2: a branch role with no branch sees nothing (unless their staff record gives the branches).
+    if (!uniqueIds.length && target.userRoles.length) {
+      const staffRecordBranches = await this.employmentLocationIdsForEmail(target.email);
+      const gap = officeUserAccessGap({
+        roleCount: target.userRoles.length,
+        roleKeys: systemKeysOf(target.userRoles.map((ur) => ur.role)),
+        branchCount: 0,
+        staffRecordBranchCount: staffRecordBranches?.length ?? 0,
+      });
+      if (gap) assertOfficeUserAccess(gap, await this.noAccessMode(), confirmNoAccess);
     }
 
     const oldIds = target.userLocations.map((ul) => ul.locationId);
