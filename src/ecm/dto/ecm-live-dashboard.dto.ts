@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   IsDateString,
   IsEnum,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -16,7 +17,38 @@ import {
   EcmMissedClassification,
 } from '@prisma/client';
 
+/** The tiles and summary figures whose visits can be listed on their own. */
+export const ECM_LIVE_LIST_BUCKETS = [
+  'dueNow',
+  'startingSoon',
+  'inProgress',
+  'earlyArrival',
+  'lateArrival',
+  'veryLateArrival',
+  'potentialMissed',
+  'confirmedMissed',
+  'missingCheckout',
+  'outsideGeofence',
+  'manualAttendance',
+  'leftVisitArea',
+  'completed',
+  'completedOnTime',
+  'completedLate',
+  'notDelivered',
+  'outstanding',
+] as const;
+
+export type EcmLiveListBucket = (typeof ECM_LIVE_LIST_BUCKETS)[number];
+
 export class EcmLiveDashboardQueryDto {
+  @ApiPropertyOptional({
+    description: 'List only the visits counted in this tile. Tiles and summary still cover the whole period.',
+    enum: ECM_LIVE_LIST_BUCKETS,
+  })
+  @IsOptional()
+  @IsIn(ECM_LIVE_LIST_BUCKETS)
+  bucket?: EcmLiveListBucket;
+
   @ApiPropertyOptional({
     description:
       'ISO date YYYY-MM-DD (single operational day). Ignored when dateFrom/dateTo are set.',

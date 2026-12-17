@@ -2,6 +2,7 @@ import type { CarerRotaConflict } from '../service-user-visit-plans/visit-carer-
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import {
   employmentToCycleConfig,
   resolvePatternForDateTime,
@@ -70,6 +71,7 @@ const RULE_WARNING_TYPE: Record<AllocationRuleKey, AllocationWarningType> = {
   carer_on_nca: AllocationWarningType.EMPLOYEE_ON_NCA,
   carer_on_leave: AllocationWarningType.EMPLOYEE_ON_LEAVE,
   allow_overlap: AllocationWarningType.TIME_CONFLICT,
+  carer_still_clocked_in: AllocationWarningType.CARER_STILL_CLOCKED_IN,
   time_between_jobs: AllocationWarningType.TRAVEL_TIME,
   medication_not_trained: AllocationWarningType.MEDICATION_NOT_TRAINED,
   missing_client_skills: AllocationWarningType.MISSING_SKILLS,
@@ -108,6 +110,7 @@ export class AllocationChecksService {
     private readonly prisma: PrismaService,
     private readonly allocationCompliance: AllocationComplianceService,
     private readonly carerHours: CarerWeeklyHoursService,
+    private readonly carePolicies: CarePolicyService,
   ) {}
 
   /** Read fresh each time so changes in Settings apply without a restart. */
@@ -297,6 +300,9 @@ export class AllocationChecksService {
       medicationRequired: visit?.medicationRequired ?? false,
       skillKeywords,
       timeZone: await this.loadOperationalTimezone(),
+      assignWhileClockedIn: await this.carePolicies.assignWhileClockedIn({
+        serviceUserId: ctx.serviceUserId,
+      }),
     });
     for (const hit of hits.get(ctx.employeeId) ?? []) {
       push({

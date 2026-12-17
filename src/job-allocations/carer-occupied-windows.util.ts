@@ -5,8 +5,11 @@ import { resolveAllocationWindow } from './allocation-window.util';
  * When is a carer already busy? One answer for every clash check (allocation rules,
  * visit-plan carer sync), so the office and the generator never disagree (W3, D8).
  *
- * - Planned and in-progress visits occupy their planned window (in progress: from
- *   the real clock-in, until the later of the planned end and now).
+ * - Planned and in-progress visits occupy their planned window. A clock-in with no
+ *   clock-out never makes the carer busy for longer than that: a forgotten clock-out
+ *   says nothing about where the carer is, so it can't take them off another visit.
+ *   The open time is given separately (`openClockIn`), for the office's own choice when
+ *   assigning by hand (setting ASSIGN_WHILE_CLOCKED_IN).
  * - Finished visits occupy the time the carer was actually there (clock-in to
  *   clock-out), by default. A visit finished early frees the rest of its slot.
  * - Cancelled, called-off and missed visits don't occupy the carer, by default.
@@ -56,6 +59,11 @@ export type CarerOccupiedWindow = {
   start: Date;
   end: Date;
   basis: 'PLANNED' | 'ACTUAL' | 'IN_PROGRESS';
+  /**
+   * Set while the carer is clocked in with no clock-out: from the clock-in to the later of the
+   * planned end and now. Not busy time; see the note at the top of this file.
+   */
+  openClockIn?: { since: Date; until: Date };
 };
 
 /** The fields `occupiedWindowFor` reads from one allocation row. */
@@ -131,8 +139,14 @@ export function occupiedWindowFor(
   }
 
   if (actualStart && !actualEnd) {
-    const end = new Date(Math.max(planned.end.getTime(), now.getTime()));
-    return { ...base, start: actualStart, end, basis: 'IN_PROGRESS' };
+    const until = new Date(Math.max(planned.end.getTime(), now.getTime()));
+    return {
+      ...base,
+      start: planned.start,
+      end: planned.end,
+      basis: 'IN_PROGRESS',
+      openClockIn: { since: actualStart, until },
+    };
   }
 
   return { ...base, start: planned.start, end: planned.end, basis: 'PLANNED' };
@@ -144,6 +158,8 @@ type OccupancyDb = Pick<Prisma.TransactionClient, 'jobAllocation'>;
  * Every window in which these carers are busy that overlaps [from, to). The database
  * filter is wide on purpose (planned OR actual times overlap), because a finished visit
  * can run outside its planned slot; the exact window is decided in `occupiedWindowFor`.
+ * `includeOpenClockIns` also returns visits the carer is still clocked in to during
+ * [from, to) although their planned time is over. Only for checks that warn a person.
  */
 export async function loadCarerOccupiedWindows(
   db: OccupancyDb,
@@ -155,6 +171,7 @@ export async function loadCarerOccupiedWindows(
     policy?: CarerOccupancyPolicy;
     now?: Date;
     take?: number;
+    includeOpenClockIns?: boolean;
   },
 ): Promise<CarerOccupiedWindow[]> {
   const ids = [...new Set(params.employeeIds.filter((id) => id.trim()))];
@@ -234,6 +251,11 @@ export async function loadCarerOccupiedWindows(
     .map((row) => occupiedWindowFor(row, policy, now))
     .filter(
       (w): w is CarerOccupiedWindow =>
-        w !== null && w.start < to && w.end > from,
+        w !== null &&
+        ((w.start < to && w.end > from) ||
+          (params.includeOpenClockIns === true &&
+            w.openClockIn !== undefined &&
+            w.openClockIn.since < to &&
+            w.openClockIn.until > from)),
     );
 }

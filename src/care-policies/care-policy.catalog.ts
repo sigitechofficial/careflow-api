@@ -1715,7 +1715,7 @@ const officeCheckOutOpenVisit = choiceRule(
     group: 'CARER_APP',
     label: 'Office check-out on a visit that is still open',
     description:
-      'With "Record the time only", a carer who forgot to clock out stays on the visit and shows as busy for every new visit until they clock out themselves.',
+      'With "Record the time only", a carer who forgot to clock out stays clocked in to the visit, and it stays on the missing clock-out list, until they clock out themselves.',
     levels: ['ORGANISATION', 'BRANCH'],
     default: 'FINISH',
     decision: 'D44 (RT1)',
@@ -1992,6 +1992,47 @@ const absenceBookedVisits = choiceRule(
   'Choose ask, take off automatically or leave.',
 );
 
+export const ASSIGN_WHILE_CLOCKED_IN_OPTIONS: CarePolicyOption[] = [
+  { value: 'ALLOW', label: 'Assign without a warning' },
+  { value: 'WARN', label: 'Show a warning, then let the office assign' },
+  { value: 'BLOCK', label: 'Don’t allow until the clock-out is recorded' },
+];
+
+const assignWhileClockedIn = choiceRule(
+  {
+    key: 'ASSIGN_WHILE_CLOCKED_IN',
+    group: 'ROTA',
+    label: 'Assigning a carer who is still clocked in to another visit',
+    description:
+      'When the office picks a carer for a visit, and that carer’s earlier visit should have ended but has no clock-out yet. A missing clock-out never takes a carer off visits they already have.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'WARN',
+    decision: 'Open clock-in (17 Dec 2026)',
+    options: ASSIGN_WHILE_CLOCKED_IN_OPTIONS,
+  },
+  'Choose assign, warn or don’t allow.',
+);
+
+export const CLOCK_IN_WITH_EARLIER_OPEN_VISIT_OPTIONS: CarePolicyOption[] = [
+  { value: 'ALLOW', label: 'Let them clock in, and remind them to finish the earlier visit' },
+  { value: 'BLOCK', label: 'Don’t allow until the earlier visit is clocked out' },
+];
+
+const clockInWithEarlierOpenVisit = choiceRule(
+  {
+    key: 'CLOCK_IN_WITH_EARLIER_OPEN_VISIT',
+    group: 'CARER_APP',
+    label: 'Clocking in when a visit from an earlier day has no clock-out',
+    description:
+      'The earlier visit stays on the carer’s Home screen until it is clocked out. A visit still open from the same day always has to be clocked out first.',
+    levels: ['ORGANISATION'],
+    default: 'ALLOW',
+    decision: 'Open clock-in (17 Dec 2026)',
+    options: CLOCK_IN_WITH_EARLIER_OPEN_VISIT_OPTIONS,
+  },
+  'Choose let them clock in or don’t allow.',
+);
+
 /** HR-2: what a vacancy must have before it goes on the careers page. */
 export const VACANCY_PUBLISH_REQUIREMENT_OPTIONS: CarePolicyOption[] = [
   { value: 'DESCRIPTION', label: 'A description of the job' },
@@ -2180,6 +2221,8 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   medTimingReview,
   prnReasonMinLength,
   officeCheckOutOpenVisit,
+  assignWhileClockedIn,
+  clockInWithEarlierOpenVisit,
   prnLimitRule,
   medFullyMetDoses,
   medicationPromptTask,

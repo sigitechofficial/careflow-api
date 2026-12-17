@@ -300,6 +300,16 @@ export class CarePolicyService {
     };
   }
 
+  /** Assigning a carer by hand while they are still clocked in to a visit that should have ended. */
+  assignWhileClockedIn(scope: CarePolicyScope = {}): Promise<'ALLOW' | 'WARN' | 'BLOCK'> {
+    return this.value<'ALLOW' | 'WARN' | 'BLOCK'>('ASSIGN_WHILE_CLOCKED_IN', scope);
+  }
+
+  /** A carer clocking in while a visit from an earlier day is still open. */
+  clockInWithEarlierOpenVisit(): Promise<'ALLOW' | 'BLOCK'> {
+    return this.value<'ALLOW' | 'BLOCK'>('CLOCK_IN_WITH_EARLIER_OPEN_VISIT');
+  }
+
   carerUnsyncedReminderMinutes(): Promise<number | null> {
     return this.value<number | null>('CARER_UNSYNCED_REMINDER_MINUTES');
   }
