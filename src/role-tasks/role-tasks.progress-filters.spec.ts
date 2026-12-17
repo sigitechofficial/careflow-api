@@ -17,7 +17,7 @@ describe('RoleTasksService: Progress filters', () => {
       },
     };
     const users: any = { getAuthContext: jest.fn().mockResolvedValue(person) };
-    const service = new RoleTasksService(prisma, {} as any, {} as any, users);
+    const service = new RoleTasksService(prisma, {} as any, {} as any, users, {} as any);
     jest.spyOn(service as any, 'ensureOccurrences').mockResolvedValue('2026-12-09');
     jest.spyOn(service as any, 'withoutHiddenSurveyTasks').mockImplementation(async (_u, rows) => rows);
     jest.spyOn(service as any, 'serializeTasks').mockImplementation(async (rows) => rows);

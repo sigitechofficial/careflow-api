@@ -26,6 +26,11 @@ import {
   operationalTodayIso,
 } from '../common/utils/operational-day.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { OrgScopeService } from '../common/org-scope/org-scope.service';
+import {
+  decisionFromTaskNote,
+  STAFF_DOCUMENT_REVIEW_TASK_SOURCE,
+} from '../employee-compliance/staff-document-review.util';
 import { UsersService } from '../users/users.service';
 import {
   roleTaskDueDates,
@@ -64,6 +69,7 @@ export class RoleTasksService {
     private readonly audit: AuditLogsService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
     private readonly users: UsersService,
+    private readonly orgScope: OrgScopeService,
   ) {}
 
   private async timeZone() {
@@ -195,16 +201,17 @@ export class RoleTasksService {
    */
   private async taskSubjects(
     rows: TaskRow[],
-  ): Promise<Map<string, { about: { kind: 'CARER'; name: string } | null; course: string | null; futureVisits?: number; decision?: string | null }>> {
+  ): Promise<Map<string, { about: { kind: 'CARER'; name: string } | null; course: string | null; document?: string | null; futureVisits?: number; decision?: string | null }>> {
     const ids = (pred: (r: TaskRow) => boolean) =>
       [...new Set(rows.filter((r) => pred(r) && r.sourceId).map((r) => r.sourceId!))];
     const signupIds = ids((r) => r.sourceType === 'CARER_SIGNUP');
     const deletionIds = ids((r) => r.sourceType === 'CARER_DELETION_REQUEST');
+    const staffDocumentIds = ids((r) => r.sourceType === STAFF_DOCUMENT_REVIEW_TASK_SOURCE);
     const certificateIds = ids((r) => r.sourceType === 'LEARNING_CERTIFICATE');
     const assignmentIds = ids(
       (r) => !!r.sourceType?.startsWith('LEARNING_') && r.sourceType !== 'LEARNING_CERTIFICATE',
     );
-    const [deletions, assignments, certificates] = await Promise.all([
+    const [deletions, assignments, certificates, staffDocuments] = await Promise.all([
       deletionIds.length
         ? this.prisma.employeeAccountDeletionRequest.findMany({
             where: { id: { in: deletionIds } },
@@ -223,12 +230,19 @@ export class RoleTasksService {
             select: { id: true, employeeId: true, course: { select: { title: true } } },
           })
         : [],
+      staffDocumentIds.length
+        ? this.prisma.employeeCompliance.findMany({
+            where: { id: { in: staffDocumentIds } },
+            select: { id: true, employeeId: true, complianceType: { select: { name: true } } },
+          })
+        : Promise.resolve([] as Array<{ id: string; employeeId: string; complianceType: { name: string } | null }>),
     ]);
     const employeeIds = [
       ...signupIds,
       ...deletions.map((d) => d.employeeId),
       ...assignments.map((a) => a.employeeId).filter((id): id is string => !!id),
       ...certificates.map((c) => c.employeeId),
+      ...staffDocuments.map((d) => d.employeeId),
     ];
     const people = employeeIds.length
       ? await this.prisma.employeePersonalDetail.findMany({
@@ -279,7 +293,7 @@ export class RoleTasksService {
       return name ? { kind: 'CARER' as const, name } : null;
     };
 
-    const out = new Map<string, { about: { kind: 'CARER'; name: string } | null; course: string | null; futureVisits?: number; decision?: string | null }>();
+    const out = new Map<string, { about: { kind: 'CARER'; name: string } | null; course: string | null; document?: string | null; futureVisits?: number; decision?: string | null }>();
     for (const r of rows) {
       if (!r.sourceId || !r.sourceType) continue;
       if (r.sourceType === 'CARER_SIGNUP')
@@ -294,7 +308,15 @@ export class RoleTasksService {
           ...(pending && employeeId ? { futureVisits: futureByEmployee.get(employeeId) ?? 0 } : {}),
         });
       }
-      else if (r.sourceType === 'LEARNING_CERTIFICATE') {
+      else if (r.sourceType === STAFF_DOCUMENT_REVIEW_TASK_SOURCE) {
+        const d = staffDocuments.find((x) => x.id === r.sourceId);
+        out.set(r.id, {
+          about: carer(d?.employeeId),
+          course: null,
+          document: d?.complianceType?.name ?? null,
+          decision: decisionFromTaskNote(r.note),
+        });
+      } else if (r.sourceType === 'LEARNING_CERTIFICATE') {
         const c = certificateById.get(r.sourceId);
         out.set(r.id, { about: carer(c?.employeeId), course: c?.course.title ?? null });
       } else if (r.sourceType.startsWith('LEARNING_')) {
@@ -341,9 +363,11 @@ export class RoleTasksService {
         /** Who the task is about (a carer, by name) and the course, when the source says so. */
         about: subjects.get(r.id)?.about ?? null,
         course: subjects.get(r.id)?.course ?? null,
+        /** Staff document to approve: what kind it is (DBS, Right to work). */
+        document: subjects.get(r.id)?.document ?? null,
         /** Waiting delete request: future visits that would be unassigned. */
         futureVisits: subjects.get(r.id)?.futureVisits ?? null,
-        /** Care app sign-up / delete request: the office's decision (APPROVED, DECLINED or PENDING). */
+        /** Care app sign-up / delete request: APPROVED, DECLINED or PENDING. Staff document: APPROVED or REJECTED. */
         decision: subjects.get(r.id)?.decision ?? null,
         title: r.title,
         description: r.description,
@@ -416,6 +440,37 @@ export class RoleTasksService {
   }
 
 
+  /**
+   * Staff documents to approve, as this person sees them: one row each, though every approving role has its own task
+   * (someone with two of those roles would see it twice), and none for a carer with no branch whose record they can't open.
+   */
+  private async staffDocumentTasksFor(user: RequestUser, rows: TaskRow[]): Promise<TaskRow[]> {
+    const isDocument = (r: TaskRow) => r.sourceType === STAFF_DOCUMENT_REVIEW_TASK_SOURCE && !!r.sourceId;
+    const hidden = new Set<string>();
+    const toCheck = user.assignedLocationIds
+      ? [...new Set(rows.filter((r) => isDocument(r) && !r.locationId).map((r) => r.sourceId!))]
+      : [];
+    if (toCheck.length) {
+      const items = await this.prisma.employeeCompliance.findMany({
+        where: { id: { in: toCheck } },
+        select: { id: true, employeeId: true },
+      });
+      const scope = this.orgScope.fromRequestUser(user);
+      for (const item of items) {
+        await this.orgScope.assertEmployeeInScope(scope, item.employeeId).catch(() => hidden.add(item.id));
+      }
+    }
+    const seen = new Set<string>();
+    return rows.filter((r) => {
+      if (!isDocument(r)) return true;
+      // Sent, decided and sent again: shown once for each time it was decided.
+      const key = `${r.sourceId}:${r.completedAt?.toISOString() ?? 'open'}`;
+      if (hidden.has(r.sourceId!) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
   /** Tasks for the signed-in user's roles (and branches). */
   async listMine(user: RequestUser, status: 'open' | 'done' | 'all' = 'open') {
     this.assertOfficeUser(user);
@@ -440,7 +495,10 @@ export class RoleTasksService {
       message: 'My tasks',
       data: {
         today,
-        tasks: await this.serializeTasks(await this.withoutHiddenSurveyTasks(user, rows), today),
+        tasks: await this.serializeTasks(
+          await this.staffDocumentTasksFor(user, await this.withoutHiddenSurveyTasks(user, rows)),
+          today,
+        ),
         branches: await this.branchFilterOptions(user),
       },
     };
@@ -515,6 +573,15 @@ export class RoleTasksService {
       }
       if (task.status === RoleTaskStatus.DONE) {
         throw new BadRequestException('This request was decided on the carer’s record, so its task cannot be reopened.');
+      }
+    }
+    // The same for a staff document: the decision is what closes it, for every approver.
+    if (task.sourceType === STAFF_DOCUMENT_REVIEW_TASK_SOURCE) {
+      if (dto.status === RoleTaskStatus.DONE) {
+        throw new BadRequestException('Approve or reject this document on the carer’s Compliance tab (Review document).');
+      }
+      if (task.status === RoleTaskStatus.DONE) {
+        throw new BadRequestException('This document was already decided, so its task cannot be reopened.');
       }
     }
     if (task.sourceType === 'SURVEY_ACTION' && dto.status === RoleTaskStatus.DONE) {
