@@ -119,6 +119,18 @@ export class ServiceUserQueryDto extends PaginationQueryDto {
   @IsBoolean()
   showDeleted?: boolean;
 
+  @ApiPropertyOptional({ description: 'When true, list only archived people (left care); they are in no other list' })
+  @IsOptional()
+  @Type(() => Boolean)
+  @IsBoolean()
+  showArchived?: boolean;
+
+  @ApiPropertyOptional({ description: 'When true, list only people who left care whose records are due a review' })
+  @IsOptional()
+  @Type(() => Boolean)
+  @IsBoolean()
+  reviewDue?: boolean;
+
   @ApiPropertyOptional({ enum: SORT_FIELDS })
   @IsOptional()
   @IsIn([...SORT_FIELDS])

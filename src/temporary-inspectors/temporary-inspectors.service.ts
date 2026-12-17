@@ -15,6 +15,10 @@ import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { CreateTemporaryInspectorDto } from './dto/create-temporary-inspector.dto';
 import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { INSPECTOR_READ_PERMISSIONS } from './inspector-access';
+import { activeSignInLocks, clearSignInLock } from '../auth/sign-in-lock/sign-in-lock.util';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AuditModule } from '../audit-logs/enums/audit-module.enum';
+import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 
 /** SET-2: what an inspector (and the office) is told while General settings › Allow inspector login is No. */
 export const INSPECTOR_LOGIN_OFF_MESSAGE =
@@ -41,6 +45,8 @@ export type TemporaryInspectorListRow = {
   validTo: string;
   status: 'Active' | 'Expired';
   expireOnLabel: string;
+  /** SEC-1: locked after too many failed sign-ins: when it unlocks by itself. */
+  signInLock?: { lockedUntil: string; failedCount: number } | null;
 };
 
 /** When inspector access ends, as `09/12/2026, 20:00` in the organisation's zone (RC17). */
@@ -89,6 +95,7 @@ export class TemporaryInspectorsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly orgScope: OrgScopeService,
+    private readonly audit: AuditLogsService,
   ) {}
 
   async findByUsernameForLogin(username: string) {
@@ -266,7 +273,8 @@ export class TemporaryInspectorsService {
     });
     const names = await this.scopeNames(rows.flatMap((r) => r.serviceUserKeys));
     const timeZone = await loadOperationalTimeZone(this.prisma);
-    return rows.map((r) => this.toRow(r, names, timeZone));
+    const locks = await activeSignInLocks(this.prisma, 'TEMPORARY_INSPECTOR');
+    return rows.map((r) => ({ ...this.toRow(r, names, timeZone), signInLock: locks.get(r.id) ?? null }));
   }
 
   async create(
@@ -321,6 +329,27 @@ export class TemporaryInspectorsService {
       }
       throw e;
     }
+  }
+
+  /** SEC-1: the office takes the lock off an inspector login before it runs out. Audited. */
+  async unlockSignIn(actorId: string, id: string) {
+    const row = await this.prisma.temporaryInspector.findFirst({
+      where: { id, deletedAt: null },
+      select: { username: true },
+    });
+    if (!row) throw new NotFoundException('Temporary inspector not found');
+    const lock = await clearSignInLock(this.prisma, 'TEMPORARY_INSPECTOR', id);
+    if (!lock) return { message: 'This login isn’t locked', data: { id, wasLocked: false } };
+    await this.audit.logAudit({
+      userId: actorId,
+      module: AuditModule.AUTH,
+      action: AuditAction.ACCOUNT_UNLOCKED,
+      recordType: 'TemporaryInspector',
+      recordId: id,
+      description: `Temporary inspector login ${row.username} unlocked`,
+      oldValues: { lockedUntil: lock.lockedUntil.toISOString(), failedCount: lock.failedCount },
+    });
+    return { message: 'Login unlocked', data: { id, wasLocked: true } };
   }
 
   async softDelete(id: string): Promise<void> {

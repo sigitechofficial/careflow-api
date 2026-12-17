@@ -22,6 +22,7 @@ const people = [
 
 function setup(actor: Partial<RequestUser> = {}, allowInspectorLogin = true) {
   const prisma: any = {
+    signInLock: { findMany: jest.fn(async () => []) },
     serviceUser: { findMany: jest.fn(async () => people) },
     temporaryInspector: {
       create: jest.fn(async () => ({ id: 'ti-1' })),
@@ -43,7 +44,7 @@ function setup(actor: Partial<RequestUser> = {}, allowInspectorLogin = true) {
     },
   };
   const orgScope = new OrgScopeService(prisma);
-  const service = new TemporaryInspectorsService(prisma, orgScope);
+  const service = new TemporaryInspectorsService(prisma, orgScope, { logAudit: jest.fn() } as never);
   const user = { id: 'u-1', roles: ['Admin'], permissions: [], assignedLocationIds: null, ...actor } as RequestUser;
   return { prisma, service, user };
 }

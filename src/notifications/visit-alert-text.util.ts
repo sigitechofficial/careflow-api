@@ -90,8 +90,14 @@ export function noCarerBody(visit: VisitAlertVisit, display: NotificationDisplay
 export function safeguardingMissedBody(
   visit: VisitAlertVisit,
   display: NotificationDisplay,
-  source: 'NOT_CHECKED_IN' | 'ECM_CONFIRMED' | 'MARKED_MISSED' | string,
+  source: 'NOT_ALLOCATED' | 'NOT_CHECKED_IN' | 'ECM_CONFIRMED' | 'MARKED_MISSED' | string,
 ): string {
+  if (source === 'NOT_ALLOCATED') {
+    return withRef(
+      `No carer was allocated, so the visit was not covered. Planned ${visitWhen(visit, display)}. Check the person is safe and decide whether to raise a safeguarding concern.`,
+      visit,
+    );
+  }
   const what =
     source === 'NOT_CHECKED_IN'
       ? 'The planned time has passed with no check-in.'
@@ -106,7 +112,12 @@ export function safeguardingMissedBody(
 
 /** Safeguarding title: says "missed" only when it is missed. */
 export function safeguardingMissedTitle(visit: VisitAlertVisit, source: string): string {
-  const event = source === 'NOT_CHECKED_IN' ? 'Visit not checked in: safeguarding decision needed' : 'Missed visit: safeguarding decision needed';
+  const event =
+    source === 'NOT_ALLOCATED'
+      ? 'Visit not covered: safeguarding decision needed'
+      : source === 'NOT_CHECKED_IN'
+        ? 'Visit not checked in: safeguarding decision needed'
+        : 'Missed visit: safeguarding decision needed';
   return visitAlertTitle(event, visit);
 }
 

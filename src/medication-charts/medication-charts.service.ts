@@ -64,9 +64,11 @@ import {
   auditAutoEndedMedications,
   syncMedicationsPastEndDate,
 } from '../service-user-medications/medication-status-end.util';
+import { loadMarTimeZone, MAR_DUE_SELECT, marDue, marDueAt, type MarDueSource } from '../medications/mar-due-time.util';
+import { dayKeyInTimeZone } from '../common/utils/operational-day.util';
 
-function utcDayKey(d: Date): string {
-  return d.toISOString().slice(0, 10);
+function addDays(d: Date, days: number): Date {
+  return new Date(d.getTime() + days * 86_400_000);
 }
 
 function inferScheduleType(
@@ -90,7 +92,7 @@ function inferScheduleType(
   return 'specific';
 }
 
-type ChartEvent = {
+type ChartEvent = MarDueSource & {
   id: string;
   serviceUserMedicationId: string;
   medicationScheduleId: string | null;
@@ -210,6 +212,7 @@ export class MedicationChartsService {
       medicationIds: medicationIdFilter,
     });
 
+    const timeZone = await loadMarTimeZone(this.prisma);
     const monthStart = daySpecs[0]!.dateObj;
     const lastSpec = daySpecs[daySpecs.length - 1]!;
     const monthEnd = new Date(
@@ -332,9 +335,11 @@ export class MedicationChartsService {
               supersededAt: null,
               serviceUserMedicationId: { in: allMedicationIds },
               OR: [
-                { scheduledDateTime: { gte: monthStart, lte: monthEnd } },
-                { actualDateTime: { gte: monthStart, lte: monthEnd } },
-                { createdAt: { gte: monthStart, lte: monthEnd } },
+                // A day either side: each record is put on its own day below, in the organisation's time zone.
+                { scheduledDateTime: { gte: addDays(monthStart, -1), lte: addDays(monthEnd, 1) } },
+                { dueDate: { gte: monthStart, lte: monthEnd } },
+                { actualDateTime: { gte: addDays(monthStart, -1), lte: addDays(monthEnd, 1) } },
+                { createdAt: { gte: addDays(monthStart, -1), lte: addDays(monthEnd, 1) } },
               ],
             },
             select: {
@@ -343,7 +348,7 @@ export class MedicationChartsService {
               medicationScheduleId: true,
               status: true,
               statusCode: true,
-              scheduledDateTime: true,
+              ...MAR_DUE_SELECT,
               actualDateTime: true,
               createdAt: true,
               managerReviewedAt: true,
@@ -360,8 +365,9 @@ export class MedicationChartsService {
     const eventsByPrnDay = new Map<string, ChartEvent>();
     const eventIndexes = { eventsBySlotDay, eventsByMedDueDay };
     for (const e of events) {
-      const anchor = e.scheduledDateTime ?? e.actualDateTime ?? e.createdAt;
-      const date = utcDayKey(new Date(anchor));
+      // M-7: the day and clock time the dose was due, as the organisation reads them.
+      const due = marDue(e, timeZone);
+      const date = due?.date ?? dayKeyInTimeZone(e.actualDateTime ?? e.createdAt, timeZone);
       const canonicalMedId =
         canonicalIdByMedicationId.get(e.serviceUserMedicationId) ?? e.serviceUserMedicationId;
       const med = chartMedications.find((m) => m.id === canonicalMedId);
@@ -377,7 +383,7 @@ export class MedicationChartsService {
           : 'none';
         const slotKey = `${canonicalMedId}:${scheduleId}:${date}`;
         if (!eventsBySlotDay.has(slotKey)) eventsBySlotDay.set(slotKey, e);
-        const dueHm = chartEventDueHm(e);
+        const dueHm = chartEventDueHm(e, timeZone);
         if (dueHm) {
           const medDueKey = `${canonicalMedId}:${dueHm}:${date}`;
           if (!eventsByMedDueDay.has(medDueKey)) eventsByMedDueDay.set(medDueKey, e);
@@ -391,7 +397,7 @@ export class MedicationChartsService {
       loadActivePlanSlots(this.prisma, serviceUserId),
     ]);
 
-    const todayKey = utcDayKey(new Date());
+    const todayKey = dayKeyInTimeZone(new Date(), timeZone);
     const todaySpec = daySpecs.find(s => s.date === todayKey);
     const todayDay = todaySpec?.columnDay ?? null;
 
@@ -776,6 +782,7 @@ export class MedicationChartsService {
       orderBy: { createdAt: 'desc' },
     });
 
+    const timeZone = await loadMarTimeZone(this.prisma);
     const byMed = new Map<string, typeof events>();
     for (const e of events) {
       const name = e.medication.medicationName;
@@ -790,7 +797,7 @@ export class MedicationChartsService {
         status: e.status,
         doseGiven: e.doseGiven,
         dose: e.medication.dose,
-        scheduledDateTime: e.scheduledDateTime,
+        scheduledDateTime: marDueAt(e, timeZone),
         actualDateTime: e.actualDateTime,
         carer: e.administeredBy?.personalDetail
           ? `${e.administeredBy.personalDetail.firstName} ${e.administeredBy.personalDetail.lastName}`.trim()

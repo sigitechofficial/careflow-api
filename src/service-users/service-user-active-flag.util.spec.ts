@@ -20,12 +20,12 @@ describe('syncServiceUserActiveFlag', () => {
   it('clears the flag when the person is discharged', async () => {
     const t = tx({ isActive: true, status: { code: 'DISCHARGED' } });
     await syncServiceUserActiveFlag(t, 'su1');
-    expect(t.serviceUser.update).toHaveBeenCalledWith({ where: { id: 'su1' }, data: { isActive: false } });
+    expect(t.serviceUser.update).toHaveBeenCalledWith({ where: { id: 'su1' }, data: { isActive: false, leftCareAt: expect.any(Date) } });
   });
   it('sets it again when they come back into care', async () => {
     const t = tx({ isActive: false, status: { code: 'ACTIVE' } });
     await syncServiceUserActiveFlag(t, 'su1');
-    expect(t.serviceUser.update).toHaveBeenCalledWith({ where: { id: 'su1' }, data: { isActive: true } });
+    expect(t.serviceUser.update).toHaveBeenCalledWith({ where: { id: 'su1' }, data: { isActive: true, leftCareAt: null, archivedAt: null, recordReviewDueAt: null, recordKeptAt: null } });
   });
   it('does nothing when already in step', async () => {
     const t = tx({ isActive: true, status: { code: 'ON_HOLD' } });

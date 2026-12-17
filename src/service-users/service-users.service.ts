@@ -447,7 +447,7 @@ export class ServiceUsersService implements OnModuleInit {
     const where: Prisma.ServiceUserWhereInput = {};
     // A temporary inspector: their chosen service users only (all when none were chosen), current ones only.
     if (actor?.accountKind === 'temporary_inspector') {
-      query = { ...query, showDeleted: false, showInactive: false };
+      query = { ...query, showDeleted: false, showInactive: false, showArchived: false, reviewDue: false };
       const ids = actor.inspectorAccess?.serviceUserIds ?? [];
       if (ids.length) where.id = { in: ids };
     }
@@ -466,7 +466,10 @@ export class ServiceUsersService implements OnModuleInit {
       where.deletedAt = { not: null };
     } else {
       where.deletedAt = null;
-      if (!query.showInactive) {
+      // SET-2: archived people are in their own list only.
+      where.archivedAt = query.showArchived ? { not: null } : null;
+      if (query.reviewDue) where.recordReviewDueAt = { not: null };
+      if (!query.showInactive && !query.showArchived && !query.reviewDue) {
         where.isActive = true;
       }
     }

@@ -36,10 +36,11 @@ import {
 } from './dto/medication-schedule-response.dto';
 import { RecordScopeGuard } from '../common/scope/record-scope.guard';
 import { ServiceUserScope } from '../common/scope/record-scope.decorator';
+import { MedicationAmendGuard } from '../common/guards/medication-amend.guard';
 
 @ApiTags('Medication Schedules')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, RecordScopeGuard, MedicationAmendGuard)
 @ServiceUserScope('id')
 @Controller('service-users/:id/medications/:medicationId/schedules')
 export class MedicationSchedulesController {

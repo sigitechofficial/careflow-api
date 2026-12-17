@@ -39,6 +39,24 @@ export const LIBRARY_ROLES = [
   'Carer/Domestic',
 ] as const;
 
+/** Built-in incident categories (incidents."IncidentCategory".key) a library policy can be for. */
+export const LIBRARY_INCIDENT_CATEGORIES = [
+  'ACCIDENT',
+  'NEAR_MISS',
+  'SAFEGUARDING',
+  'MEDICATION',
+  'BEHAVIOUR',
+  'SKIN_WOUND',
+  'HEALTH_SAFETY',
+  'CARE_DELIVERY',
+  'HEALTH_DETERIORATION',
+  'DEATH',
+  'INFECTION',
+  'VIOLENCE_TO_STAFF',
+  'DATA_BREACH',
+  'OTHER',
+] as const;
+
 export const ORGANISATION_TOKEN = '{{organisation}}';
 
 export type LibraryBlock =
@@ -70,6 +88,8 @@ export type LibraryPolicy = {
   acknowledgementRequired: boolean;
   audience: string[];
   moduleLinks: (typeof LIBRARY_MODULES)[number][];
+  /** Incident types (category keys) the policy is for, e.g. DEATH: it is listed first on those incidents. */
+  incidentCategories?: (typeof LIBRARY_INCIDENT_CATEGORIES)[number][];
   relatedReferences: string[];
   regulatoryBasis: LibrarySource[];
   sections: LibrarySection[];
@@ -167,6 +187,9 @@ export function validateLibraryPolicy(value: unknown, name: string): string[] {
   }
   for (const m of p.moduleLinks ?? []) {
     if (!(LIBRARY_MODULES as readonly string[]).includes(m)) errors.push(`${at}: unknown module ${m}`);
+  }
+  for (const c of p.incidentCategories ?? []) {
+    if (!(LIBRARY_INCIDENT_CATEGORIES as readonly string[]).includes(c)) errors.push(`${at}: unknown incident category ${c}`);
   }
   if (!Array.isArray(p.relatedReferences)) errors.push(`${at}: relatedReferences must be a list`);
   if (!Array.isArray(p.regulatoryBasis) || p.regulatoryBasis.length < 2) errors.push(`${at}: at least two legislation or guidance sources are required`);

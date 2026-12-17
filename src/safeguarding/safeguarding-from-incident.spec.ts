@@ -50,6 +50,7 @@ describe('safeguarding from an incident', () => {
     referenceNumber: 'INC-2026-0042',
     description: 'Bruising on Abeeha’s arm; family member seen grabbing her',
     severity: 'HIGH',
+    privacyLevel: 'NORMAL',
     occurredAt: new Date('2026-12-14T09:00:00Z'),
     locationId: 'loc-1',
     primaryServiceUserId: 'su-1',
@@ -126,6 +127,33 @@ describe('safeguarding from an incident', () => {
       where: { id: 'inc-1' },
       data: { safeguardingCaseId: 'case-1' },
     });
+  });
+
+  it('a confidential incident: the case points to it and never copies what it says (I-7)', async () => {
+    const { service, tx, prisma } = build();
+    prisma.incident.findFirst.mockResolvedValue({ ...incident, privacyLevel: 'HIGHLY_CONFIDENTIAL' });
+    await service.openFromIncident('inc-1', null);
+    const { description } = tx.safeguardingCase.create.mock.calls[0][0].data as { description: string };
+    expect(description).toContain('From incident INC-2026-0042');
+    expect(description).toContain('confidential');
+    expect(description).not.toContain('Bruising');
+  });
+
+  it('an incident made confidential later: the copied text is replaced, the office’s own text is left', async () => {
+    const { service, prisma } = build();
+    const update = jest.fn();
+    Object.assign(prisma.safeguardingCase, { update });
+    prisma.incident.findFirst.mockResolvedValue({ ...incident, safeguardingCaseId: 'case-1', privacyLevel: 'RESTRICTED' });
+    const kase = (description: string) =>
+      prisma.safeguardingCase.findFirst.mockResolvedValueOnce({ id: 'case-1', referenceNumber: 'SG-2026-0001', description });
+
+    kase(`From incident INC-2026-0042 (Safeguarding Concern — Physical Abuse): ${incident.description}`);
+    await expect(service.hideConfidentialIncidentText('inc-1')).resolves.toEqual({ referenceNumber: 'SG-2026-0001', hidden: true });
+    expect(update.mock.calls[0][0].data.description).not.toContain('Bruising');
+
+    kase('Written by the safeguarding lead');
+    await expect(service.hideConfidentialIncidentText('inc-1')).resolves.toEqual({ referenceNumber: 'SG-2026-0001', hidden: false });
+    expect(update).toHaveBeenCalledTimes(1);
   });
 
   it('an incident already linked keeps its case (no second case)', async () => {

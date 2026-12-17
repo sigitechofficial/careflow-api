@@ -30,7 +30,7 @@ function setup() {
   };
   prisma.$transaction.mockImplementation(async (fn: (tx: typeof prisma) => unknown) => fn(prisma));
   const audit = { logAudit: jest.fn(async () => ({})) };
-  return { prisma, audit, service: new OrganisationGeneralSettingsService(prisma as never, audit as never) };
+  return { prisma, audit, service: new OrganisationGeneralSettingsService(prisma as never, audit as never, { isConfigured: () => true } as never) };
 }
 
 const SETTINGS_EDITOR = { id: 'admin', roles: ['Admin'], roleKeys: ['ADMIN'], permissions: ['settings.general.update'] };

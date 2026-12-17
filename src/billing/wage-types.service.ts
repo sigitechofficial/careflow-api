@@ -71,15 +71,18 @@ export class WageTypesService {
    * so it needs a reason and is audited. Visits already approved or paid keep their amounts.
    */
   async setTravelGapSettings(userId: string, dto: SetTravelGapSettingsDto, meta?: RequestAuditMeta) {
+    const previous = await loadTravelGapSettings(this.prisma);
     const next: TravelGapSettings = {
       enabled: dto.enabled,
       basis: dto.basis,
       waitingGapMinutes: dto.waitingGapMinutes,
       breakGapMinutes: dto.breakGapMinutes,
       wentHomeGapMinutes: dto.wentHomeGapMinutes,
+      useOwnEstimate: dto.useOwnEstimate ?? previous.useOwnEstimate,
+      averageSpeedMph: dto.averageSpeedMph ?? previous.averageSpeedMph,
+      roadFactor: dto.roadFactor ?? previous.roadFactor,
     };
     assertValidTravelGapSettings(next);
-    const previous = await loadTravelGapSettings(this.prisma);
     if ((Object.keys(next) as (keyof TravelGapSettings)[]).every((k) => previous[k] === next[k])) {
       return { message: 'The travel settings are already set to that', data: previous };
     }
@@ -89,6 +92,9 @@ export class WageTypesService {
       travelWaitingGapMinutes: next.waitingGapMinutes,
       travelBreakGapMinutes: next.breakGapMinutes,
       travelWentHomeGapMinutes: next.wentHomeGapMinutes,
+      travelUseOwnEstimate: next.useOwnEstimate,
+      travelAverageSpeedMph: next.averageSpeedMph,
+      travelRoadFactor: next.roadFactor,
     };
     await this.prisma.$transaction(async (tx) => {
       const settings = await tx.organisationGeneralSettings.findFirst({ select: { id: true } });

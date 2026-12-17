@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -1030,7 +1031,8 @@ export class CandidateConversionService {
    * Copies each verified check onto the new employee's compliance record (with its evidence files),
    * so the checks are not entered twice. Returns the checks that could not be copied.
    */
-  private async transferChecks(userId: string, candidateId: string, employeeId: string) {
+  private async transferChecks(user: RequestUser, candidateId: string, employeeId: string) {
+    const userId = user.id;
     const checks = await this.prisma.candidateCheck.findMany({
       where: { candidateId, status: CandidateCheckStatus.VERIFIED },
       include: { documents: { where: { deletedAt: null } } },
@@ -1082,7 +1084,13 @@ export class CandidateConversionService {
             })),
           });
         }
-        await this.complianceService.verify(userId, employeeId, created.data.id, 'Verified during recruitment');
+        try {
+          await this.complianceService.verify(user, employeeId, created.data.id, 'Verified during recruitment');
+        } catch (err) {
+          if (!(err instanceof ForbiddenException)) throw err;
+          // A new employee's items need a manager or HR to approve them: copied, and waiting for that.
+          await this.complianceService.update(userId, employeeId, created.data.id, { submittedAt: new Date() });
+        }
         transferred.push(label);
       } catch (err) {
         this.logger.warn(`Could not copy check ${check.type} for candidate ${candidateId}: ${String(err)}`);
@@ -1228,7 +1236,7 @@ export class CandidateConversionService {
       return row;
     });
 
-    const checks = await this.transferChecks(user.id, candidateId, employeeId);
+    const checks = await this.transferChecks(user, candidateId, employeeId);
     const documentsCopied = await this.copyDocuments(user.id, candidateId, employeeId);
 
     return {

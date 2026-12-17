@@ -1,0 +1,114 @@
+{
+  "code": "AUD-002",
+  "area": "CARE_QUALITY",
+  "keyQuestion": "SAFE",
+  "displayOrder": 20,
+  "title": "Monthly medicines audit",
+  "summary": "Checks one person's medicines for the month: that the MAR is complete, that it matches the prescription, that stock adds up, and that anything missed or refused was followed up.",
+  "frequency": "MONTHLY",
+  "earlyDays": 5,
+  "lateDays": 5,
+  "introduction": "Do one audit for each person you choose this month. Have their MAR for the month, their prescription or pharmacy label and the medicines in the home to hand. Write what you found in the notes for anything not met.",
+  "auditedItemLabel": "Person supported",
+  "estimatedMinutes": 30,
+  "cqcStatements": ["SAFE_MEDICINES", "WELL_LED_GOVERNANCE"],
+  "sections": [
+    {
+      "title": "The MAR",
+      "standards": [
+        {
+          "id": "med-mar-no-gaps",
+          "text": "Every dose due on a visit this month has an outcome on the MAR, with no gaps.",
+          "hint": "Open the person's MAR calendar, or Medication > MAR completion, and look for doses with no record."
+        },
+        {
+          "id": "med-mar-reasons",
+          "text": "Every dose refused, held or not given has a clear reason.",
+          "hint": "Read the reason on each one, not just the code."
+        },
+        {
+          "id": "med-mar-matches-prescription",
+          "text": "The name, strength, dose, route and times on the MAR match the current prescription or pharmacy label.",
+          "hint": "Check every medicine, including creams, drops and inhalers."
+        },
+        {
+          "id": "med-mar-changes-authorised",
+          "text": "Each medicine started, changed or stopped this month shows who authorised it and when.",
+          "hint": "Look at the medicine's history and the letter or message it came from."
+        }
+      ]
+    },
+    {
+      "title": "Stock and storage",
+      "standards": [
+        {
+          "id": "med-stock-adds-up",
+          "text": "The medicines in the home match what the records say should be left.",
+          "hint": "Count at least two medicines. Mark as met if carers do not support this person with stock, and say so in the notes."
+        },
+        {
+          "id": "med-stock-enough",
+          "text": "There is enough of each medicine to last until the next delivery, and no build-up of unused medicines.",
+          "hint": "Check the next delivery date and look for old packs."
+        },
+        {
+          "id": "med-stock-in-date",
+          "text": "Medicines are in date, and eye drops, creams and liquids show the date they were opened.",
+          "hint": "Check labels and discard dates."
+        },
+        {
+          "id": "med-stock-stored-safely",
+          "text": "Medicines are stored safely and at the right temperature, as the care plan says.",
+          "hint": "Check anything that needs a fridge."
+        }
+      ]
+    },
+    {
+      "title": "Higher-risk medicines",
+      "standards": [
+        {
+          "id": "med-controlled-drugs",
+          "text": "Controlled drugs are recorded with a running balance, and the last count agreed with it.",
+          "hint": "Mark as met if the person has no controlled drugs, and say so in the notes."
+        },
+        {
+          "id": "med-time-critical",
+          "text": "Time-critical medicines were given within their time window on every visit.",
+          "hint": "For example medicines for Parkinson's, or insulin. Mark as met if there are none, and say so in the notes."
+        },
+        {
+          "id": "med-as-needed",
+          "text": "As-needed medicines have written instructions, and each use shows why it was given and whether it helped.",
+          "hint": "Check the smallest gap between doses and the daily maximum were kept to."
+        },
+        {
+          "id": "med-covert",
+          "text": "Any medicine given covertly has a best-interests decision on record that is within its review date.",
+          "hint": "Mark as met if no medicine is given covertly, and say so in the notes."
+        }
+      ]
+    },
+    {
+      "title": "Support and follow-up",
+      "standards": [
+        {
+          "id": "med-support-level",
+          "text": "The care plan says how much help the person needs with their medicines, and that is the help they get.",
+          "hint": "Ask the person, or their family, what carers do."
+        },
+        {
+          "id": "med-allergies",
+          "text": "Allergies are recorded, or it is recorded that there are none known.",
+          "hint": "Compare the record with the GP summary if you have it."
+        },
+        {
+          "id": "med-problems-followed-up",
+          "text": "Missed doses, repeated refusals and errors this month were reported and followed up with the GP, pharmacist or family.",
+          "hint": "Match the MAR with the incident records."
+        }
+      ]
+    }
+  ],
+  "sources": ["nice-ng67", "cqc-reg-12", "cqc-reg-17"],
+  "researchedOn": "2026-12-16"
+}

@@ -9,7 +9,7 @@ export type OrganisationAlertsSettings = {
 };
 
 export const DEFAULT_ALERTS_SETTINGS: OrganisationAlertsSettings = {
-  actionsOverdueEnabled: true,
+  actionsOverdueEnabled: false,
   actionsOverdueMinutes: 30,
   requiredCheckNotTicked: true,
   requiredMedicationNotGiven: true,

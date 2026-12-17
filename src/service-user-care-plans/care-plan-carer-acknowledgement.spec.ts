@@ -57,6 +57,7 @@ function world(
     acks: [] as Ack[],
     audits: [] as Array<Record<string, unknown>>,
   };
+  const settings = { optionalCarePlanReadRequired: false, optionalCarePlanReadCycleMonths: 1 };
   const current = () =>
     state.instance.versions
       .filter((v) => !v.supersededAt)
@@ -110,6 +111,7 @@ function world(
         },
       ),
     },
+    organisationGeneralSettings: { findFirst: jest.fn(() => Promise.resolve(settings)) },
     carePlanVersionAcknowledgement: {
       create: jest.fn(
         ({
@@ -261,7 +263,7 @@ function world(
       supersededAt: null,
     });
   };
-  return { state, prisma, fcm, notifier, carer, publishV2 };
+  return { state, settings, prisma, fcm, notifier, carer, publishV2 };
 }
 
 describe('Phase 4B — carer notifications & care plan acknowledgement', () => {
@@ -423,6 +425,19 @@ describe('Phase 4B — carer notifications & care plan acknowledgement', () => {
     expect(
       w.state.acks.find((a) => a.employeeId === 'emp-b')!.acknowledgedAt,
     ).toBeNull();
+  });
+
+  it('6a. with a read cycle on, a carer confirms the same version again once it is due (SET-2)', async () => {
+    const w = world();
+    w.settings.optionalCarePlanReadRequired = true;
+    const ack = () => w.carer.acknowledgeCarePlan('emp-a', 'user-a', SU, 'inst-1', 'ver-1');
+    await ack();
+    await ack();
+    expect(w.state.audits).toHaveLength(1);
+    w.state.acks[0].acknowledgedAt = new Date('2020-01-01T09:00:00Z');
+    await ack();
+    expect(w.state.audits).toHaveLength(2);
+    expect(w.state.acks[0].acknowledgedAt!.getTime()).toBeGreaterThan(Date.now() - 60_000);
   });
 
   it('6b. a carer assigned after publication (never notified) can still acknowledge the current version', async () => {

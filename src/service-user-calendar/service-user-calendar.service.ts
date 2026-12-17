@@ -490,7 +490,16 @@ export class ServiceUserCalendarService {
       });
     });
     await this.calendarNotifications.onEventGone(eventId, 'Removed from the calendar', currentUser.id);
+    if (existing.status !== ServiceUserCalendarEventStatus.CANCELLED) {
+      await this.calendarNotifications.appCalledOff(existing, await this.ensureServiceUserExists(serviceUserId), 'REMOVED');
+    }
     return { message: 'Calendar event deleted', data: {} };
+  }
+
+  /** CAL-2: who the Notify boxes reach for this person (event form). */
+  async getNotifyOptions(serviceUserId: string, userId: string) {
+    const su = await this.ensureServiceUserExists(serviceUserId);
+    return { data: await this.calendarNotifications.notifyOptions(su, userId) };
   }
 
   async updateEventStatus(
@@ -539,6 +548,10 @@ export class ServiceUserCalendarService {
     });
     if (updated.status !== ServiceUserCalendarEventStatus.SCHEDULED) {
       await this.calendarNotifications.onEventGone(updated.id, `Now ${updated.status.toLowerCase()}`, currentUser.id);
+      await this.calendarNotifications.appCalledOff(updated, await this.ensureServiceUserExists(serviceUserId), updated.status);
+    } else if (existing.status !== updated.status) {
+      // Back on: the people it names need to know again.
+      await this.calendarNotifications.onEventSaved(updated, await this.ensureServiceUserExists(serviceUserId), currentUser.id);
     }
     return { message: 'Calendar event status updated', data: mapEvent(updated) };
   }

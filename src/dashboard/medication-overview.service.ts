@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import {
+  LearningCompetencyAssessmentStatus,
+  LearningCompetencyOutcome,
   MedicationAdministrationStatus,
   MedicationKind,
   MedicationPackCondition,
@@ -14,10 +16,17 @@ import { OrgScopeService } from '../common/org-scope/org-scope.service';
 import { OrganisationGeneralSettingsService } from '../organisation-general-settings/organisation-general-settings.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { operationalDayBounds, operationalTodayIso } from '../common/utils/operational-day.util';
-import type { MedicationOverviewQueryDto } from './dto/home-signals-query.dto';
+import type { MedicationOverviewQueryDto, MedicationPeopleFilter, MedicationPeopleQueryDto } from './dto/home-signals-query.dto';
 import { CARER_VISIBLE_IA_STATUSES } from '../employee-app/employee-app-ia-source.util';
+import { classifyGivenDose, GIVEN_DOSE_TIMING_SELECT } from '../medications/given-dose-timing.util';
+import { MAR_SETTINGS_SELECT, parseMarSettings } from '../organisation-general-settings/mar-settings.util';
+import { medicineIsTimeSensitive } from '../scheduling/time-sensitive-visit.util';
+import { IA_SUPPORT_LEVEL_QUESTION, latestByServiceUser, resolveSupportLevels, reviewState } from './medication-people.util';
+import { ledgerBalance, type StockLedgerRow } from '../medications/medication-stock-ledger.util';
 
 const DAY_MS = 86_400_000;
+/** Learning category whose competencies count as medication competency (seeded, see learning-catalog). */
+const MEDICATION_LEARNING_CATEGORY = 'MEDICATION';
 /** Upper bound on given doses read to work out on-time %, so a huge range cannot stall the dashboard. */
 const ON_TIME_SAMPLE = 20_000;
 
@@ -39,33 +48,6 @@ const EXCEPTION_STATUSES: RecordedStatus[] = [
 
 /** Service user statuses that mean care has ended. */
 const LEFT_SERVICE_STATUS_CODES = ['DISCHARGED', 'DECEASED', 'INACTIVE'] as const;
-
-/** One support level per service user on medication (NICE NG67 / IA §9.2 levels). */
-type SupportBucket = 'selfAdministers' | 'prompt' | 'assist' | 'carerAdministers' | 'othersProvide';
-
-/** IA §9.2 "Recommended medication support level" option → dashboard bucket. */
-const IA_SUPPORT_LEVEL: Record<string, SupportBucket> = {
-  level_0: 'selfAdministers',
-  level_1a: 'prompt',
-  level_1b: 'assist',
-  level_2a: 'assist',
-  level_2b: 'carerAdministers',
-  provided_by_others: 'othersProvide',
-};
-
-/** First value of an IA answer (text or the first selected option). */
-function iaAnswerValue(a: { textValue: string | null; selectedOptions: Prisma.JsonValue }): string | null {
-  if (a.textValue?.trim()) return a.textValue.trim();
-  const opts = a.selectedOptions;
-  const list = Array.isArray(opts) ? opts : opts !== null && opts !== undefined ? [opts] : [];
-  for (const o of list) {
-    if (typeof o === 'string' && o.trim()) return o.trim();
-    if (o && typeof o === 'object' && !Array.isArray(o) && typeof (o as { value?: unknown }).value === 'string') {
-      return String((o as { value: string }).value);
-    }
-  }
-  return null;
-}
 
 function addDaysIso(dayIso: string, days: number): string {
   const d = new Date(`${dayIso}T00:00:00.000Z`);
@@ -89,7 +71,8 @@ export class MedicationOverviewService {
     private readonly orgSettings: OrganisationGeneralSettingsService,
   ) {}
 
-  private serviceUserWhere(user: RequestUser, locationId?: string): Prisma.ServiceUserWhereInput | null {
+  /** People in the caller's branches who are still with the service. */
+  serviceUserWhere(user: RequestUser, locationId?: string): Prisma.ServiceUserWhereInput | null {
     const scope = this.orgScope.fromRequestUser(user);
     const ids = this.orgScope.resolveListLocationIds(scope, locationId);
     if (ids && ids.length === 0) return null;
@@ -117,6 +100,10 @@ export class MedicationOverviewService {
     const now = new Date();
     // Settings → Reviews & reminders: courses ending / pack reviews, and medication reviews.
     const { medicationDueSoonDays, medicationReviewDueSoonDays } = await this.orgSettings.getReviewSettings();
+    // M-1: "on time" uses the window carers are held to (Settings › General › Medication recording).
+    const marSettings = parseMarSettings(
+      await this.prisma.organisationGeneralSettings.findFirst({ select: MAR_SETTINGS_SELECT }),
+    );
     const dueSoonEnd = new Date(now.getTime() + medicationDueSoonDays * DAY_MS);
     const reviewDueSoonEnd = new Date(now.getTime() + medicationReviewDueSoonDays * DAY_MS);
 
@@ -153,7 +140,7 @@ export class MedicationOverviewService {
       prnGiven,
       controlledGiven,
       controlledNoWitness,
-      givenTimed,
+      givenRegular,
       medsByKind,
       onMedication,
       controlledMeds,
@@ -171,6 +158,8 @@ export class MedicationOverviewService {
       deliveriesFlagged,
       deliveriesDamaged,
       stockGroups,
+      controlledStock,
+      givingCarers,
     ] = await this.prisma.$transaction([
       this.prisma.medicationAdministrationEvent.groupBy({
         by: ['status'],
@@ -210,14 +199,8 @@ export class MedicationOverviewService {
           ...periodWhere,
           status: MedicationAdministrationStatus.GIVEN,
           isPrn: false,
-          scheduledDateTime: { not: null },
-          actualDateTime: { not: null },
         },
-        select: {
-          scheduledDateTime: true,
-          actualDateTime: true,
-          medication: { select: { timeToleranceMinutes: true, timeCritical: true } },
-        },
+        select: GIVEN_DOSE_TIMING_SELECT,
         take: ON_TIME_SAMPLE,
       }),
       this.prisma.serviceUserMedication.groupBy({
@@ -258,12 +241,7 @@ export class MedicationOverviewService {
       this.prisma.initialAssessmentAnswer.findMany({
         where: {
           submission: { deletedAt: null, isActive: true, status: { in: CARER_VISIBLE_IA_STATUSES }, serviceUser: su },
-          question: {
-            OR: [
-              { metadata: { path: ['fieldKey'], equals: 'medicationSupportLevel' } },
-              { questionText: { contains: 'medication support level', mode: 'insensitive' } },
-            ],
-          },
+          question: IA_SUPPORT_LEVEL_QUESTION,
         },
         select: {
           textValue: true,
@@ -320,6 +298,19 @@ export class MedicationOverviewService {
         orderBy: { movementType: 'asc' },
         _count: { _all: true },
       }),
+      this.prisma.medicationStockRecord.findMany({
+        where: { deletedAt: null, isActive: true, medication: { ...activeMed, isControlledMedication: true } },
+        select: { serviceUserMedicationId: true, movementType: true, quantity: true, administrationEventId: true },
+      }),
+      this.prisma.medicationAdministrationEvent.groupBy({
+        by: ['administeredById'],
+        where: {
+          ...periodWhere,
+          status: MedicationAdministrationStatus.GIVEN,
+          administeredById: { not: null },
+        },
+        orderBy: { administeredById: 'asc' },
+      }),
     ]);
 
     /* Doses */
@@ -347,21 +338,26 @@ export class MedicationOverviewService {
     let late = 0;
     let early = 0;
     let timeCriticalLate = 0;
-    for (const e of givenTimed) {
-      const diffMin = (e.actualDateTime!.getTime() - e.scheduledDateTime!.getTime()) / 60_000;
-      const tol = e.medication?.timeToleranceMinutes ?? 30;
-      if (diffMin > tol) {
+    let noDueTime = 0;
+    for (const e of givenRegular) {
+      const { timing } = classifyGivenDose(e, marSettings, timeZone);
+      if (timing === 'LATE') {
         late += 1;
-        if (e.medication?.timeCritical) timeCriticalLate += 1;
-      } else if (diffMin < -tol) early += 1;
-      else onTime += 1;
+        if (medicineIsTimeSensitive({ timeCritical: e.medication.timeCritical, adminRules: e.medication.medicationPack?.adminRules })) {
+          timeCriticalLate += 1;
+        }
+      } else if (timing === 'EARLY') early += 1;
+      else if (timing === 'ON_TIME') onTime += 1;
+      else noDueTime += 1;
     }
-    result.doses.timed = givenTimed.length;
+    const timed = onTime + late + early;
+    result.doses.timed = timed;
+    result.doses.noDueTime = noDueTime;
     result.doses.onTime = onTime;
     result.doses.late = late;
     result.doses.early = early;
     result.doses.timeCriticalLate = timeCriticalLate;
-    result.doses.onTimePct = givenTimed.length ? Math.round((onTime / givenTimed.length) * 100) : null;
+    result.doses.onTimePct = timed ? Math.round((onTime / timed) * 100) : null;
     result.doses.givenPct = result.doses.recorded
       ? Math.round((result.doses.byStatus.GIVEN / result.doses.recorded) * 100)
       : null;
@@ -381,38 +377,14 @@ export class MedicationOverviewService {
     /* Support level per service user on medication: the latest IA §9.2 answer (what carers and the medication
        care plan use), else the Meds-tab support ticks for people with no assessment level yet */
     const onMedIds = new Set(onMedication.map((g) => g.serviceUserId));
-    const level = new Map<string, SupportBucket>();
-    for (const a of iaSupportAnswers) {
-      const id = a.submission.serviceUserId;
-      if (!onMedIds.has(id) || level.has(id)) continue;
-      const raw = iaAnswerValue(a);
-      const bucket = raw ? IA_SUPPORT_LEVEL[raw] : undefined;
-      if (bucket) {
-        level.set(id, bucket);
-        result.support.fromAssessment += 1;
-      }
+    const levels = resolveSupportLevels(onMedIds, iaSupportAnswers, profiles);
+    for (const l of levels.values()) {
+      result.support[l.bucket] += 1;
+      if (l.source === 'assessment') result.support.fromAssessment += 1;
+      else result.support.fromProfile += 1;
     }
-    for (const p of profiles) {
-      if (!onMedIds.has(p.serviceUserId) || level.has(p.serviceUserId)) continue;
-      const bucket: SupportBucket | null = p.requiresCarerAdministration
-        ? 'carerAdministers'
-        : p.requiresSupervision
-          ? 'assist'
-          : p.requiresPrompting
-            ? 'prompt'
-            : p.familyMemberOrCarerSupportsMedication
-              ? 'othersProvide'
-              : p.selfAdministersMedication
-                ? 'selfAdministers'
-                : null;
-      if (bucket) {
-        level.set(p.serviceUserId, bucket);
-        result.support.fromProfile += 1;
-      }
-    }
-    for (const b of level.values()) result.support[b] += 1;
-    result.support.recorded = level.size;
-    result.support.notRecorded = onMedIds.size - level.size;
+    result.support.recorded = levels.size;
+    result.support.notRecorded = onMedIds.size - levels.size;
 
     const allergyIds = new Set([
       ...profileAllergyUsers.map((g) => g.serviceUserId),
@@ -421,14 +393,32 @@ export class MedicationOverviewService {
     result.allergies.onMedicationWithAllergies = [...onMedIds].filter((id) => allergyIds.has(id)).length;
 
     /* Medication reviews: latest review per service user decides */
-    const latest = new Map<string, Date | null>();
-    for (const r of reviews) if (!latest.has(r.serviceUserId)) latest.set(r.serviceUserId, r.nextReviewDate);
-    for (const next of latest.values()) {
-      if (!next) continue;
-      if (next < todayBounds.start) result.reviews.overdue += 1;
-      else if (next <= reviewDueSoonEnd) result.reviews.dueSoon += 1;
+    const latest = latestByServiceUser(reviews);
+    for (const id of onMedIds) {
+      const state = reviewState(latest.get(id), todayBounds.start, reviewDueSoonEnd);
+      if (state === 'OVERDUE') result.reviews.overdue += 1;
+      else if (state === 'DUE_SOON') result.reviews.dueSoon += 1;
+      else if (state === 'NEVER_REVIEWED') result.reviews.neverReviewed += 1;
     }
-    result.reviews.neverReviewed = [...onMedIds].filter((id) => !latest.has(id)).length;
+
+    /* Controlled drugs: running balance from the stock register (JRY-81) */
+    const ledgers = new Map<string, StockLedgerRow[]>();
+    for (const r of controlledStock) {
+      const list = ledgers.get(r.serviceUserMedicationId) ?? [];
+      list.push(r);
+      ledgers.set(r.serviceUserMedicationId, list);
+    }
+    for (const rows of ledgers.values()) {
+      const { balance } = ledgerBalance(rows);
+      if (balance == null) continue;
+      result.controlledStock.withBalance += 1;
+      if (balance < 0) result.controlledStock.belowZero += 1;
+    }
+    result.controlledStock.noBalance = controlledMeds - result.controlledStock.withBalance;
+
+    /* Carers who gave medicines in the period, and those with a current medication competency */
+    const carerIds = givingCarers.flatMap((g) => (g.administeredById ? [g.administeredById] : []));
+    result.competency = await this.medicationCompetency(carerIds, todayBounds.start);
 
     /* Packs & deliveries */
     for (const g of packGroups) {
@@ -447,6 +437,126 @@ export class MedicationOverviewService {
     }
 
     return { data: result };
+  }
+
+  /**
+   * Of these carers, how many have a current medication competency: an approved Learning assessment
+   * ("Competent") for an active competency in the Medication Management category, not past its end date.
+   */
+  private async medicationCompetency(carerIds: string[], todayStart: Date) {
+    const competencies = await this.prisma.learningCompetency.findMany({
+      where: { deletedAt: null, isActive: true, category: { code: MEDICATION_LEARNING_CATEGORY } },
+      select: { id: true },
+    });
+    const none = { setUp: competencies.length > 0, carers: carerIds.length, current: 0 };
+    if (competencies.length === 0 || carerIds.length === 0) return none;
+    const rows = await this.prisma.learningCompetencyAssessment.groupBy({
+      by: ['employeeId'],
+      where: {
+        employeeId: { in: carerIds },
+        competencyId: { in: competencies.map((c) => c.id) },
+        status: LearningCompetencyAssessmentStatus.APPROVED,
+        outcome: LearningCompetencyOutcome.COMPETENT,
+        OR: [{ validUntil: null }, { validUntil: { gte: todayStart } }],
+      },
+      orderBy: { employeeId: 'asc' },
+    });
+    return { ...none, current: rows.length };
+  }
+
+  /** People on medication, with their support level and review date (the list behind the dashboard counts). */
+  async people(user: RequestUser, q: MedicationPeopleQueryDto) {
+    const timeZone = await this.orgSettings.getOperationalTimezone();
+    const now = new Date();
+    const todayStart = operationalDayBounds(operationalTodayIso(now, timeZone), timeZone).start;
+    const { medicationReviewDueSoonDays } = await this.orgSettings.getReviewSettings();
+    const dueSoonEnd = new Date(now.getTime() + medicationReviewDueSoonDays * DAY_MS);
+    const su = this.serviceUserWhere(user, q.locationId);
+    const empty = { noSupportLevel: 0, reviewOverdue: 0, reviewDueSoon: 0, neverReviewed: 0 };
+    if (!su) return { data: { total: 0, counts: empty, reviewDueSoonDays: medicationReviewDueSoonDays, people: [] } };
+
+    const people = await this.prisma.serviceUser.findMany({
+      where: {
+        AND: [su, { medications: { some: { deletedAt: null, isActive: true, status: MedicationRecordStatus.ACTIVE } } }],
+      },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        location: { select: { name: true } },
+        _count: {
+          select: {
+            medications: { where: { deletedAt: null, isActive: true, status: MedicationRecordStatus.ACTIVE } },
+          },
+        },
+      },
+      orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
+    });
+    const ids = people.map((p) => p.id);
+    const [answers, profiles, reviews, submissions] = await Promise.all([
+      this.prisma.initialAssessmentAnswer.findMany({
+        where: {
+          submission: { deletedAt: null, isActive: true, status: { in: CARER_VISIBLE_IA_STATUSES }, serviceUserId: { in: ids } },
+          question: IA_SUPPORT_LEVEL_QUESTION,
+        },
+        select: { textValue: true, selectedOptions: true, submission: { select: { serviceUserId: true } } },
+        orderBy: { submission: { updatedAt: 'desc' } },
+      }),
+      this.prisma.medicationSupportProfile.findMany({
+        where: { deletedAt: null, isActive: true, serviceUserId: { in: ids } },
+        orderBy: { updatedAt: 'desc' },
+      }),
+      this.prisma.medicationReview.findMany({
+        where: { deletedAt: null, isActive: true, serviceUserId: { in: ids } },
+        select: { serviceUserId: true, reviewDate: true, nextReviewDate: true },
+        orderBy: { reviewDate: 'desc' },
+      }),
+      this.prisma.initialAssessmentSubmission.groupBy({
+        by: ['serviceUserId'],
+        where: { deletedAt: null, isActive: true, status: { in: CARER_VISIBLE_IA_STATUSES }, serviceUserId: { in: ids } },
+        orderBy: { serviceUserId: 'asc' },
+      }),
+    ]);
+    const levels = resolveSupportLevels(new Set(ids), answers, profiles);
+    const latest = latestByServiceUser(reviews);
+    const withAssessment = new Set(submissions.map((s) => s.serviceUserId));
+    const all = people.map((p) => {
+      const review = latest.get(p.id);
+      return {
+        id: p.id,
+        firstName: p.firstName,
+        lastName: p.lastName,
+        branch: p.location?.name ?? null,
+        activeMedicines: p._count.medications,
+        supportLevel: levels.get(p.id)?.bucket ?? null,
+        supportSource: levels.get(p.id)?.source ?? null,
+        /** An assessment carers use exists, so §9.2 is the place to record the level. */
+        hasAssessment: withAssessment.has(p.id),
+        lastReviewDate: review?.reviewDate ?? null,
+        nextReviewDate: review?.nextReviewDate ?? null,
+        reviewState: reviewState(review, todayStart, dueSoonEnd),
+      };
+    });
+    const matches: Record<MedicationPeopleFilter, (r: (typeof all)[number]) => boolean> = {
+      NO_SUPPORT_LEVEL: (r) => r.supportLevel === null,
+      REVIEW_OVERDUE: (r) => r.reviewState === 'OVERDUE',
+      REVIEW_DUE_SOON: (r) => r.reviewState === 'DUE_SOON',
+      NEVER_REVIEWED: (r) => r.reviewState === 'NEVER_REVIEWED',
+    };
+    const count = (f: MedicationPeopleFilter) => all.filter(matches[f]).length;
+    return {
+      data: {
+        total: all.length,
+        counts: {
+          noSupportLevel: count('NO_SUPPORT_LEVEL'),
+          reviewOverdue: count('REVIEW_OVERDUE'),
+          reviewDueSoon: count('REVIEW_DUE_SOON'),
+          neverReviewed: count('NEVER_REVIEWED'),
+        },
+        reviewDueSoonDays: medicationReviewDueSoonDays,
+        people: q.filter ? all.filter(matches[q.filter]) : all,
+      },
+    };
   }
 
   private blank(
@@ -470,6 +580,8 @@ export class MedicationOverviewService {
         onTime: 0,
         late: 0,
         early: 0,
+        /** Regular doses given with no due time to compare with: not on time, late or early. */
+        noDueTime: 0,
         onTimePct: null as number | null,
         timeCriticalLate: 0,
         prnGiven: 0,
@@ -500,6 +612,10 @@ export class MedicationOverviewService {
       },
       allergies: { serviceUsersWithAllergies: 0, onMedicationWithAllergies: 0 },
       reviews: { overdue: 0, dueSoon: 0, neverReviewed: 0 },
+      /** Active controlled drugs: running balance from the stock register. */
+      controlledStock: { withBalance: 0, noBalance: 0, belowZero: 0 },
+      /** Carers who gave medicines in the period. `setUp`: a Medication competency exists in Learning. */
+      competency: { setUp: false, carers: 0, current: 0 },
       packs: {
         active: 0,
         draft: 0,

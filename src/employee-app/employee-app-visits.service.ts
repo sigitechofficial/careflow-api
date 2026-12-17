@@ -392,6 +392,7 @@ import {
   CarerCalendarEventsService,
   type CarerVisitEvents,
 } from './carer-calendar-events.service';
+import { MAR_DUE_SELECT, marDueColumns } from '../medications/mar-due-time.util';
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
   AllocationStatus.ALLOCATED,
@@ -5207,8 +5208,9 @@ export class EmployeeAppVisitsService {
           serviceUserId: ctx.job.serviceUserId,
           serviceUserMedicationId: med.id,
           // The dose's own due time (JRY-79); PRN and unscheduled doses keep the visit start.
-          scheduledDateTime:
-            dueAt && !Number.isNaN(dueAt.getTime()) ? dueAt : ctx.primaryVisit.scheduledStartDateTime,
+          ...(dueAt && !Number.isNaN(dueAt.getTime())
+            ? marDueColumns(dayKeyInTimeZone(dueAt, ctx.timeZone), schedule?.dueTime?.trim(), ctx.timeZone)
+            : { scheduledDateTime: ctx.primaryVisit.scheduledStartDateTime }),
           visitId: ctx.primaryVisit.id,
           isPrn,
           correctionReason,
@@ -8736,7 +8738,6 @@ export class EmployeeAppVisitsService {
                 reason: true,
                 notes: true,
                 supportLevel: true,
-                timeGiven: true,
                 outcomeLabel: true,
                 witnessPresent: true,
                 witnessName: true,
@@ -8751,8 +8752,7 @@ export class EmployeeAppVisitsService {
                 isPrn: true,
                 visitId: true,
                 medicationScheduleId: true,
-                scheduledDateTime: true,
-                schedule: { select: { dueTime: true } },
+                ...MAR_DUE_SELECT,
               },
             }),
             this.prisma.bodyMapMedicationSite.findMany({

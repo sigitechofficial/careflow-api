@@ -32,6 +32,8 @@ export type ScheduleImpactResult = {
   jobsUnallocated: number;
   jobsRescheduled?: number;
   jobIds: string[];
+  /** Visits a carer was taken off, first 20 by start time, so the office can see which need cover. */
+  visits?: Array<{ scheduledJobId: string; jobName: string | null; start: string }>;
   planSkipExceptionsAdded?: number;
   truncated?: boolean;
 };

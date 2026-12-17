@@ -29,6 +29,10 @@ export const SECRET_FIELD_NAMES: ReadonlySet<string> = new Set([
   'keySafeNumber',
   // ServiceUserDomCare / ServiceUserInitialAssessment: the old door code (same secret), encrypted (RP-41).
   'doorCode',
+  // UserTwoStep: authenticator app secret and recovery codes; SignInChallenge: the emailed code (SEC-1)
+  'pendingEncryptedSecret',
+  'recoveryCodeHashes',
+  'emailCodeHash',
 ]);
 
 /** Catches renamed or prefixed variants too, e.g. `portalPasswordHash` or `apiSecretHash`. */

@@ -41,6 +41,8 @@ import {
   keySafePresentation,
 } from '../service-user-addresses/key-safe.util';
 import { loadPortalSharing } from './portal-sharing.util';
+import { loadMarTimeZone, MAR_DUE_SELECT, marDueAt } from '../medications/mar-due-time.util';
+import { parseOrganisationOptionalSettings } from '../organisation-general-settings/optional-settings.util';
 const ABOUT_ME_REF_TYPE = 'SU_ABOUT_ME_V1';
 
 const portalFullInclude = {
@@ -547,7 +549,10 @@ export class ServiceUserPortalService {
         aboutMe = null;
       }
     }
-    return { data: { aboutMe } };
+    // SET-2: General settings › About Me Settings; a switched-off section still shows when it holds information.
+    const settings = await this.prisma.organisationGeneralSettings.findFirst({ select: { optionalAboutMeFields: true } });
+    const { aboutMeFields } = parseOrganisationOptionalSettings({ optionalAboutMeFields: settings?.optionalAboutMeFields });
+    return { data: { aboutMe, sections: aboutMeFields } };
   }
 
   async patchAboutMe(serviceUserId: string, dto: PatchPortalAboutMeDto) {
@@ -697,6 +702,7 @@ export class ServiceUserPortalService {
   async getMedications(serviceUserId: string) {
     await this.loadScopedUser(serviceUserId);
     const sharing = await loadPortalSharing(this.prisma);
+    const timeZone = await loadMarTimeZone(this.prisma);
 
     const since = new Date();
     since.setUTCDate(since.getUTCDate() - 30);
@@ -751,7 +757,7 @@ export class ServiceUserPortalService {
           id: true,
           status: true,
           statusCode: true,
-          scheduledDateTime: true,
+          ...MAR_DUE_SELECT,
           actualDateTime: true,
           createdAt: true,
           doseGiven: true,
@@ -803,7 +809,7 @@ export class ServiceUserPortalService {
             status: ev.status,
             statusLabel: portalMedicationStatusLabel(ev.status, ev.statusCode),
             statusCode: ev.statusCode,
-            scheduledAt: ev.scheduledDateTime?.toISOString() ?? null,
+            scheduledAt: marDueAt(ev, timeZone)?.toISOString() ?? null,
             recordedAt: (ev.actualDateTime ?? ev.createdAt).toISOString(),
             dose: ev.doseGiven ?? ev.doseSnapshot ?? ev.schedule?.dose ?? null,
             roundLabel: portalMedicationRoundLabel(ev.round, ev.schedule),

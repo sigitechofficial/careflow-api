@@ -1,6 +1,6 @@
 import { INCIDENT_LOCATION_LABELS } from '../incidents/incident-workflow.util';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { DataAccessType } from '@prisma/client';
+import { DataAccessType, IncidentStatus } from '@prisma/client';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { PrismaService } from '../prisma/prisma.service';
@@ -414,9 +414,22 @@ export class EmployeeAppProfileService {
    * reference, category, severity, status and who it was about — no review,
    * investigation or outcome details.
    */
-  async getMyIncidents(employeeId: string) {
+  async getMyIncidents(employeeId: string, now = new Date()) {
+    // General settings › Incident Management: how long a closed incident stays in the carer's list (off = always).
+    const limit = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { incidentDisplayLimitEnabled: true, incidentDisplayHours: true },
+    });
+    const closedSince = limit?.incidentDisplayLimitEnabled
+      ? new Date(now.getTime() - limit.incidentDisplayHours * 3_600_000)
+      : null;
     const rows = await this.prisma.incident.findMany({
-      where: { reporterEmployeeId: employeeId, deletedAt: null },
+      where: {
+        reporterEmployeeId: employeeId,
+        deletedAt: null,
+        ...(closedSince
+          ? { OR: [{ status: { not: IncidentStatus.CLOSED } }, { closedAt: null }, { closedAt: { gte: closedSince } }] }
+          : {}),
+      },
       orderBy: { reportedAt: 'desc' },
       take: 100,
       select: {

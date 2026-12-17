@@ -12,9 +12,11 @@ import {
   CARE_START_GATE_LABELS,
   CARE_START_GATES,
   type CareStartGateCode,
+  type CareStartPolicyGateCode,
   type CareStartGateMode,
   type CareStartReadinessPolicy,
 } from './care-start-readiness.policy';
+import type { RecordGateState } from './care-start-record-checks';
 
 /** A person with one of these statuses is never made Active again by a care-start route (re-admission is separate). */
 export const TERMINAL_SERVICE_USER_STATUS_CODES: ReadonlySet<string> = new Set(['DECEASED', 'DISCHARGED']);
@@ -82,6 +84,8 @@ export type CareStartReadinessInput = {
   carePlans: { current: number; drafts: number };
   agreement: { quoteAgreementAt: Date | null; recordedAt: Date | null; reference: string | null };
   overrides: ReadinessOverride[];
+  /** SET-2: record checks switched on in General settings (`loadRecordGates`). */
+  recordGates?: RecordGateState[];
   /** The day care starts (or today): funding and charge cards must be in force on it. */
   at: Date;
   /** Already Active with care started before the policy's start date (see CareStartReadinessPolicy.enforceFrom). */
@@ -236,7 +240,7 @@ export function isPrivateClient(input: CareStartReadinessInput, inForce: Readine
   return input.serviceUserFundingTypeCode != null && PRIVATE_FUNDING_CODES.has(input.serviceUserFundingTypeCode);
 }
 
-function gateState(input: CareStartReadinessInput, code: CareStartGateCode): { met: boolean; detail: string; fix: CareStartGateResult['fix'] } {
+function gateState(input: CareStartReadinessInput, code: CareStartPolicyGateCode): { met: boolean; detail: string; fix: CareStartGateResult['fix'] } {
   const at = input.at;
   switch (code) {
     case 'ASSESSMENT': {
@@ -323,9 +327,24 @@ export function evaluateCareStartReadiness(
   now: Date = new Date(),
 ): CareStartReadinessResult {
   const liveOverrides = input.overrides.filter((o) => !o.expiresAt || o.expiresAt.getTime() > now.getTime());
-  const gates: CareStartGateResult[] = CARE_START_GATES.map((code) => {
-    const mode = policy.gates[code];
-    const state = mode === 'OFF' ? { met: true, detail: 'Not checked (Settings → Care start readiness)', fix: null } : gateState(input, code);
+  // A record check stops care from starting; it never takes visits away from someone already receiving care.
+  const receivingCare = input.statusCode != null && !NEVER_ROSTERED_STATUS_CODES.has(input.statusCode);
+  const checks: Array<{ code: CareStartGateCode; mode: CareStartGateMode; state: Pick<CareStartGateResult, 'met' | 'detail' | 'fix'> }> = [
+    ...CARE_START_GATES.map((code) => ({
+      code,
+      mode: policy.gates[code],
+      state:
+        policy.gates[code] === 'OFF'
+          ? { met: true, detail: 'Not checked (Settings → Care start readiness)', fix: null }
+          : gateState(input, code),
+    })),
+    ...(input.recordGates ?? []).map((state) => ({
+      code: state.code,
+      mode: (receivingCare ? 'WARN' : 'BLOCK') as CareStartGateMode,
+      state,
+    })),
+  ];
+  const gates: CareStartGateResult[] = checks.map(({ code, mode, state }) => {
     const ov = !state.met ? liveOverrides.find((o) => o.gates.includes(code)) : undefined;
     return {
       code,

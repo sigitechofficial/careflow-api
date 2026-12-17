@@ -15,13 +15,20 @@ export function endOfBillingDate(value: string | Date): Date {
   return new Date(d.getTime() + 24 * 60 * 60 * 1000 - 1);
 }
 
-export function formatPeriodLabel(periodEnd: Date): string {
-  return `Week ending ${new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(periodEnd)}`;
+const periodDay = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const periodMonth = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+/**
+ * What a run is called (BL-2): "November 2026" for a whole calendar month, "Week ending 30 Nov 2026"
+ * for seven days, otherwise both dates.
+ */
+export function formatPeriodLabel(periodStart: Date, periodEnd: Date): string {
+  const days = Math.round((periodEnd.getTime() - periodStart.getTime()) / 86_400_000) + 1;
+  if (days === 7) return `Week ending ${periodDay.format(periodEnd)}`;
+  if (days === 1) return periodDay.format(periodStart);
+  const monthEnd = Date.UTC(periodStart.getUTCFullYear(), periodStart.getUTCMonth() + 1, 0);
+  if (periodStart.getUTCDate() === 1 && periodEnd.getTime() === monthEnd) return periodMonth.format(periodStart);
+  return `${periodDay.format(periodStart)} to ${periodDay.format(periodEnd)}`;
 }
 
 export function formatMoney(amount: number | string, currency = 'GBP'): string {

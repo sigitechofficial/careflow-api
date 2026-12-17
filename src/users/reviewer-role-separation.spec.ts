@@ -16,7 +16,7 @@ describe('independent reviewer accounts and roles', () => {
       userRole: { deleteMany: jest.fn(), createMany: jest.fn() },
       $transaction: jest.fn(async (fn: any) => fn(prisma)),
     };
-    const svc = new UsersService(prisma, { logAudit: jest.fn() } as any);
+    const svc = new UsersService(prisma, { logAudit: jest.fn() } as any, { value: jest.fn(async () => 'WARN') } as any);
     return { svc, prisma };
   }
 

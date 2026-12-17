@@ -39,6 +39,7 @@ import {
   type DoseRuleMedication,
   type PrnDoseCheck,
 } from '../medications/medication-dose-rules.util';
+import { loadMarTimeZone, marDueColumns, marDueAt, withMarDue } from '../medications/mar-due-time.util';
 
 const eventInclude = {
   medication: {
@@ -268,8 +269,9 @@ export class MedicationAdministrationService {
       this.prisma.medicationAdministrationEvent.count({ where }),
     ]);
 
+    const timeZone = await loadMarTimeZone(this.prisma);
     return {
-      data: rows,
+      data: rows.map((row) => withMarDue(row, timeZone)),
       meta: buildPaginationMeta({ page, limit, total }),
     };
   }
@@ -282,7 +284,7 @@ export class MedicationAdministrationService {
       include: eventInclude,
     });
     if (!row) throw new NotFoundException('Medication administration event not found');
-    return row;
+    return withMarDue(row, await loadMarTimeZone(this.prisma));
   }
 
   async create(
@@ -313,12 +315,31 @@ export class MedicationAdministrationService {
     const payload = { ...dto, status: resolved.status, statusCode: resolved.statusCode };
     validateMedicationAdministrationPayload(payload, med.medicationKind);
 
-    if (dto.medicationScheduleId && dto.scheduledDateTime) {
+    if (dto.dueTime && !dto.dueDate) throw new BadRequestException('dueDate is required with dueTime');
+    const timeZone = await loadMarTimeZone(this.prisma);
+    // M-7: the API turns the due day and time into the real instant, the same way as the carer app.
+    const due = dto.dueDate
+      ? marDueColumns(dto.dueDate, dto.dueTime, timeZone)
+      : { scheduledDateTime: dto.scheduledDateTime ? new Date(dto.scheduledDateTime) : undefined };
+    if ((dto.medicationScheduleId || dto.dueTime) && due.scheduledDateTime) {
       const dup = await this.prisma.medicationAdministrationEvent.findFirst({
         where: {
           serviceUserMedicationId: dto.serviceUserMedicationId,
-          medicationScheduleId: dto.medicationScheduleId,
-          scheduledDateTime: new Date(dto.scheduledDateTime),
+          medicationScheduleId: dto.medicationScheduleId ?? null,
+          OR: [
+            { scheduledDateTime: due.scheduledDateTime },
+            // The same dose saved by the office before M-7, with the clock time as UTC.
+            ...(dto.dueDate && dto.dueTime
+              ? [
+                  {
+                    scheduledDateTime: new Date(`${dto.dueDate}T${dto.dueTime}:00.000Z`),
+                    dueDate: null,
+                    createdById: { not: null },
+                    timeGiven: null,
+                  },
+                ]
+              : []),
+          ],
           deletedAt: null,
           supersededAt: null,
         },
@@ -358,7 +379,7 @@ export class MedicationAdministrationService {
         medicationScheduleId: dto.medicationScheduleId,
         roundId: dto.roundId,
         administeredById: dto.administeredById,
-        scheduledDateTime: dto.scheduledDateTime ? new Date(dto.scheduledDateTime) : undefined,
+        ...due,
         actualDateTime: dto.actualDateTime ? new Date(dto.actualDateTime) : undefined,
         status: resolved.status,
         statusCode: resolved.statusCode,
@@ -418,7 +439,7 @@ export class MedicationAdministrationService {
       medicationName: med.medicationName,
       status: resolved.status,
       controlled: Boolean(med.isControlledMedication),
-      occurredAt: created.actualDateTime ?? created.scheduledDateTime ?? created.createdAt,
+      occurredAt: created.actualDateTime ?? marDueAt(created, timeZone) ?? created.createdAt,
       actorUserId: userId,
       isPrn: created.isPrn,
       // M-6: an allowed PRN override carries the reason to the office, as from the carer app.
@@ -448,7 +469,7 @@ export class MedicationAdministrationService {
       occurredAt: new Date(),
     });
 
-    return created;
+    return withMarDue(created, timeZone);
   }
 
   async update(
@@ -595,7 +616,7 @@ export class MedicationAdministrationService {
       occurredAt: correctedAt,
     });
 
-    return updated;
+    return withMarDue(updated, await loadMarTimeZone(this.prisma));
   }
 
   async review(
@@ -641,7 +662,7 @@ export class MedicationAdministrationService {
       ...meta,
     });
 
-    return updated;
+    return withMarDue(updated, await loadMarTimeZone(this.prisma));
   }
 
   /** MAR status code is source of truth; coarse enum is derived from configured row. */

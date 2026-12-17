@@ -73,6 +73,7 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
       _count: { allocations: 0 },
     })) as Array<Record<string, any>>,
     audits: [] as Array<Record<string, any>>,
+    lastNumber: 1000,
     recons: new Map<string, { id: string; includedInInvoiceRunId: string | null; chargeLockedByInvoiceRunId: string | null }>(
       lines
         .filter((l) => l.visitReconciliationId)
@@ -86,8 +87,11 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
     where.exceptionMessage?.not === null ? l.exceptionMessage != null : true;
   const db: any = {
     $executeRaw: jest.fn(async () => 1),
+    // BL-4: the invoice number sequence.
+    $queryRaw: jest.fn(async () => [{ lastValue: ++state.lastNumber }]),
     invoiceRun: {
       findUnique: jest.fn(async () => ({ ...state.run })),
+      findUniqueOrThrow: jest.fn(async () => ({ ...state.run })),
       updateMany: jest.fn(async ({ where, data }: any) => {
         if (!where.status.in.includes(state.run.status)) return { count: 0 };
         Object.assign(state.run, data);
@@ -122,7 +126,10 @@ function makeDb(status: InvoiceRunStatus, lines: Line[]) {
       }),
     },
     invoiceDocument: {
-      findMany: jest.fn(async () => state.documents),
+      findMany: jest.fn(async ({ where }: any) =>
+        where && 'invoiceNumber' in where ? state.documents.filter((d) => !d.invoiceNumber) : [...state.documents],
+      ),
+      count: jest.fn(async ({ where }: any) => state.documents.filter((d) => d.invoiceNumber === where.invoiceNumber).length),
       delete: jest.fn(async ({ where }: any) => {
         state.documents = state.documents.filter((d) => d.id !== where.id);
         return {};
@@ -221,6 +228,46 @@ function service(db: any) {
   jest.spyOn(s as any, 'resolvePaymentTermsByServiceUser').mockResolvedValue(new Map());
   return s;
 }
+
+describe('BL-4 invoices are numbered when the run is approved', () => {
+  const ready = () =>
+    makeDb(InvoiceRunStatus.READY_FOR_REVIEW, [line('l1', 'su-1', 'r1', '50.00'), line('l2', 'su-2', 'r2', '20.00')]);
+
+  it('a draft has no numbers; approval gives each invoice one, and the run its first', async () => {
+    const { db, state } = ready();
+    await (service(db) as any).syncInvoiceDocuments(db, 'run-1', ['su-1', 'su-2']);
+    expect(state.documents.every((d) => !d.invoiceNumber)).toBe(true);
+    expect(state.lastNumber).toBe(1000);
+
+    await approveRun(db, service(db));
+    expect(state.documents.map((d) => d.invoiceNumber)).toEqual(['INV-1001', 'INV-1002']);
+    expect(state.run.invoiceNumber).toBe('INV-1001');
+  });
+
+  it('a person dropped by a recalculation uses no number up', async () => {
+    const { db, state } = ready();
+    state.lines = state.lines.filter((l) => l.serviceUserId !== 'su-1');
+    await (service(db) as any).syncInvoiceDocuments(db, 'run-1', ['su-2']);
+    await approveRun(db, service(db));
+    expect(state.documents.map((d) => [d.serviceUserId, d.invoiceNumber])).toEqual([['su-2', 'INV-1001']]);
+  });
+
+  it('a draft made before the change keeps the numbers it already has', async () => {
+    const { db, state } = ready();
+    Object.assign(state.run, { invoiceNumber: 'INV-900', sequenceValue: 900 });
+    state.documents[0]!.invoiceNumber = 'INV-900';
+    await approveRun(db, service(db));
+    expect(state.documents.map((d) => d.invoiceNumber)).toEqual(['INV-900', 'INV-1001']);
+    expect(state.run.invoiceNumber).toBe('INV-900');
+  });
+
+  it('a number held by an empty draft goes to its first invoice', async () => {
+    const { db, state } = ready();
+    Object.assign(state.run, { invoiceNumber: 'INV-900', sequenceValue: 900 });
+    await approveRun(db, service(db));
+    expect(state.documents.map((d) => d.invoiceNumber)).toEqual(['INV-900', 'INV-1001']);
+  });
+});
 
 describe('RP-23 exception lines never claim', () => {
   it('a visit with an exception line is not claimed by the run that calculated it', () => {

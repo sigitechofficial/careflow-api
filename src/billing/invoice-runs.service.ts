@@ -219,6 +219,13 @@ const INVOICE_ELIGIBLE_RECON: VisitReconciliationStatus[] = [
   VisitReconciliationStatus.APPROVED_FOR_BOTH,
 ];
 
+/** Not decided for invoicing yet. */
+const INVOICE_WAITING_RECON: VisitReconciliationStatus[] = [
+  VisitReconciliationStatus.PENDING_REVIEW,
+  VisitReconciliationStatus.REQUIRES_MANAGER_APPROVAL,
+  VisitReconciliationStatus.APPROVED_FOR_PAY,
+];
+
 /** QBO-style display number from the global sequence (INV-1001, INV-1002, …). */
 /** RP-34: the payer key of lines with no funder (direct / family payers). */
 export const DIRECT_PAYER_KEY = 'direct';
@@ -236,8 +243,10 @@ const ISSUED_RUN_STATUSES: InvoiceRunStatus[] = [
  * RP-34: a person can have one invoice per payer on a run. Views keyed by person show every number
  * (council's and client's), in a fixed order.
  */
-function joinInvoiceNumbers<T extends { invoiceNumber: string; payerKey?: string | null }>(docs: T[]): string {
-  return [...docs]
+function joinInvoiceNumbers<T extends { invoiceNumber: string | null; payerKey?: string | null }>(docs: T[]): string | null {
+  const numbered = docs.filter((d): d is T & { invoiceNumber: string } => Boolean(d.invoiceNumber));
+  if (!numbered.length) return null; // a draft: numbered when the run is approved (BL-4)
+  return numbered
     .sort((a, b) => Number((a.payerKey ?? '') === DIRECT_PAYER_KEY) - Number((b.payerKey ?? '') === DIRECT_PAYER_KEY) || a.invoiceNumber.localeCompare(b.invoiceNumber))
     .map((d) => d.invoiceNumber)
     .join(', ');
@@ -425,24 +434,6 @@ export class InvoiceRunsService implements OnModuleInit {
       ),
     ];
     const actorMap = await this.loadUserNameMap(actorIds);
-    // Legacy empty drafts: assign a run-level invoice number if none exists yet.
-    const needsNumber = rows.filter(
-      (r) => !r.invoiceNumber && r.documents.length === 0,
-    );
-    if (needsNumber.length) {
-      await this.prisma.$transaction(async (tx) => {
-        for (const r of needsNumber) {
-          const sequenceValue = await this.allocateInvoiceSequence(tx);
-          const invoiceNumber = formatInvoiceNumber(sequenceValue);
-          await tx.invoiceRun.update({
-            where: { id: r.id },
-            data: { sequenceValue, invoiceNumber },
-          });
-          r.invoiceNumber = invoiceNumber;
-          r.sequenceValue = sequenceValue;
-        }
-      });
-    }
     return {
       data: rows.map((r) => {
         const paymentStats = this.computeListPaymentStats(
@@ -453,11 +444,11 @@ export class InvoiceRunsService implements OnModuleInit {
         const documents = branch
           ? r.documents.filter((d) => branch.serviceUserIds.has(d.serviceUserId))
           : r.documents;
-        const docNumbers = documents.map((d) => d.invoiceNumber);
+        const docNumbers = documents.flatMap((d) => d.invoiceNumber ?? []);
         const invoiceNumbers =
           docNumbers.length > 0
             ? docNumbers
-            : r.invoiceNumber && !branch
+            : r.invoiceNumber && !branch && !MUTABLE_STATUSES.includes(r.status)
               ? [r.invoiceNumber]
               : [];
         const mapped = this.mapRow(r, paymentStats, actorMap, invoiceNumbers);
@@ -1440,18 +1431,6 @@ export class InvoiceRunsService implements OnModuleInit {
       await this.prisma.$transaction(async (tx) => {
         await this.syncInvoiceDocuments(tx, id, suIdsOnRun);
       });
-    } else if (!row.invoiceNumber) {
-      // Empty draft: still ensure a run-level invoice number exists.
-      await this.prisma.$transaction(async (tx) => {
-        const sequenceValue = await this.allocateInvoiceSequence(tx);
-        const invoiceNumber = formatInvoiceNumber(sequenceValue);
-        await tx.invoiceRun.update({
-          where: { id },
-          data: { sequenceValue, invoiceNumber },
-        });
-        row.invoiceNumber = invoiceNumber;
-        row.sequenceValue = sequenceValue;
-      });
     }
 
     const documents = await this.prisma.invoiceDocument.findMany({
@@ -1930,12 +1909,12 @@ export class InvoiceRunsService implements OnModuleInit {
           .filter((d) =>
             serviceUserSummaries.some((s) => s.serviceUserId === d.serviceUserId),
           )
-          .map((d) => d.invoiceNumber)
-      : documents.map((d) => d.invoiceNumber);
+          .flatMap((d) => d.invoiceNumber ?? [])
+      : documents.flatMap((d) => d.invoiceNumber ?? []);
     const invoiceNumbers =
       scopedInvoiceNumbers.length > 0
         ? scopedInvoiceNumbers
-        : !scopedLocationId && row.invoiceNumber
+        : !scopedLocationId && row.invoiceNumber && !MUTABLE_STATUSES.includes(row.status)
           ? [row.invoiceNumber]
           : [];
 
@@ -1980,6 +1959,8 @@ export class InvoiceRunsService implements OnModuleInit {
         funderSummaries,
         // RP-29: people with approved visits in the period left out for their invoice cadence.
         cadenceExclusions: (row.cadenceExclusions as InvoiceRunCadenceExclusions | null) ?? null,
+        // BL-3: visits in the period that are not on the run yet, while it can still be calculated.
+        visitsNotOnRun: MUTABLE_STATUSES.includes(row.status) ? await this.visitsNotOnRun(row) : null,
         serviceUserSummaries: await this.withBillTo(
           serviceUserSummaries,
           row.periodStart,
@@ -2470,31 +2451,29 @@ export class InvoiceRunsService implements OnModuleInit {
     }
 
     const created = await this.prisma.$transaction(async (tx) => {
-      const sequenceValue = await this.allocateInvoiceSequence(tx);
-      const invoiceNumber = formatInvoiceNumber(sequenceValue);
+      // BL-4: no invoice number yet. Invoices are numbered when the run is approved, so a draft that is
+      // abandoned or recalculated uses none up.
       const run = await tx.invoiceRun.create({
         data: {
-          periodLabel: formatPeriodLabel(periodEnd),
+          periodLabel: formatPeriodLabel(periodStart, periodEnd),
           periodStart,
           periodEnd,
           notes: dto.notes?.trim() || null,
           createdById: userId,
-          sequenceValue,
-          invoiceNumber,
         },
       });
       await recordInvoiceRunAuditEvent(tx, {
         invoiceRunId: run.id,
         action: InvoiceRunAuditAction.CREATED,
         actorUserId: userId,
-        detail: `${run.periodLabel} · ${invoiceNumber}`,
+        detail: run.periodLabel,
       });
       return run;
     });
     const actorMap = await this.loadUserNameMap([userId]);
     return {
       message: 'Invoice run created',
-      data: this.mapRow(created, undefined, actorMap, [created.invoiceNumber!]),
+      data: this.mapRow(created, undefined, actorMap, []),
     };
   }
 
@@ -2995,6 +2974,52 @@ export class InvoiceRunsService implements OnModuleInit {
   }
 
   /**
+   * BL-3: visits dated in the run's period that it cannot bill: still waiting for approval, or already
+   * on another invoice run. Waiting visits of people invoiced on the other cadence are counted apart:
+   * approving them does not put them on this run (RP-29 names those already approved).
+   */
+  private async visitsNotOnRun(run: {
+    id: string;
+    periodStart: Date;
+    periodEnd: Date;
+  }): Promise<{ waitingForApproval: number; waitingOtherCadence: number; onAnotherRun: number }> {
+    const timeZone = await this.orgSettings.getOperationalTimezone();
+    const gte = operationalDayBounds(run.periodStart.toISOString().slice(0, 10), timeZone).start;
+    const lte = operationalDayBounds(run.periodEnd.toISOString().slice(0, 10), timeZone).end;
+    const [waiting, elsewhere] = await Promise.all([
+      this.prisma.visitReconciliation.findMany({
+        where: { status: { in: INVOICE_WAITING_RECON }, plannedStartDateTime: { gte, lte } },
+        select: { serviceUserId: true },
+      }),
+      this.prisma.visitReconciliation.findMany({
+        where: {
+          status: { in: [...INVOICE_ELIGIBLE_RECON, VisitReconciliationStatus.LOCKED] },
+          approvedBillStart: { gte, lte },
+          OR: [{ includedInInvoiceRunId: { not: null } }, { invoiceRunClaim: { isNot: null } }],
+          NOT: { OR: [{ includedInInvoiceRunId: run.id }, { invoiceRunClaim: { is: { invoiceRunId: run.id } } }] },
+        },
+        select: { serviceUserId: true },
+      }),
+    ]);
+    const cadence = resolveInvoiceRunCadence(run.periodStart, run.periodEnd);
+    const people = cadence
+      ? await this.prisma.serviceUser.findMany({
+          where: { id: { in: [...new Set([...waiting, ...elsewhere].map((v) => v.serviceUserId))] } },
+          select: { id: true, invoiceBillingFrequency: true },
+        })
+      : [];
+    const frequency = new Map(people.map((p) => [p.id, p.invoiceBillingFrequency]));
+    const forThisRun = (v: { serviceUserId: string }) =>
+      !cadence || (frequency.get(v.serviceUserId) ?? BillingFrequency.WEEKLY) === cadence;
+    const waitingForApproval = waiting.filter(forThisRun).length;
+    return {
+      waitingForApproval,
+      waitingOtherCadence: waiting.length - waitingForApproval,
+      onAnotherRun: elsewhere.filter(forThisRun).length,
+    };
+  }
+
+  /**
    * RP-29: the people a weekly / monthly run leaves out because their invoice frequency is another
    * cadence, from their approved visits dated in the run's period: name, frequency and visit count.
    */
@@ -3266,7 +3291,7 @@ export class InvoiceRunsService implements OnModuleInit {
         kind: ApprovalKind.INVOICE_RUN,
         subjectType: 'InvoiceRun',
         subjectId: id,
-        title: `Invoice run ${run.invoiceNumber ?? ''} · ${run.periodLabel}`.replace(/\s+/g, ' ').trim(),
+        title: ['Invoice run', run.periodLabel].join(' · '),
         amount: run.netTotal,
         snapshot,
         locationId: null,
@@ -3406,6 +3431,8 @@ export class InvoiceRunsService implements OnModuleInit {
       data: { approvedAt, approvedById: approverId },
     });
     const excluded = await this.excludeExceptionLines(tx, id, approverId, reason, approvedAt);
+    // BL-4: these are invoices from here on, so they get their numbers now.
+    await this.assignInvoiceNumbers(tx, id);
     // L4-M6-011: a visit whose charge changed after the run was calculated would be frozen at an amount
     // the invoice does not show. Nothing is approved; the run must be calculated again.
     await this.assertLinesMatchCurrentCharges(tx, id);
@@ -4865,8 +4892,9 @@ export class InvoiceRunsService implements OnModuleInit {
    * RP-34: one invoice document per (run, service user, payer) — the unit receivables are tracked
    * against. Groups come from the run's billable (non-exception) lines; each document's total is the
    * exact sum of its lines. A run that is not yet issued keeps its documents in step with its lines
-   * (new groups numbered from the sequence, documents for groups that disappeared removed when nothing
-   * was paid against them); an issued run's documents are never renumbered or re-totalled here.
+   * (documents for groups that disappeared are removed when nothing was paid against them); an issued
+   * run's documents are never renumbered or re-totalled here. BL-4: a draft's documents have no number
+   * until the run is approved (assignInvoiceNumbers).
    */
   private async syncInvoiceDocuments(
     tx: Prisma.TransactionClient,
@@ -4875,7 +4903,7 @@ export class InvoiceRunsService implements OnModuleInit {
   ): Promise<void> {
     const run = await tx.invoiceRun.findUnique({
       where: { id: invoiceRunId },
-      select: { invoiceNumber: true, sequenceValue: true, status: true },
+      select: { status: true },
     });
     if (!run) return;
     const issued = ISSUED_RUN_STATUSES.includes(run.status);
@@ -4928,7 +4956,6 @@ export class InvoiceRunsService implements OnModuleInit {
       invoiceRunId,
     );
     const invoiceDate = utcDateOnly(new Date());
-    let reusedRunNumber = existing.length > 0;
 
     const ordered = [...groups.values()].sort(
       (a, b) =>
@@ -4945,16 +4972,6 @@ export class InvoiceRunsService implements OnModuleInit {
         continue;
       }
       if (issued) continue; // an issued run's invoices are fixed
-      let sequenceValue: number;
-      let invoiceNumber: string;
-      if (!reusedRunNumber && run.sequenceValue != null && run.invoiceNumber) {
-        sequenceValue = run.sequenceValue;
-        invoiceNumber = run.invoiceNumber;
-        reusedRunNumber = true;
-      } else {
-        sequenceValue = await this.allocateInvoiceSequence(tx);
-        invoiceNumber = formatInvoiceNumber(sequenceValue);
-      }
       const termsRaw = termsBySu.get(g.serviceUserId) ?? null;
       const { dueDate, paymentTermsLabel } = computeInvoiceDueDate(invoiceDate, termsRaw);
       await tx.invoiceDocument.create({
@@ -4964,8 +4981,6 @@ export class InvoiceRunsService implements OnModuleInit {
           funderId: g.funderId,
           payerKey: g.payerKey,
           total: g.total,
-          sequenceValue,
-          invoiceNumber,
           invoiceDate,
           dueDate,
           paymentTerms: paymentTermsLabel,
@@ -4993,6 +5008,48 @@ export class InvoiceRunsService implements OnModuleInit {
         },
       });
     }
+    if (run.status === InvoiceRunStatus.APPROVED) await this.assignInvoiceNumbers(tx, invoiceRunId);
+  }
+
+  /**
+   * BL-4: numbers the run's invoices that have none, in a fixed order, when the run is approved. A run
+   * prepared before this rule already holds a number: its first invoice takes that one. Numbers already
+   * given are never changed.
+   */
+  private async assignInvoiceNumbers(tx: Prisma.TransactionClient, invoiceRunId: string): Promise<void> {
+    const waiting = await tx.invoiceDocument.findMany({
+      where: { invoiceRunId, invoiceNumber: null },
+      select: { id: true, serviceUserId: true, payerKey: true },
+    });
+    if (!waiting.length) return;
+    const run = await tx.invoiceRun.findUniqueOrThrow({
+      where: { id: invoiceRunId },
+      select: { invoiceNumber: true, sequenceValue: true },
+    });
+    let held =
+      run.invoiceNumber && run.sequenceValue != null &&
+      (await tx.invoiceDocument.count({ where: { invoiceNumber: run.invoiceNumber } })) === 0
+        ? { sequenceValue: run.sequenceValue, invoiceNumber: run.invoiceNumber }
+        : null;
+    let first: { sequenceValue: number; invoiceNumber: string } | null = null;
+    waiting.sort(
+      (a, b) =>
+        a.serviceUserId.localeCompare(b.serviceUserId) ||
+        Number(a.payerKey === DIRECT_PAYER_KEY) - Number(b.payerKey === DIRECT_PAYER_KEY) ||
+        a.payerKey.localeCompare(b.payerKey),
+    );
+    for (const doc of waiting) {
+      let number = held;
+      held = null;
+      if (!number) {
+        const sequenceValue = await this.allocateInvoiceSequence(tx);
+        number = { sequenceValue, invoiceNumber: formatInvoiceNumber(sequenceValue) };
+      }
+      await tx.invoiceDocument.update({ where: { id: doc.id }, data: number });
+      first ??= number;
+    }
+    // Messages about the run ("on invoice INV-1001") use the run's own number: its first invoice's.
+    if (!run.invoiceNumber && first) await tx.invoiceRun.update({ where: { id: invoiceRunId }, data: first });
   }
 
   /**

@@ -31,6 +31,13 @@ export function parseDateOnly(
   return date;
 }
 
+/** A required `YYYY-MM-DD` → Date at UTC midnight; missing or not a real day → 400. */
+export function requiredDateOnly(value: string, field = 'date'): Date {
+  const date = parseDateOnly(value, field);
+  if (!date) throw new BadRequestException(`${field} is required`);
+  return date;
+}
+
 /** Optional text column: undefined → unchanged; null / blank → null; otherwise trimmed. */
 export function optionalText(
   value: string | null | undefined,
