@@ -1897,6 +1897,52 @@ const employeeMinAge: NumberRule = {
   },
 };
 
+/** A staff document that needs checking becomes a task for everyone who can approve it. */
+export const STAFF_DOCUMENT_REVIEW_TASKS_KEY = 'STAFF_DOCUMENT_REVIEW_TASKS';
+export const DEFAULT_STAFF_DOCUMENT_REVIEW_TASKS = 'ON';
+export const STAFF_DOCUMENT_REVIEW_DAYS_KEY = 'STAFF_DOCUMENT_REVIEW_DAYS';
+export const DEFAULT_STAFF_DOCUMENT_REVIEW_DAYS = 3;
+
+const staffDocumentReviewTasks = choiceRule(
+  {
+    key: STAFF_DOCUMENT_REVIEW_TASKS_KEY,
+    group: 'STAFF',
+    label: 'Create a task when a staff document needs approval',
+    description:
+      'For document types that need checking. The task appears in My tasks for everyone whose role can approve staff documents, for the carer\'s branch, and closes for all of them once one person approves or rejects it. When this is off, open tasks are removed within 15 minutes and approvers still get the notice, which has its own switch in Settings › Alerts.',
+    levels: ['ORGANISATION'],
+    default: DEFAULT_STAFF_DOCUMENT_REVIEW_TASKS,
+    decision: 'Staff document approvals (17 Dec 2026)',
+    options: [
+      { value: 'ON', label: 'On' },
+      { value: 'OFF', label: 'Off: notice only' },
+    ],
+  },
+  'Choose on or off.',
+);
+
+const staffDocumentReviewDays: NumberRule = {
+  kind: 'number',
+  key: STAFF_DOCUMENT_REVIEW_DAYS_KEY,
+  group: 'STAFF',
+  label: 'Days to approve a staff document',
+  description:
+    'Counted from the day the task is created. After that the task shows as overdue. 0 means the same day. A change applies to new tasks; open ones keep their due date.',
+  levels: ['ORGANISATION'],
+  default: DEFAULT_STAFF_DOCUMENT_REVIEW_DAYS,
+  decision: 'Staff document approvals (17 Dec 2026)',
+  min: 0,
+  max: 60,
+  unit: 'days',
+  allowOff: false,
+  parse(raw) {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0 || raw > 60) {
+      throw new CarePolicyValueError('Enter a whole number of days from 0 to 60.');
+    }
+    return raw;
+  },
+};
+
 /** U-2: an office user saved with no role, or with a branch role and no branch. */
 export const OFFICE_USER_NO_ACCESS_OPTIONS: CarePolicyOption[] = [
   {
@@ -2186,6 +2232,8 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   carerNotificationRetentionDays,
   employeeDuplicateNi,
   employeeMinAge,
+  staffDocumentReviewTasks,
+  staffDocumentReviewDays,
   controlledDrugCountDays,
   officeUserNoAccess,
   serviceUserDuplicateNhs,

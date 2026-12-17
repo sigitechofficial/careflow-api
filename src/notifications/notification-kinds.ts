@@ -93,6 +93,8 @@ export const SCHEDULE_ALLOCATION_CONFIRMATION_KIND = 'schedule.allocation_confir
 export const SCHEDULE_ROTA_IMPACT_KIND = 'schedule.rota_impact';
 export const VISIT_UNALLOCATED_KIND = 'visit.unallocated';
 export const INCIDENT_ACTION_OVERDUE_KIND = 'incident.action_overdue';
+/** A staff document is waiting for someone to approve it. */
+export const STAFF_DOCUMENT_REVIEW_KIND = 'employee.document_review';
 export const SERVICE_USERS_ARCHIVED_KIND = 'service_user.archived';
 export const SERVICE_USER_RECORD_REVIEW_KIND = 'service_user.record_review';
 export const CQC_DEADLINE_KIND = 'cqc.deadline';
@@ -247,6 +249,15 @@ export const NOTIFICATION_KINDS: readonly NotificationKindDef[] = [
     label: 'New carer sign-up to approve',
     group: 'Approvals',
     description: 'A carer signed up in the Care app. Resolved for every reviewer once one of them decides.',
+    safetyCritical: false,
+    defaultEnabled: true,
+  },
+  {
+    key: STAFF_DOCUMENT_REVIEW_KIND,
+    label: 'Staff document to approve',
+    group: 'Approvals',
+    description:
+      'A staff document that needs checking was uploaded. Sent to everyone who can approve it for that branch; resolved for all of them once one approves or rejects it.',
     safetyCritical: false,
     defaultEnabled: true,
   },

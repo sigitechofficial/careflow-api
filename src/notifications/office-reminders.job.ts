@@ -23,6 +23,7 @@ import {
 } from './notification-kinds';
 import { OnCallCoverService } from '../on-call/on-call-cover.service';
 import { IncidentActionOverdueService } from '../incidents/incident-action-overdue.service';
+import { StaffDocumentReviewService } from '../employee-compliance/staff-document-review.service';
 import { SYSTEM_ROLE } from '../common/auth/system-roles';
 import { clientDisplayName } from './visit-alert-text.util';
 import { assessVisitCoverage } from '../medication-schedules/medication-visit-coverage.util';
@@ -54,6 +55,7 @@ const CQC_SUBJECT = 'CqcNotification';
  * - "Visit has no carer" a set time before an unallocated visit (Settings › Alerts, default 24 hours),
  *   so the problem is seen before it turns into a "potential missed visit";
  * - incident actions past their due date, when the organisation switched that alert on (SET-2);
+ * - tasks for staff documents waiting for approval are kept right (a catch-up, without notices);
  * - CQC statutory notifications coming due (default 6 hours before) and overdue, until submitted.
  */
 @Injectable()
@@ -68,6 +70,7 @@ export class OfficeRemindersJob {
     @Optional() private readonly jobRunner?: JobRunner,
     @Optional() private readonly onCallCover?: OnCallCoverService,
     @Optional() private readonly incidentActions?: IncidentActionOverdueService,
+    @Optional() private readonly staffDocuments?: StaffDocumentReviewService,
   ) {}
 
   @Cron('*/5 * * * *', { timeZone: 'UTC' })
@@ -107,7 +110,15 @@ export class OfficeRemindersJob {
         this.logger.warn(`Overdue incident action alerts failed: ${String(e)}`);
         return null;
       })) ?? null;
-    return jobSuccess({ calendar, unallocated, cqc, doseCoverage, onCallGaps, incidentActions });
+    // Every quarter of an hour: tasks for staff documents waiting for approval (no notices from here).
+    const staffDocuments =
+      now.getUTCMinutes() % 15 < 5
+        ? ((await this.staffDocuments?.catchUp().catch((e) => {
+            this.logger.warn(`Staff document approval tasks failed: ${String(e)}`);
+            return null;
+          })) ?? null)
+        : null;
+    return jobSuccess({ calendar, unallocated, cqc, doseCoverage, onCallGaps, incidentActions, staffDocuments });
   }
 
   /** Visits starting soon with nobody allocated: one alert per visit and start time, to its branch's office. */
