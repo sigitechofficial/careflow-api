@@ -1,3 +1,4 @@
+import { TWO_STEP_MODES, type TwoStepMode } from '../../auth/two-step/two-step.util';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
@@ -12,6 +13,7 @@ import {
   MaxLength,
   Min,
   ValidateNested,
+  IsUUID,
 } from 'class-validator';
 import {
   DomCareAllocationRuleDto,
@@ -34,6 +36,7 @@ import { ReviewSettingsDto } from './review-settings.dto';
 import { ORGANISATION_TIMEZONES } from '../organisation-timezone';
 import { BANK_HOLIDAY_REGIONS } from '../../billing/bank-holiday-regions.util';
 import { ALL_SYSTEM_ROLE_KEYS } from '../../common/auth/system-roles';
+import { CARER_PICKER_ORDERS, type CarerPickerOrder } from '../carer-picker-order';
 
 const TIME_DISPLAY_FORMATS = ['HH_XX', 'HH_MM'] as const;
 const DATE_DISPLAY_FORMATS = ['DD_MM_YYYY', 'MM_DD_YYYY', 'YYYY_MM_DD'] as const;
@@ -84,6 +87,11 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Min(1)
   @Max(120)
   archiveServiceUserAfterMonths?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  archiveServiceUsersEnabled?: boolean;
 
   @ApiPropertyOptional({ enum: TIME_DISPLAY_FORMATS })
   @IsOptional()
@@ -395,6 +403,16 @@ export class UpdateOrganisationGeneralSettingsDto {
   @IsBoolean()
   domShowAllEmployeesAcrossZones?: boolean;
 
+  @ApiPropertyOptional({ enum: CARER_PICKER_ORDERS, description: 'How carers who fit a visit equally well are ordered' })
+  @IsOptional()
+  @IsIn(CARER_PICKER_ORDERS)
+  carerPickerOrder?: CarerPickerOrder;
+
+  @ApiPropertyOptional({ description: 'Also alert the people chosen for each branch about late visits' })
+  @IsOptional()
+  @IsBoolean()
+  domLateVisitZoneAlertsEnabled?: boolean;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsBoolean()
@@ -698,6 +716,16 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Max(8760)
   incidentDisplayHours?: number;
 
+  @ApiPropertyOptional({ description: 'Carers can change their incident report only for incidentDetailsEditableMinutes' })
+  @IsOptional()
+  @IsBoolean()
+  incidentEditLimitEnabled?: boolean;
+
+  @ApiPropertyOptional({ description: 'Closed incidents leave the carer’s list incidentDisplayHours after they close' })
+  @IsOptional()
+  @IsBoolean()
+  incidentDisplayLimitEnabled?: boolean;
+
   @ApiPropertyOptional({ enum: INCIDENT_DEFAULT_STATUSES })
   @IsOptional()
   @IsIn([...INCIDENT_DEFAULT_STATUSES])
@@ -737,7 +765,7 @@ export class UpdateOrganisationGeneralSettingsDto {
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @IsArray()
-  @IsString({ each: true })
+  @IsUUID('all', { each: true })
   optionalMedicationAmendRoles?: string[];
 
   @ApiPropertyOptional()
@@ -981,6 +1009,52 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Max(20)
   officeMaxDevices?: number;
 
+  /** SEC-1: lock an office account or inspector login after too many failed sign-ins in a row. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  signInLockEnabled?: boolean;
+
+  @ApiPropertyOptional({ minimum: 3, maximum: 20 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(3)
+  @Max(20)
+  signInLockAfterAttempts?: number;
+
+  @ApiPropertyOptional({ minimum: 5, maximum: 1440 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(5)
+  @Max(1440)
+  signInLockMinutes?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  signInLockEmailPerson?: boolean;
+
+  /** SEC-1: who needs a code as well as their password to sign in to the office website. */
+  @ApiPropertyOptional({ enum: TWO_STEP_MODES })
+  @IsOptional()
+  @IsIn(TWO_STEP_MODES)
+  twoStepMode?: TwoStepMode;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  twoStepEmailCodes?: boolean;
+
+  @ApiPropertyOptional({ minimum: 0, maximum: 30 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(30)
+  twoStepTrustedDeviceDays?: number;
+
   @ApiPropertyOptional({ minimum: 1, maximum: 3650 })
   @IsOptional()
   @Type(() => Number)
@@ -988,6 +1062,11 @@ export class UpdateOrganisationGeneralSettingsDto {
   @Min(1)
   @Max(3650)
   privacyNonActiveServiceUserDays?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  privacyNonActiveReviewEnabled?: boolean;
 
   @ApiPropertyOptional()
   @IsOptional()

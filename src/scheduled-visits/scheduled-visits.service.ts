@@ -132,7 +132,7 @@ export class ScheduledVisitsService {
     if (!jobIds.length) return out;
     // The service user's own invoice number on the run, else the run's number.
     const suInvoiceNumber = (
-      run: { invoiceNumber: string | null; documents: Array<{ serviceUserId: string; invoiceNumber: string }> },
+      run: { invoiceNumber: string | null; documents: Array<{ serviceUserId: string; invoiceNumber: string | null }> },
       serviceUserId: string,
     ) => run.documents.find((d) => d.serviceUserId === serviceUserId)?.invoiceNumber ?? run.invoiceNumber;
     const userName = (u: { firstName: string | null; lastName: string | null; email: string } | null) =>

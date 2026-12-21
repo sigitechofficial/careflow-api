@@ -35,7 +35,8 @@ import { formatScheduleDate } from '../schedules/schedules-date.util';
 import { EcmEvaluationService } from './ecm-evaluation.service';
 import { EcmScheduleVersionService } from './ecm-schedule-version.service';
 import { EcmThresholdLookupsService } from './ecm-threshold-lookups.service';
-import type { EcmLiveDashboardQueryDto } from './dto/ecm-live-dashboard.dto';
+import type { EcmLiveDashboardQueryDto, EcmLiveListBucket } from './dto/ecm-live-dashboard.dto';
+import { clockOutMissingWhere, VISIT_OVER_STATUSES } from './open-visit.util';
 import type { EcmTimesheetQueryDto, EcmVisitsTableQueryDto } from './dto/ecm-visits-table.dto';
 import {
   emptyTimesheetCounts,
@@ -253,6 +254,14 @@ type DashboardBucket =
   /** Closed as NOT_DELIVERED (D1): over, but not completed care and not outstanding. */
   | 'notDelivered';
 
+const OPEN_EARLIER_LIST_LIMIT = 200;
+
+/** "Outstanding" on the summary strip: not completed, not missed, not closed as not delivered. */
+export function isInListBucket(buckets: DashboardBucket[], bucket: EcmLiveListBucket): boolean {
+  if (bucket !== 'outstanding') return buckets.includes(bucket);
+  return (['completed', 'confirmedMissed', 'notDelivered'] as const).every((b) => !buckets.includes(b));
+}
+
 const COMPLETED_LIFECYCLES: ReadonlySet<EcmLifecycleStatus> = new Set([
   EcmLifecycleStatus.COMPLETED,
   EcmLifecycleStatus.COMPLETED_WITH_EXCEPTION,
@@ -421,6 +430,13 @@ export class EcmVisitsService {
           lte: new Date(`${dateTo}T00:00:00.000Z`),
         };
 
+    const scheduledJobWhere: Prisma.ScheduledJobWhereInput = {
+      deletedAt: null,
+      isActive: true,
+      ...(query.scheduleAreaId ? { scheduleAreaId: query.scheduleAreaId } : {}),
+      ...(query.serviceUserId ? { serviceUserId: query.serviceUserId } : {}),
+      ...(scheduledJobAnd.length ? { AND: scheduledJobAnd } : {}),
+    };
     const where: Prisma.EcmVisitEvaluationWhereInput = {
       localVisitDate: localDateFilter,
       ...(query.arrivalClassification
@@ -430,13 +446,7 @@ export class EcmVisitsService {
         ? { missedClassification: query.missedClassification }
         : {}),
       ...(query.lifecycleStatus ? { lifecycleStatus: query.lifecycleStatus } : {}),
-      scheduledJob: {
-        deletedAt: null,
-        isActive: true,
-        ...(query.scheduleAreaId ? { scheduleAreaId: query.scheduleAreaId } : {}),
-        ...(query.serviceUserId ? { serviceUserId: query.serviceUserId } : {}),
-        ...(scheduledJobAnd.length ? { AND: scheduledJobAnd } : {}),
-      },
+      scheduledJob: scheduledJobWhere,
     };
 
     // Catch-up only: today ±1 intersected with the requested range (not full YTD on read).
@@ -545,7 +555,27 @@ export class EcmVisitsService {
       );
 
     const cursor = this.parseLiveCursor(query.cursor);
-    const pageWhere: Prisma.EcmVisitEvaluationWhereInput = cursor
+    // A tile's visits are picked here, from the same rows it was counted on, so the list always
+    // holds every visit in the count however many visits the period has.
+    const bucketRows = query.bucket
+      ? summaryRows.filter((row) => isInListBucket(row.buckets, query.bucket!))
+      : null;
+    const bucketPage = bucketRows
+      ?.filter((row) => {
+        if (!cursor) return true;
+        const start = new Date(row.plannedStartDateTime).getTime();
+        const after = cursor.plannedStart.getTime();
+        return start > after || (start === after && row.scheduledJobId > cursor.scheduledJobId);
+      })
+      .slice(0, pageLimit + 1);
+    const pageWhere: Prisma.EcmVisitEvaluationWhereInput = bucketPage
+      ? {
+          AND: [
+            where,
+            { scheduledJobId: { in: bucketPage.slice(0, pageLimit).map((r) => r.scheduledJobId) } },
+          ],
+        }
+      : cursor
       ? {
           AND: [
             where,
@@ -588,21 +618,43 @@ export class EcmVisitsService {
 
     const refreshed = pageEvals;
     const last = refreshed[refreshed.length - 1];
+    const hasMore = bucketPage ? bucketPage.length > pageLimit : refreshed.length === pageLimit;
     const nextCursor =
-      refreshed.length === pageLimit && last
+      hasMore && last
         ? `${last.plannedStartDateTime.toISOString()}|${last.scheduledJobId}`
         : null;
 
+    // Visits from before today with no clock-out, whatever period is chosen: they need the office
+    // until the clock-out is recorded. Oldest first.
+    const openEarlierWhere: Prisma.EcmVisitEvaluationWhereInput = {
+      ...clockOutMissingWhere(now),
+      localVisitDate: { lt: new Date(`${operationalToday}T00:00:00.000Z`) },
+      scheduledJob: { ...scheduledJobWhere, status: { notIn: VISIT_OVER_STATUSES } },
+    };
+    const [openEarlierTotal, openEarlierEvals] = await Promise.all([
+      this.prisma.ecmVisitEvaluation.count({ where: openEarlierWhere }),
+      this.prisma.ecmVisitEvaluation.findMany({
+        where: openEarlierWhere,
+        take: OPEN_EARLIER_LIST_LIMIT,
+        orderBy: [{ plannedStartDateTime: 'asc' }, { scheduledJobId: 'asc' }],
+        include: EVAL_INCLUDE,
+      }),
+    ]);
+    const listed = [...refreshed, ...openEarlierEvals];
+
     const visitRefs = await loadVisitRefsByScheduledVisitIds(
       this.prisma,
-      refreshed
+      listed
         .map((ev) => ev.scheduledVisitId)
         .filter((id): id is string => Boolean(id)),
     );
     const rowCtx = { now, soonMs, dueWindowMs, operationalToday, visitRefs };
     const methodByJob = await loadCheckInMethodsByJobIds(
       this.prisma,
-      refreshed.map((ev) => ev.scheduledJobId),
+      listed.map((ev) => ev.scheduledJobId),
+    );
+    const openEarlierRows: EcmLiveVisitRow[] = openEarlierEvals.map((ev) =>
+      this.withCheckInMethod(this.toLiveRow(ev, ev.scheduledJob, rowCtx), methodByJob),
     );
     const rows: EcmLiveVisitRow[] = refreshed
       .map((ev) => this.toLiveRow(ev, ev.scheduledJob, rowCtx))
@@ -658,8 +710,11 @@ export class EcmVisitsService {
         counts,
         summary,
         total,
+        /** Visits in the chosen tile (`bucket`), across all pages. */
+        ...(bucketRows ? { bucket: query.bucket, bucketTotal: bucketRows.length } : {}),
         nextCursor,
         visits: rows,
+        openFromEarlierDays: { total: openEarlierTotal, visits: openEarlierRows },
       },
     };
   }
@@ -705,6 +760,7 @@ export class EcmVisitsService {
         total: 0,
         nextCursor: null,
         visits: [],
+        openFromEarlierDays: { total: 0, visits: [] },
       },
     };
   }

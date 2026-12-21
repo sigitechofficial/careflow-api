@@ -11,14 +11,18 @@ import { OperationsOverviewService } from './operations-overview.service';
 import { FinanceOverviewService } from './finance-overview.service';
 import { AdminOverviewService } from './admin-overview.service';
 import {
+  LocationFilterDto,
   MedicationExceptionsQueryDto,
   MedicationOverviewQueryDto,
+  MedicationPeopleQueryDto,
   OperationsOverviewQueryDto,
   StaffOffQueryDto,
   UpcomingWindowQueryDto,
 } from './dto/home-signals-query.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
+import { MarCompletionService } from './mar-completion.service';
+import { MedicinesGovernanceService } from './medicines-governance.service';
 
 @ApiTags('Dashboard')
 @ApiBearerAuth()
@@ -29,6 +33,8 @@ export class DashboardController {
     private readonly service: DashboardService,
     private readonly signals: HomeSignalsService,
     private readonly medication: MedicationOverviewService,
+    private readonly marCompletion: MarCompletionService,
+    private readonly medicines: MedicinesGovernanceService,
     private readonly operations: OperationsOverviewService,
     private readonly finance: FinanceOverviewService,
     private readonly admin: AdminOverviewService,
@@ -97,6 +103,68 @@ export class DashboardController {
   })
   medicationOverview(@CurrentUser() user: RequestUser, @Query() query: MedicationOverviewQueryDto) {
     return this.medication.overview(user, query);
+  }
+
+  @Get('mar-completion')
+  @AnyPermission('service_users.medications.reports.read', 'service_users.read')
+  @ApiOperation({
+    summary: 'MAR completion over the last N days',
+    description:
+      'Doses due on visits (from each medicine’s times as they were at the time) against what is on the MAR. Unrecorded and missed doses count against completion. Doses no visit covers are counted apart. Lists the people with gaps. Scoped to the caller’s branches.',
+  })
+  marCompletionOverview(@CurrentUser() user: RequestUser, @Query() query: MedicationOverviewQueryDto) {
+    return this.marCompletion.completion(user, query);
+  }
+
+  @Get('medicines-governance')
+  @AnyPermission('service_users.medications.reports.read', 'service_users.read')
+  @ApiOperation({
+    summary: 'Medicines governance figures for the dashboard',
+    description: 'Covert agreements, pharmacy orders, controlled-drug counts, errors per 1,000 doses due and the medicines audit score over 30 days. Errors need incidents.read and the audit score quality_audits.read; otherwise null.',
+  })
+  medicinesGovernance(@CurrentUser() user: RequestUser, @Query() query: LocationFilterDto) {
+    return this.medicines.summary(user, query);
+  }
+
+  @Get('covert-agreements')
+  @AnyPermission('service_users.medications.reports.read', 'service_users.read')
+  @ApiOperation({
+    summary: 'Covert medication agreements by review date',
+    description: 'Agreements in force, and active packs marked covert with no agreement. Scoped to the caller’s branches.',
+  })
+  covertAgreements(@CurrentUser() user: RequestUser, @Query() query: LocationFilterDto) {
+    return this.medicines.covert(user, query);
+  }
+
+  @Get('pharmacy-orders')
+  @AnyPermission('service_users.medications.reports.read', 'service_users.read')
+  @ApiOperation({
+    summary: 'Pharmacy orders not yet received',
+    description: 'Most overdue first. Scoped to the caller’s branches.',
+  })
+  pharmacyOrders(@CurrentUser() user: RequestUser, @Query() query: LocationFilterDto) {
+    return this.medicines.orders(user, query);
+  }
+
+  @Get('controlled-drugs')
+  @AnyPermission('service_users.medications.reports.read', 'service_users.read')
+  @ApiOperation({
+    summary: 'Controlled drugs: balance, last count and next count due',
+    description: 'How often each is counted is the care policy CONTROLLED_DRUG_COUNT_DAYS. Scoped to the caller’s branches.',
+  })
+  controlledDrugs(@CurrentUser() user: RequestUser, @Query() query: LocationFilterDto) {
+    return this.medicines.controlledDrugs(user, query);
+  }
+
+  @Get('medication-people')
+  @AnyPermission('service_users.medications.reports.read', 'service_users.read')
+  @ApiOperation({
+    summary: 'People on medication: support level and medication review',
+    description:
+      'Everyone with an active medicine, with their support level (assessment §9.2, else the support profile) and review dates. Filter to the gaps. Scoped to the caller’s branches.',
+  })
+  medicationPeople(@CurrentUser() user: RequestUser, @Query() query: MedicationPeopleQueryDto) {
+    return this.medication.people(user, query);
   }
 
   @Get('service-user-upcoming')

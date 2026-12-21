@@ -1,3 +1,4 @@
+import { ledgerBalance } from './medication-stock-ledger.util';
 import { MedicationStockMovementType as M } from '@prisma/client';
 import { parseDoseQuantity, stockBalance } from './medication-stock-ledger.util';
 
@@ -65,5 +66,17 @@ describe('parseDoseQuantity', () => {
     [null, null],
   ])('%s → %s', (dose, expected) => {
     expect(parseDoseQuantity(dose)).toBe(expected);
+  });
+});
+
+describe('opening the register with a count (M-2)', () => {
+  const used = { movementType: 'USED' as const, quantity: 5, administrationEventId: 'e1' };
+  it('has no balance until it is opened, but knows what has moved', () => {
+    expect(ledgerBalance([used])).toMatchObject({ balance: null, net: -5 });
+  });
+  it('gives the number counted after the first count, whatever was given before it', () => {
+    const counted = 26;
+    const { net } = ledgerBalance([used]);
+    expect(ledgerBalance([used, { movementType: 'ADJUSTED', quantity: counted - net, administrationEventId: null }]).balance).toBe(counted);
   });
 });

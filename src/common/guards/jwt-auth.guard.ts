@@ -3,6 +3,7 @@ import { AuthGuard } from '@nestjs/passport';
 import { Reflector } from '@nestjs/core';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import type { RequestUser } from '../decorators/current-user.decorator';
+import { withoutQuery } from '../utils/url-without-query.util';
 import {
   REVIEWER_ALLOWED_KEY,
   isReviewerOnly,
@@ -44,7 +45,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
         serviceUserIds: user.inspectorAccess?.serviceUserIds ?? [],
       });
       if (!decision.allowed) {
-        inspectorLog.log(`Refused for inspector ${user.username ?? user.id}: ${req.method} ${req.route?.path ?? req.url}`);
+        inspectorLog.log(`Refused for inspector ${user.username ?? user.id}: ${req.method} ${req.route?.path ?? withoutQuery(req.url)}`);
         if (decision.status === 404) throw new NotFoundException(decision.message);
         throw new ForbiddenException(decision.message);
       }

@@ -22,6 +22,6 @@ describe('20261212090000_survey_audience_service_users', () => {
   it('matches the Prisma model', () => {
     const model = schema.slice(schema.indexOf('model Survey {'));
     const body = model.slice(0, model.indexOf('\n}'));
-    expect(body).toMatch(/audienceServiceUserIds String\[\] @default\(\[\]\) @db\.Uuid/);
+    expect(body).toMatch(/audienceServiceUserIds\s+String\[\]\s+@default\(\[\]\)\s+@db\.Uuid/);
   });
 });

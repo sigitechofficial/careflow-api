@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEmail, IsNotEmpty, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsDate, IsEmail, IsNotEmpty, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class CreateEmployeeDto {
   @ApiProperty()
@@ -49,5 +50,11 @@ export class CreateEmployeeDto {
   @IsOptional()
   @IsUUID()
   statusId?: string;
+
+  @ApiPropertyOptional({ description: 'Checked against Care policies > "Minimum employee age" before the record is made.' })
+  @IsOptional()
+  @Type(() => Date)
+  @IsDate()
+  dateOfBirth?: Date;
 }
 

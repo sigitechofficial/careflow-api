@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   Headers,
   Param,
   Patch,
@@ -103,10 +104,20 @@ export class CrmController {
     return this.assessmentBooking.myVisits(user);
   }
 
-  @Get('duplicates')
+  /** POST because the name, date of birth, phone and NHS number must not be in a web address (SET-1). */
+  @Post('duplicates')
+  @HttpCode(200)
   @AnyPermission('crm.read', 'crm.manage')
   @ApiOperation({ summary: 'Possible duplicate enquiries / service users for a person' })
-  duplicates(@CurrentUser() user: RequestUser, @Query() query: EnquiryDuplicatesQueryDto) {
+  duplicates(@CurrentUser() user: RequestUser, @Body() body: EnquiryDuplicatesQueryDto) {
+    return this.service.duplicates(user, body);
+  }
+
+  /** For admin tabs opened before the SET-1 release. TODO remove in the next release. */
+  @Get('duplicates')
+  @AnyPermission('crm.read', 'crm.manage')
+  @ApiOperation({ deprecated: true, summary: 'Use POST. Removed in the next release.' })
+  duplicatesFromAddress(@CurrentUser() user: RequestUser, @Query() query: EnquiryDuplicatesQueryDto) {
     return this.service.duplicates(user, query);
   }
 

@@ -36,6 +36,7 @@ import type {
 } from './dto/carer-signup.dto';
 import { SYSTEM_ROLE, holdsAnySystemRole, type SystemRoleKey } from '../common/auth/system-roles';
 import { NationalInsuranceCheckService } from '../employee-employment/national-insurance-check.service';
+import { EmployeeMinimumAgeService } from '../employee-personal-details/employee-minimum-age.service';
 export * from './carer-signup.constants';
 
 /** RoleTask.sourceType values raised by this feature (shown in admin › My tasks). */
@@ -95,6 +96,7 @@ export class CarerSignupService {
     private readonly allocationCompliance: AllocationComplianceService,
     private readonly orgScope: OrgScopeService,
     private readonly nationalInsurance: NationalInsuranceCheckService,
+    private readonly minimumAge: EmployeeMinimumAgeService,
   ) {}
 
   /** Branch-limited office users may only decide requests for carers in their own branches. */
@@ -148,6 +150,7 @@ export class CarerSignupService {
       select: { id: true, name: true },
     });
     if (!location) throw new BadRequestException('Choose a branch from the list.');
+    await this.minimumAge.assertOldEnough(dto.dateOfBirth ? new Date(dto.dateOfBirth) : null);
     const branchLabel = (await branchLabelsById(this.prisma, [location.id])).get(location.id) ?? location.name;
 
     const [personal, portal, user] = await Promise.all([

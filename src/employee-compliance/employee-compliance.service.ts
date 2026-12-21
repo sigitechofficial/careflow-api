@@ -1,7 +1,18 @@
+import { ORGANISATION_GENERAL_SETTINGS_ID } from '../organisation-general-settings/organisation-general-settings.constants';
+import type { HasRoleKeys } from '../common/auth/system-roles';
+import {
+  approverRefusal,
+  isUnderNewEmployeeRule,
+  mayApproveNewEmployeeItem,
+  NEW_EMPLOYEE_COMPLIANCE_SELECT,
+  parseNewEmployeeComplianceRule,
+} from './new-employee-compliance';
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   ComplianceVerificationAction,
@@ -20,7 +31,8 @@ import { UpdateEmployeeComplianceDto } from './dto/update-employee-compliance.dt
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
-import { calculateComplianceStatus } from './compliance-status.calculator';
+import { StaffDocumentReviewService } from './staff-document-review.service';
+import { awaitsApproval, complianceStatusOf, hasUncheckedCarerFile } from './staff-document-review.util';
 import {
   employmentDimsFromEmployment,
   pickBestRequirementsPerType,
@@ -54,6 +66,8 @@ export class EmployeeComplianceService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    /** Tells the approvers and keeps their tasks; every change to an item goes through it once saved. */
+    @Optional() private readonly review?: StaffDocumentReviewService,
   ) {}
 
   /**
@@ -86,29 +100,7 @@ export class EmployeeComplianceService {
   }
 
   private computePersistedStatus(row: ComplianceRowFull): EmployeeComplianceStatus {
-    const type = row.complianceType;
-    const renewal = row.requirement?.renewalBeforeDays ?? 30;
-    const hasDoc = (row.documents?.length ?? 0) > 0;
-    return calculateComplianceStatus(
-      {
-        rejectedAt: row.rejectedAt,
-        submittedAt: row.submittedAt,
-        verifiedAt: row.verifiedAt,
-        expiryDate: row.expiryDate,
-        issueDate: row.issueDate,
-        isNoLongerRequired: row.isNoLongerRequired,
-        documentUrl: row.documentUrl,
-      },
-      type
-        ? {
-            hasExpiry: type.hasExpiry,
-            requiresDocument: type.requiresDocument,
-            requiresVerification: type.requiresVerification,
-          }
-        : null,
-      renewal,
-      hasDoc,
-    );
+    return complianceStatusOf(row);
   }
 
   private decorateRow(row: ComplianceRowFull) {
@@ -117,6 +109,8 @@ export class EmployeeComplianceService {
       ...row,
       status: effectiveStatus,
       persistedStatus: row.status,
+      /** Someone has to approve or reject it now (also a new file from the carer on an item decided before). */
+      awaitingApproval: awaitsApproval(row),
     };
   }
 
@@ -305,7 +299,8 @@ export class EmployeeComplianceService {
     meta?: RequestAuditMeta,
   ) {
     await this.ensureEmployee(employeeId);
-    return this.prisma.$transaction(async (tx) => {
+    let startedWaiting = false;
+    const result = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.employeeCompliance.findFirst({
         where: { id: complianceId, employeeId, deletedAt: null },
         include: complianceInclude,
@@ -371,6 +366,7 @@ export class EmployeeComplianceService {
         include: complianceInclude,
       });
 
+      startedWaiting = !awaitsApproval(existing) && awaitsApproval(updated);
       const oldS = auditSnapshot(existing);
       const newS = auditSnapshot(updated);
       await tx.complianceVerification.create({
@@ -398,11 +394,13 @@ export class EmployeeComplianceService {
       });
       return { message: 'Compliance record updated', data: this.decorateRow(updated) };
     });
+    await this.review?.sync(complianceId, { actorId: userId, notify: startedWaiting });
+    return result;
   }
 
   async remove(userId: string, employeeId: string, complianceId: string, meta?: RequestAuditMeta) {
     await this.ensureEmployee(employeeId);
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.employeeCompliance.findFirst({
         where: { id: complianceId, employeeId, deletedAt: null },
       });
@@ -424,23 +422,47 @@ export class EmployeeComplianceService {
       });
       return { message: 'Compliance record deleted', data: {} };
     });
+    await this.review?.sync(complianceId);
+    return result;
+  }
+
+  /**
+   * SET-2: who may approve (or waive) the items of a new employee held back by "New employees must complete their
+   * compliance first". Everyone else follows the usual permissions alone.
+   */
+  private async assertMayApprove(actor: HasRoleKeys, employeeId: string): Promise<void> {
+    const [settings, employee] = await Promise.all([
+      this.prisma.organisationGeneralSettings.findUnique({
+        where: { id: ORGANISATION_GENERAL_SETTINGS_ID },
+        select: NEW_EMPLOYEE_COMPLIANCE_SELECT,
+      }),
+      this.prisma.employee.findFirst({ where: { id: employeeId }, select: { createdAt: true } }),
+    ]);
+    const rule = parseNewEmployeeComplianceRule(settings);
+    if (isUnderNewEmployeeRule(rule, employee?.createdAt) && !mayApproveNewEmployeeItem(rule, actor)) {
+      throw new ForbiddenException(approverRefusal(rule));
+    }
   }
 
   async verify(
-    userId: string,
+    actor: { id: string } & HasRoleKeys,
     employeeId: string,
     complianceId: string,
     notes: string | undefined,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
     await this.ensureEmployee(employeeId);
-    return this.prisma.$transaction(async (tx) => {
+    await this.assertMayApprove(actor, employeeId);
+    let carerSentIt = false;
+    const result = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.employeeCompliance.findFirst({
         where: { id: complianceId, employeeId, deletedAt: null },
         include: complianceInclude,
       });
       if (!existing) throw new NotFoundException('Compliance record not found');
       const prev = existing.status;
+      carerSentIt = awaitsApproval(existing) && hasUncheckedCarerFile(existing);
       const updated = await tx.employeeCompliance.update({
         where: { id: complianceId },
         data: {
@@ -482,6 +504,9 @@ export class EmployeeComplianceService {
       });
       return { message: 'Compliance verified', data: this.decorateRow(finalRow) };
     });
+    await this.review?.sync(complianceId);
+    if (carerSentIt) await this.review?.tellCarer(result.data, { approved: true });
+    return result;
   }
 
   async reject(
@@ -492,13 +517,15 @@ export class EmployeeComplianceService {
     meta?: RequestAuditMeta,
   ) {
     await this.ensureEmployee(employeeId);
-    return this.prisma.$transaction(async (tx) => {
+    let carerSentIt = false;
+    const result = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.employeeCompliance.findFirst({
         where: { id: complianceId, employeeId, deletedAt: null },
         include: complianceInclude,
       });
       if (!existing) throw new NotFoundException('Compliance record not found');
       const prev = existing.status;
+      carerSentIt = awaitsApproval(existing) && hasUncheckedCarerFile(existing);
       const updated = await tx.employeeCompliance.update({
         where: { id: complianceId },
         data: {
@@ -540,17 +567,22 @@ export class EmployeeComplianceService {
       });
       return { message: 'Compliance rejected', data: this.decorateRow(finalRow) };
     });
+    await this.review?.sync(complianceId);
+    if (carerSentIt) await this.review?.tellCarer(result.data, { approved: false, reason: rejectionReason });
+    return result;
   }
 
   async markNoLongerRequired(
-    userId: string,
+    actor: { id: string } & HasRoleKeys,
     employeeId: string,
     complianceId: string,
     reason: string,
     meta?: RequestAuditMeta,
   ) {
+    const userId = actor.id;
     await this.ensureEmployee(employeeId);
-    return this.prisma.$transaction(async (tx) => {
+    await this.assertMayApprove(actor, employeeId);
+    const result = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.employeeCompliance.findFirst({
         where: { id: complianceId, employeeId, deletedAt: null },
         include: complianceInclude,
@@ -597,6 +629,8 @@ export class EmployeeComplianceService {
       });
       return { message: 'Marked as no longer required', data: this.decorateRow(finalRow) };
     });
+    await this.review?.sync(complianceId);
+    return result;
   }
 
   async addDocument(
@@ -608,7 +642,7 @@ export class EmployeeComplianceService {
     meta?: RequestAuditMeta,
   ) {
     await this.ensureEmployee(employeeId);
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.employeeCompliance.findFirst({
         where: { id: complianceId, employeeId, deletedAt: null },
         include: complianceInclude,
@@ -643,6 +677,8 @@ export class EmployeeComplianceService {
         data: {
           submittedAt: needsSubmit ? new Date() : updated.submittedAt ?? new Date(),
           updatedById: userId,
+          // A new file answers the rejection, so the item is checked again (the reason stays in its history).
+          ...(updated.rejectedAt ? { rejectedAt: null, rejectedById: null, rejectionReason: null } : {}),
           ...(needsSubmit
             ? {}
             : {
@@ -686,6 +722,8 @@ export class EmployeeComplianceService {
       });
       return { message: 'Document uploaded', data: { document: doc, compliance: this.decorateRow(finalRow) } };
     });
+    await this.review?.sync(complianceId, { actorId: userId, notify: true });
+    return result;
   }
 
   async removeDocument(
@@ -696,7 +734,7 @@ export class EmployeeComplianceService {
     meta?: RequestAuditMeta,
   ) {
     await this.ensureEmployee(employeeId);
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const doc = await tx.employeeComplianceDocument.findFirst({
         where: {
           id: documentId,
@@ -748,6 +786,8 @@ export class EmployeeComplianceService {
       });
       return { message: 'Document deleted', data: this.decorateRow(finalRow) };
     });
+    await this.review?.sync(complianceId);
+    return result;
   }
 
   async downloadDocument(
@@ -869,7 +909,22 @@ export class EmployeeComplianceService {
       };
     });
 
-    return { workAreaId: dims.workAreaId, workAreaName, items };
+    // A document on file that their role does not ask for (the carer may send any type) still has to be seen and decided.
+    const extras = decorated
+      .filter((r) => r.complianceTypeId && !best.has(r.complianceTypeId) && r.documents.length && !r.isNoLongerRequired)
+      .map((record) => ({
+        complianceTypeId: record.complianceTypeId!,
+        code: record.complianceType?.code ?? null,
+        name: record.complianceType?.name ?? '—',
+        hasExpiry: record.complianceType?.hasExpiry ?? true,
+        defaultValidityMonths:
+          record.complianceType?.hasExpiry === false ? null : (record.complianceType?.defaultValidityMonths ?? null),
+        isMandatory: false,
+        requirementId: record.requirementId,
+        record,
+      }));
+
+    return { workAreaId: dims.workAreaId, workAreaName, items: [...items, ...extras] };
   }
 
   /**
@@ -892,7 +947,7 @@ export class EmployeeComplianceService {
       where: { id: input.complianceTypeId, deletedAt: null },
     });
     if (!type) return null;
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       let row = await tx.employeeCompliance.findFirst({
         where: { employeeId: input.employeeId, complianceTypeId: type.id, deletedAt: null },
         orderBy: { updatedAt: 'desc' },
@@ -925,7 +980,9 @@ export class EmployeeComplianceService {
               ...(input.expiryDate ? { expiryDate: input.expiryDate } : {}),
               // New evidence needs checking again.
               verifiedAt: null,
+              verifiedById: null,
               rejectedAt: null,
+              rejectedById: null,
               rejectionReason: null,
               updatedById: input.userId,
             },
@@ -948,7 +1005,11 @@ export class EmployeeComplianceService {
       }
       const withDocs = await tx.employeeCompliance.update({
         where: { id: row.id },
-        data: { submittedAt: input.file || input.expiryDate || input.issueDate ? new Date() : row.submittedAt },
+        data: {
+          submittedAt: input.file || input.expiryDate || input.issueDate ? new Date() : row.submittedAt,
+          // A new file answers the rejection, so the item is checked again (the reason stays in its history).
+          ...(input.file && row.rejectedAt ? { rejectedAt: null, rejectedById: null, rejectionReason: null } : {}),
+        },
         include: complianceInclude,
       });
       const status = this.computePersistedStatus(withDocs);
@@ -965,6 +1026,8 @@ export class EmployeeComplianceService {
       });
       return { complianceId: row.id };
     });
+    await this.review?.sync(result.complianceId, { actorId: input.userId, notify: Boolean(input.file || input.issueDate || input.expiryDate) });
+    return result;
   }
 
   async getChecklist(employeeId: string) {

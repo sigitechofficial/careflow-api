@@ -27,14 +27,28 @@ function dayAndTime(at: Date, timeZone: string | undefined): string {
 
 /** RT3: names the visit in the way and why (still clocked in, or booked at that time). */
 export function carerRotaConflictMessage(
-  window: { jobName: string; start: Date; end: Date; basis: 'PLANNED' | 'ACTUAL' | 'IN_PROGRESS' },
+  window: {
+    jobName: string;
+    start: Date;
+    end: Date;
+    basis: 'PLANNED' | 'ACTUAL' | 'IN_PROGRESS';
+    openClockIn?: { since: Date };
+  },
   timeZone?: string,
 ): string {
   if (window.basis === 'IN_PROGRESS') {
-    return `This carer is still clocked in to ${window.jobName} (since ${dayAndTime(window.start, timeZone)}). Clock them out of that visit first, or choose another carer.`;
+    return `This carer is still clocked in to ${window.jobName} (since ${dayAndTime(window.openClockIn?.since ?? window.start, timeZone)}). Clock them out of that visit first, or choose another carer.`;
   }
   const endTime = dayAndTime(window.end, timeZone).split(', ')[1];
   return `This carer already has ${window.jobName} at ${dayAndTime(window.start, timeZone)}–${endTime}. Choose another time or carer.`;
+}
+
+/** Assigning by hand while the carer is still clocked in elsewhere, when the setting allows it. */
+export function carerStillClockedInWarning(
+  window: { jobName: string; openClockIn: { since: Date } },
+  timeZone?: string,
+): string {
+  return `This carer is still clocked in to ${window.jobName} (since ${dayAndTime(window.openClockIn.since, timeZone)}). You can assign them, but record the clock-out on that visit.`;
 }
 
 export function carerRotaConflictOf(window: {

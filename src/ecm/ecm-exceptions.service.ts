@@ -25,6 +25,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EcmAuditService } from './ecm-audit.service';
+import { isClockOutMissing } from './open-visit.util';
 import { EcmAlertService } from './ecm-alert.service';
 import { resolveSlaTargets } from './ecm-sla.util';
 import { isSosOutcomeCode, parseSosClosePayload, sosOutcomeLabel } from './ecm-reason-codes';
@@ -72,6 +73,8 @@ const QUEUE_PRIORITY_KINDS: readonly EcmExceptionKind[] = [
   EcmExceptionKind.OUTSIDE_AREA_CHECK_IN_REQUEST,
   EcmExceptionKind.UNABLE_TO_START,
   EcmExceptionKind.NFC_TAG_MISMATCH,
+  // After the safety kinds, before everything else: it stays until someone records the clock-out.
+  EcmExceptionKind.MISSING_CHECKOUT,
 ];
 
 export function queueKindRank(kind: string): number {
@@ -224,7 +227,7 @@ export class EcmExceptionsService {
     const evaluation = await this.prisma.ecmVisitEvaluation.findUnique({
       where: { id: evaluationId },
       include: {
-        scheduledJob: { select: { metadata: true } },
+        scheduledJob: { select: { metadata: true, status: true } },
       },
     });
     if (!evaluation) return [];
@@ -328,12 +331,7 @@ export class EcmExceptionsService {
         title: 'Mock location flagged',
       });
     }
-    if (
-      evaluation.actualCheckInAt &&
-      !evaluation.actualCheckOutAt &&
-      evaluation.plannedEndDateTime &&
-      evaluation.plannedEndDateTime.getTime() < Date.now()
-    ) {
+    if (isClockOutMissing(evaluation, evaluation.scheduledJob.status)) {
       desired.push({
         kind: EcmExceptionKind.MISSING_CHECKOUT,
         title: 'Missing check-out',
@@ -1181,9 +1179,25 @@ export class EcmExceptionsService {
         ? {
             scheduledJob: {
               deletedAt: null,
-              ...(planned ? { scheduledStartDateTime: planned } : {}),
+              // A visit still missing its clock-out is shown whatever period is chosen.
+              ...(planned
+                ? {
+                    OR: [
+                      { scheduledStartDateTime: planned },
+                      {
+                        ecmExceptions: {
+                          some: {
+                            kind: EcmExceptionKind.MISSING_CHECKOUT,
+                            lifecycle: { in: OPEN_LIFECYCLES },
+                          },
+                        },
+                      },
+                    ],
+                  }
+                : {}),
               ...(opts.serviceUserId ? { serviceUserId: opts.serviceUserId } : {}),
-              ...(opts.locationId ? scheduledJobLocationScope(opts.locationId) : {}),
+              // In AND: the location filter may have an OR of its own.
+              ...(opts.locationId ? { AND: [scheduledJobLocationScope(opts.locationId)] } : {}),
             },
           }
         : {}),
@@ -1313,6 +1327,7 @@ export class EcmExceptionsService {
     if (!reasonCode?.trim()) {
       throw new BadRequestException('reasonCode is required');
     }
+    await this.assertClockOutRecorded(row);
     if (row.kind === EcmExceptionKind.CARER_SOS) {
       const outcome = reasonCode.trim().toUpperCase();
       if (!isSosOutcomeCode(outcome) && !sosOutcomeLabel(outcome)) {
@@ -1460,6 +1475,7 @@ export class EcmExceptionsService {
     ) {
       throw new BadRequestException('Resolve the exception before closing');
     }
+    await this.assertClockOutRecorded(row);
     const updated = await this.exceptionLifecycle.transition(id, EcmExceptionLifecycle.CLOSED, { userId }, {
       data: {
         closedAt: new Date(),
@@ -1477,6 +1493,24 @@ export class EcmExceptionsService {
     });
     await this.visitAlerts?.reconcileSafe(updated.scheduledJobId);
     return updated;
+  }
+
+  /** A missing clock-out alert goes away by recording the clock-out, not by closing the alert. */
+  private async assertClockOutRecorded(row: { kind: EcmExceptionKind; scheduledJobId: string }) {
+    if (row.kind !== EcmExceptionKind.MISSING_CHECKOUT) return;
+    const evaluation = await this.prisma.ecmVisitEvaluation.findUnique({
+      where: { scheduledJobId: row.scheduledJobId },
+      select: {
+        actualCheckInAt: true,
+        actualCheckOutAt: true,
+        plannedEndDateTime: true,
+        scheduledJob: { select: { status: true } },
+      },
+    });
+    if (!evaluation || !isClockOutMissing(evaluation, evaluation.scheduledJob.status)) return;
+    throw new BadRequestException(
+      'This visit still has no clock-out. Record the clock-out on the visit; the alert then closes by itself.',
+    );
   }
 
   private async requireOpen(id: string) {

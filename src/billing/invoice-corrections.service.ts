@@ -34,7 +34,7 @@ const ISSUED_RUN_STATUSES: InvoiceRunStatus[] = [InvoiceRunStatus.APPROVED, Invo
 type CreditSnapshot = {
   creditNoteId: string;
   invoiceDocumentId: string;
-  invoiceNumber: string;
+  invoiceNumber: string | null;
   kind: 'FULL' | 'PARTIAL';
   amount: string;
   reason: string;
@@ -91,7 +91,7 @@ export class InvoiceCorrectionsService implements OnModuleInit {
 
   private creditSnapshot(
     note: { id: string; invoiceDocumentId: string; kind: string; amount: Prisma.Decimal; reason: string; rebillVisits: boolean; invoiceRunId?: string },
-    doc: { invoiceNumber: string; total: Prisma.Decimal; creditedAmount: Prisma.Decimal; paidAmount: Prisma.Decimal; invoiceRunId: string },
+    doc: { invoiceNumber: string | null; total: Prisma.Decimal; creditedAmount: Prisma.Decimal; paidAmount: Prisma.Decimal; invoiceRunId: string },
   ): CreditSnapshot & { invoiceRunId: string } {
     return {
       creditNoteId: note.id,
@@ -539,6 +539,9 @@ export class InvoiceCorrectionsService implements OnModuleInit {
     await this.prisma.$transaction(async (tx) => {
       await this.lockDocument(tx, id);
       const doc = await this.loadDocument(tx, id);
+      if (!ISSUED_RUN_STATUSES.includes(doc.invoiceRun.status)) {
+        throw new ConflictException('This invoice is still a draft. Approve its run before recording a dispute.');
+      }
       if (doc.status === InvoiceDocumentStatus.VOID) throw new ConflictException('A void invoice cannot be disputed');
       if (doc.disputedAt && !doc.disputeResolvedAt) throw new ConflictException('This invoice is already in dispute');
       const at = new Date();
@@ -578,7 +581,7 @@ export class InvoiceCorrectionsService implements OnModuleInit {
   private async auditDispute(
     tx: Prisma.TransactionClient,
     actor: RequestUser,
-    doc: { id: string; invoiceRunId: string; invoiceNumber: string },
+    doc: { id: string; invoiceRunId: string; invoiceNumber: string | null },
     what: 'opened' | 'resolved',
     text: string,
     meta?: RequestAuditMeta,

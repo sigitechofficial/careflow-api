@@ -297,7 +297,7 @@ describe('reviewer accounts: the permission follows the grant', () => {
       employeePersonalDetail: { findFirst: jest.fn(async () => null) },
       location: { findMany: jest.fn(async () => []) },
     };
-    return { prisma, service: new UsersService(prisma, { logAudit: jest.fn() } as any) };
+    return { prisma, service: new UsersService(prisma, { logAudit: jest.fn() } as any, { value: jest.fn(async () => 'WARN') } as any) };
   };
 
   it('holds surveys.review.record only while a grant is live; it drops when revoked or expired', async () => {
@@ -339,7 +339,7 @@ describe('reviewer accounts: the permission follows the grant', () => {
         findFirst: jest.fn(async () => ({ optionalAllowInspectorLogin: true })),
       },
     };
-    expect((await new TemporaryInspectorsService(prisma, {} as never).getAuthContextForJwt('ti-1'))?.permissions).not.toContain(SURVEY_REVIEW_PERMISSION);
+    expect((await new TemporaryInspectorsService(prisma, {} as never, {} as never).getAuthContextForJwt('ti-1'))?.permissions).not.toContain(SURVEY_REVIEW_PERMISSION);
   });
 });
 

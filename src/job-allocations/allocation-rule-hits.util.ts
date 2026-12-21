@@ -11,6 +11,7 @@ import { matchEmployeeSkills, requiredSkillKeywords } from '../service-user-visi
 import {
   carerRotaConflictMessage,
   carerRotaConflictOf,
+  carerStillClockedInWarning,
   type CarerRotaConflict,
 } from '../service-user-visit-plans/visit-carer-rota-conflict.util';
 import { loadCarerOccupiedWindows, type CarerOccupancyPolicy } from './carer-occupied-windows.util';
@@ -30,6 +31,8 @@ export type AllocationRuleKey =
   | 'time_between_jobs'
   | 'medication_not_trained'
   | 'missing_client_skills'
+  /** Not one of the Settings → Allocation rules: follows the setting ASSIGN_WHILE_CLOCKED_IN. */
+  | 'carer_still_clocked_in'
   /** Evaluated by callers from their own working-pattern logic. */
   | 'job_outside_working_pattern';
 
@@ -66,7 +69,15 @@ export type AllocationRuleHitsParams = {
   timeZone?: string;
   /** What finished / cancelled visits block (D19 settings). Defaults to D19's defaults. */
   occupancyPolicy?: CarerOccupancyPolicy;
+  /**
+   * What to do when the visit falls in time the carer is still clocked in to another visit that
+   * should have ended (ASSIGN_WHILE_CLOCKED_IN). Only given when a person is choosing the carer;
+   * automatic checks leave it out, so an open clock-in never takes a carer off a visit.
+   */
+  assignWhileClockedIn?: AssignWhileClockedIn;
 };
+
+export type AssignWhileClockedIn = 'ALLOW' | 'WARN' | 'BLOCK';
 
 export async function evaluateAllocationRuleHits(
   db: RuleDb,
@@ -158,6 +169,8 @@ export async function evaluateAllocationRuleHits(
   const travelRule = rules.find((r) => r.key === 'time_between_jobs');
   const travelMs =
     travelRule && travelRule.behavior !== 'ALWAYS_ALLOW' ? (travelRule.minutes ?? 0) * 60_000 : 0;
+  const checkOpenClockIns =
+    params.assignWhileClockedIn === 'WARN' || params.assignWhileClockedIn === 'BLOCK';
   // The carer's other visits, as the time they really occupy (finished visits: actual
   // clock times, cancelled/missed: nothing, by default). Widened by the travel gap.
   const others = await loadCarerOccupiedWindows(db, {
@@ -166,6 +179,7 @@ export async function evaluateAllocationRuleHits(
     to: new Date(jobEnd.getTime() + travelMs),
     excludeScheduledJobId: params.excludeScheduledJobId,
     policy: params.occupancyPolicy,
+    includeOpenClockIns: checkOpenClockIns,
   });
   for (const other of others) {
     const overlapMs =
@@ -189,6 +203,19 @@ export async function evaluateAllocationRuleHits(
         );
       }
       continue;
+    }
+    const open = other.openClockIn;
+    if (checkOpenClockIns && open && open.since < jobEnd && open.until > jobStart) {
+      const blockOpen = params.assignWhileClockedIn === 'BLOCK';
+      add(
+        other.employeeId,
+        'carer_still_clocked_in',
+        blockOpen
+          ? carerRotaConflictMessage(other, params.timeZone)
+          : carerStillClockedInWarning({ jobName: other.jobName, openClockIn: open }, params.timeZone),
+        blockOpen,
+        carerRotaConflictOf({ ...other, start: open.since, end: open.until }),
+      );
     }
     if (travelMs > 0 && -overlapMs < travelMs) {
       add(

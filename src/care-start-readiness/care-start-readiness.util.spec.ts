@@ -312,3 +312,19 @@ describe('RP-62 charge card gate: met only by a card set up for the payer in for
     expect(gate(general, 'CHARGE_CARD').met).toBe(false);
   });
 });
+
+describe('record checks switched on in General settings (SET-2)', () => {
+  const recordGates = [{ code: 'MEDICINE_LIST' as const, met: false, detail: 'No medicines recorded', fix: null }];
+
+  it('adds nothing when none is on', () => {
+    expect(evaluateCareStartReadiness(input(), DEFAULT_CARE_START_READINESS_POLICY).gates).toHaveLength(5);
+  });
+
+  it('stops care from starting, and only warns for someone already receiving care', () => {
+    const start = evaluateCareStartReadiness(input({ recordGates }), DEFAULT_CARE_START_READINESS_POLICY);
+    expect(start.blocking).toContain('MEDICINE_LIST');
+    const active = evaluateCareStartReadiness(input({ recordGates, statusCode: 'ACTIVE' }), DEFAULT_CARE_START_READINESS_POLICY);
+    expect(active.blocking).not.toContain('MEDICINE_LIST');
+    expect(active.warnings).toContain('MEDICINE_LIST');
+  });
+});

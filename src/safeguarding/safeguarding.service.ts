@@ -9,6 +9,7 @@ import {
   AuditEventType,
   CqcNotificationStatus,
   EcmMissedClassification,
+  IncidentPrivacyLevel,
   Prisma,
   SafeguardingCategory,
   SafeguardingReferralDecision,
@@ -49,11 +50,17 @@ import { CarePolicyService } from '../care-policies/care-policy.service';
 /** SG-1: event on a case when an incident is linked to it. */
 const INCIDENT_LINKED_EVENT = 'Incident linked';
 
+const incidentCasePrefix = (reference: string) => `From incident ${reference}`;
+/** I-7: what a case says about an incident its readers may not be able to open. */
+const confidentialCaseDescription = (reference: string) =>
+  `${incidentCasePrefix(reference)}. The incident is confidential: the details are on its record, for people who can open it.`;
+
 const INCIDENT_FOR_CASE_SELECT = {
   id: true,
   referenceNumber: true,
   description: true,
   severity: true,
+  privacyLevel: true,
   occurredAt: true,
   locationId: true,
   primaryServiceUserId: true,
@@ -182,6 +189,13 @@ const MISSED_VISIT_JOB_SELECT = {
   },
 } satisfies Prisma.ScheduledJobSelect;
 
+/** A carer who still holds the visit (not taken off it). */
+export const HOLDS_VISIT_WHERE = {
+  deletedAt: null,
+  isActive: true,
+  status: { notIn: [AllocationStatus.CANCELLED, AllocationStatus.UNALLOCATED] },
+} satisfies Prisma.JobAllocationWhereInput;
+
 type MissedVisitJobRow = Prisma.ScheduledJobGetPayload<{ select: typeof MISSED_VISIT_JOB_SELECT }>;
 
 function mapMissedVisitJob(j: MissedVisitJobRow) {
@@ -209,7 +223,7 @@ function mapMissedVisitJob(j: MissedVisitJobRow) {
       name: fullName(a.employee?.personalDetail ?? {}) ?? 'Unnamed carer',
       isLead: a.isLeadCarer,
     })),
-    source: missedVisitSource(j.status, j.ecmEvaluation?.missedClassification),
+    source: missedVisitSource(j.status, j.ecmEvaluation?.missedClassification, j.allocations.length),
     reason: typeof meta.missedReasonLabel === 'string' ? meta.missedReasonLabel : null,
     reasonNotes: typeof meta.missedReasonNotes === 'string' ? meta.missedReasonNotes : null,
   };
@@ -336,13 +350,20 @@ export function missedVisitReviewWhere(now: Date): Prisma.ScheduledJobWhereInput
   };
 }
 
-/** Why a visit is on the missed-visit review list. */
+export type MissedVisitSource = 'MARKED_MISSED' | 'ECM_CONFIRMED' | 'NOT_ALLOCATED' | 'NOT_CHECKED_IN';
+
+/**
+ * Why a visit is on the missed-visit review list. With no carer allocated nobody could check in, so the
+ * visit was not covered: that is a different problem from a carer who did not check in (SG-4).
+ */
 export function missedVisitSource(
   status: ScheduledJobStatus,
   ecm: EcmMissedClassification | null | undefined,
-): 'MARKED_MISSED' | 'ECM_CONFIRMED' | 'NOT_CHECKED_IN' {
+  carerCount: number,
+): MissedVisitSource {
   if (status === ScheduledJobStatus.MISSED) return 'MARKED_MISSED';
   if (ecm === EcmMissedClassification.CONFIRMED_MISSED) return 'ECM_CONFIRMED';
+  if (carerCount === 0) return 'NOT_ALLOCATED';
   return 'NOT_CHECKED_IN';
 }
 
@@ -848,7 +869,11 @@ export class SafeguardingService {
     const what = [incident.category?.label, incident.subtype?.label]
       .filter(Boolean)
       .join(' — ');
-    const description = `From incident ${incident.referenceNumber}${what ? ` (${what})` : ''}: ${incident.description}`;
+    // The register is read by more people than a confidential incident (I-7): the case points to it.
+    const description =
+      incident.privacyLevel === IncidentPrivacyLevel.NORMAL
+        ? `${incidentCasePrefix(incident.referenceNumber)}${what ? ` (${what})` : ''}: ${incident.description}`
+        : confidentialCaseDescription(incident.referenceNumber);
     const linkNote = `Incident ${incident.referenceNumber}${userId ? '' : ' (opened automatically)'}`;
 
     return this.prisma.$transaction(async (tx) => {
@@ -923,6 +948,50 @@ export class SafeguardingService {
       });
       return { id: created.id, referenceNumber, created: true };
     });
+  }
+
+  /**
+   * I-7: an incident became confidential after its case was opened. The text copied from it is
+   * replaced by a pointer. `hidden` false: the office wrote the case text itself, so it is left alone.
+   */
+  async hideConfidentialIncidentText(
+    incidentId: string,
+  ): Promise<{ referenceNumber: string; hidden: boolean } | null> {
+    const incident = await this.prisma.incident.findFirst({
+      where: { id: incidentId, deletedAt: null },
+      select: INCIDENT_FOR_CASE_SELECT,
+    });
+    if (!incident?.safeguardingCaseId || incident.privacyLevel === IncidentPrivacyLevel.NORMAL) {
+      return null;
+    }
+    const kase = await this.prisma.safeguardingCase.findFirst({
+      where: { id: incident.safeguardingCaseId, deletedAt: null },
+      select: { id: true, referenceNumber: true, description: true },
+    });
+    if (!kase) return null;
+    const pointer = confidentialCaseDescription(incident.referenceNumber);
+    if (kase.description === pointer) {
+      return { referenceNumber: kase.referenceNumber, hidden: true };
+    }
+    const copied =
+      kase.description.startsWith(incidentCasePrefix(incident.referenceNumber)) &&
+      kase.description.endsWith(incident.description);
+    if (!copied) return { referenceNumber: kase.referenceNumber, hidden: false };
+    await this.prisma.safeguardingCase.update({
+      where: { id: kase.id },
+      data: {
+        description: pointer,
+        events: {
+          create: [
+            {
+              action: 'Incident details hidden',
+              note: `Incident ${incident.referenceNumber} is now confidential`,
+            },
+          ],
+        },
+      },
+    });
+    return { referenceNumber: kase.referenceNumber, hidden: true };
   }
 
   /** SG-1: link an incident to a case already on the register (in the user's branches, not closed). */
@@ -1092,9 +1161,11 @@ export class SafeguardingService {
         scheduledStartDateTime: true,
         metadata: true,
         ecmEvaluation: { select: { missedClassification: true } },
+        _count: { select: { allocations: { where: HOLDS_VISIT_WHERE } } },
       },
     });
     if (!job) throw new NotFoundException('Visit not found');
+    const source = missedVisitSource(job.status, job.ecmEvaluation?.missedClassification, job._count.allocations);
     const jm = jobMeta(job.metadata);
     if (jm.safeguardingDecision) throw new BadRequestException('A decision has already been recorded for this visit');
 
@@ -1116,9 +1187,11 @@ export class SafeguardingService {
         reasonLabel:
           typeof jm.missedReasonLabel === 'string'
             ? jm.missedReasonLabel
-            : missedVisitSource(job.status, job.ecmEvaluation?.missedClassification) === 'NOT_CHECKED_IN'
+            : source === 'NOT_CHECKED_IN'
               ? 'Visit time passed with no check-in'
-              : null,
+              : source === 'NOT_ALLOCATED'
+                ? 'No carer was allocated, so the visit was not covered'
+                : null,
         reasonNotes: typeof jm.missedReasonNotes === 'string' ? jm.missedReasonNotes : null,
         userId: actor.id,
       });

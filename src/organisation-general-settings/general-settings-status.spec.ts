@@ -6,6 +6,8 @@ import {
   GENERAL_SETTINGS_META_COLUMNS,
   GENERAL_SETTINGS_READ_THROUGH,
   GENERAL_SETTINGS_USED_BY_OFFICE_SCREENS,
+  GENERAL_SETTINGS_WAITING_FOR_CARE_APP,
+  REPLACED_GENERAL_SETTINGS,
   generalSettingsFieldStatus,
 } from './general-settings-status';
 
@@ -43,6 +45,7 @@ describe('General settings status (SET-2 guard)', () => {
     const unused = columns.filter(
       (c) =>
         !comingSoon.has(c) &&
+        !(c in REPLACED_GENERAL_SETTINGS) &&
         !GENERAL_SETTINGS_READ_THROUGH[c] &&
         !GENERAL_SETTINGS_USED_BY_OFFICE_SCREENS[c] &&
         namedOutside(c).length === 0,
@@ -52,10 +55,15 @@ describe('General settings status (SET-2 guard)', () => {
   });
 
   it('a Coming soon setting is not used yet (take it off the list when you build it)', () => {
-    const used = COMING_SOON_GENERAL_SETTINGS.map((c) => ({ column: c, files: namedOutside(c) })).filter(
+    const waiting = new Set<string>(GENERAL_SETTINGS_WAITING_FOR_CARE_APP);
+    const used = COMING_SOON_GENERAL_SETTINGS.filter((c) => !waiting.has(c)).map((c) => ({ column: c, files: namedOutside(c) })).filter(
       (u) => u.files.length > 0,
     );
     expect(used).toEqual([]);
+  });
+
+  it('a replaced setting is not used', () => {
+    expect(Object.keys(REPLACED_GENERAL_SETTINGS).filter((c) => namedOutside(c).length > 0)).toEqual([]);
   });
 
   it('each read-through helper is called from outside the settings folder', () => {
@@ -68,6 +76,7 @@ describe('General settings status (SET-2 guard)', () => {
   it('lists name real columns only, and a column is on one list at most', () => {
     const listed = [
       ...COMING_SOON_GENERAL_SETTINGS,
+      ...Object.keys(REPLACED_GENERAL_SETTINGS),
       ...Object.keys(GENERAL_SETTINGS_READ_THROUGH),
       ...Object.keys(GENERAL_SETTINGS_USED_BY_OFFICE_SCREENS),
     ];
@@ -79,7 +88,8 @@ describe('General settings status (SET-2 guard)', () => {
     const status = generalSettingsFieldStatus();
     expect(Object.keys(status).sort()).toEqual([...columns].sort());
     expect(Object.values(status).filter((s) => s === 'COMING_SOON')).toHaveLength(comingSoon.size);
-    expect(status.travelRoadFactor).toBe('COMING_SOON');
+    expect(status.domWorkPatternCycles).toBe('COMING_SOON');
+    expect(status.alertBeepOnNewAlert).toBe('REPLACED');
     expect(status.timezone).toBe('LIVE');
   });
 });

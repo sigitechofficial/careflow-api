@@ -392,11 +392,16 @@ export class ScheduleLifecycleImpactService {
     from: Date;
     to: Date;
     take?: number;
+    /** Whole organisation days, as a holiday is, instead of the exact times. */
+    wholeDays?: boolean;
   }): Promise<{
     total: number;
     visits: Array<{ scheduledJobId: string; jobName: string | null; serviceUserName: string | null; start: Date; end: Date | null }>;
   }> {
-    const where = buildUnallocateEmployeeJobsInWindowWhere(params.employeeId, params.from, params.to);
+    const days = params.wholeDays ? await this.impactWindow(params.from, params.to) : null;
+    const where = days
+      ? buildUnallocateEmployeeJobsWhere(params.employeeId, days.from, days.to)
+      : buildUnallocateEmployeeJobsInWindowWhere(params.employeeId, params.from, params.to);
     const [rows, allJobIds] = await Promise.all([
       this.prisma.jobAllocation.findMany({
         where,
@@ -643,8 +648,9 @@ export class ScheduleLifecycleImpactService {
         select: {
           id: true,
           scheduledJobId: true,
-          scheduledJob: { select: { jobName: true, serviceUserId: true } },
+          scheduledJob: { select: { jobName: true, serviceUserId: true, scheduledStartDateTime: true } },
         },
+        orderBy: { scheduledJob: { scheduledStartDateTime: 'asc' } },
       });
 
       const jobIdSet = new Set<string>();
@@ -689,7 +695,13 @@ export class ScheduleLifecycleImpactService {
         });
       }
 
-      const result = { jobsCancelled: 0, jobsUnallocated: jobIds.length, jobIds };
+      const jobById = new Map(allocations.map((a) => [a.scheduledJobId, a.scheduledJob]));
+      const visits = jobIds.slice(0, 20).map((id) => ({
+        scheduledJobId: id,
+        jobName: jobById.get(id)?.jobName ?? null,
+        start: jobById.get(id)?.scheduledStartDateTime?.toISOString() ?? '',
+      }));
+      const result = { jobsCancelled: 0, jobsUnallocated: jobIds.length, jobIds, visits };
       if (jobIds.length && !tx) {
         void this.notifications.notifyBulkScheduleImpact({
           source: params.source,

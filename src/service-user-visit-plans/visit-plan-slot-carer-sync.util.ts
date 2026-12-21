@@ -1,3 +1,10 @@
+import type { AutomaticCarerAddition } from '../job-allocations/automatic-carer-addition.util';
+import {
+  automaticRemovalAllowed,
+  removeCarerAutomatically,
+  type AutomaticCarerRemoval,
+  type RemovalAudit,
+} from '../job-allocations/automatic-carer-removal.util';
 import { isVisitPlanExtraJobMetadata } from './visit-plan-extra-visit.util';
 import { findInactiveCarerIds, INACTIVE_CARER_NOT_ASSIGNED } from './visit-plan-inactive-carers.util';
 import { rotaApprovedAfterRejection } from '../employee-hours-approvals/rota-approval-override.util';
@@ -72,7 +79,7 @@ export const SYNCABLE_VISIT_STATUSES: ScheduledVisitStatus[] = [
 export async function syncJobAllocationStatus(
   tx: Prisma.TransactionClient,
   scheduledJobId: string,
-  userId: string,
+  userId: string | null,
 ): Promise<ScheduledJobStatus> {
   const job = await tx.scheduledJob.findUnique({ where: { id: scheduledJobId } });
   if (!job) return ScheduledJobStatus.UNALLOCATED;
@@ -134,7 +141,9 @@ export type SyncVisitPlanSlotCarersParams = {
    */
   carerAssignments?: VisitPlanSlotCarerAssignmentShape[];
   requiredCarers: number;
-  userId: string;
+  userId: string | null;
+  /** Every carer this sync takes off a visit is written here, with the reason. */
+  audit: RemovalAudit;
   scheduledVisitId?: string;
   /** Lower bound for bulk sync; ignored when `scheduledVisitId` is set. Defaults to start of ops today. */
   fromDateTime?: Date;
@@ -361,7 +370,10 @@ export async function resolveVisitCarerAssignment(
   patternWarnings: string[];
   /** Carers left off the visit: rota clash or a "Don't allow" allocation rule. */
   rotaConflictWarnings: string[];
+  /** Why each wanted carer was left off, by employee id. */
+  leftOffReasons: Map<string, string>;
 }> {
+  const leftOffReasons = new Map<string, string>();
   const rules = await loadDomCareAllocationRules(tx);
   // "Don't allow" outside working pattern always filters, whatever the plan's toggle says.
   const respectWorkingPattern =
@@ -369,6 +381,7 @@ export async function resolveVisitCarerAssignment(
     allocationRuleBehavior(rules, 'job_outside_working_pattern') === 'DONT_ALLOW';
   // Suspended / switched-off carers stay on the plan but are never put on its visits.
   const inactive = await findInactiveCarerIds(tx, desired);
+  for (const id of inactive) leftOffReasons.set(id, 'The carer is not active (suspended or switched off)');
   const inactiveWarnings = [...inactive].map(
     (id) => `${options.patternByEmployee.get(id)?.employeeName ?? 'A carer'}: ${INACTIVE_CARER_NOT_ASSIGNED}`,
   );
@@ -380,6 +393,16 @@ export async function resolveVisitCarerAssignment(
     options.patternByEmployee,
     options.timeZone,
   );
+  for (const id of desired) {
+    if (employeeIds.includes(id) || leftOffReasons.has(id)) continue;
+    const outsidePattern =
+      respectWorkingPattern &&
+      visitCarerPatternMismatchWarnings([id], visit, options.patternByEmployee, options.timeZone).length > 0;
+    leftOffReasons.set(
+      id,
+      outsidePattern ? 'The visit is outside the carer’s working pattern' : 'The visit needs fewer carers now',
+    );
+  }
   const patternWarnings: string[] = [];
 
   if (!respectWorkingPattern && options.patternByEmployee.size) {
@@ -408,6 +431,14 @@ export async function resolveVisitCarerAssignment(
     [...options.patternByEmployee.entries()].map(([id, ctx]) => [id, ctx.employeeName]),
   );
   const withoutConflict = filterEmployeeIdsWithoutRotaConflict(employeeIds, conflicts, nameById);
+  for (const id of employeeIds) {
+    if (withoutConflict.employeeIds.includes(id)) continue;
+    const clashes = conflicts.get(id) ?? [];
+    leftOffReasons.set(
+      id,
+      `The carer has another visit at that time${clashes.length ? ` (${clashes.join(', ')})` : ''}`,
+    );
+  }
 
   // Settings → Allocation rules set to "Don't allow" (leave, holiday, NCA, travel gap,
   // medication, skills). Overlap is already handled by the rota conflict filter above.
@@ -427,7 +458,9 @@ export async function resolveVisitCarerAssignment(
     const blocking = blockingRuleHits(ruleHits.get(employeeId)).filter((h) => h.key !== 'allow_overlap');
     if (blocking.length) {
       const name = nameById.get(employeeId) ?? employeeId;
-      ruleWarnings.push(`${name}: ${blocking.map((h) => h.message).join('; ')} — not assigned`);
+      const why = blocking.map((h) => h.message).join('; ');
+      leftOffReasons.set(employeeId, why);
+      ruleWarnings.push(`${name}: ${why} — not assigned`);
       continue;
     }
     allowed.push(employeeId);
@@ -437,6 +470,7 @@ export async function resolveVisitCarerAssignment(
     employeeIds: allowed,
     patternWarnings,
     rotaConflictWarnings: [...inactiveWarnings, ...withoutConflict.warnings, ...ruleWarnings],
+    leftOffReasons,
   };
 }
 
@@ -491,21 +525,33 @@ export function visitPlanCarerSyncFromDateTime(
   return operationalDayBounds(day, timeZone).start;
 }
 
-/** Push visit-plan slot carer defaults onto matching scheduled jobs. */
 /**
  * What the plan sync changes on one visit. Only carers the plan put on are replaced; carers
  * chosen on the rota or approved by a manager stay and take a place. A plan carer a person took
- * off this visit is not put back.
+ * off this visit is not put back. Once the visit has started nobody is taken off it; a free
+ * place can still be filled.
  */
-export function planSyncAllocationChanges<T extends { employeeId: string; fromVisitPlan: boolean }>(params: {
+export function planSyncAllocationChanges<
+  T extends { employeeId: string; fromVisitPlan: boolean; actualStartDateTime?: Date | null },
+>(params: {
   active: T[];
   target: string[];
   removedByHand: Set<string>;
   requiredCarers: number;
+  visitStart: Date;
+  now?: Date;
 }): { toRemove: T[]; toAdd: string[] } {
   const currentIds = new Set(params.active.map((row) => row.employeeId));
   const targetIds = new Set(params.target);
-  const toRemove = params.active.filter((row) => row.fromVisitPlan && !targetIds.has(row.employeeId));
+  const toRemove = params.active.filter(
+    (row) =>
+      row.fromVisitPlan &&
+      !targetIds.has(row.employeeId) &&
+      automaticRemovalAllowed(
+        { visitStart: params.visitStart, carerClockedInAt: row.actualStartDateTime },
+        params.now,
+      ),
+  );
   const kept = params.active.length - toRemove.length;
   const toAdd = params.target
     .filter((employeeId) => !currentIds.has(employeeId) && !params.removedByHand.has(employeeId))
@@ -513,10 +559,17 @@ export function planSyncAllocationChanges<T extends { employeeId: string; fromVi
   return { toRemove, toAdd };
 }
 
+/**
+ * Push visit-plan slot carer defaults onto matching scheduled jobs. `added` lists the carers put on
+ * and `removed` those taken off (already audited). Callers tell them after the transaction is
+ * saved, through `netCarerChanges`: one update can touch the same visit more than once.
+ */
 export async function syncVisitPlanSlotCarersToScheduledJobs(
   tx: Prisma.TransactionClient,
   params: SyncVisitPlanSlotCarersParams,
-): Promise<{ jobsUpdated: number }> {
+): Promise<{ jobsUpdated: number; added: AutomaticCarerAddition[]; removed: AutomaticCarerRemoval[] }> {
+  const added: AutomaticCarerAddition[] = [];
+  const removed: AutomaticCarerRemoval[] = [];
   const from = params.fromDateTime ?? visitPlanCarerSyncFromDateTime(undefined, params.timeZone);
   const required = Math.max(1, params.requiredCarers);
   const respectWorkingPattern = params.respectWorkingPattern !== false;
@@ -550,7 +603,7 @@ export async function syncVisitPlanSlotCarersToScheduledJobs(
       scheduledStartDateTime: true,
       scheduledEndDateTime: true,
       medicationRequired: true,
-      scheduledJob: { select: { metadata: true } },
+      scheduledJob: { select: { metadata: true, serviceUserId: true } },
     },
   });
 
@@ -612,7 +665,7 @@ export async function syncVisitPlanSlotCarersToScheduledJobs(
         isActive: true,
         status: { in: ACTIVE_ALLOCATION_STATUSES },
       },
-      select: { id: true, employeeId: true, fromVisitPlan: true },
+      select: { id: true, employeeId: true, fromVisitPlan: true, actualStartDateTime: true },
     });
     // Carers a person took off this visit on the rota stay off it (leave, a status change or this
     // sync taking them off does not count: those come back as before).
@@ -636,6 +689,7 @@ export async function syncVisitPlanSlotCarersToScheduledJobs(
       target,
       removedByHand,
       requiredCarers: visitRequired,
+      visitStart: visit.scheduledStartDateTime,
     });
 
     if (toRemove.length === 0 && toAdd.length === 0 && !requiredChanged) continue;
@@ -652,16 +706,22 @@ export async function syncVisitPlanSlotCarersToScheduledJobs(
     }
 
     for (const allocation of toRemove) {
-      await tx.jobAllocation.update({
-        where: { id: allocation.id },
-        data: {
-          status: AllocationStatus.UNALLOCATED,
-          isActive: false,
-          unallocatedAt: new Date(),
-          unallocatedById: params.userId,
-          unallocationReason: 'Synced from the visit plan visit pattern',
-        },
-      });
+      const reason = withheld.has(`${allocation.employeeId}|${visitDate}`)
+        ? 'Over the carer’s weekly hours: not approved in Hours approvals'
+        : (resolved.leftOffReasons.get(allocation.employeeId) ??
+          'The visit plan no longer has this carer on this visit');
+      removed.push(
+        await removeCarerAutomatically(tx, params.audit, {
+          allocationId: allocation.id,
+          scheduledJobId: jobId,
+          employeeId: allocation.employeeId,
+          serviceUserId: visit.scheduledJob.serviceUserId,
+          visitStart: visit.scheduledStartDateTime,
+          reason,
+          userId: params.userId,
+          source: 'VISIT_PLAN',
+        }),
+      );
     }
 
     for (const employeeId of toAdd) {
@@ -703,13 +763,14 @@ export async function syncVisitPlanSlotCarersToScheduledJobs(
           fromVisitPlan: true,
         },
       });
+      added.push({ scheduledJobId: jobId, employeeId });
     }
 
     await syncJobAllocationStatus(tx, jobId, params.userId);
     jobsUpdated += 1;
   }
 
-  return { jobsUpdated };
+  return { jobsUpdated, added, removed };
 }
 
 /**

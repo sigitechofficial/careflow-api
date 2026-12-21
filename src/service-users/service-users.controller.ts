@@ -8,12 +8,14 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { getRequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { ServiceUsersService } from './service-users.service';
+import { DeleteReasonDto, LegacyDeleteReasonQueryDto, deleteReason } from '../common/dto/delete-reason.dto';
 import { ServiceUserQueryDto } from './dto/service-user-query.dto';
 import { CreateServiceUserDto } from './dto/create-service-user.dto';
 import { UpdateServiceUserDto } from './dto/update-service-user.dto';
 import { ActivateServiceUserDto, ReadmitServiceUserDto, UpdateServiceUserStatusDto } from './dto/update-service-user-status.dto';
 import { PatchServiceUserFundingRefsDto } from './dto/patch-service-user-funding-refs.dto';
 import { ServiceUserLeftCareDto } from './dto/service-user-left-care.dto';
+import { ServiceUserArchiveService } from './service-user-archive.service';
 import { ServiceUserLeftCareService } from './service-user-left-care.service';
 import { ServiceUserPortalAccountsService } from '../service-user-portal/service-user-portal-accounts.service';
 import {
@@ -37,6 +39,7 @@ const TARGET_BRANCH_RULES = [
 export class ServiceUsersController {
   constructor(
     private readonly serviceUsersService: ServiceUsersService,
+    private readonly archive: ServiceUserArchiveService,
     private readonly portalAccountsService: ServiceUserPortalAccountsService,
     private readonly leftCare: ServiceUserLeftCareService,
   ) {}
@@ -145,9 +148,10 @@ export class ServiceUsersController {
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
     @Req() req: Request,
-    @Query('reason') reason?: string,
+    @Body() dto?: DeleteReasonDto,
+    @Query() legacy?: LegacyDeleteReasonQueryDto,
   ) {
-    return this.serviceUsersService.softDelete(user, id, getRequestAuditMeta(req), reason?.slice(0, 500));
+    return this.serviceUsersService.softDelete(user, id, getRequestAuditMeta(req), deleteReason(dto, legacy));
   }
 
   @Get(':id/left-care-visits')
@@ -218,6 +222,15 @@ export class ServiceUsersController {
     @Req() req: Request,
   ) {
     return this.serviceUsersService.activate(user, id, dto, getRequestAuditMeta(req));
+  }
+
+  @Post(':id/keep-record')
+  @HttpCode(HttpStatus.OK)
+  @ServiceUserScope('id')
+  @Permissions('service_users.status.update')
+  @ApiOperation({ summary: 'Restore an archived record, or keep one that is due a review; the months and days count again from today' })
+  keepRecord(@CurrentUser() user: RequestUser, @Param('id') id: string, @Req() req: Request) {
+    return this.archive.keepRecord(user, id, getRequestAuditMeta(req));
   }
 
   @Post(':id/readmit')

@@ -2,6 +2,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
+import { fakeSignInLock, fakeTwoStep } from './sign-in-lock/sign-in-lock.testing';
 import { AuthService } from './auth.service';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { hashRefreshToken } from '../common/utils/refresh-token-hash.util';
@@ -99,6 +100,8 @@ describe('AuthService (staff) — refresh-token revocation and failed-login audi
       } as never,
       {} as never,
       new SignInSessionsService(db as never),
+      fakeSignInLock() as never,
+      fakeTwoStep() as never,
     );
   });
 
@@ -107,7 +110,7 @@ describe('AuthService (staff) — refresh-token revocation and failed-login audi
       { email: user.email, password: PASSWORD },
       req,
     );
-    return res.data.refreshToken;
+    return (res.data as { refreshToken: string }).refreshToken;
   }
 
   describe('refresh token revocation', () => {

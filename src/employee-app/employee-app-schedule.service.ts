@@ -22,6 +22,7 @@ import {
 import { resolveAllocationWindow } from '../job-allocations/allocation-window.util';
 import { isNotDeliveredStatus } from '../scheduling/visit-status-groups.util';
 import { CarerCalendarEventsService } from './carer-calendar-events.service';
+import { lastVisibleVisitDay } from './future-visits-limit';
 
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
@@ -73,6 +74,9 @@ export class EmployeeAppScheduleService {
     const dayBounds = operationalDayBounds(selectedDate, timeZone);
     const stripStart = operationalDayBounds(stripFrom, timeZone).start;
     const stripEnd = operationalDayBounds(stripTo, timeZone).end;
+    const lastDay = await lastVisibleVisitDay(this.prisma, today);
+    const lastMoment = lastDay ? operationalDayBounds(lastDay, timeZone).end : null;
+    const notAfter = (end: Date) => (lastMoment && lastMoment < end ? lastMoment : end);
 
     const [dayAllocations, stripAllocations] = await Promise.all([
       this.prisma.jobAllocation.findMany({
@@ -84,7 +88,7 @@ export class EmployeeAppScheduleService {
           scheduledJob: {
             deletedAt: null,
             isActive: true,
-            scheduledStartDateTime: { gte: dayBounds.start, lte: dayBounds.end },
+            scheduledStartDateTime: { gte: dayBounds.start, lte: notAfter(dayBounds.end) },
             status: { notIn: EXCLUDED_JOB_STATUSES },
           },
         },
@@ -135,7 +139,7 @@ export class EmployeeAppScheduleService {
           scheduledJob: {
             deletedAt: null,
             isActive: true,
-            scheduledStartDateTime: { gte: stripStart, lte: stripEnd },
+            scheduledStartDateTime: { gte: stripStart, lte: notAfter(stripEnd) },
             status: { notIn: EXCLUDED_JOB_STATUSES },
           },
         },

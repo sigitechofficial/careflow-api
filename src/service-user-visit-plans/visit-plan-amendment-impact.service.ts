@@ -129,6 +129,11 @@ export class VisitPlanAmendmentImpactService {
        * user's weekly hours, waiting for a manager (Hours approvals).
        */
       keepOldTime?: Set<string>;
+      /**
+       * Filled with the visits moved to a new time, each as soon as its move is saved, so the
+       * caller can tell their carers even when a later step fails.
+       */
+      moved?: string[];
     },
     meta?: RequestAuditMeta,
   ): Promise<ScheduleImpactResult> {
@@ -189,6 +194,7 @@ export class VisitPlanAmendmentImpactService {
         }, meta);
         jobsRescheduled += result.jobsRescheduled ?? 0;
         jobIds.push(...result.jobIds);
+        params.moved?.push(...result.jobIds);
       } else if (action.type === 'skip_exception' && action.exceptionDate) {
         const exceptionDay = parseVisitPlanDateOnly(action.exceptionDate, 'exceptionDate');
         const result = await this.scheduleImpact.cancelScopedServiceUserJobs(userId, {

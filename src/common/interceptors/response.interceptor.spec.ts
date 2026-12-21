@@ -96,6 +96,31 @@ describe('HttpExceptionFilter: secret stripping', () => {
   });
 });
 
+describe('ResponseInterceptor: fields beside data', () => {
+  it('carries them in meta; a field already in meta wins, and secrets are still stripped', async () => {
+    const body = await run({
+      message: 'ok',
+      data: { id: 'a1' },
+      scheduleImpact: { jobsUnallocated: 2 },
+      warnings: ['Below the minimum wage'],
+      nothing: undefined,
+      by: userRow('x'),
+      total: 1,
+      meta: { total: 5 },
+    });
+    expectNoSecrets(body);
+    expect(body).toMatchObject({
+      data: { id: 'a1' },
+      meta: { scheduleImpact: { jobsUnallocated: 2 }, warnings: ['Below the minimum wage'], total: 5 },
+    });
+    expect(Object.keys((body as { meta: object }).meta)).not.toContain('nothing');
+  });
+
+  it('adds nothing to meta when the whole result is the data', async () => {
+    expect(await run({ message: 'Saved', duplicate: true })).toMatchObject({ data: { duplicate: true }, meta: {} });
+  });
+});
+
 describe('ResponseInterceptor: maker / checker outcome (RP-37, RP-96)', () => {
   it('keeps the approval outcome next to the message, so a change waiting for approval is not reported as done', async () => {
     const body = await run({ data: { id: 'v1', approval: { source: 'MANUAL' } }, message: 'The new charge is waiting for approval', approval: { outcome: 'PENDING', requestId: 'r1' } });

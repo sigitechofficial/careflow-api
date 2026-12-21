@@ -1,3 +1,6 @@
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
+import type { AutomaticCarerRemoval } from '../job-allocations/automatic-carer-removal.util';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { BulkReplaceWorkingPatternsDto } from './dto/bulk-replace-working-patterns.dto';
@@ -19,6 +22,8 @@ export class EmployeeWorkingPatternsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly orgSettings: OrganisationGeneralSettingsService,
+    private readonly audit: AuditLogsService,
+    private readonly carerPush: CarerVisitPushHook,
   ) {}
 
   async list(employeeId: string) {
@@ -118,6 +123,7 @@ export class EmployeeWorkingPatternsService {
     const now = new Date();
     const timeZone = await this.orgSettings.getOperationalTimezone();
     let assignmentSync: { visitsUpdated: number; allocationsRemoved: number } | null = null;
+    let takenOff: AutomaticCarerRemoval[] = [];
     const created = await this.prisma.$transaction(async (tx) => {
       await tx.employeeWorkingPattern.updateMany({
         where: { employeeId, deletedAt: null },
@@ -164,16 +170,20 @@ export class EmployeeWorkingPatternsService {
       }
 
       if (dto.syncAssignments) {
-        assignmentSync = await syncEmployeeJobAllocationsAfterPatternChange(tx, {
+        const { removed, ...counts } = await syncEmployeeJobAllocationsAfterPatternChange(tx, {
           employeeId,
           userId,
           respectWorkingPattern: dto.respectWorkingPatternOnSync !== false,
           timeZone,
+          audit: this.audit,
         });
+        assignmentSync = counts;
+        takenOff = removed;
       }
 
       return rows;
     });
+    void this.carerPush.notifyTakenOffVisits(takenOff);
 
     return {
       message: 'Working patterns replaced',

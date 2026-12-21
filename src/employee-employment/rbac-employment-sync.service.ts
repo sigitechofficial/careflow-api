@@ -1,3 +1,4 @@
+import { ORGANISATION_GENERAL_SETTINGS_ID } from '../organisation-general-settings/organisation-general-settings.constants';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
@@ -173,6 +174,20 @@ export class RbacEmploymentSyncService {
     const before = Array.from(heldRoleNames).sort();
 
     const otherManagedRoleIds = managedRoleIds.filter((id) => id !== targetRole.id);
+    // SET-2: with one role per person, a role an administrator gave stays and the access level adds no second one.
+    const keptRoleIds = [...heldRoleIds].filter((id) => id !== targetRole.id && !managedRoleIds.includes(id));
+    if (!alreadyHeld && keptRoleIds.length > 0) {
+      const settings = await tx.organisationGeneralSettings.findUnique({
+        where: { id: ORGANISATION_GENERAL_SETTINGS_ID },
+        select: { allowMultipleRoles: true },
+      });
+      if (settings?.allowMultipleRoles === false) {
+        return skip(
+          'one_role_per_person',
+          `Staff record access level "${rbacLevelName}" not applied: your organisation allows one role per person and this login already has another.`,
+        );
+      }
+    }
     if (otherManagedRoleIds.length > 0) {
       await tx.userRole.deleteMany({
         where: { userId: user.id, roleId: { in: otherManagedRoleIds } },

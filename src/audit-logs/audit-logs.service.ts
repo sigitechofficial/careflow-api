@@ -31,6 +31,7 @@ import { SecurityEventType } from './enums/security-event.enum';
 import { assertFinancialResetEnvironment } from '../billing/financial-controls.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { surveysHiddenFromAudit } from '../surveys/survey-access';
+import { allowedPrivacyLevels, maxViewablePrivacyRank } from '../incidents/incident-access.util';
 
 /** Who is reading the log, and what they may not see. */
 export type AuditReadOptions = {
@@ -67,6 +68,38 @@ export function hiddenSurveyAuditWhere(hidden: Set<string> | 'all'): Prisma.Audi
     },
   };
 }
+
+/**
+ * I-7: ids whose audit entries say what a confidential incident says: the incident, everything
+ * recorded on it and its CQC notifications. Only incidents above this reader's clearance.
+ */
+export async function incidentRecordsHiddenFromAudit(
+  prisma: PrismaService,
+  reader: RequestUser,
+): Promise<Set<string>> {
+  if (maxViewablePrivacyRank(reader) >= 2) return new Set();
+  const hidden = await prisma.incident.findMany({
+    where: { privacyLevel: { notIn: allowedPrivacyLevels(reader) } },
+    select: { id: true },
+  });
+  if (!hidden.length) return new Set();
+  const pick = {
+    where: { incidentId: { in: hidden.map((i) => i.id) } },
+    select: { id: true },
+  };
+  const children = await Promise.all([
+    prisma.incidentInjury.findMany(pick),
+    prisma.incidentWitness.findMany(pick),
+    prisma.incidentAttachment.findMany(pick),
+    prisma.incidentAction.findMany(pick),
+    prisma.incidentRelatedCareRecord.findMany(pick),
+    prisma.incidentRelatedIncident.findMany(pick),
+    prisma.cqcNotification.findMany(pick),
+  ]);
+  return new Set([...hidden, ...children.flat()].map((r) => r.id));
+}
+
+const INCIDENT_AUDIT_MODULES: string[] = [AuditModule.INCIDENT, AuditModule.CQC_NOTIFICATIONS];
 
 type Db = PrismaService | Prisma.TransactionClient;
 
@@ -166,6 +199,8 @@ export type LogExportParams = {
 export type FailedLoginReason =
   | 'unknown_user'
   | 'bad_password'
+  | 'account_locked'
+  | 'wrong_code'
   | 'inactive'
   | 'switched_off'
   | 'emergency_lockdown'
@@ -175,6 +210,8 @@ export type FailedLoginReason =
 const FAILED_LOGIN_HISTORY_REASON: Record<FailedLoginReason, string> = {
   unknown_user: 'Unknown user',
   bad_password: 'Invalid password',
+  account_locked: 'Account locked',
+  wrong_code: 'Wrong two-step code',
   inactive: 'Inactive account',
   switched_off: 'Sign-in switched off in General settings',
   emergency_lockdown: 'Emergency lockdown is on',
@@ -550,6 +587,22 @@ export class AuditLogsService {
     const hiddenSurveys = options?.reader ? await surveysHiddenFromAudit(this.prisma, options.reader) : null;
     const surveyScope = hiddenSurveys ? hiddenSurveyAuditWhere(hiddenSurveys) : null;
     if (surveyScope) where.AND = [surveyScope];
+    const hiddenIncidents = options?.reader
+      ? await incidentRecordsHiddenFromAudit(this.prisma, options.reader)
+      : null;
+    if (hiddenIncidents?.size) {
+      // OR null: NOT alone would also drop entries without a record id (SQL three-valued logic).
+      where.AND = [
+        ...(where.AND ? (Array.isArray(where.AND) ? where.AND : [where.AND]) : []),
+        {
+          OR: [
+            { module: { notIn: INCIDENT_AUDIT_MODULES } },
+            { recordId: null },
+            { recordId: { notIn: [...hiddenIncidents] } },
+          ],
+        },
+      ];
+    }
     if (query.userId) where.userId = query.userId;
     if (query.module) where.module = query.module;
     if (query.action) where.action = query.action;
@@ -709,6 +762,10 @@ export class AuditLogsService {
       if (hidden === 'all') throw new NotFoundException('Audit log not found');
       const surveyId = auditRowSurveyId(row);
       if (hidden && surveyId && hidden.has(surveyId)) throw new NotFoundException('Audit log not found');
+    }
+    if (row.recordId && INCIDENT_AUDIT_MODULES.includes(row.module) && options?.reader) {
+      const hidden = await incidentRecordsHiddenFromAudit(this.prisma, options.reader);
+      if (hidden.has(row.recordId)) throw new NotFoundException('Audit log not found');
     }
     return { data: row };
   }

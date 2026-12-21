@@ -10,6 +10,13 @@ export enum AuditAction {
   PASSWORD_RESET_REQUESTED = 'password_reset_requested',
   PASSWORD_RESET_COMPLETED = 'password_reset_completed',
   ACCOUNT_LOCKED = 'account_locked',
+  ACCOUNT_UNLOCKED = 'account_unlocked',
+  TWO_STEP_ENROLLED = 'two_step_enrolled',
+  TWO_STEP_RESET = 'two_step_reset',
+  RECOVERY_CODES_CREATED = 'recovery_codes_created',
+  RECOVERY_CODE_USED = 'recovery_code_used',
+  TRUSTED_DEVICE_ADDED = 'trusted_device_added',
+  TRUSTED_DEVICE_REMOVED = 'trusted_device_removed',
   ROLE_CREATED = 'role_created',
   ROLE_UPDATED = 'role_updated',
   ROLE_DELETED = 'role_deleted',
@@ -191,6 +198,8 @@ export enum AuditAction {
   VISIT_RESET_SETTINGS_CHANGED = 'visit_reset_settings_changed',
   /** SET-2: a General setting that controls who can sign in or see what was changed (inspector login, family portal...). */
   ACCESS_SETTINGS_CHANGED = 'access_settings_changed',
+  /** SET-2: a release set general settings to how the system already worked. */
+  GENERAL_SETTINGS_CHANGED = 'general_settings_changed',
   /** SET-2: the office let a carer sign in outside shift times (or ended that). */
   SHIFT_LOGIN_OVERRIDE_SET = 'shift_login_override_set',
   SHIFT_LOGIN_OVERRIDE_CLEARED = 'shift_login_override_cleared',
@@ -308,6 +317,11 @@ export enum AuditAction {
   MEDICATION_REVIEW_ADDED = 'medication_review_added',
   MEDICATION_REVIEW_UPDATED = 'medication_review_updated',
   MEDICATION_REVIEW_DELETED = 'medication_review_deleted',
+  MEDICATION_COVERT_AGREEMENT_RECORDED = 'medication_covert_agreement_recorded',
+  MEDICATION_COVERT_AGREEMENT_ENDED = 'medication_covert_agreement_ended',
+  MEDICATION_ORDER_PLACED = 'medication_order_placed',
+  MEDICATION_ORDER_RECEIVED = 'medication_order_received',
+  MEDICATION_ORDER_CANCELLED = 'medication_order_cancelled',
   MEDICATION_SUPPORT_PROFILE_UPDATED = 'medication_support_profile_updated',
 
   NOTIFICATION_CREATED = 'notification_created',
@@ -644,10 +658,15 @@ export enum AuditAction {
   ENQUIRY_MERGED = 'enquiry_merged',
   ENQUIRY_FURTHER_REFERRAL_ADDED = 'enquiry_further_referral_added',
   CARE_START_READINESS_POLICY_UPDATED = 'care_start_readiness_policy_updated',
+  /** SET-2: "takes no medicines", Mental Health Act status or restraint recorded for a person. */
+  CARE_START_ANSWER_RECORDED = 'care_start_answer_recorded',
   CARE_START_READINESS_OVERRIDDEN = 'care_start_readiness_overridden',
   CARE_START_READINESS_OVERRIDE_REVOKED = 'care_start_readiness_override_revoked',
   SERVICE_USER_CARE_AGREEMENT_RECORDED = 'service_user_care_agreement_recorded',
   SERVICE_USER_READMITTED = 'service_user_readmitted',
+  SERVICE_USER_ARCHIVED = 'service_user_archived',
+  SERVICE_USER_ARCHIVE_RESTORED = 'service_user_archive_restored',
+  SERVICE_USER_RECORD_KEPT = 'service_user_record_kept',
   ENQUIRY_NOTE_ADDED = 'enquiry_note_added',
   ENQUIRY_DELETED = 'enquiry_deleted',
   ENQUIRY_QUOTE_CREATED = 'enquiry_quote_created',
@@ -827,4 +846,6 @@ export enum AuditAction {
   OBSERVATION_RANGE_REMOVED = 'observation_range_removed',
   // A5 one-off: a time typed in an old admin form (saved as UTC) moved to the real time.
   BST_FORM_TIME_CORRECTED = 'bst_form_time_corrected',
+  // M-7 one-off: an office dose's due time (saved as UTC) moved to the real time.
+  MAR_DUE_TIME_CORRECTED = 'mar_due_time_corrected',
 }

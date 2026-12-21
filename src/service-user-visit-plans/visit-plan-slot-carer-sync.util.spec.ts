@@ -416,10 +416,12 @@ describe('visit-plan-slot-carer-sync.util', () => {
     });
   });
   describe('planSyncAllocationChanges', () => {
+    const future = { visitStart: new Date('2026-12-17T12:00:00Z'), now: new Date('2026-12-17T11:00:00Z') };
     const row = (employeeId: string, fromVisitPlan: boolean) => ({ id: `a-${employeeId}`, employeeId, fromVisitPlan });
 
     it('keeps a carer chosen on the rota who is not on the plan slot', () => {
       const { toRemove, toAdd } = planSyncAllocationChanges({
+        ...future,
         active: [row('rota-carer', false)],
         target: ['plan-carer'],
         removedByHand: new Set(),
@@ -432,6 +434,7 @@ describe('visit-plan-slot-carer-sync.util', () => {
 
     it('replaces a plan carer when the plan slot has another carer', () => {
       const { toRemove, toAdd } = planSyncAllocationChanges({
+        ...future,
         active: [row('old-plan-carer', true)],
         target: ['new-plan-carer'],
         removedByHand: new Set(),
@@ -443,6 +446,7 @@ describe('visit-plan-slot-carer-sync.util', () => {
 
     it('does not put back a plan carer a person took off this visit', () => {
       const { toRemove, toAdd } = planSyncAllocationChanges({
+        ...future,
         active: [],
         target: ['plan-carer'],
         removedByHand: new Set(['plan-carer']),
@@ -454,12 +458,49 @@ describe('visit-plan-slot-carer-sync.util', () => {
 
     it('fills the places left after the rota carers', () => {
       const { toAdd } = planSyncAllocationChanges({
+        ...future,
         active: [row('rota-carer', false)],
         target: ['plan-a', 'plan-b'],
         removedByHand: new Set(),
         requiredCarers: 2,
       });
       expect(toAdd).toEqual(['plan-a']);
+    });
+
+    it('takes nobody off a visit that has started, for any reason', () => {
+      const { toRemove, toAdd } = planSyncAllocationChanges({
+        active: [row('old-plan-carer', true)],
+        target: ['new-plan-carer'],
+        removedByHand: new Set(),
+        requiredCarers: 1,
+        visitStart: new Date('2026-12-17T08:00:00Z'),
+        now: new Date('2026-12-17T08:00:00Z'),
+      });
+      expect(toRemove).toEqual([]);
+      expect(toAdd).toEqual([]);
+    });
+
+    it('keeps a carer who clocked in early', () => {
+      const { toRemove } = planSyncAllocationChanges({
+        ...future,
+        active: [{ ...row('early-carer', true), actualStartDateTime: new Date('2026-12-17T10:55:00Z') }],
+        target: [],
+        removedByHand: new Set(),
+        requiredCarers: 1,
+      });
+      expect(toRemove).toEqual([]);
+    });
+
+    it('still fills a free place on a visit that has started', () => {
+      const { toAdd } = planSyncAllocationChanges({
+        active: [],
+        target: ['plan-carer'],
+        removedByHand: new Set(),
+        requiredCarers: 1,
+        visitStart: new Date('2026-12-17T08:00:00Z'),
+        now: new Date('2026-12-17T11:00:00Z'),
+      });
+      expect(toAdd).toEqual(['plan-carer']);
     });
   });
 });

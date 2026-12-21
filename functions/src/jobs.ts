@@ -31,6 +31,8 @@ export const FUNCTION_JOBS = [
   { name: 'sos-escalation', schedule: '0 * * * * *', description: 'every minute' },
   { name: 'office-alert-digest', schedule: '0 50 * * * *', description: 'hourly at :50' },
   { name: 'care-chart-checks', schedule: '0 10 * * * *', description: 'hourly at :10' },
+  { name: 'tomorrow-schedule-email', schedule: '0 55 * * * *', description: 'hourly at :55' },
+  { name: 'service-user-archive', schedule: '0 15 1 * * *', description: 'daily at 01:15' },
 ] as const;
 
 export type FunctionJobName = (typeof FUNCTION_JOBS)[number]['name'];

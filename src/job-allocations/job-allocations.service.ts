@@ -964,7 +964,7 @@ export class JobAllocationsService {
 
       return {
         message: needsConfirmation
-          ? 'Allocation created — confirmation required'
+          ? `Carer assigned, waiting for confirmation: ${warningMessages.join(' ')}`
           : 'Carer allocated to job',
         requiresConfirmation: needsConfirmation,
         warnings: warningViews(warnings),
@@ -1321,12 +1321,13 @@ export class JobAllocationsService {
     const approvalText = approvalRequests.length
       ? ` Sent to a manager (over weekly hours): ${approvalRequests.map((a) => a.name).join(', ')} — put on the visit once approved.`
       : '';
+    const pendingReasons = [...new Set(toAllocate.flatMap((c) => c.raw.map((w) => w.message)))];
     const pending = result.created.some(
       (r) => r.status === PrismaAllocationStatus.PENDING_CONFIRMATION,
     );
     return {
       message: pending
-        ? `Carers allocated — confirmation required. ${leadName} is the lead carer.${approvalText}`
+        ? `Carers assigned, waiting for confirmation: ${pendingReasons.join(' ')} ${leadName} is the lead carer.${approvalText}`
         : `Carers allocated. ${leadName} is the lead carer.${approvalText}`,
       data: result.created.map((r) => this.mapAllocation(r)),
       meta: {

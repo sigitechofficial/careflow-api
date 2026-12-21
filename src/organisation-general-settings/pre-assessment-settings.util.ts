@@ -108,7 +108,7 @@ export type OrganisationPreAssessmentSettings = {
 };
 
 export const DEFAULT_PRE_ASSESSMENT_SETTINGS: OrganisationPreAssessmentSettings = {
-  careAssessmentRequired: true,
+  careAssessmentRequired: false,
   reviewerMustDifferFromAssessor: true,
   allowSubmitWithoutConsentAndSignOff: false,
   assessmentComponents: DEFAULT_PRE_ASSESSMENT_COMPONENTS,

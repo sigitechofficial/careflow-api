@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 /**
  * SET-2: which General settings the system acts on today.
  *
+ * A REPLACED setting is no longer offered: another setting does its job.
  * A setting is LIVE when something outside the settings screens reads it: the API, the office screens or the
  * carer app. A setting is COMING_SOON when it is saved but nothing uses it yet. The office screens show
  * "Coming soon" beside it and disable its control, so nobody switches it on and believes it protects people.
@@ -14,7 +15,7 @@ import { Prisma } from '@prisma/client';
  *
  * Plan and decisions: SET-2 plan (waves 1 to 6).
  */
-export type GeneralSettingStatus = 'LIVE' | 'COMING_SOON';
+export type GeneralSettingStatus = 'LIVE' | 'COMING_SOON' | 'REPLACED';
 
 /** Saved but not used yet. Remove a column from here in the change that makes it work. */
 export const COMING_SOON_GENERAL_SETTINGS = [
@@ -26,41 +27,16 @@ export const COMING_SOON_GENERAL_SETTINGS = [
   // Wave 1: family portal. "Share all actions, pressing share not required" needs a Share step on care actions,
   // which carers don't have yet.
   'optionalFamilyShareAllActions',
-  // Wave 2: alerts and incidents.
-  'alertActionsOverdueEnabled',
-  'alertActionsOverdueMinutes',
-  'alertScheduleJobsBeforeHours',
-  'alertBeepOnNewAlert',
-  'alertFluidAlertsEnabled',
-  'incidentDetailsEditableMinutes',
-  'incidentDisplayHours',
-  'incidentDefaultStatus',
-  'incidentTypeSettings',
-  'incidentWhoInformedSettings',
   // Wave 3: rota and dom care.
-  'domFutureVisitsDays',
-  'travelAverageSpeedMph',
-  'travelRoadFactor',
+  // Floor, ward, zone or unit: for shifts in a care home, which needs the shift rota.
   'allocateEmployeeBy',
-  'domLateVisitZoneAlerts',
-  'domEmailTomorrowsSchedule',
   'domAppShowHoursBefore',
   'domShowServiceUserName',
   'domShowWeeklyHours',
   'domDownloadAllServiceUsers',
-  'domShowAllEmployeesAcrossZones',
   'domWorkPatternCycles',
   'domCareShiftDefinitions',
-  'domTextAlertsSentThisMonth',
-  'domTextAlertsSentLastMonth',
   // Wave 4: workforce.
-  'mandateComplianceForNewEmployees',
-  'complianceApprovalForNewEmployee',
-  'complianceRequiredBy',
-  'defaultCarerStatus',
-  'sendEmailWhenEmployeeActive',
-  'allowMultipleRoles',
-  'calculateSicknessBradfordScale',
   'recruitmentFunctionalityRequired',
   // Wave 5: care records.
   'recordServiceUserWellbeing',
@@ -76,17 +52,8 @@ export const COMING_SOON_GENERAL_SETTINGS = [
   'allowFastAction',
   'actionsDefaultView',
   'appDefaultToObservationsTab',
-  'optionalMedicationListRequired',
-  'optionalMedicationAmendRoles',
-  'optionalMhaDetentionRequired',
-  'optionalRestraintRecordingRequired',
   'optionalCarePlanReadRequired',
   'optionalCarePlanReadCycleMonths',
-  'optionalRemoveCreateNewCarePlan',
-  'optionalAboutMeFields',
-  'preAssessmentCareRequired',
-  'preAssessmentComponents',
-  'preAssessmentForms',
   'criticalGenerateActions',
   'optionalEmarIntegration',
   'optionalFormBuilderRequired',
@@ -94,12 +61,22 @@ export const COMING_SOON_GENERAL_SETTINGS = [
   'optionalLearningDevSessionsRequired',
   'appSettingViewPoliciesCareApp',
   'appSettingViewPoliciesRosterApp',
-  // Wave 6: privacy and data.
-  'archiveServiceUserAfterMonths',
-  'privacyNonActiveServiceUserDays',
-  'privacyNotifyInternalMessage',
-  'privacyNotifyEmail',
 ] as const satisfies readonly Prisma.OrganisationGeneralSettingsScalarFieldEnum[];
+
+/**
+ * Settings that never worked and whose job is done by another setting, or that would break a workflow. The office
+ * screens no longer offer them. The column (and the request field, for older tabs) stays; nothing may read it.
+ */
+export const REPLACED_GENERAL_SETTINGS: Partial<
+  Record<Prisma.OrganisationGeneralSettingsScalarFieldEnum, string>
+> = {
+  alertScheduleJobsBeforeHours: 'Alerts › Visit has no carer › Hours before the visit',
+  alertBeepOnNewAlert: 'Care policies: the alert level (Urgent = bell, pop-up and sound)',
+  alertFluidAlertsEnabled: 'Care policies: daily fluid target and the hour it is checked',
+  incidentDefaultStatus: 'The incident workflow sets the status (Reported, then Under review)',
+  incidentTypeSettings: 'The incident categories, the same list as the office form',
+  incidentWhoInformedSettings: 'The "who was informed" list of the office form',
+};
 
 /**
  * LIVE columns that the API reads through a helper in the settings folder, not by name. The guard checks that
@@ -119,6 +96,15 @@ export const GENERAL_SETTINGS_READ_THROUGH: Partial<
 };
 
 /**
+ * COMING_SOON columns the API already acts on, waiting for the Care app to use them. Take a column off this list
+ * and off COMING_SOON_GENERAL_SETTINGS in the change that releases the app part.
+ */
+export const GENERAL_SETTINGS_WAITING_FOR_CARE_APP = [
+  'optionalCarePlanReadRequired',
+  'optionalCarePlanReadCycleMonths',
+] as const;
+
+/**
  * LIVE columns that only the office screens act on (the API serves them; the screen applies them). The API repo
  * can't see the office app, so each one says where it is used.
  */
@@ -127,10 +113,18 @@ export const GENERAL_SETTINGS_USED_BY_OFFICE_SCREENS: Partial<
 > = {
   domDefaultVisitMinutes: 'Visit plan tab: the length a new visit starts with',
   domShowBlockedCarersInSchedule: 'Schedule: whether carers blocked for a visit are listed',
+  optionalRemoveCreateNewCarePlan: 'Care plans: whether plans nobody recommended can be created',
 };
 
-/** Bookkeeping columns, not settings. */
-export const GENERAL_SETTINGS_META_COLUMNS = ['id', 'createdAt', 'updatedAt', 'updatedById'] as const;
+/** Bookkeeping columns, not settings. The two text counters were never counted and are no longer shown. */
+export const GENERAL_SETTINGS_META_COLUMNS = [
+  'id',
+  'createdAt',
+  'updatedAt',
+  'updatedById',
+  'domTextAlertsSentThisMonth',
+  'domTextAlertsSentLastMonth',
+] as const;
 
 const COMING_SOON = new Set<string>(COMING_SOON_GENERAL_SETTINGS);
 
@@ -140,7 +134,11 @@ export function generalSettingsFieldStatus(): Record<string, GeneralSettingStatu
   const out: Record<string, GeneralSettingStatus> = {};
   for (const column of Object.keys(Prisma.OrganisationGeneralSettingsScalarFieldEnum)) {
     if (meta.has(column)) continue;
-    out[column] = COMING_SOON.has(column) ? 'COMING_SOON' : 'LIVE';
+    out[column] = COMING_SOON.has(column)
+      ? 'COMING_SOON'
+      : column in REPLACED_GENERAL_SETTINGS
+        ? 'REPLACED'
+        : 'LIVE';
   }
   return out;
 }

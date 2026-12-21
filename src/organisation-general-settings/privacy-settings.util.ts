@@ -8,6 +8,7 @@ export type PrivacySensitiveViewerRoleKey =
   (typeof PRIVACY_SENSITIVE_VIEWER_ROLE_OPTIONS)[number]['key'];
 
 export type OrganisationPrivacySettings = {
+  nonActiveReviewEnabled: boolean;
   nonActiveServiceUserDays: number;
   notifyInternalMessage: boolean;
   notifyEmail: boolean;
@@ -15,6 +16,7 @@ export type OrganisationPrivacySettings = {
 };
 
 export const DEFAULT_PRIVACY_SETTINGS: OrganisationPrivacySettings = {
+  nonActiveReviewEnabled: false,
   nonActiveServiceUserDays: 60,
   notifyInternalMessage: true,
   notifyEmail: false,
@@ -34,6 +36,7 @@ function parseRoles(raw: unknown): string[] {
 
 export function parseOrganisationPrivacySettings(
   row: Partial<{
+    privacyNonActiveReviewEnabled: boolean;
     privacyNonActiveServiceUserDays: number;
     privacyNotifyInternalMessage: boolean;
     privacyNotifyEmail: boolean;
@@ -41,6 +44,7 @@ export function parseOrganisationPrivacySettings(
   }>,
 ): OrganisationPrivacySettings {
   return {
+    nonActiveReviewEnabled: row.privacyNonActiveReviewEnabled ?? DEFAULT_PRIVACY_SETTINGS.nonActiveReviewEnabled,
     nonActiveServiceUserDays: clampInt(
       row.privacyNonActiveServiceUserDays ?? DEFAULT_PRIVACY_SETTINGS.nonActiveServiceUserDays,
       1,

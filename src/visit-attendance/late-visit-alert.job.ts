@@ -26,6 +26,7 @@ import { VISIT_LATE_START_KIND } from '../notifications/notification-kinds';
 import { JobHandler } from '../jobs/job-handler.registry';
 import { JobRunner, runCronTick } from '../jobs/job-runner.service';
 import { jobSkipped, jobSuccess, type JobOutcome } from '../jobs/job-run.types';
+import { chosenLateVisitPeople } from './late-visit-people';
 
 const CLOSED_JOB: ScheduledJobStatus[] = [
   ScheduledJobStatus.COMPLETED,
@@ -79,6 +80,8 @@ export class LateVisitAlertJob {
         domLateVisitAlertEmail: true,
         domLateVisitAlertText: true,
         domLateVisitAlertNotification: true,
+        domLateVisitZoneAlertsEnabled: true,
+        domLateVisitZoneAlerts: true,
         timezone: true,
       },
     });
@@ -124,6 +127,7 @@ export class LateVisitAlertJob {
         id: true,
         jobName: true,
         serviceUserId: true,
+        scheduleAreaId: true,
         scheduledStartDateTime: true,
         scheduledEndDateTime: true,
         estimatedDurationMinutes: true,
@@ -165,6 +169,9 @@ export class LateVisitAlertJob {
     // A6: the branch's office team; company-wide roles only when ALERT_ORG_WIDE_ROLES is ALL.
     const orgWideAll =
       (await this.carePolicy?.value<string>('ALERT_ORG_WIDE_ROLES').catch(() => 'URGENT_ONLY')) === 'ALL';
+    const chosen = settings.domLateVisitZoneAlertsEnabled
+      ? await chosenLateVisitPeople(this.prisma, settings.domLateVisitZoneAlerts)
+      : null;
     let alerted = 0;
     for (const job of candidates) {
       const plannedStarts = job.allocations.length
@@ -200,10 +207,13 @@ export class LateVisitAlertJob {
       let recipientCount = 0;
       if (settings.domLateVisitAlertNotification && this.notifications && this.visitAlerts && visit && display) {
         try {
-          const recipients = await this.visitAlerts.officeRecipients({
+          const office = await this.visitAlerts.officeRecipients({
             locationId: visit.locationId,
             excludeCompanyWide: !orgWideAll,
           });
+          const forBranch = job.scheduleAreaId ? chosen?.get(job.scheduleAreaId) : undefined;
+          const recipients = [...new Set([...office, ...(forBranch?.notify ?? [])])];
+          const emailOnly = (forBranch?.email ?? []).filter((id) => !recipients.includes(id));
           const sent = await this.notifications.notifyUsers({
             recipientUserIds: recipients,
             type: NotificationType.SCHEDULE_UNALLOCATED_VISIT,
@@ -237,6 +247,17 @@ export class LateVisitAlertJob {
               email: Boolean(settings.domLateVisitAlertEmail),
               text: Boolean(settings.domLateVisitAlertText),
             });
+            if (settings.domLateVisitAlertEmail && emailOnly.length) {
+              await this.visitAlerts.sendChannels({
+                kind: VISIT_LATE_START_KIND,
+                title,
+                message,
+                href: visitAlertHref(visit, display),
+                recipientUserIds: emailOnly,
+                email: true,
+                text: false,
+              });
+            }
           }
         } catch (err) {
           this.logger.warn(

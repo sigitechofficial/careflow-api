@@ -113,10 +113,18 @@ export async function recordDeliveryReceived(
 export type StockBalance = {
   /** Units in stock by the ledger; null until a receipt opens the register. */
   balance: number | null;
+  /** The movements added up, whether or not the register is open: what a count is compared with. */
+  net: number;
   received: number;
   used: number;
   /** Dose rows whose amount could not be counted. */
   uncounted: number;
+};
+
+export type StockLedgerRow = {
+  movementType: MedicationStockMovementType;
+  quantity: unknown;
+  administrationEventId: string | null;
 };
 
 /** Ledger balance for one medicine: received + adjustments − used − wasted. */
@@ -125,6 +133,11 @@ export async function stockBalance(db: Db, medicationId: string): Promise<StockB
     where: { serviceUserMedicationId: medicationId, deletedAt: null, isActive: true },
     select: { movementType: true, quantity: true, administrationEventId: true },
   });
+  return ledgerBalance(rows);
+}
+
+/** The balance of one medicine's ledger rows (shared by the register and the medication dashboard). */
+export function ledgerBalance(rows: StockLedgerRow[]): StockBalance {
   let received = 0;
   let used = 0;
   let adjusted = 0;
@@ -151,8 +164,10 @@ export async function stockBalance(db: Db, medicationId: string): Promise<StockB
       opened = true;
     }
   }
+  const net = Math.round((received + adjusted - used - wasted) * 100) / 100;
   return {
-    balance: opened ? Math.round((received + adjusted - used - wasted) * 100) / 100 : null,
+    balance: opened ? net : null,
+    net,
     received,
     used,
     uncounted,

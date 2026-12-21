@@ -37,6 +37,7 @@ import { UpdateEmergencyProtocolDto } from './dto/update-emergency-protocol.dto'
 import { DEFAULT_EMERGENCY_PROTOCOLS } from './emergency-protocols.defaults';
 import { CreateManualAuthorisationReasonDto } from './dto/create-manual-authorisation-reason.dto';
 import { UpdateManualAuthorisationReasonDto } from './dto/update-manual-authorisation-reason.dto';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 
 /** A funding route (Personal Details) and the broad billing type it comes under (Funding tab). */
 const FUNDING_ROUTE_SELECT = {
@@ -61,7 +62,10 @@ import { sortTitlesByUse } from '../common/utils/titles-by-use.util';
 export class LookupsService implements OnModuleInit {
   private readonly logger = new Logger(LookupsService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly carePolicies: CarePolicyService,
+  ) {}
 
   /** Ensures job titles exist even if `prisma db seed` was never run for this DB. */
   async onModuleInit() {
@@ -2200,8 +2204,33 @@ export class LookupsService implements OnModuleInit {
         reviewTypes,
         nonCoreActivityReasons,
         ethnicities,
+        /** W-2: shown next to the date of birth. The API checks it on save. */
+        minimumEmployeeAge: await this.carePolicies.value<number>('EMPLOYEE_MIN_AGE'),
       },
     };
+  }
+
+  /** S-3: roles that are not listed on the rota board (anyone with a visit that day still is). */
+  async setRotaBoardRoles(hiddenRoleIds: string[]) {
+    const found = await this.prisma.employeeRoleLookup.count({
+      where: { id: { in: hiddenRoleIds }, deletedAt: null },
+    });
+    if (found !== hiddenRoleIds.length) throw new BadRequestException('One or more roles were not found.');
+    await this.prisma.$transaction([
+      this.prisma.employeeRoleLookup.updateMany({
+        where: { id: { in: hiddenRoleIds } },
+        data: { showOnRotaBoard: false },
+      }),
+      this.prisma.employeeRoleLookup.updateMany({
+        where: { id: { notIn: hiddenRoleIds }, deletedAt: null },
+        data: { showOnRotaBoard: true },
+      }),
+    ]);
+    return this.prisma.employeeRoleLookup.findMany({
+      where: { deletedAt: null, isActive: true },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true, showOnRotaBoard: true },
+    });
   }
 
   async listVitalAcceptedRanges() {

@@ -1,7 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import {
   AllocationStatus,
-  CarerVisitPushKind,
   Prisma,
   ScheduledJobStatus,
   ScheduledVisitStatus,
@@ -10,7 +9,7 @@ import {
   VisitPlanStatusEventType,
 } from '@prisma/client';
 import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
-import { groupRotaGeneratedCarerPushes } from './visit-plan-rota-carer-push.util';
+import { netCarerChanges, type AutomaticCarerAddition } from '../job-allocations/automatic-carer-addition.util';
 import { PrismaService } from '../prisma/prisma.service';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import { CareStartReadinessService } from '../care-start-readiness/care-start-readiness.service';
@@ -91,6 +90,8 @@ import { activeServiceUserAbsenceWhere, calendarDayUtcNoon } from '../service-us
 import { computeGenerationStart, maxAllowedBackfillDays } from './visit-plan-slot-carer-resolve.util';
 import { CARER_ROTA_CONFLICT_MESSAGE, findRotaConflictsByEmployee } from './visit-carer-rota-conflict.util';
 import { loadCarerOccupiedWindows } from '../job-allocations/carer-occupied-windows.util';
+import type { AutomaticCarerRemoval } from '../job-allocations/automatic-carer-removal.util';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import {
   evaluateAllocationRuleHits,
   skillKeywordsForVisitPlanSlot,
@@ -162,6 +163,9 @@ import type {
 import { hoursAboveQuote, quotedWeeklyHours } from '../crm/quotations/quoted-hours.util';
 import { utcDayIso, visitPlanActivationStart, visitPlanCareStartsOn } from './visit-plan-care-start.util';
 import { personEnquiryOrder } from '../crm/person-enquiry.util';
+import { compareCarers, type CarerOrderFigures } from './carer-picker-order.util';
+import type { CarerPickerOrder } from '../organisation-general-settings/carer-picker-order';
+import { haversineKm, latLngOf } from '../billing/visit-travel-distance.util';
 
 const planInclude = {
   // Care starts on the later of the plan start and the person's Service Start Date.
@@ -244,6 +248,7 @@ export class ServiceUserVisitPlansService {
     private readonly hoursApprovals: EmployeeHoursApprovalsService,
     private readonly carerHours: CarerWeeklyHoursService,
     private readonly careStart: CareStartReadinessService,
+    private readonly carePolicies: CarePolicyService,
     @Optional() private readonly carerPush?: CarerVisitPushHook,
   ) {}
 
@@ -754,13 +759,43 @@ export class ServiceUserVisitPlansService {
     const includeIds = [...new Set((dto.includeEmployeeIds ?? []).filter((id) => id.trim()))];
     const knownIds = new Set(baseEmployees.map((row) => row.id));
     const missingIds = includeIds.filter((id) => !knownIds.has(id));
-    const extraEmployees = missingIds.length
+    const listSettings = await this.prisma.organisationGeneralSettings.findFirst({
+      select: { domShowAllEmployeesAcrossZones: true, carerPickerOrder: true },
+    });
+    const namedEmployees = missingIds.length
       ? await this.prisma.employee.findMany({
           where: { id: { in: missingIds }, deletedAt: null, isActive: true },
           include: employeeInclude,
         })
       : [];
+    // SET-2 "Show carers from all branches": the person's own branches first, then everyone else, marked as such.
+    const everyBranch =
+      !forBranch && employmentLocationWhere && listSettings?.domShowAllEmployeesAcrossZones
+        ? await this.prisma.employee.findMany({
+            where: {
+              id: { notIn: [...knownIds, ...namedEmployees.map((e) => e.id)] },
+              deletedAt: null,
+              isActive: true,
+            },
+            include: employeeInclude,
+            orderBy: { createdAt: 'asc' },
+            take: 200,
+          })
+        : [];
+    const everyBranchIds = new Set(everyBranch.map((e) => e.id));
+    const extraEmployees = [...namedEmployees, ...everyBranch];
     const employees = [...baseEmployees, ...extraEmployees];
+    // S-2: carers asked for by name may work in other branches; the rota board says so before they are chosen.
+    const otherBranchIds = new Set<string>();
+    if (employmentLocationWhere && extraEmployees.length) {
+      const extraIds = extraEmployees.map((e) => e.id);
+      const here = await this.prisma.employee.findMany({
+        where: { id: { in: extraIds }, employment: employmentLocationWhere },
+        select: { id: true },
+      });
+      const hereIds = new Set(here.map((e) => e.id));
+      for (const id of extraIds) if (!hereIds.has(id)) otherBranchIds.add(id);
+    }
 
     const slotDays = [...new Set(dto.daysOfWeek)].sort();
     const rotaConflictByEmployee = await this.loadRotaConflictJobNamesByEmployee(
@@ -810,6 +845,9 @@ export class ServiceUserVisitPlansService {
             ? skillKeywords
             : await skillKeywordsForVisitPlanSlot(this.prisma, visit?.visitPlanSlotId),
           timeZone,
+          assignWhileClockedIn: await this.carePolicies.assignWhileClockedIn(
+            serviceUserId ? { serviceUserId } : {},
+          ),
         });
       }
     }
@@ -1045,6 +1083,7 @@ export class ServiceUserVisitPlansService {
       const warnings: string[] = [];
       if (isBlocked) warnings.push('Blocked for this service user');
       if (isPreferred) warnings.push('Preferred carer');
+      if (everyBranchIds.has(emp.id)) warnings.push('Works in another branch');
       if (hasRotaConflict) {
         warnings.push(CARER_ROTA_CONFLICT_MESSAGE);
       }
@@ -1164,6 +1203,7 @@ export class ServiceUserVisitPlansService {
         isBlocked,
         hasRotaConflict,
         rotaConflictJobs,
+        otherBranch: otherBranchIds.has(emp.id),
         availability,
         skills,
         complianceIssues,
@@ -1184,13 +1224,8 @@ export class ServiceUserVisitPlansService {
       });
     }
 
-    const fitOrder = { good: 0, partial: 1, poor: 2 };
-    candidates.sort((a, b) => {
-      if (a.isPreferred !== b.isPreferred) return a.isPreferred ? -1 : 1;
-      const fo = fitOrder[a.fit] - fitOrder[b.fit];
-      if (fo !== 0) return fo;
-      return a.displayName.localeCompare(b.displayName);
-    });
+    const order = (listSettings?.carerPickerOrder ?? 'NAME') as CarerPickerOrder;
+    candidates.sort(compareCarers(order, await this.carerOrderFigures(order, serviceUserId, employees)));
 
     return {
       data: {
@@ -1203,6 +1238,53 @@ export class ServiceUserVisitPlansService {
         serviceUserLocationIds,
       },
     };
+  }
+
+  /** What the carer list order chosen in General settings needs: visits to the person in 90 days, or km from home. */
+  private async carerOrderFigures(
+    order: CarerPickerOrder,
+    serviceUserId: string,
+    employees: Array<{
+      id: string;
+      personalDetail: { latitude: Prisma.Decimal | null; longitude: Prisma.Decimal | null } | null;
+    }>,
+  ): Promise<CarerOrderFigures> {
+    if (!serviceUserId || !employees.length) return {};
+    if (order === 'CONTINUITY') {
+      const rows = await this.prisma.jobAllocation.groupBy({
+        by: ['employeeId'],
+        where: {
+          employeeId: { in: employees.map((e) => e.id) },
+          deletedAt: null,
+          isActive: true,
+          scheduledJob: {
+            serviceUserId,
+            deletedAt: null,
+            status: { in: [ScheduledJobStatus.COMPLETED, ScheduledJobStatus.PARTIALLY_COMPLETED] },
+            scheduledStartDateTime: { gte: new Date(Date.now() - 90 * 86_400_000) },
+          },
+        },
+        _count: { _all: true },
+      });
+      return { visitsToPerson: new Map(rows.map((r) => [r.employeeId, r._count._all])) };
+    }
+    if (order === 'DISTANCE') {
+      const address = await this.prisma.serviceUserAddress.findFirst({
+        where: { serviceUserId, deletedAt: null },
+        select: { latitude: true, longitude: true },
+      });
+      const home = latLngOf(address?.latitude, address?.longitude);
+      if (!home) return {};
+      return {
+        kmFromHome: new Map(
+          employees.flatMap((e) => {
+            const from = latLngOf(e.personalDetail?.latitude, e.personalDetail?.longitude);
+            return from ? [[e.id, haversineKm(from, home)] as [string, number]] : [];
+          }),
+        ),
+      };
+    }
+    return {};
   }
 
   /**
@@ -1652,6 +1734,11 @@ export class ServiceUserVisitPlansService {
     const heldTimeChanges: PendingPlanTimeChange[] = [];
     const carerHoursWarnings: string[] = [];
 
+    /** Carers the plan change puts on and takes off rota visits; told once the plan is saved. */
+    const putOn: AutomaticCarerAddition[] = [];
+    const takenOff: AutomaticCarerRemoval[] = [];
+    /** Rota visits the change moves to a new time; their carers are told once it is all saved. */
+    const moved: string[] = [];
     const updated = await this.prisma.$transaction(async (tx) => {
       // Once set, weekly hours change only through a manager-approved request.
       if (
@@ -1676,6 +1763,7 @@ export class ServiceUserVisitPlansService {
           timeChanges,
           heldTimeSlotIds,
           warnings: carerHoursWarnings,
+          movedJobIds: moved,
         });
         for (const c of timeChanges.filter((t) => heldTimeSlotIds.has(t.slotId))) {
           heldTimeChanges.push(c);
@@ -1696,7 +1784,7 @@ export class ServiceUserVisitPlansService {
               resolveGlobalAssignedEmployeeIds(row.assignedEmployeeIds, row.carerAssignments),
               row.requiredCarers,
             );
-            await syncVisitPlanSlotCarersToScheduledJobs(tx, {
+            const synced = await syncVisitPlanSlotCarersToScheduledJobs(tx, {
               visitPlanSlotId: row.id,
               assignedEmployeeIds,
               carerAssignments,
@@ -1705,7 +1793,10 @@ export class ServiceUserVisitPlansService {
               fromDateTime: visitPlanCarerSyncFromDateTime(undefined, timeZone),
               timeZone,
               respectWorkingPattern,
+              audit: this.audit,
             });
+            putOn.push(...synced.added);
+            takenOff.push(...synced.removed);
             await syncVisitPlanSlotNightDutyToScheduledJobs(tx, {
               visitPlanSlotId: row.id,
               nightDuty: row.nightDuty,
@@ -1770,25 +1861,35 @@ export class ServiceUserVisitPlansService {
       });
       return after;
     });
+    const carerChanges = netCarerChanges(putOn, takenOff);
+    void this.carerPush?.notifyTakenOffVisits(carerChanges.removed);
 
     const snapshotAfter = this.snapshot(updated, roundNameByCode) as VisitPlanSnapshotShape;
     let scheduleImpact: ScheduleImpactResult | undefined;
     let longerVisitsMessage: string | null = null;
-    if (existing.status === VisitPlanStatus.ACTIVE && dto.applyScheduleImpact) {
-      // Service user weekly hours: longer rota visits over the hours keep their old time until approved.
-      const longer = dto.slots?.length
-        ? await this.holdLongerPlanVisits(userId, serviceUserId, existing, existing.slots, updated.slots, roundNameByCode)
-        : { keepOldTime: new Set<string>(), message: null, timebank: [] };
-      longerVisitsMessage = longer.message;
-      scheduleImpact = await this.amendmentImpact.applyAmendmentImpact(userId, {
-        serviceUserId,
-        amendmentReason: dto.amendmentReason.trim(),
-        before: snapshotBefore,
-        after: snapshotAfter,
-        keepOldTime: longer.keepOldTime,
-      }, meta);
-      // Longer visits whose hours over the weekly hours the timebank pays for (same rota jobs, new time).
-      await this.weeklyHours.reserveTimebank(this.prisma, longer.timebank);
+    try {
+      if (existing.status === VisitPlanStatus.ACTIVE && dto.applyScheduleImpact) {
+        // Service user weekly hours: longer rota visits over the hours keep their old time until approved.
+        const longer = dto.slots?.length
+          ? await this.holdLongerPlanVisits(userId, serviceUserId, existing, existing.slots, updated.slots, roundNameByCode)
+          : { keepOldTime: new Set<string>(), message: null, timebank: [] };
+        longerVisitsMessage = longer.message;
+        scheduleImpact = await this.amendmentImpact.applyAmendmentImpact(userId, {
+          serviceUserId,
+          amendmentReason: dto.amendmentReason.trim(),
+          before: snapshotBefore,
+          after: snapshotAfter,
+          keepOldTime: longer.keepOldTime,
+          moved,
+        }, meta);
+        // Longer visits whose hours over the weekly hours the timebank pays for (same rota jobs, new time).
+        await this.weeklyHours.reserveTimebank(this.prisma, longer.timebank);
+      }
+    } finally {
+      // After the visits have moved or been cancelled, so each message has the time that now applies.
+      // The carers are already saved on the visits, so they are told even when that step fails.
+      void this.carerPush?.notifyPutOnVisits(carerChanges.added);
+      void this.carerPush?.notifyVisitsMoved(moved, { except: carerChanges.added });
     }
 
     return {
@@ -3290,7 +3391,6 @@ export class ServiceUserVisitPlansService {
     let visitsCreated = 0;
     let visitsSkipped = 0;
     let visitsWithPatternWarnings = 0;
-    const createdJobIds: string[] = [];
     const patternWarnings: string[] = [];
     let visitsWithRotaConflicts = 0;
     const rotaConflictWarnings: string[] = [];
@@ -3313,6 +3413,9 @@ export class ServiceUserVisitPlansService {
 
     const timeZone = await this.orgSettings.getOperationalTimezone();
 
+    /** Carers this run puts on visits (new and existing) and takes off; told once the run is saved. */
+    const putOn: AutomaticCarerAddition[] = [];
+    const takenOff: AutomaticCarerRemoval[] = [];
     await this.prisma.$transaction(async (tx) => {
       /**
        * 'held' = held now over the weekly hours (a new request); 'heldBefore' = already waiting for a
@@ -3510,7 +3613,7 @@ export class ServiceUserVisitPlansService {
                   resolveGlobalAssignedEmployeeIds(slot.assignedEmployeeIds, slot.carerAssignments),
                   requiredCarers,
                 );
-                await syncVisitPlanSlotCarersToScheduledJobs(tx, {
+                const synced = await syncVisitPlanSlotCarersToScheduledJobs(tx, {
                   visitPlanSlotId: slot.id,
                   assignedEmployeeIds: syncEmployeeIds,
                   carerAssignments: mapDbCarerAssignmentsForSync(slot.carerAssignments ?? []),
@@ -3520,7 +3623,10 @@ export class ServiceUserVisitPlansService {
                   timeZone,
                   respectWorkingPattern,
                   carerWindows,
+                  audit: this.audit,
                 });
+                putOn.push(...synced.added);
+                takenOff.push(...synced.removed);
                 const resolved = await resolveVisitCarerAssignment(
                   tx,
                   syncEmployeeIds,
@@ -3595,7 +3701,6 @@ export class ServiceUserVisitPlansService {
                 createdById: userId,
               },
             });
-            createdJobIds.push(job.id);
             await reserveTimebankFor(`${slot.id}|${dateStr}`, job.id);
             await tx.scheduledVisit.update({
               where: { id: existingVisit.id },
@@ -3608,7 +3713,7 @@ export class ServiceUserVisitPlansService {
               },
             });
             if (assignCarers) {
-              await syncVisitPlanSlotCarersToScheduledJobs(tx, {
+              const synced = await syncVisitPlanSlotCarersToScheduledJobs(tx, {
                 visitPlanSlotId: slot.id,
                 assignedEmployeeIds: visitPlanCarerEmployeeIds(
                   carerWindows,
@@ -3622,7 +3727,10 @@ export class ServiceUserVisitPlansService {
                 timeZone,
                 respectWorkingPattern,
                 carerWindows,
+                audit: this.audit,
               });
+              putOn.push(...synced.added);
+              takenOff.push(...synced.removed);
             }
             visitsCreated += 1;
             continue;
@@ -3667,7 +3775,6 @@ export class ServiceUserVisitPlansService {
               createdById: userId,
             },
           });
-          createdJobIds.push(job.id);
           await reserveTimebankFor(`${slot.id}|${dateStr}`, job.id);
 
           const visit = await tx.scheduledVisit.create({
@@ -3759,6 +3866,7 @@ export class ServiceUserVisitPlansService {
                     fromVisitPlan: true,
                   },
                 });
+                putOn.push({ scheduledJobId: job.id, employeeId: carer.employeeId });
               }
             }
 
@@ -3793,7 +3901,7 @@ export class ServiceUserVisitPlansService {
             slot.requiredCarers,
           );
           if (!assignedEmployeeIds.length && !(slot.carerAssignments ?? []).length) continue;
-          await syncVisitPlanSlotCarersToScheduledJobs(tx, {
+          const synced = await syncVisitPlanSlotCarersToScheduledJobs(tx, {
             visitPlanSlotId: slot.id,
             assignedEmployeeIds,
             carerAssignments: mapDbCarerAssignmentsForSync(slot.carerAssignments ?? []),
@@ -3803,7 +3911,10 @@ export class ServiceUserVisitPlansService {
             fromDateTime: operationalDayBounds(rangeStart.toISOString().slice(0, 10), timeZone).start,
             timeZone,
             respectWorkingPattern,
+            audit: this.audit,
           });
+          putOn.push(...synced.added);
+          takenOff.push(...synced.removed);
         }
       }
 
@@ -3832,9 +3943,9 @@ export class ServiceUserVisitPlansService {
       timeout: 120_000,
     });
 
-    if (assignCarers) {
-      await this.notifyCarersOfGeneratedRota(createdJobIds, serviceUserId);
-    }
+    const carerChanges = netCarerChanges(putOn, takenOff);
+    void this.carerPush?.notifyTakenOffVisits(carerChanges.removed);
+    void this.carerPush?.notifyPutOnVisits(carerChanges.added);
     if (heldApprovalIds.length) {
       void this.hoursApprovals.notifyServiceUserVisitsHeld({
         serviceUserId,
@@ -3970,66 +4081,6 @@ export class ServiceUserVisitPlansService {
     return `Over the weekly contracted hours (${formatHoursMinutes(Math.round(limit * 60))}) — ${[...overWeeks]
       .map(([week, minutes]) => `week of ${formatOrganisationIsoDate(week, dateDisplayFormat)} has ${formatHoursMinutes(minutes)}`)
       .join('; ')}`;
-  }
-
-  private async notifyCarersOfGeneratedRota(createdJobIds: string[], serviceUserId: string) {
-    if (!this.carerPush || createdJobIds.length === 0) return;
-    try {
-      const timeZone = await this.orgSettings.getOperationalTimezone();
-      const allocations = await this.prisma.jobAllocation.findMany({
-        where: {
-          scheduledJobId: { in: createdJobIds },
-          deletedAt: null,
-          isActive: true,
-          status: {
-            in: [
-              AllocationStatus.PENDING_CONFIRMATION,
-              AllocationStatus.ALLOCATED,
-              AllocationStatus.CONFIRMED,
-            ],
-          },
-        },
-        select: {
-          employeeId: true,
-          scheduledJobId: true,
-          scheduledStartDateTime: true,
-          scheduledEndDateTime: true,
-          scheduledJob: {
-            select: {
-              jobName: true,
-              serviceUserId: true,
-              scheduledStartDateTime: true,
-              scheduledEndDateTime: true,
-            },
-          },
-        },
-      });
-      const pushes = groupRotaGeneratedCarerPushes(
-        allocations.map((row) => ({
-          employeeId: row.employeeId,
-          scheduledJobId: row.scheduledJobId,
-          jobName: row.scheduledJob.jobName,
-          serviceUserId: row.scheduledJob.serviceUserId || serviceUserId,
-          scheduledStartDateTime: row.scheduledStartDateTime ?? row.scheduledJob.scheduledStartDateTime,
-          scheduledEndDateTime: row.scheduledEndDateTime ?? row.scheduledJob.scheduledEndDateTime,
-        })),
-        timeZone,
-      );
-      for (const push of pushes) {
-        this.carerPush.notify({
-          employeeIds: [push.employeeId],
-          kind: CarerVisitPushKind.VISIT_ASSIGN,
-          title: push.title,
-          body: push.body,
-          scheduledJobId: push.scheduledJobId,
-          serviceUserId: push.serviceUserId,
-        });
-      }
-    } catch (err) {
-      this.logger.warn(
-        `Rota generate carer push failed for service user ${serviceUserId}: ${(err as Error).message}`,
-      );
-    }
   }
 
   async listCalendarVisits(

@@ -23,6 +23,7 @@ import {
   type TimeSensitiveItem,
   type TimeSensitiveVisitFlag,
 } from './time-sensitive-visit.util'
+import { MAR_DUE_SELECT, marDueAt } from '../medications/mar-due-time.util'
 
 type TimelineJobLike = {
   id: string
@@ -185,9 +186,8 @@ export async function attachTimeSensitiveToTimelineJobs<T extends TimelineJobLik
       },
       select: {
         serviceUserMedicationId: true,
-        scheduledDateTime: true,
+        ...MAR_DUE_SELECT,
         actualDateTime: true,
-        timeGiven: true,
         status: true,
       },
     }),
@@ -249,7 +249,7 @@ export async function attachTimeSensitiveToTimelineJobs<T extends TimelineJobLik
       if (!schedule) continue
       const event = eventsByMed.get(med.id)
       const due =
-        event?.scheduledDateTime ??
+        (event ? marDueAt(event, timeZone) : null) ??
         (schedule.dueTime
           ? combineOperationalDateAndHm(day, schedule.dueTime, timeZone)
           : dueFallback)

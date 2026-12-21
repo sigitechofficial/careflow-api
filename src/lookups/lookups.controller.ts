@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Put, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -28,6 +28,7 @@ import { CreateEmergencyProtocolDto } from './dto/create-emergency-protocol.dto'
 import { UpdateEmergencyProtocolDto } from './dto/update-emergency-protocol.dto';
 import { CreateManualAuthorisationReasonDto } from './dto/create-manual-authorisation-reason.dto';
 import { UpdateManualAuthorisationReasonDto } from './dto/update-manual-authorisation-reason.dto';
+import { SetRotaBoardRolesDto } from './dto/set-rota-board-roles.dto';
 
 @ApiTags('Lookups')
 @ApiBearerAuth()
@@ -82,6 +83,13 @@ export class LookupsController {
   @Permissions('lookups.manage')
   async createSkillType(@Body() dto: CreateLookupNameDto) {
     return { data: await this.service.upsertSkillType(dto.name) };
+  }
+
+  @Put('employee-roles/rota-board')
+  @Permissions('lookups.manage')
+  @ApiOperation({ summary: 'Choose which roles are listed on the rota board' })
+  async setRotaBoardRoles(@Body() dto: SetRotaBoardRolesDto) {
+    return { data: await this.service.setRotaBoardRoles(dto.hiddenRoleIds) };
   }
 
   @Post('work-areas')
