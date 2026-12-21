@@ -163,6 +163,8 @@ import { PlatformCostsModule } from './platform-costs/platform-costs.module';
 import { MessageDeliveryModule } from './message-delivery/message-delivery.module';
 import { ServiceUserCommunicationNotesModule } from './service-user-communication-notes/service-user-communication-notes.module';
 import { JobsModule } from './jobs/jobs.module';
+import { MedicationCovertAgreementsModule } from './medication-covert-agreements/medication-covert-agreements.module';
+import { MedicationOrdersModule } from './medication-orders/medication-orders.module';
 
 @Module({
   imports: [
@@ -278,6 +280,8 @@ import { JobsModule } from './jobs/jobs.module';
     MedicationChartsModule,
     MedicationReportsModule,
     MedicationReviewsModule,
+    MedicationCovertAgreementsModule,
+    MedicationOrdersModule,
     MedicationStatusCodesModule,
     MedicationAdministrationRoundsModule,
     MedicationSupplyModule,

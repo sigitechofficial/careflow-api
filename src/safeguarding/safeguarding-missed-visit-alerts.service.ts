@@ -6,7 +6,7 @@ import { VisitAlertsService, VISIT_SUBJECT } from '../notifications/visit-alerts
 import { safeguardingMissedBody, safeguardingMissedTitle } from '../notifications/visit-alert-text.util';
 import { SAFEGUARDING_MISSED_VISIT_KIND } from '../notifications/notification-kinds';
 import { UsersService } from '../users/users.service';
-import { jobMeta, missedVisitReviewWhere, missedVisitSource } from './safeguarding.service';
+import { HOLDS_VISIT_WHERE, jobMeta, missedVisitReviewWhere, missedVisitSource } from './safeguarding.service';
 import { SYSTEM_ROLE, isSuperAdmin } from '../common/auth/system-roles';
 
 const MANAGE_PERMISSION = 'safeguarding.manage';
@@ -22,6 +22,9 @@ type Manager = { userId: string; assignedLocationIds: string[] | null };
  * confirmed missed in ECM, or its time passed with no check-in), once per visit, in-app.
  * Runs at the end of the ECM missed-visit scan (every 5 minutes).
  */
+/** The time passed and nobody has marked or confirmed the visit as missed. */
+const isUnconfirmed = (source: unknown) => source === 'NOT_CHECKED_IN' || source === 'NOT_ALLOCATED';
+
 @Injectable()
 export class SafeguardingMissedVisitAlertsService {
   private readonly logger = new Logger(SafeguardingMissedVisitAlertsService.name);
@@ -47,6 +50,7 @@ export class SafeguardingMissedVisitAlertsService {
         scheduledStartDateTime: true,
         metadata: true,
         ecmEvaluation: { select: { missedClassification: true } },
+        _count: { select: { allocations: { where: HOLDS_VISIT_WHERE } } },
         scheduleArea: { select: { locationId: true } },
         serviceUser: { select: { firstName: true, lastName: true, preferredName: true, locationId: true } },
       },
@@ -57,8 +61,8 @@ export class SafeguardingMissedVisitAlertsService {
         const m = jobMeta(j.metadata);
         if (m.safeguardingDecision) return false;
         if (!m.safeguardingAlertedAt) return true;
-        const source = missedVisitSource(j.status, j.ecmEvaluation?.missedClassification);
-        return m.safeguardingAlertedSource === 'NOT_CHECKED_IN' && source !== 'NOT_CHECKED_IN';
+        const source = missedVisitSource(j.status, j.ecmEvaluation?.missedClassification, j._count.allocations);
+        return isUnconfirmed(m.safeguardingAlertedSource) && !isUnconfirmed(source);
       })
       .slice(0, BATCH);
     if (pending.length === 0) return { alerted: 0, candidates: 0 };
@@ -71,7 +75,7 @@ export class SafeguardingMissedVisitAlertsService {
         .filter(m => m.assignedLocationIds === null || (branch !== null && m.assignedLocationIds.includes(branch)))
         .map(m => m.userId);
 
-      const source = missedVisitSource(job.status, job.ecmEvaluation?.missedClassification);
+      const source = missedVisitSource(job.status, job.ecmEvaluation?.missedClassification, job._count.allocations);
       if (recipients.length > 0 && this.visitAlerts) {
         const visit = await this.visitAlerts.loadVisit(job.id);
         const display = await this.visitAlerts.display();
@@ -81,7 +85,7 @@ export class SafeguardingMissedVisitAlertsService {
               recipientUserIds: recipients,
               type: NotificationType.SCHEDULE_UNALLOCATED_VISIT,
               module: NotificationModule.SCHEDULING,
-              severity: source === 'NOT_CHECKED_IN' ? NotificationSeverity.WARNING : NotificationSeverity.CRITICAL,
+              severity: isUnconfirmed(source) ? NotificationSeverity.WARNING : NotificationSeverity.CRITICAL,
               title: safeguardingMissedTitle(visit, source),
               message: safeguardingMissedBody(visit, display, source),
               recordType: 'ScheduledJob',

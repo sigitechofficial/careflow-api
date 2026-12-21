@@ -65,7 +65,7 @@ function allocationRow(opts: {
   };
 }
 
-function build(rows: Row[]) {
+function build(rows: Row[], policy?: 'ALLOW' | 'BLOCK') {
   const findMany = jest.fn<Promise<Row[]>, [Row]>().mockResolvedValue(rows);
   const generic = new Proxy(
     {},
@@ -92,6 +92,12 @@ function build(rows: Row[]) {
     {
       issueVisitRefsByScheduledVisitIds: jest.fn().mockResolvedValue(new Map()),
     } as never,
+    policy
+      ? ({
+          carerUnsyncedReminderMinutes: jest.fn().mockResolvedValue(30),
+          clockInWithEarlierOpenVisit: jest.fn().mockResolvedValue(policy),
+        } as never)
+      : undefined,
   );
   return { svc, findMany };
 }
@@ -168,5 +174,53 @@ describe('Home: open visit from an earlier day (RT2)', () => {
     });
     expect(data.visits).toHaveLength(1);
     expect(data.openVisitsFromEarlierDays).toHaveLength(1);
+  });
+
+  describe('clocking in to another visit while it is open (CLOCK_IN_WITH_EARLIER_OPEN_VISIT)', () => {
+    const old = (start: string, clockIn: string, jobId = 'old') =>
+      allocationRow({
+        jobId,
+        start,
+        jobStatus: ScheduledJobStatus.IN_PROGRESS,
+        visitStatus: ScheduledVisitStatus.STARTED,
+        clockIn,
+      });
+
+    it.each([
+      ['ALLOW', false],
+      ['BLOCK', true],
+    ] as const)('%s: the earlier visit is still shown; blocks = %s', async (policy, blocks) => {
+      const { svc } = build([old('2026-12-09T18:00:00Z', '2026-12-09T18:02:00Z')], policy);
+      const { data } = await svc.getHome('e1');
+      expect(data.activeVisit).toMatchObject({ jobId: 'old', alreadyClockedIn: true, blocksClockIn: blocks });
+      expect(data.openVisitsFromEarlierDays).toEqual([
+        expect.objectContaining({ jobId: 'old', blocksClockIn: blocks }),
+      ]);
+      expect(data.policies).toMatchObject({ clockInWithEarlierOpenVisit: policy });
+    });
+
+    it('a visit of the same day always blocks', async () => {
+      const { svc } = build([old('2026-12-10T08:00:00Z', '2026-12-10T08:01:00Z', 'today')], 'ALLOW');
+      const { data } = await svc.getHome('e1');
+      expect(data.activeVisit).toMatchObject({ jobId: 'today', blocksClockIn: true });
+    });
+
+    it('an overnight visit still in its planned time blocks, and comes before a forgotten one', async () => {
+      // 23:50 to 00:20, seen at 00:05 the next day.
+      jest.setSystemTime(new Date('2026-12-10T00:05:00Z'));
+      const { svc } = build(
+        [
+          old('2026-12-07T18:00:00Z', '2026-12-07T18:02:00Z', 'forgotten'),
+          old('2026-12-09T23:50:00Z', '2026-12-09T23:51:00Z', 'overnight'),
+        ],
+        'ALLOW',
+      );
+      const { data } = await svc.getHome('e1');
+      expect(data.activeVisit).toMatchObject({ jobId: 'overnight', blocksClockIn: true });
+      expect(data.openVisitsFromEarlierDays).toEqual([
+        expect.objectContaining({ jobId: 'forgotten', blocksClockIn: false }),
+        expect.objectContaining({ jobId: 'overnight', blocksClockIn: true }),
+      ]);
+    });
   });
 });

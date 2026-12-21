@@ -64,6 +64,13 @@ export class PolicyLibraryController {
     return this.service.forPolicy(policyId);
   }
 
+  @Get('for-incident-type/:key')
+  @Permissions('policies.read')
+  @ApiOperation({ summary: 'Ready-made policies for a type of incident that are not shown on those incidents yet' })
+  forIncidentType(@Param('key') key: string) {
+    return this.service.forIncidentCategory(key);
+  }
+
   @Post('apply-update/:policyId')
   @Permissions('policies.update')
   @ApiOperation({ summary: "Put the latest ready-made revision into the policy's draft (a new major version if none)" })

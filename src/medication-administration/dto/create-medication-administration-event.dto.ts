@@ -6,6 +6,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   MaxLength,
 } from 'class-validator';
 import { MedicationAdministrationStatus } from '@prisma/client';
@@ -37,7 +38,18 @@ export class CreateMedicationAdministrationEventDto {
   @IsBoolean()
   recordOnBehalfOfCarer?: boolean;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'The day the dose was due (YYYY-MM-DD, organisation time zone). Send with dueTime.' })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'dueDate must be YYYY-MM-DD' })
+  @IsDateString()
+  dueDate?: string;
+
+  @ApiPropertyOptional({ description: 'The clock time the dose was due (HH:mm, organisation time zone). Leave out when it has none.' })
+  @IsOptional()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'dueTime must be HH:mm' })
+  dueTime?: string;
+
+  @ApiPropertyOptional({ deprecated: true, description: 'Older office screens only: the clock time written as UTC. Use dueDate and dueTime.' })
   @IsOptional()
   @IsDateString()
   scheduledDateTime?: string;

@@ -35,6 +35,8 @@ export type SendMailInput = {
   attachments?: MailAttachment[];
   /** Leave out the MAIL_BCC copy (emails carrying a login or password-reset link). */
   skipBcc?: boolean;
+  /** Never write the text to the log in MAIL_MODE=log (emails carrying a sign-in code). */
+  secretBody?: boolean;
   /**
    * What kind of email this is (message-kinds.ts), so Administration › Message delivery can switch it off or limit
    * who gets it. Leave it out for "Other emails".
@@ -442,7 +444,7 @@ export class MailService {
       this.logger.log(
         `[MAIL log] to=${to}${bcc.length ? ` bcc=${bcc.join(', ')}` : ''} subject=${input.subject} attachments=${input.attachments?.length ?? 0}`,
       );
-      if (input.text) this.logger.debug(input.text.slice(0, 500));
+      if (input.text && !input.secretBody) this.logger.debug(input.text.slice(0, 500));
       return { messageId: `log-${Date.now()}`, mode: 'log' };
     }
 

@@ -20,7 +20,7 @@ async function capacity(
       weeks: [{ weekStart: '2026-11-02', minutes: 62 * 60, limitMinutes: 40 * 60, extraMinutes: 0 }],
     }),
   };
-  const service = new AllocationChecksService({} as never, {} as never, carerHours as never);
+  const service = new AllocationChecksService({} as never, {} as never, carerHours as never, {} as never);
   const out: AllocationWarning[] = [];
   await service.checkCapacity(
     {
@@ -119,7 +119,7 @@ describe('genderPreferenceMismatch', () => {
 describe('AllocationChecksService.checkHrStatus — HR profile status', () => {
   async function run(hr: { deploymentStatus: string; employeeLifecycleStatus: string; deletedAt: Date | null } | null) {
     const prisma = { employeeHRProfile: { findUnique: jest.fn().mockResolvedValue(hr) } };
-    const service = new AllocationChecksService(prisma as never, {} as never, {} as never);
+    const service = new AllocationChecksService(prisma as never, {} as never, {} as never, {} as never);
     const out: AllocationWarning[] = [];
     await service.checkHrStatus(
       {

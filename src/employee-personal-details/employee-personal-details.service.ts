@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { EmployeeBecameActive } from '../employees/employee-became-active';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import type { Express } from 'express';
 import { DataAccessType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -12,12 +13,15 @@ import {
   assertNoOtherEmployeeWithEmail,
   normaliseEmployeeEmail,
 } from '../common/email/account-email.util';
+import { EmployeeMinimumAgeService } from './employee-minimum-age.service';
 
 @Injectable()
 export class EmployeePersonalDetailsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    private readonly minimumAge: EmployeeMinimumAgeService,
+    @Optional() private readonly becameActive?: EmployeeBecameActive,
   ) {}
 
   async get(employeeId: string, audit?: RequestAuditMeta & { actorUserId?: string }) {
@@ -79,7 +83,8 @@ export class EmployeePersonalDetailsService {
     const exists = await this.prisma.employee.findFirst({ where: { id: employeeId, deletedAt: null } });
     if (!exists) throw new NotFoundException('Employee not found');
 
-    return this.prisma.$transaction(async (tx) => {
+    let statusBefore: string | null = null;
+    const result = await this.prisma.$transaction(async (tx) => {
       // U-1: an employee email is theirs alone, whatever the case it was typed in.
       await assertNoOtherEmployeeWithEmail(
         tx,
@@ -87,6 +92,8 @@ export class EmployeePersonalDetailsService {
         employeeId,
       );
       const before = await tx.employeePersonalDetail.findUnique({ where: { employeeId } });
+      await this.minimumAge.assertOldEnough(dto.dateOfBirth, before?.dateOfBirth ?? null);
+      statusBefore = before?.statusId ?? null;
       const fields = this.buildPersonalDetailFields(dto);
       fields.updatedById = userId;
       const pd = await tx.employeePersonalDetail.upsert({
@@ -140,6 +147,8 @@ export class EmployeePersonalDetailsService {
       });
       return { message: 'Personal details updated', data: pd };
     });
+    await this.becameActive?.afterStatusChange(employeeId, statusBefore, result.data.statusId);
+    return result;
   }
 
   /** Persists `photoUrl` after multer has written the file under `/uploads/employees/photos/`. */

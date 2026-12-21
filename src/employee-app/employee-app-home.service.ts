@@ -200,6 +200,10 @@ export class EmployeeAppHomeService {
     ]);
 
     const now = new Date();
+    const clockInWithEarlierOpenVisit = this.carePolicies
+      ? await this.carePolicies.clockInWithEarlierOpenVisit()
+      : 'ALLOW';
+    const earlierOpenVisitBlocks = clockInWithEarlierOpenVisit === 'BLOCK';
     const allRows = allocations.map((allocation) => {
       const job = allocation.scheduledJob;
       const primaryVisit = job.visits[0] ?? null;
@@ -320,6 +324,13 @@ export class EmployeeAppHomeService {
         isOvernight,
         // RT2: still clocked in to a visit from an earlier day.
         carriedOver: job.scheduledStartDateTime.getTime() < start.getTime(),
+        // Clock out of this visit before clocking in to another. An earlier day's visit that should
+        // have ended follows CLOCK_IN_WITH_EARLIER_OPEN_VISIT; one still in its planned time
+        // (overnight) always blocks, like a visit of the same day.
+        blocksClockIn:
+          job.scheduledStartDateTime.getTime() >= start.getTime() ||
+          endAt.getTime() > now.getTime() ||
+          earlierOpenVisitBlocks,
         openSinceIso: (allocation.actualStartDateTime ?? primaryVisit?.actualStartDateTime ?? null)?.toISOString() ?? null,
         openSinceLabel: (() => {
           const since = allocation.actualStartDateTime ?? primaryVisit?.actualStartDateTime ?? null;
@@ -399,7 +410,10 @@ export class EmployeeAppHomeService {
     });
 
     const activeRow =
-      visitRows.find((v) => v.status === 'in_progress') ?? carriedRows[0] ?? null;
+      visitRows.find((v) => v.status === 'in_progress') ??
+      carriedRows.find((v) => v.blocksClockIn) ??
+      carriedRows[0] ??
+      null;
     const activeVisit = activeRow ? buildActiveVisit(activeRow) : null;
 
     const totalMinutes = visitRows
@@ -433,7 +447,7 @@ export class EmployeeAppHomeService {
       data: buildEmployeeAppHomeData({
         date,
         organisationTimezone: timeZone,
-        policies: { carerUnsyncedReminderMinutes },
+        policies: { carerUnsyncedReminderMinutes, clockInWithEarlierOpenVisit },
         activeVisit,
         openVisitsFromEarlierDays: carriedRows.map((r) => ({
           jobId: r.jobId,
@@ -443,6 +457,7 @@ export class EmployeeAppHomeService {
           visitType: r.visitTypeLong,
           scheduledStartIso: r.scheduledStartIso,
           openSince: r.openSinceIso,
+          blocksClockIn: r.blocksClockIn,
           message: `You are still clocked in to ${r.clientName}${r.openSinceLabel ? ` since ${r.openSinceLabel}` : ''}. Clock out of that visit.`,
         })),
         visits,
@@ -669,6 +684,7 @@ type VisitRow = {
   isOvernight: boolean;
   /** RT2: still clocked in to a visit from an earlier day. */
   carriedOver: boolean;
+  blocksClockIn: boolean;
   openSinceIso: string | null;
   openSinceLabel: string | null;
 };
@@ -734,6 +750,8 @@ function buildActiveVisit(row: VisitRow) {
     tasksDone: row.tasksDone ?? 0,
     tasksTotal: row.tasksTotal ?? 0,
     alreadyClockedIn: row.alreadyClockedIn,
+    /** False: the carer may clock in to another visit while this one is still open. */
+    blocksClockIn: row.blocksClockIn,
     identityConfirmed: row.identityConfirmed,
     primaryAction: {
       id: 'resume',
@@ -842,7 +860,10 @@ export function buildEmployeeAppHomeData(input: {
   visits: Array<Record<string, unknown>>;
   endOfShift: Record<string, unknown>;
   /** RC14 organisation rules the app applies on the phone. */
-  policies?: { carerUnsyncedReminderMinutes: number | null };
+  policies?: {
+    carerUnsyncedReminderMinutes: number | null;
+    clockInWithEarlierOpenVisit?: 'ALLOW' | 'BLOCK';
+  };
 }) {
   return {
     date: input.date,

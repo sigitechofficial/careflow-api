@@ -10,6 +10,7 @@ function job(overrides: Record<string, unknown> = {}) {
     scheduledStartDateTime: new Date('2026-12-01T08:00:00Z'),
     metadata: { missedReasonLabel: 'Carer did not attend' },
     ecmEvaluation: null,
+    _count: { allocations: 1 },
     scheduleArea: null,
     serviceUser: { firstName: 'Ann', lastName: 'Lee', preferredName: null, locationId: 'loc-a' },
     ...overrides,
@@ -112,6 +113,22 @@ describe('SafeguardingMissedVisitAlertsService', () => {
     expect(call.severity).toBe('WARNING');
     expect(call.title).toBe('Visit not checked in: safeguarding decision needed — Ann Lee');
     expect(call.message).toContain('The planned time has passed with no check-in.');
+  });
+
+  it('a visit with no carer is reported as not covered, and replaced once it is marked missed (SG-4)', async () => {
+    prisma.scheduledJob.findMany.mockResolvedValue([job({ status: 'UNALLOCATED', metadata: {}, _count: { allocations: 0 } })]);
+    await service.alertNewMissedVisits(NOW);
+    const call = notifications.notifyUsers.mock.calls[0][0];
+    expect(call.severity).toBe('WARNING');
+    expect(call.title).toBe('Visit not covered: safeguarding decision needed — Ann Lee');
+    expect(prisma.scheduledJob.update.mock.calls[0][0].data.metadata.safeguardingAlertedSource).toBe('NOT_ALLOCATED');
+
+    const metadata = { safeguardingAlertedAt: '2026-12-01T09:00:00Z', safeguardingAlertedSource: 'NOT_ALLOCATED' };
+    // A carer put on it afterwards does not alert again; marking it missed does.
+    prisma.scheduledJob.findMany.mockResolvedValue([job({ status: 'ALLOCATED', metadata })]);
+    await expect(service.alertNewMissedVisits(NOW)).resolves.toEqual({ alerted: 0, candidates: 0 });
+    prisma.scheduledJob.findMany.mockResolvedValue([job({ status: 'MISSED', metadata, _count: { allocations: 0 } })]);
+    await expect(service.alertNewMissedVisits(NOW)).resolves.toEqual({ alerted: 1, candidates: 1 });
   });
 
   it('replaces a "no check-in" alert when the visit is later confirmed missed', async () => {

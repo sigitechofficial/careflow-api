@@ -8,6 +8,11 @@ import {
   pickBestRequirementsPerType,
   type EmploymentDims,
 } from './compliance-requirement.matcher';
+import {
+  newEmployeeItemGap,
+  ruleCoversItem,
+  type NewEmployeeComplianceRule,
+} from './new-employee-compliance';
 
 export const COMPLIANCE_ALLOCATION_MODES = ['WARN', 'BLOCK'] as const;
 export type ComplianceAllocationMode = (typeof COMPLIANCE_ALLOCATION_MODES)[number];
@@ -82,6 +87,8 @@ export type ComplianceAllocationResult = {
   warningIssues: ComplianceAllocationIssue[];
   attentionCount: number;
   blocksAllocation: boolean;
+  /** Held back as a new employee whose compliance isn't complete (General settings › Employee). */
+  newEmployee?: boolean;
 };
 
 export const EMPTY_COMPLIANCE_ALLOCATION_RESULT: ComplianceAllocationResult = {
@@ -189,6 +196,8 @@ export function evaluateEmployeeAllocationCompliance(input: {
   records: ComplianceRecordForAllocation[];
   learning?: LearningRowForAllocation[];
   today?: Date;
+  /** Set only for an employee the new-employee rule covers. */
+  newEmployee?: { rule: NewEmployeeComplianceRule; visaTypeId: string | null } | null;
 }): ComplianceAllocationResult {
   const result: ComplianceAllocationResult = {
     blockingIssues: [],
@@ -200,8 +209,28 @@ export function evaluateEmployeeAllocationCompliance(input: {
   const dims = input.dims ?? EMPTY_DIMS;
   const best = pickBestRequirementsPerType(input.requirements, dims);
 
+  const newRule = input.newEmployee?.rule ?? null;
+  if (newRule) {
+    // What they need isn't known yet, so it can't be complete.
+    const unknown =
+      newRule.requiredBy === 'CITIZENSHIP'
+        ? !input.newEmployee?.visaTypeId && 'immigration status not filled in'
+        : !dims.roleId && !dims.workAreaId && 'role and work area not filled in';
+    if (unknown) {
+      result.newEmployee = true;
+      result.blockingIssues.push({
+        source: 'EMPLOYEE_COMPLIANCE',
+        status: EmployeeComplianceStatus.MISSING,
+        label: unknown,
+      });
+    }
+  }
+
   for (const [typeId, req] of best) {
-    if (!req.blocksAllocation) continue;
+    const heldAsNew = Boolean(
+      newRule && (req.isMandatory || req.blocksAllocation) && ruleCoversItem(newRule, req.complianceTypeCode),
+    );
+    if (!req.blocksAllocation && !heldAsNew) continue;
 
     const record =
       input.records.find((row) => row.complianceTypeId === typeId) ??
@@ -218,6 +247,19 @@ export function evaluateEmployeeAllocationCompliance(input: {
           input.today,
         )
       : EmployeeComplianceStatus.MISSING;
+
+    const gap = heldAsNew && newRule ? newEmployeeItemGap(status, newRule.approval) : null;
+    if (gap) {
+      const name = (record?.type?.name ?? req.complianceTypeName)?.trim();
+      result.newEmployee = true;
+      result.blockingIssues.push({
+        source: 'EMPLOYEE_COMPLIANCE',
+        status,
+        label: name ? `${name} (${gap})` : gap,
+      });
+      continue;
+    }
+    if (!req.blocksAllocation) continue;
 
     const kind = classifyEmployeeComplianceForAllocation(
       status,
@@ -262,7 +304,9 @@ export function formatComplianceAllocationMessages(result: ComplianceAllocationR
   return {
     block:
       result.blockingIssues.length > 0
-        ? `Cannot allocate: ${formatIssueList(result.blockingIssues)}`
+        ? result.newEmployee
+          ? `Cannot allocate: new employee whose compliance isn’t complete: ${formatIssueList(result.blockingIssues)}`
+          : `Cannot allocate: ${formatIssueList(result.blockingIssues)}`
         : null,
     warn:
       result.warningIssues.length > 0

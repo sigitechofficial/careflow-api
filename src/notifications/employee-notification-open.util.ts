@@ -56,6 +56,8 @@ export function employeeNotificationOpen(
       return { screen: 'SURVEY', id: pick('token') };
     case 'SUPERVISION_DUE':
       return { screen: 'SUPERVISION', id: pick('reviewTypeId') };
+    case 'COMPLIANCE_APPROVED':
+    case 'COMPLIANCE_REJECTED':
     case 'COMPLIANCE_EXPIRED':
     case 'COMPLIANCE_EXPIRING':
       return { screen: 'COMPLIANCE', id: pick('employeeComplianceId') };

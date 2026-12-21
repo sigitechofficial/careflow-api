@@ -50,6 +50,13 @@ export class ServiceUserCalendarController {
     return this.service.getCalendarView(serviceUserId, query, user.id, getRequestAuditMeta(req));
   }
 
+  @Get('notify-options')
+  @Permissions('service_users.calendar.read')
+  @ApiOperation({ summary: 'Who "Notify" on an event reaches for this person, and where (website, Care app)' })
+  getNotifyOptions(@CurrentUser() user: RequestUser, @Param('id') serviceUserId: string) {
+    return this.service.getNotifyOptions(serviceUserId, user.id);
+  }
+
   @Get('events')
   @Permissions('service_users.calendar.read')
   @ApiOperation({ summary: 'List calendar events for a service user' })

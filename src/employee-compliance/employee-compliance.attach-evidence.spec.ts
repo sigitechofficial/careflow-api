@@ -54,6 +54,18 @@ describe('EmployeeComplianceService.attachEvidence', () => {
     expect(current()!.status).toBe('PENDING_REVIEW');
   });
 
+  it('a new file after a rejection goes back to be checked, with or without dates', async () => {
+    const { service, current } = setup({ submittedAt: new Date('2026-01-01'), rejectedAt: new Date('2026-01-02'), rejectedById: 'u9', rejectionReason: 'Blurred' });
+    await service.attachEvidence({ userId: null, employeeId: 'e1', complianceTypeId: 'dl', file, source: 'employee_document', sourceId: 'd1' });
+    expect(current()).toMatchObject({ status: 'PENDING_REVIEW', rejectedAt: null, rejectedById: null, rejectionReason: null });
+  });
+
+  it('a new file without dates keeps an approval standing', async () => {
+    const { service, current } = setup({ verifiedAt: new Date('2026-01-01'), expiryDate: new Date('2099-01-01') });
+    await service.attachEvidence({ userId: null, employeeId: 'e1', complianceTypeId: 'dl', file, source: 'employee_document', sourceId: 'd1' });
+    expect(current()!.status).toBe('VALID');
+  });
+
   it('newer evidence updates the dates and needs checking again', async () => {
     const { service, current } = setup({ expiryDate: new Date('2026-01-01'), verifiedAt: new Date('2025-01-01') });
     await service.attachEvidence({

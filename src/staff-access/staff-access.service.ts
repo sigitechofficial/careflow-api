@@ -15,6 +15,7 @@ import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AuditModule } from '../audit-logs/enums/audit-module.enum';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
 import { endAllSignInSessions } from '../auth/sign-in-sessions/sign-in-sessions.service';
+import { afterOfficePasswordSet } from '../auth/sign-in-lock/sign-in-protection.util';
 import type { RequestUser } from '../common/decorators/current-user.decorator';
 import type { RequestAuditMeta } from '../common/utils/request-audit-meta.util';
 import { maxRolePrivilege } from '../common/org-scope/org-scope.types';
@@ -478,6 +479,7 @@ export class StaffAccessService {
     if (ids.userId) {
       await tx.user.update({ where: { id: ids.userId }, data: { passwordHash: hash, passwordSetAt: now, refreshTokenHash: null, updatedById: actorId } });
       await endAllSignInSessions(tx, 'USER', ids.userId, 'PASSWORD_CHANGED');
+      await afterOfficePasswordSet(tx, ids.userId);
     }
     if (ids.portalId) {
       await tx.employeePortalAccount.update({

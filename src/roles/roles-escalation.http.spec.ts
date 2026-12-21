@@ -18,6 +18,7 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { HttpExceptionFilter } from '../common/filters/http-exception.filter';
 import { AuditAction } from '../audit-logs/enums/audit-action.enum';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 
 type Role = { id: string; name: string; systemKey: string | null; isActive: boolean; deletedAt: null; description: string | null; perms: string[] };
 type User = { id: string; email: string; isActive: boolean; deletedAt: null; roleIds: string[]; locationIds: string[]; firstName: null; lastName: null };
@@ -167,6 +168,7 @@ describe('QA-V4-001 role escalation over HTTP', () => {
         UsersService,
         { provide: PrismaService, useValue: s.prisma },
         { provide: AuditLogsService, useValue: audit },
+        { provide: CarePolicyService, useValue: { value: jest.fn(async () => 'WARN') } },
         { provide: PermissionsGuard, useFactory: (r: Reflector) => new PermissionsGuard(r), inject: [Reflector] },
       ],
     })

@@ -487,6 +487,8 @@ async function publishFirstVersion(service: PoliciesService, id: string) {
   return service.publish(admin, id, { changeSummary: 'Initial publication' });
 }
 
+const DEATH_INCIDENT = '00000000-0000-4000-8000-0000000000a1';
+
 describe('PoliciesService', () => {
   describe('CRUD', () => {
     it('creates a document and initial 1.0 DRAFT version', async () => {
@@ -1249,6 +1251,42 @@ describe('PoliciesService', () => {
           ],
         }),
       ).rejects.toThrow(BadRequestException);
+    });
+
+    it('shows a policy linked to deaths first on a death incident and not on other incidents (I-3)', async () => {
+      const { service, prisma } = createService();
+      const db = prisma as unknown as { incident: { findFirst: jest.Mock }; incidentCategory: { findFirst: jest.Mock } };
+      db.incidentCategory = { findFirst: jest.fn(async ({ where }: any) => (where.key === 'DEATH' ? { id: 'cat-death' } : null)) };
+      db.incident.findFirst = jest.fn(async ({ where }: any) => ({
+        id: where.id,
+        category: { key: where.id === DEATH_INCIDENT ? 'DEATH' : 'ACCIDENT' },
+      }));
+      const whole = { moduleType: PolicyLinkModuleType.INCIDENT, scope: PolicyLinkScope.MODULE };
+      const general = await service.create(admin, { ...createDto, title: 'A general policy', reference: 'POL-GEN', links: [whole] });
+      const death = await service.create(admin, {
+        ...createDto,
+        title: 'End of Life Care Policy',
+        reference: 'POL-EOL',
+        links: [{ moduleType: PolicyLinkModuleType.INCIDENT, scope: PolicyLinkScope.SECTION, sectionKey: 'DEATH', label: 'Death' }],
+      });
+      await publishFirstVersion(service, general.id);
+      await publishFirstVersion(service, death.id);
+
+      const on = async (recordId?: string) =>
+        (await service.listApplicable(admin, { moduleType: PolicyLinkModuleType.INCIDENT, recordId, page: 1, limit: 20 })).data.map(
+          (r) => r.id,
+        );
+      expect(await on(DEATH_INCIDENT)).toEqual([death.id, general.id]);
+      expect(await on('00000000-0000-4000-8000-0000000000a2')).toEqual([general.id]);
+      expect(await on()).toEqual([general.id]);
+
+      await expect(
+        service.create(admin, {
+          ...createDto,
+          reference: 'POL-UNKNOWN-TYPE',
+          links: [{ moduleType: PolicyLinkModuleType.INCIDENT, scope: PolicyLinkScope.SECTION, sectionKey: 'NOPE' }],
+        }),
+      ).rejects.toThrow('Incident type not found');
     });
 
     it('rejects unsupported module/scope combinations', async () => {

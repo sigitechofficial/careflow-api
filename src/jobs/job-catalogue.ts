@@ -29,6 +29,8 @@ export const JOB_NAMES = [
   'sos-escalation',
   'office-alert-digest',
   'care-chart-checks',
+  'tomorrow-schedule-email',
+  'service-user-archive',
 ] as const;
 
 export type JobName = (typeof JOB_NAMES)[number];
@@ -318,7 +320,7 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     name: 'office-reminders',
     label: 'Office reminders',
     description:
-      'Client calendar reminders at their reminder time; "visit has no carer" before unallocated visits; CQC notifications coming due or overdue; hourly, out-of-hours periods with nobody on call. Each once, and resolved when no longer true.',
+      'Client calendar reminders at their reminder time; "visit has no carer" before unallocated visits; CQC notifications coming due or overdue; overdue incident actions (when switched on); hourly, out-of-hours periods with nobody on call. Each once, and resolved when no longer true.',
     trigger: 'function',
     schedule: { cron: '*/5 * * * *', human: 'Every 5 minutes' },
     expectedIntervalMinutes: 5,
@@ -357,6 +359,28 @@ export const JOB_CATALOGUE: readonly JobDefinition[] = [
     expectedIntervalMinutes: 60,
     period: { kind: 'minutes', minutes: 60 },
     retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'tomorrow-schedule-email',
+    label: 'Tomorrow’s visits by email',
+    description:
+      'Hourly check; at 18:00 (organisation time) emails each carer their visits for the next day, when “Email carers tomorrow’s visits” is on in General settings (SET-2).',
+    trigger: 'function',
+    schedule: { cron: '55 * * * *', human: 'Hourly at :55 (sends in the 18:00 hour, organisation time)' },
+    expectedIntervalMinutes: 60,
+    period: { kind: 'minutes', minutes: 60 },
+    retentionDays: MINUTE_JOB_RETENTION_DAYS,
+  },
+  {
+    name: 'service-user-archive',
+    label: 'Archive people who have left care',
+    description:
+      'Archives people who left care the number of months ago set in General settings (never deletes), and reminds the Privacy Officer of records to review. Does nothing until switched on.',
+    trigger: 'function',
+    schedule: { cron: '15 1 * * *', human: 'Daily at 01:15 UTC' },
+    expectedIntervalMinutes: 1440,
+    period: { kind: 'utc-date' },
+    retentionDays: DAILY_JOB_RETENTION_DAYS,
   },
 ];
 

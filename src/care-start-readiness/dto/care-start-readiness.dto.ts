@@ -1,5 +1,6 @@
-import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsDateString, IsInt, IsObject, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsBoolean, IsDateString, IsIn, IsInt, IsObject, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { CARE_START_ANSWER_TOPICS, type CareStartAnswerTopic } from '../care-start-record-checks';
 
 /** PUT /settings/care-start-readiness (gates are checked against the gate list in the service). */
 export class UpdateCareStartReadinessPolicyDto {
@@ -49,6 +50,22 @@ export class RecordCareAgreementDto {
   @IsOptional()
   @IsBoolean()
   clear?: boolean;
+}
+
+export class RecordCareStartAnswerDto {
+  @ApiProperty({ enum: CARE_START_ANSWER_TOPICS })
+  @IsIn(CARE_START_ANSWER_TOPICS)
+  topic!: CareStartAnswerTopic;
+
+  @ApiProperty()
+  @IsBoolean()
+  answer!: boolean;
+
+  @ApiPropertyOptional({ description: 'What applies and who agreed it (needed when the answer is yes)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  details?: string;
 }
 
 export class RevokeCareStartOverrideDto {

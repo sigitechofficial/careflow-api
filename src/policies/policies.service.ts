@@ -68,6 +68,7 @@ import {
   isIncompleteLinkRow,
   locationAclAllows,
   policyIsVisible,
+  policyLinkIsSpecific,
   type PolicyApplicabilityRow,
   type PolicyAudienceRow,
   type PolicyLinkQuery,
@@ -636,10 +637,27 @@ export class PoliciesService {
       if (submission) linkQuery.formTemplateId = submission.templateId;
     }
 
+    // The incident's type decides which policies apply: a death shows the policies linked to deaths (I-3).
+    if (query.moduleType === PolicyLinkModuleType.INCIDENT) {
+      const incident = await this.prisma.incident.findFirst({
+        where: { id: query.recordId, deletedAt: null },
+        select: { category: { select: { key: true } } },
+      });
+      if (incident?.category) linkQuery.sectionKey = incident.category.key;
+    }
+
     return linkQuery;
   }
 
   private async assertLinkTargetExists(link: PolicyLinkRow) {
+    if (link.moduleType === PolicyLinkModuleType.INCIDENT && link.scope === PolicyLinkScope.SECTION) {
+      const category = await this.prisma.incidentCategory.findFirst({
+        where: { key: link.sectionKey ?? '', deletedAt: null },
+        select: { id: true },
+      });
+      if (!category) throw new BadRequestException('Incident type not found');
+      return;
+    }
     if (!link.recordId) return;
     if (link.scope === PolicyLinkScope.MODULE) return;
 
@@ -965,6 +983,12 @@ export class PoliciesService {
           requireServiceContext: true,
         });
       })
+      // Policies for this exact type or record before the general ones; each group stays in title order.
+      .map((entry) => ({
+        ...entry,
+        specific: policyLinkIsSpecific(entry.version ? this.targetingRows(entry.version).links : [], linkQuery),
+      }))
+      .sort((a, b) => Number(b.specific) - Number(a.specific))
       .map(({ row, version }) => this.mapDocument(row, version ? this.mapVersion(version) : null));
 
     return {

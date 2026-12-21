@@ -68,6 +68,9 @@ import {
 } from './pre-assessment-settings.util';
 import { parseOrganisationAlertsSettings } from './alerts-settings.util';
 import { parseOrganisationCriticalInformationSettings } from './critical-information-settings.util';
+import { MailService } from '../mail/mail.service';
+import { canEncryptFields } from '../common/utils/field-encryption.util';
+import { parseOrganisationSignInSecuritySettings } from './sign-in-security-settings.util';
 import { parseOrganisationAppSettings } from './app-settings.util';
 import { parseOrganisationPrivacySettings } from './privacy-settings.util';
 import {
@@ -113,6 +116,7 @@ type SettingsRow = {
   id: string;
   handoverReportLastHours: number;
   incidentCandourOverdueDays: number | null;
+  archiveServiceUsersEnabled: boolean;
   archiveServiceUserAfterMonths: number;
   timeDisplayFormat: string;
   dateDisplayFormat: string;
@@ -123,6 +127,7 @@ type SettingsRow = {
   allowMultipleRoles: boolean;
   allowWeekendDaysInHoliday: boolean;
   mandateComplianceForNewEmployees: boolean;
+  mandateComplianceForNewEmployeesFrom: Date | null;
   defaultHolidaysUnit: string;
   salaryCalculationBasis: string;
   multiCarerFunderChargeMode: string;
@@ -161,6 +166,8 @@ type SettingsRow = {
   domGeofenceDistanceMeters: number;
   domWorkPatternCycles: number;
   domShowAllEmployeesAcrossZones: boolean;
+  carerPickerOrder: string;
+  domLateVisitZoneAlertsEnabled: boolean;
   domEmailTomorrowsSchedule: boolean;
   domAppShowHoursBefore: number;
   domRestrictJobOutsideGeofence: boolean;
@@ -196,8 +203,6 @@ type SettingsRow = {
   domLateVisitAlertEmail: boolean;
   domLateVisitAlertText: boolean;
   domLateVisitAlertNotification: boolean;
-  domTextAlertsSentThisMonth: number;
-  domTextAlertsSentLastMonth: number;
   domLateVisitZoneAlerts: unknown;
   domCareShiftDefinitions: unknown;
   domCareAllocationRules: unknown;
@@ -206,6 +211,8 @@ type SettingsRow = {
   reviewSettings: unknown;
   incidentDetailsEditableMinutes: number;
   incidentDisplayHours: number;
+  incidentEditLimitEnabled: boolean;
+  incidentDisplayLimitEnabled: boolean;
   incidentDefaultStatus: string;
   incidentTypeSettings: unknown;
   incidentSeveritySettings: unknown;
@@ -254,6 +261,14 @@ type SettingsRow = {
   appSettingMaxDevicesCareApp: number;
   officeMultipleDeviceLogin: boolean;
   officeMaxDevices: number;
+  signInLockEnabled: boolean;
+  signInLockAfterAttempts: number;
+  signInLockMinutes: number;
+  signInLockEmailPerson: boolean;
+  twoStepMode: string;
+  twoStepEmailCodes: boolean;
+  twoStepTrustedDeviceDays: number;
+  privacyNonActiveReviewEnabled: boolean;
   privacyNonActiveServiceUserDays: number;
   privacyNotifyInternalMessage: boolean;
   privacyNotifyEmail: boolean;
@@ -261,6 +276,17 @@ type SettingsRow = {
   employeeVisaTypes: unknown;
   updatedAt: Date;
 };
+
+/** SEC-1: General settings › Sign-in security. Changing them needs the General settings permission itself. */
+const SIGN_IN_SECURITY_COLUMNS = [
+  'signInLockEnabled',
+  'signInLockAfterAttempts',
+  'signInLockMinutes',
+  'signInLockEmailPerson',
+  'twoStepMode',
+  'twoStepEmailCodes',
+  'twoStepTrustedDeviceDays',
+] as const satisfies readonly (keyof SettingsRow)[];
 
 /**
  * SET-2: settings that decide who can sign in or see what. Every change is audited (old and new values), so the
@@ -280,11 +306,32 @@ const ACCESS_AUDITED_COLUMNS = [
   'preventCarerWebLogin',
   'restrictCarerToAllocatedServiceUsers',
   'carerPeopleLookaheadDays',
+  'domFutureVisitsDays',
+  'domShowAllEmployeesAcrossZones',
   'criticalLockdownWebAccess',
   'criticalLockdownCareAppAccess',
   'criticalLockdownWebRoles',
   'appSettingPinCodeRequired',
   'appSettingFingerprintLoginCareApp',
+  'alertActionsOverdueEnabled',
+  'alertActionsOverdueMinutes',
+  'incidentEditLimitEnabled',
+  'incidentDetailsEditableMinutes',
+  'incidentDisplayLimitEnabled',
+  'incidentDisplayHours',
+  'mandateComplianceForNewEmployees',
+  'complianceRequiredBy',
+  'complianceApprovalForNewEmployee',
+  'defaultCarerStatus',
+  'sendEmailWhenEmployeeActive',
+  'allowMultipleRoles',
+  'archiveServiceUsersEnabled',
+  'archiveServiceUserAfterMonths',
+  'privacyNonActiveReviewEnabled',
+  'privacyNonActiveServiceUserDays',
+  'privacyNotifyInternalMessage',
+  'privacyNotifyEmail',
+  ...SIGN_IN_SECURITY_COLUMNS,
 ] as const satisfies readonly (keyof SettingsRow)[];
 
 /** The access settings that differ between two rows, as old and new values. */
@@ -313,6 +360,7 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     id: row.id,
     handoverReportLastHours: row.handoverReportLastHours,
     incidentCandourOverdueDays: row.incidentCandourOverdueDays,
+    archiveServiceUsersEnabled: row.archiveServiceUsersEnabled,
     archiveServiceUserAfterMonths: row.archiveServiceUserAfterMonths,
     timeDisplayFormat: row.timeDisplayFormat,
     dateDisplayFormat: row.dateDisplayFormat,
@@ -326,6 +374,8 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     allowMultipleRoles: row.allowMultipleRoles,
     allowWeekendDaysInHoliday: row.allowWeekendDaysInHoliday,
     mandateComplianceForNewEmployees: row.mandateComplianceForNewEmployees,
+    /** Employees added from this moment are held to it (null while it is off). */
+    mandateComplianceForNewEmployeesFrom: row.mandateComplianceForNewEmployeesFrom?.toISOString() ?? null,
     defaultHolidaysUnit: row.defaultHolidaysUnit,
     salaryCalculationBasis: row.salaryCalculationBasis,
     multiCarerFunderChargeMode: row.multiCarerFunderChargeMode,
@@ -371,6 +421,8 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     domGeofenceDistanceMeters: row.domGeofenceDistanceMeters,
     domWorkPatternCycles: row.domWorkPatternCycles,
     domShowAllEmployeesAcrossZones: row.domShowAllEmployeesAcrossZones,
+    carerPickerOrder: row.carerPickerOrder,
+    domLateVisitZoneAlertsEnabled: row.domLateVisitZoneAlertsEnabled,
     domEmailTomorrowsSchedule: row.domEmailTomorrowsSchedule,
     domAppShowHoursBefore: row.domAppShowHoursBefore,
     domRestrictJobOutsideGeofence: row.domRestrictJobOutsideGeofence,
@@ -406,8 +458,6 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     domLateVisitAlertEmail: row.domLateVisitAlertEmail,
     domLateVisitAlertText: row.domLateVisitAlertText,
     domLateVisitAlertNotification: row.domLateVisitAlertNotification,
-    domTextAlertsSentThisMonth: row.domTextAlertsSentThisMonth,
-    domTextAlertsSentLastMonth: row.domTextAlertsSentLastMonth,
     domLateVisitZoneAlerts: parseDomLateVisitZoneAlerts(
       row.domLateVisitZoneAlerts as Parameters<typeof parseDomLateVisitZoneAlerts>[0],
       lateVisitBranches,
@@ -427,6 +477,8 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     reviewSettings: parseReviewSettings(row.reviewSettings as Parameters<typeof parseReviewSettings>[0]),
     incidentDetailsEditableMinutes: row.incidentDetailsEditableMinutes,
     incidentDisplayHours: row.incidentDisplayHours,
+    incidentEditLimitEnabled: row.incidentEditLimitEnabled,
+    incidentDisplayLimitEnabled: row.incidentDisplayLimitEnabled,
     incidentDefaultStatus: parseIncidentDefaultStatus(row.incidentDefaultStatus),
     incidentDefaultStatusLabel: incidentStatusLabel(parseIncidentDefaultStatus(row.incidentDefaultStatus)),
     incidentTypeSettings: parseIncidentTypeSettings(
@@ -444,6 +496,7 @@ function mapRow(row: SettingsRow, lateVisitBranches?: DomLateVisitBranch[]) {
     criticalInformationSettings: parseOrganisationCriticalInformationSettings(row),
     appSettings: parseOrganisationAppSettings(row),
     privacySettings: parseOrganisationPrivacySettings(row),
+    signInSecuritySettings: parseOrganisationSignInSecuritySettings(row),
     employeeVisaTypes: parseEmployeeVisaTypes(row.employeeVisaTypes),
     /** SET-2: LIVE or COMING_SOON per column; the office screens disable Coming soon controls. */
     fieldStatus: generalSettingsFieldStatus(),
@@ -468,6 +521,7 @@ function buildUpdateData(
 
   set('handoverReportLastHours', dto.handoverReportLastHours);
   set('incidentCandourOverdueDays', dto.incidentCandourOverdueDays);
+  set('archiveServiceUsersEnabled', dto.archiveServiceUsersEnabled);
   set('archiveServiceUserAfterMonths', dto.archiveServiceUserAfterMonths);
   set('timeDisplayFormat', dto.timeDisplayFormat);
   set('dateDisplayFormat', dto.dateDisplayFormat);
@@ -528,6 +582,8 @@ function buildUpdateData(
   set('domGeofenceDistanceMeters', dto.domGeofenceDistanceMeters);
   set('domWorkPatternCycles', dto.domWorkPatternCycles);
   set('domShowAllEmployeesAcrossZones', dto.domShowAllEmployeesAcrossZones);
+  set('carerPickerOrder', dto.carerPickerOrder);
+  set('domLateVisitZoneAlertsEnabled', dto.domLateVisitZoneAlertsEnabled);
   set('domEmailTomorrowsSchedule', dto.domEmailTomorrowsSchedule);
   set('domAppShowHoursBefore', dto.domAppShowHoursBefore);
   set('domRestrictJobOutsideGeofence', dto.domRestrictJobOutsideGeofence);
@@ -593,6 +649,8 @@ function buildUpdateData(
   }
   set('incidentDetailsEditableMinutes', dto.incidentDetailsEditableMinutes);
   set('incidentDisplayHours', dto.incidentDisplayHours);
+  set('incidentEditLimitEnabled', dto.incidentEditLimitEnabled);
+  set('incidentDisplayLimitEnabled', dto.incidentDisplayLimitEnabled);
   set('incidentDefaultStatus', dto.incidentDefaultStatus);
   if (dto.incidentTypeSettings !== undefined) {
     data.incidentTypeSettings = serializeIncidentTypeSettings(
@@ -677,7 +735,15 @@ function buildUpdateData(
   set('appSettingMaxDevicesCareApp', dto.appSettingMaxDevicesCareApp);
   set('officeMultipleDeviceLogin', dto.officeMultipleDeviceLogin);
   set('officeMaxDevices', dto.officeMaxDevices);
+  set('signInLockEnabled', dto.signInLockEnabled);
+  set('signInLockAfterAttempts', dto.signInLockAfterAttempts);
+  set('signInLockMinutes', dto.signInLockMinutes);
+  set('signInLockEmailPerson', dto.signInLockEmailPerson);
+  set('twoStepMode', dto.twoStepMode);
+  set('twoStepEmailCodes', dto.twoStepEmailCodes);
+  set('twoStepTrustedDeviceDays', dto.twoStepTrustedDeviceDays);
 
+  set('privacyNonActiveReviewEnabled', dto.privacyNonActiveReviewEnabled);
   set('privacyNonActiveServiceUserDays', dto.privacyNonActiveServiceUserDays);
   set('privacyNotifyInternalMessage', dto.privacyNotifyInternalMessage);
   set('privacyNotifyEmail', dto.privacyNotifyEmail);
@@ -695,6 +761,7 @@ export class OrganisationGeneralSettingsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditLogsService,
+    private readonly mail: MailService,
   ) {}
 
   private async getOrCreate() {
@@ -931,7 +998,40 @@ export class OrganisationGeneralSettingsService {
     if (!hasAnyCheckInMethodEnabled(mergedCheckIn)) {
       throw new BadRequestException('Leave at least one check-in method on.');
     }
+    // SEC-1: sign-in security is a safety control too: the same rule as the rota reset switch.
+    if (
+      SIGN_IN_SECURITY_COLUMNS.some((c) => dto[c] !== undefined && dto[c] !== existing[c]) &&
+      !isSuperAdmin(user) &&
+      !user.permissions?.includes(ROTA_RESET_SETTINGS_PERMISSION)
+    ) {
+      throw new ForbiddenException('Only people who can edit General settings can change the sign-in security settings');
+    }
+    // SEC-1: never switch on a second step nobody could answer.
+    const twoStep = {
+      mode: dto.twoStepMode ?? existing.twoStepMode,
+      emailCodes: dto.twoStepEmailCodes ?? existing.twoStepEmailCodes,
+    };
+    const twoStepChanged = twoStep.mode !== existing.twoStepMode || twoStep.emailCodes !== existing.twoStepEmailCodes;
+    if (twoStepChanged && twoStep.mode !== 'OFF') {
+      if (!canEncryptFields()) {
+        throw new BadRequestException(
+          'Two-step sign-in can’t be switched on yet: the server has no encryption key (FIELD_ENCRYPTION_KEY). Ask whoever runs your server.',
+        );
+      }
+      if (twoStep.emailCodes && !this.mail.isConfigured()) {
+        throw new BadRequestException(
+          'Email isn’t set up on this server, so codes can’t be emailed. Set up email first, or switch off codes by email.',
+        );
+      }
+    }
     const data = buildUpdateData(userId, dto);
+    // SET-2: the rule never reaches back, so it starts the moment it is switched on.
+    if (
+      dto.mandateComplianceForNewEmployees !== undefined &&
+      dto.mandateComplianceForNewEmployees !== existing.mandateComplianceForNewEmployees
+    ) {
+      data.mandateComplianceForNewEmployeesFrom = dto.mandateComplianceForNewEmployees ? new Date() : null;
+    }
     if (data.serviceUserWeeklyHoursSettings !== undefined) {
       // The over care start day is the server's to keep (docs/SU_OVER_CARE_ADJUST_PLAN.md).
       const next = data.serviceUserWeeklyHoursSettings as ServiceUserWeeklyHoursSettings;

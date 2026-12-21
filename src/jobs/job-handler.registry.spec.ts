@@ -32,7 +32,9 @@ import { ConversionSideEffectsService } from '../crm/conversion-side-effects.ser
 import { SosEscalationJob } from '../ecm/sos-escalation.job';
 import { OfficeAlertDigestJob } from '../ecm/office-alert-digest.job';
 import { CareChartChecksJob } from '../service-user-observations/care-chart-checks.job';
+import { ServiceUserArchiveJob } from '../service-users/service-user-archive.job';
 import { jobSuccess } from './job-run.types';
+import { TomorrowScheduleEmailJob } from '../visit-attendance/tomorrow-schedule-email.job';
 
 @Injectable()
 class FakeLateAlertJob {
@@ -67,7 +69,7 @@ describe('JobHandlerRegistry', () => {
 });
 
 describe('job classes', () => {
-  it('each of the 25 jobs has exactly one @JobHandler method', () => {
+  it('each of the 27 jobs has exactly one @JobHandler method', () => {
     const classes = [
       SurveyDistributionJob,
       VisitStartReminderJob,
@@ -94,6 +96,8 @@ describe('job classes', () => {
       SosEscalationJob,
       OfficeAlertDigestJob,
       CareChartChecksJob,
+      TomorrowScheduleEmailJob,
+      ServiceUserArchiveJob,
     ];
     const found: string[] = [];
     for (const cls of classes) {

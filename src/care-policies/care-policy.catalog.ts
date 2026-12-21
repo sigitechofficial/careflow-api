@@ -324,6 +324,28 @@ const incidentLookback: IncidentLookbackRule = {
   },
 };
 
+/** CAL-2: "Notify key worker / named nurse" on a service user's event also reaches them in the Care app. */
+export const CALENDAR_CARE_APP_NOTICES_KEY = 'CALENDAR_CARE_APP_NOTICES';
+export const DEFAULT_CALENDAR_CARE_APP_NOTICES = 'ON';
+
+const calendarCareAppNotices = choiceRule(
+  {
+    key: CALENDAR_CARE_APP_NOTICES_KEY,
+    group: 'CARER_APP',
+    label: 'Tell key workers and named nurses about events in the Care app',
+    description:
+      'When "Notify" is ticked on a service user\'s event, the key worker or named nurse is also told in the Care app: when it is added, moved or cancelled, and at its reminder time. Off tells them on the website only.',
+    levels: ['ORGANISATION'],
+    default: DEFAULT_CALENDAR_CARE_APP_NOTICES,
+    decision: 'CAL-2 (16 Dec 2026)',
+    options: [
+      { value: 'ON', label: 'On: Care app and website' },
+      { value: 'OFF', label: 'Off: website only' },
+    ],
+  },
+  'Choose on or off.',
+);
+
 /** SU events (decision 15 Dec 2026): carers see events up to 2 days after the visit day. */
 const carerEventsDaysAhead: NumberRule = {
   kind: 'number',
@@ -954,6 +976,28 @@ const obsGlucoseTiming = choiceRule(
   'Choose whether timing is required.',
 );
 
+/** OB-C1 (21 Dec 2026): a carer changing a reading they already saved says why. */
+export const OBS_CORRECTION_REASON_KEY = 'OBS_CORRECTION_REASON';
+export const OBS_CORRECTION_REASON_OPTIONS: CarePolicyOption[] = [
+  { value: 'REQUIRED', label: 'Required' },
+  { value: 'OPTIONAL', label: 'Optional' },
+];
+
+const obsCorrectionReason = choiceRule(
+  {
+    key: OBS_CORRECTION_REASON_KEY,
+    group: 'CARE_RECORDS',
+    label: 'Require a reason when a carer changes an observation',
+    description:
+      'When a carer changes a reading they already saved in the Care app, they say why (at least 10 characters, the same as a medicine correction). The reading keeps its original time, and the office sees the change and the reason on the visit. Carers need the current app version to change a reading when this is Required.',
+    levels: ['ORGANISATION'],
+    default: 'REQUIRED',
+    decision: 'Observation corrections (21 Dec 2026)',
+    options: OBS_CORRECTION_REASON_OPTIONS,
+  },
+  'Choose whether a reason is required.',
+);
+
 // ---------------------------------------------------------------------------
 // FL3 / BW1 (D41): fluid target and bowel alerts
 // ---------------------------------------------------------------------------
@@ -1160,6 +1204,31 @@ const carerEditsEmergencyContacts = choiceRule(
     default: 'YES',
     decision: 'D42 (ME-P2)',
     options: CARER_EMERGENCY_CONTACTS_OPTIONS,
+  },
+  'Choose yes or no.',
+);
+
+export const CARER_DOCUMENT_TYPE_REQUIRED_OPTIONS: CarePolicyOption[] = [
+  { value: 'YES', label: 'Yes: the upload is refused without a type' },
+  { value: 'NO', label: 'No: carers may leave the type as "Not set"' },
+];
+
+/**
+ * 21 Dec 2026: a carer could upload a document with no type, so it never reached the people who
+ * check that type. Not required while the organisation has no active document types, or carers
+ * could not upload at all.
+ */
+const carerDocumentTypeRequired = choiceRule(
+  {
+    key: 'CARER_DOCUMENT_TYPE_REQUIRED',
+    group: 'CARER_APP',
+    label: 'Carers must choose a document type when uploading',
+    description:
+      'With a type, the document counts as evidence for that compliance check and goes to the people who approve it. Not required while there are no active compliance types.',
+    levels: ['ORGANISATION'],
+    default: 'YES',
+    decision: 'Carer app documents (21 Dec 2026)',
+    options: CARER_DOCUMENT_TYPE_REQUIRED_OPTIONS,
   },
   'Choose yes or no.',
 );
@@ -1595,6 +1664,27 @@ const medFullyMetDoses = choiceRule(
   'Choose what Fully met needs from the doses due on the visit.',
 );
 
+/** M-2: how often the stock of each controlled drug is counted. Off until the office chooses, as before. */
+export const CONTROLLED_DRUG_COUNT_DAYS_KEY = 'CONTROLLED_DRUG_COUNT_DAYS';
+
+const controlledDrugCountDays = wholeNumberRule(
+  {
+    key: CONTROLLED_DRUG_COUNT_DAYS_KEY,
+    group: 'MEDICINES',
+    label: 'Count controlled drugs every',
+    description:
+      'Each controlled drug not counted within this many days is listed as due a count on the Medication dashboard. It does not stop a dose being given. Off: counts are kept but none are shown as due.',
+    levels: ['ORGANISATION', 'BRANCH', 'SERVICE_USER'],
+    default: null,
+    decision: 'M-2 (admin findings, 16 Dec 2026)',
+    unit: 'days',
+    min: 1,
+    max: 90,
+    allowOff: true,
+  },
+  'a number of days',
+);
+
 /** NT1: how long a carer's notification inbox keeps each notification. */
 export const CARER_NOTIFICATION_RETENTION_DAYS_KEY = 'CARER_NOTIFICATION_RETENTION_DAYS';
 export const DEFAULT_CARER_NOTIFICATION_RETENTION_DAYS = 90;
@@ -1672,7 +1762,7 @@ const officeCheckOutOpenVisit = choiceRule(
     group: 'CARER_APP',
     label: 'Office check-out on a visit that is still open',
     description:
-      'With "Record the time only", a carer who forgot to clock out stays on the visit and shows as busy for every new visit until they clock out themselves.',
+      'With "Record the time only", a carer who forgot to clock out stays clocked in to the visit, and it stays on the missing clock-out list, until they clock out themselves.',
     levels: ['ORGANISATION', 'BRANCH'],
     default: 'FINISH',
     decision: 'D44 (RT1)',
@@ -1701,6 +1791,49 @@ const incidentSafeguardingCase = choiceRule(
     options: INCIDENT_SAFEGUARDING_CASE_OPTIONS,
   },
   'Choose what happens to a safeguarding incident.',
+);
+
+/** I-7: the privacy level an incident about staff starts with. */
+export const INCIDENT_STAFF_PRIVACY_OPTIONS: CarePolicyOption[] = [
+  { value: 'RESTRICTED', label: 'Restricted' },
+  { value: 'HIGHLY_CONFIDENTIAL', label: 'Highly confidential' },
+];
+
+/** Safeguarding incidents that only involve staff may also stay Normal; an allegation never may. */
+export const INCIDENT_SAFEGUARDING_STAFF_PRIVACY_OPTIONS: CarePolicyOption[] = [
+  { value: 'NORMAL', label: 'Normal (no automatic restriction)' },
+  ...INCIDENT_STAFF_PRIVACY_OPTIONS,
+];
+
+const INCIDENT_PRIVACY_NOTE =
+  'Who can open each level is set by role in Roles & permissions (highly confidential: the Registered Manager and admins by default). Applies to new incidents; existing ones keep their level.';
+
+const incidentPrivacyStaffAllegation = choiceRule(
+  {
+    key: 'INCIDENT_PRIVACY_STAFF_ALLEGATION',
+    group: 'INCIDENTS',
+    label: 'Allegations against staff are',
+    description: `An incident that names a staff member as the person alleged to have caused harm (or, from the carer app, when the carer is not sure who). ${INCIDENT_PRIVACY_NOTE}`,
+    levels: ['ORGANISATION'],
+    default: 'RESTRICTED',
+    decision: 'I-7 (admin findings, 15 Dec 2026)',
+    options: INCIDENT_STAFF_PRIVACY_OPTIONS,
+  },
+  'Choose a privacy level.',
+);
+
+const incidentPrivacySafeguardingStaff = choiceRule(
+  {
+    key: 'INCIDENT_PRIVACY_SAFEGUARDING_STAFF',
+    group: 'INCIDENTS',
+    label: 'Safeguarding incidents involving staff are',
+    description: `A "Safeguarding Concern" incident where a staff member is affected or involved (the person reporting it does not count). Restricted: Care Coordinators, senior carers and anyone else whose role cannot view confidential incidents will not see it. Highly confidential: managers and branch admins whose role cannot view highly confidential incidents will not see it either. Normal: everyone who can see incidents in the branch sees it. If a staff member is the person alleged to have caused harm, it is never lower than "Allegations against staff are". ${INCIDENT_PRIVACY_NOTE}`,
+    levels: ['ORGANISATION'],
+    default: 'RESTRICTED',
+    decision: 'I-7 (admin findings, 15 Dec 2026)',
+    options: INCIDENT_SAFEGUARDING_STAFF_PRIVACY_OPTIONS,
+  },
+  'Choose a privacy level.',
 );
 
 /** SG-2: what must be filled in to raise a safeguarding concern (register form and missed visits). */
@@ -1786,6 +1919,104 @@ const employeeDuplicateNi = choiceRule(
   'Choose warn or refuse.',
 );
 
+/** W-2: the youngest a member of staff can be. 16 is the school-leaving age; many providers need 18 for personal care. */
+export const DEFAULT_EMPLOYEE_MIN_AGE = 16;
+
+const employeeMinAge: NumberRule = {
+  kind: 'number',
+  key: 'EMPLOYEE_MIN_AGE',
+  group: 'STAFF',
+  label: 'Minimum employee age',
+  description:
+    'Checked when a date of birth is entered or changed on a staff record, and on a Care app sign-up. Many providers need 18 for personal care. Records already saved stay editable.',
+  levels: ['ORGANISATION'],
+  default: DEFAULT_EMPLOYEE_MIN_AGE,
+  decision: 'W-2 (admin findings, 16 Dec 2026)',
+  min: 16,
+  max: 30,
+  unit: 'years',
+  allowOff: false,
+  parse(raw) {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 16 || raw > 30) {
+      throw new CarePolicyValueError('Enter an age from 16 to 30.');
+    }
+    return raw;
+  },
+};
+
+/** A staff document that needs checking becomes a task for everyone who can approve it. */
+export const STAFF_DOCUMENT_REVIEW_TASKS_KEY = 'STAFF_DOCUMENT_REVIEW_TASKS';
+export const DEFAULT_STAFF_DOCUMENT_REVIEW_TASKS = 'ON';
+export const STAFF_DOCUMENT_REVIEW_DAYS_KEY = 'STAFF_DOCUMENT_REVIEW_DAYS';
+export const DEFAULT_STAFF_DOCUMENT_REVIEW_DAYS = 3;
+
+const staffDocumentReviewTasks = choiceRule(
+  {
+    key: STAFF_DOCUMENT_REVIEW_TASKS_KEY,
+    group: 'STAFF',
+    label: 'Create a task when a staff document needs approval',
+    description:
+      'For document types that need checking. The task appears in My tasks for everyone whose role can approve staff documents, for the carer\'s branch, and closes for all of them once one person approves or rejects it. When this is off, open tasks are removed within 15 minutes and approvers still get the notice, which has its own switch in Settings › Alerts.',
+    levels: ['ORGANISATION'],
+    default: DEFAULT_STAFF_DOCUMENT_REVIEW_TASKS,
+    decision: 'Staff document approvals (17 Dec 2026)',
+    options: [
+      { value: 'ON', label: 'On' },
+      { value: 'OFF', label: 'Off: notice only' },
+    ],
+  },
+  'Choose on or off.',
+);
+
+const staffDocumentReviewDays: NumberRule = {
+  kind: 'number',
+  key: STAFF_DOCUMENT_REVIEW_DAYS_KEY,
+  group: 'STAFF',
+  label: 'Days to approve a staff document',
+  description:
+    'Counted from the day the task is created. After that the task shows as overdue. 0 means the same day. A change applies to new tasks; open ones keep their due date.',
+  levels: ['ORGANISATION'],
+  default: DEFAULT_STAFF_DOCUMENT_REVIEW_DAYS,
+  decision: 'Staff document approvals (17 Dec 2026)',
+  min: 0,
+  max: 60,
+  unit: 'days',
+  allowOff: false,
+  parse(raw) {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0 || raw > 60) {
+      throw new CarePolicyValueError('Enter a whole number of days from 0 to 60.');
+    }
+    return raw;
+  },
+};
+
+/** U-2: an office user saved with no role, or with a branch role and no branch. */
+export const OFFICE_USER_NO_ACCESS_OPTIONS: CarePolicyOption[] = [
+  {
+    value: 'WARN',
+    label: 'Warn, and let the office save it (for example, to finish later)',
+  },
+  {
+    value: 'REFUSE',
+    label: 'Refuse: every office user needs a role, and a branch when the role works by branch',
+  },
+];
+
+const officeUserNoAccess = choiceRule(
+  {
+    key: 'OFFICE_USER_NO_ACCESS',
+    group: 'STAFF',
+    label: 'Office users with no access',
+    description:
+      'Checked when an office user is added and when their roles or branches are changed. A person with no role, or with a role that works by branch and no branch, can sign in but sees nothing. With "Refuse", only someone who can manage roles can add an office user.',
+    levels: ['ORGANISATION'],
+    default: 'WARN',
+    decision: 'U-2 (admin findings, 16 Dec 2026)',
+    options: OFFICE_USER_NO_ACCESS_OPTIONS,
+  },
+  'Choose warn or refuse.',
+);
+
 /** SU-2: an NHS number already on another person's record. */
 export const SERVICE_USER_DUPLICATE_NHS_OPTIONS: CarePolicyOption[] = [
   {
@@ -1852,6 +2083,47 @@ const absenceBookedVisits = choiceRule(
     options: ABSENCE_BOOKED_VISITS_OPTIONS,
   },
   'Choose ask, take off automatically or leave.',
+);
+
+export const ASSIGN_WHILE_CLOCKED_IN_OPTIONS: CarePolicyOption[] = [
+  { value: 'ALLOW', label: 'Assign without a warning' },
+  { value: 'WARN', label: 'Show a warning, then let the office assign' },
+  { value: 'BLOCK', label: 'Don’t allow until the clock-out is recorded' },
+];
+
+const assignWhileClockedIn = choiceRule(
+  {
+    key: 'ASSIGN_WHILE_CLOCKED_IN',
+    group: 'ROTA',
+    label: 'Assigning a carer who is still clocked in to another visit',
+    description:
+      'When the office picks a carer for a visit, and that carer’s earlier visit should have ended but has no clock-out yet. A missing clock-out never takes a carer off visits they already have.',
+    levels: ['ORGANISATION', 'BRANCH'],
+    default: 'WARN',
+    decision: 'Open clock-in (17 Dec 2026)',
+    options: ASSIGN_WHILE_CLOCKED_IN_OPTIONS,
+  },
+  'Choose assign, warn or don’t allow.',
+);
+
+export const CLOCK_IN_WITH_EARLIER_OPEN_VISIT_OPTIONS: CarePolicyOption[] = [
+  { value: 'ALLOW', label: 'Let them clock in, and remind them to finish the earlier visit' },
+  { value: 'BLOCK', label: 'Don’t allow until the earlier visit is clocked out' },
+];
+
+const clockInWithEarlierOpenVisit = choiceRule(
+  {
+    key: 'CLOCK_IN_WITH_EARLIER_OPEN_VISIT',
+    group: 'CARER_APP',
+    label: 'Clocking in when a visit from an earlier day has no clock-out',
+    description:
+      'The earlier visit stays on the carer’s Home screen until it is clocked out. A visit still open from the same day always has to be clocked out first.',
+    levels: ['ORGANISATION'],
+    default: 'ALLOW',
+    decision: 'Open clock-in (17 Dec 2026)',
+    options: CLOCK_IN_WITH_EARLIER_OPEN_VISIT_OPTIONS,
+  },
+  'Choose let them clock in or don’t allow.',
 );
 
 /** HR-2: what a vacancy must have before it goes on the careers page. */
@@ -1996,10 +2268,13 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   ...CARE_ALERT_KINDS.map(alertRouteRule),
   incidentLookback,
   incidentSafeguardingCase,
+  incidentPrivacyStaffAllegation,
+  incidentPrivacySafeguardingStaff,
   safeguardingRaiseRequired,
   serviceUserLeftCareVisits,
   unsyncedReminder,
   carerEventsDaysAhead,
+  calendarCareAppNotices,
   ...leavingCheckRules,
   missingLeavingChecks,
   ...bodyMapReviewRules,
@@ -2017,6 +2292,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   bodyMapPressureDamageAction,
   bodyMapCarerUpdates,
   obsGlucoseTiming,
+  obsCorrectionReason,
   fluidDailyTargetMl,
   fluidBelowTargetCheckHour,
   bowelLooseStoolAlertCount,
@@ -2025,6 +2301,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   visitFinishReviewGap,
   payRateMinWageCheck,
   carerEditsEmergencyContacts,
+  carerDocumentTypeRequired,
   handledAlertInBell,
   ...alertMinutesRules,
   urgentAlertEmail,
@@ -2039,11 +2316,18 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   medTimingReview,
   prnReasonMinLength,
   officeCheckOutOpenVisit,
+  assignWhileClockedIn,
+  clockInWithEarlierOpenVisit,
   prnLimitRule,
   medFullyMetDoses,
   medicationPromptTask,
   carerNotificationRetentionDays,
   employeeDuplicateNi,
+  employeeMinAge,
+  staffDocumentReviewTasks,
+  staffDocumentReviewDays,
+  controlledDrugCountDays,
+  officeUserNoAccess,
   serviceUserDuplicateNhs,
   absenceOverlap,
   absenceBookedVisits,

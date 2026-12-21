@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'crypto';
 
 const PREFIX = 'enc:v1:';
 
@@ -13,6 +13,23 @@ function encryptionKey(): Buffer {
     throw new Error('FIELD_ENCRYPTION_KEY is required in production');
   }
   return createHash('sha256').update('careadmin-dev-field-encryption').digest();
+}
+
+/**
+ * One-way hash of a short code (a 6-digit code, a recovery code), keyed with FIELD_ENCRYPTION_KEY: without the key,
+ * someone holding a copy of the database can't try every possible code against it.
+ */
+export function keyedHash(value: string): string {
+  return createHmac('sha256', encryptionKey()).update(`code-hash:${value}`).digest('hex');
+}
+
+/** False on a production server with no FIELD_ENCRYPTION_KEY: nothing can be encrypted there. */
+export function canEncryptFields(): boolean {
+  try {
+    return encryptionKey().length > 0;
+  } catch {
+    return false;
+  }
 }
 
 export function encryptFieldValue(plain: string): string {

@@ -5,8 +5,9 @@ const tenKmSouth = { lat: 51.5421, lng: 0.001 };
 
 type CacheRow = { originKey: string; destinationKey: string; meters: number; seconds: number };
 
-function setup(options: { key?: string | null; cached?: CacheRow[]; google?: jest.Mock } = {}) {
+function setup(options: { key?: string | null; cached?: CacheRow[]; google?: jest.Mock; settings?: object } = {}) {
   const prisma = {
+    organisationGeneralSettings: { findFirst: jest.fn().mockResolvedValue(options.settings ?? null) },
     travelRouteCache: {
       findMany: jest.fn().mockResolvedValue(options.cached ?? []),
       upsert: jest.fn().mockResolvedValue({}),
@@ -68,6 +69,16 @@ describe('DrivingTravelService', () => {
     const noKey = setup({ key: null });
     await expect(noKey.service.between(chingford, tenKmSouth)).resolves.toMatchObject({ source: 'ESTIMATE' });
     expect(noKey.google).not.toHaveBeenCalled();
+  });
+
+  it('estimates with the organisation’s own speed and road factor only when they are switched on (SET-2)', async () => {
+    const own = { travelAverageSpeedMph: 10, travelRoadFactor: 2, travelPayBasis: 'GAP' };
+    const builtIn = await setup({ key: null }).service.between(chingford, tenKmSouth);
+    const off = await setup({ key: null, settings: { ...own, travelUseOwnEstimate: false } }).service.between(chingford, tenKmSouth);
+    const on = await setup({ key: null, settings: { ...own, travelUseOwnEstimate: true } }).service.between(chingford, tenKmSouth);
+    expect(off).toEqual(builtIn);
+    expect(on?.km).toBeCloseTo(20, 1);
+    expect(on?.minutes).toBeCloseTo(74.5, 0);
   });
 
   it('gives nothing for the same place, without a lookup', async () => {

@@ -1,6 +1,12 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { CarePolicyService } from '../care-policies/care-policy.service';
+import { AbsenceChecks } from '../employee-absences/absence-checks';
+import type {
+  AbsenceBookedVisitChoice,
+  AbsenceOverlapResolution,
+} from '../employee-absences/dto/employee-absence.dto';
 import { ScheduleLifecycleImpactService } from '../schedule-lifecycle-impact/schedule-lifecycle-impact.service';
 import type { ScheduleImpactResult } from '../schedule-lifecycle-impact/schedule-lifecycle-impact.util';
 import { CreateEmployeeHolidayDto } from './dto/create-employee-holiday.dto';
@@ -20,12 +26,63 @@ function holidayAbsenceSpan(startDate: Date, endDate: Date): { from: Date; to: D
   return { from, to };
 }
 
+const day = (d: Date) => d.toISOString().slice(0, 10);
+
+type HolidayAnswers = {
+  overlapResolution?: AbsenceOverlapResolution;
+  bookedVisits?: AbsenceBookedVisitChoice;
+  applyToSchedule?: boolean;
+};
+
 @Injectable()
 export class EmployeeHolidaysService {
+  private readonly checks: AbsenceChecks;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly scheduleImpact: ScheduleLifecycleImpactService,
-  ) {}
+    carePolicies: CarePolicyService,
+  ) {
+    this.checks = new AbsenceChecks(prisma, carePolicies, scheduleImpact);
+  }
+
+  /** A holiday is an absence, so it is checked by the same two settings (AB-1, AB-2). */
+  private async askBeforeSaving(
+    employeeId: string,
+    days: { startDate: Date; endDate: Date },
+    linkedAbsenceId: string | null,
+    answers: HolidayAnswers,
+  ) {
+    const replacements = await this.checks.checkOverlaps(
+      employeeId,
+      holidayAbsenceSpan(days.startDate, days.endDate),
+      linkedAbsenceId,
+      answers.overlapResolution,
+    );
+    const olderTab =
+      answers.applyToSchedule === undefined ? undefined : answers.applyToSchedule ? 'UNASSIGN' : 'KEEP';
+    const unassign = await this.checks.checkBookedVisits(
+      employeeId,
+      { from: days.startDate, to: days.endDate },
+      answers.bookedVisits ?? olderTab,
+      'holiday',
+    );
+    return { replacements, unassign };
+  }
+
+  /** After the holiday is saved: this also tells the branch's managers which visits need cover. */
+  private unassignVisits(
+    userId: string,
+    holiday: { employeeId: string; startDate: Date; endDate: Date; notes: string | null },
+  ): Promise<ScheduleImpactResult> {
+    return this.scheduleImpact.unallocateEmployeeJobsInRange(userId, {
+      employeeId: holiday.employeeId,
+      fromDate: holiday.startDate,
+      toDate: holiday.endDate,
+      reason: holiday.notes?.trim() ? `Employee holiday: ${holiday.notes.trim()}` : 'Employee holiday',
+      source: 'employee_holiday',
+    });
+  }
 
   /**
    * Upserts the UKVI absence-tracker record linked to a holiday booking so annual
@@ -91,30 +148,25 @@ export class EmployeeHolidaysService {
     if (dto.endDate.getTime() < dto.startDate.getTime()) {
       throw new BadRequestException('endDate must be on or after startDate');
     }
-    const { applyToSchedule, ...holidayData } = dto;
-    const created = await this.prisma.$transaction(async (tx) => {
+    const { applyToSchedule, overlapResolution, bookedVisits, ...holidayData } = dto;
+    const { replacements, unassign } = await this.askBeforeSaving(employeeId, dto, null, {
+      applyToSchedule,
+      overlapResolution,
+      bookedVisits,
+    });
+    const holiday = await this.prisma.$transaction(async (tx) => {
+      await this.checks.applyReplacements(tx, userId, replacements);
       const holiday = await tx.employeeHoliday.create({
         data: { employeeId, ...holidayData, createdById: userId },
       });
       await this.syncAbsenceRecord(tx, userId, holiday);
       return holiday;
     });
-
-    let scheduleImpact: ScheduleImpactResult | undefined;
-    if (applyToSchedule !== false) {
-      scheduleImpact = await this.scheduleImpact.unallocateEmployeeJobsInRange(userId, {
-        employeeId,
-        fromDate: dto.startDate,
-        toDate: dto.endDate,
-        reason: dto.notes?.trim() ? `Employee holiday: ${dto.notes.trim()}` : 'Employee holiday',
-        source: 'employee_holiday',
-      });
-    }
-
+    const scheduleImpact = unassign ? await this.unassignVisits(userId, holiday) : undefined;
     return {
       message: 'Holiday created',
-      data: created,
-      ...(scheduleImpact ? { scheduleImpact } : {}),
+      data: holiday,
+      meta: this.saved(replacements.length, scheduleImpact),
     };
   }
 
@@ -131,15 +183,42 @@ export class EmployeeHolidaysService {
       throw new BadRequestException('endDate must be on or after startDate');
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const { applyToSchedule, overlapResolution, bookedVisits, ...changes } = dto;
+    // Asked again only when the dates change, as on the Absences page.
+    const datesChanged = day(startDate) !== day(existing.startDate) || day(endDate) !== day(existing.endDate);
+    const linked = datesChanged
+      ? await this.prisma.employeeAbsenceRecord.findUnique({ where: { holidayId }, select: { id: true } })
+      : null;
+    const { replacements, unassign } = datesChanged
+      ? await this.askBeforeSaving(employeeId, { startDate, endDate }, linked?.id ?? null, {
+          applyToSchedule,
+          overlapResolution,
+          bookedVisits,
+        })
+      : { replacements: [], unassign: false };
+
+    const holiday = await this.prisma.$transaction(async (tx) => {
+      await this.checks.applyReplacements(tx, userId, replacements);
       const holiday = await tx.employeeHoliday.update({
         where: { id: holidayId },
-        data: { ...dto, updatedById: userId },
+        data: { ...changes, updatedById: userId },
       });
       await this.syncAbsenceRecord(tx, userId, holiday);
       return holiday;
     });
-    return { message: 'Holiday updated', data: updated };
+    const scheduleImpact = unassign ? await this.unassignVisits(userId, holiday) : undefined;
+    return {
+      message: 'Holiday updated',
+      data: holiday,
+      meta: this.saved(replacements.length, scheduleImpact),
+    };
+  }
+
+  private saved(overlapsReplaced: number, scheduleImpact: ScheduleImpactResult | undefined) {
+    return {
+      ...(overlapsReplaced ? { overlapsReplaced } : {}),
+      ...(scheduleImpact ? { scheduleImpact } : {}),
+    };
   }
 
   async remove(userId: string, employeeId: string, holidayId: string) {

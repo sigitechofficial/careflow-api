@@ -132,6 +132,8 @@ async function main() {
       await tx.serviceUserMedication.updateMany({ data: { medicationPackId: null } });
       await tx.serviceUser.updateMany({ data: { currentFundingId: null } });
 
+      await tx.medicationCovertAgreement.deleteMany();
+      await tx.medicationOrder.deleteMany();
       await tx.serviceUserMedication.deleteMany();
       await tx.medicationPack.deleteMany();
       await tx.medicationAllergy.deleteMany();

@@ -401,9 +401,10 @@ export class MedicationSupplyService {
     // Serializable: the count difference is taken against the balance at the moment it is written.
     const { row, balanceBefore } = await this.prisma.$transaction(
       async (tx) => {
-        const before = (await stockBalance(tx, med.id)).balance;
+        // The first count opens the register: doses given before it are already out of the units counted.
+        const { balance: before, net } = await stockBalance(tx, med.id);
         const quantity = isCount
-          ? Math.round(((dto.countedQuantity ?? 0) - (before ?? 0)) * 100) / 100
+          ? Math.round(((dto.countedQuantity ?? 0) - net) * 100) / 100
           : (dto.quantity ?? 0);
         const label = dto.movement === 'RETURNED' ? 'Returned to pharmacy' : dto.movement === 'DESTROYED' ? 'Destroyed' : 'Count';
         const counted = isCount ? ` (counted ${dto.countedQuantity}, ledger ${before ?? 'not opened'})` : '';
@@ -412,6 +413,7 @@ export class MedicationSupplyService {
             serviceUserMedicationId: med.id,
             movementType: isCount ? MedicationStockMovementType.ADJUSTED : MedicationStockMovementType.WASTED,
             quantity,
+            countedQuantity: isCount ? dto.countedQuantity : null,
             reason: `${label}${counted}: ${dto.reason.trim()}`.slice(0, 500),
             witnessName: dto.witnessName?.trim() || null,
             recordedByUserId: userId,

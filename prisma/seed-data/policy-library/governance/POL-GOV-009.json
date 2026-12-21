@@ -34,6 +34,9 @@
     "BUSINESS_CONTINUITY",
     "BRANCH"
   ],
+  "incidentCategories": [
+    "DEATH"
+  ],
   "relatedReferences": [
     "POL-GOV-007",
     "POL-GOV-008",

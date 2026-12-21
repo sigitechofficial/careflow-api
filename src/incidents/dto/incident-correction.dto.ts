@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IncidentClarificationField,
   IncidentPersonKind,
+  IncidentPrivacyLevel,
   IncidentSeverity,
 } from '@prisma/client';
 import {
@@ -170,6 +171,14 @@ export class CorrectIncidentDto {
   @IsOptional()
   @IsEnum(IncidentSeverity)
   severity?: IncidentSeverity;
+
+  @ApiPropertyOptional({
+    enum: IncidentPrivacyLevel,
+    description: 'Needs incidents.set_privacy; never above what the user can view',
+  })
+  @IsOptional()
+  @IsEnum(IncidentPrivacyLevel)
+  privacyLevel?: IncidentPrivacyLevel;
 }
 
 export class AddIncidentClarificationDto {
