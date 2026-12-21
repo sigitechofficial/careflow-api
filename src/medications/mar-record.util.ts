@@ -52,6 +52,24 @@ export function requireMarCorrectionReason(reason: string | null | undefined): s
   return r;
 }
 
+/** The fewest characters a carer's reason for changing an observation needs (same as a dose). */
+export const OBS_CORRECTION_REASON_MIN_LENGTH = MAR_CORRECTION_REASON_MIN_LENGTH;
+
+/**
+ * OB-C1: a change to a saved reading needs a reason when OBS_CORRECTION_REASON is Required.
+ * Returns the trimmed reason (null when optional and none given).
+ */
+export function observationCorrectionReason(reason: string | null | undefined, required: boolean): string | null {
+  const r = reason?.trim() ?? '';
+  if (required && r.length < OBS_CORRECTION_REASON_MIN_LENGTH) {
+    throw new ConflictException({
+      code: 'OBS_CORRECTION_REASON_REQUIRED',
+      message: `Say why you are changing this reading, in at least ${OBS_CORRECTION_REASON_MIN_LENGTH} characters. The original time is kept. If the app does not ask, update the Care app.`,
+    });
+  }
+  return r || null;
+}
+
 /** Stamp the replaced event; the DB trigger then keeps its recorded content read-only. */
 export async function supersedeMarEvent(
   tx: Prisma.TransactionClient,
