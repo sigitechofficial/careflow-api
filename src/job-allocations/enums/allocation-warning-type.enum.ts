@@ -17,6 +17,8 @@ export enum AllocationWarningType {
   /** HR profile: Amber (at risk). */
   HR_AT_RISK = 'HR_AT_RISK',
   TIME_CONFLICT = 'TIME_CONFLICT',
+  /** Still clocked in to a visit that should have ended (setting ASSIGN_WHILE_CLOCKED_IN). */
+  CARER_STILL_CLOCKED_IN = 'CARER_STILL_CLOCKED_IN',
   EMPLOYEE_ON_HOLIDAY = 'EMPLOYEE_ON_HOLIDAY',
   EMPLOYEE_ON_NCA = 'EMPLOYEE_ON_NCA',
   EMPLOYEE_ON_LEAVE = 'EMPLOYEE_ON_LEAVE',

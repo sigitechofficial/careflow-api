@@ -105,6 +105,7 @@ import {
 } from '../employee-hours-approvals/carer-weekly-hours.service';
 import { trackHoursRequest } from '../common/request-context/super-admin-context';
 import { loadCarerOccupiedWindows } from '../job-allocations/carer-occupied-windows.util';
+import type { AutomaticCarerRemoval } from '../job-allocations/automatic-carer-removal.util';
 import { utcDayIso, visitPlanCareStartsOn } from './visit-plan-care-start.util';
 import { formatUkDateLabelFromYmd } from '../common/utils/uk-date-label.util';
 
@@ -1926,6 +1927,7 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
     });
     if (!plan || plan.status !== 'ACTIVE') return { jobsUpdated: 0 };
     let jobsUpdated = 0;
+    const takenOff: AutomaticCarerRemoval[] = [];
     await this.prisma.$transaction(async (tx) => {
       for (const slot of plan.slots) {
         const result = await syncVisitPlanSlotCarersToScheduledJobs(tx, {
@@ -1941,10 +1943,13 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
           fromDateTime: visitPlanCarerSyncFromDateTime(undefined, timeZone),
           timeZone,
           respectWorkingPattern: plan.respectWorkingPatternOnSync !== false,
+          audit: this.audit,
         });
         jobsUpdated += result.jobsUpdated;
+        takenOff.push(...result.removed);
       }
     });
+    void this.carerPush?.notifyTakenOffVisits(takenOff);
     return { jobsUpdated };
   }
 

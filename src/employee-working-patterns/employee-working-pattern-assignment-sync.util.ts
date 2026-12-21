@@ -9,6 +9,12 @@ import {
   isEmployeeAvailableForVisit,
   type EmployeePatternContext,
 } from '../service-user-visit-plans/visit-plan-carer-job-fit.util';
+import {
+  automaticRemovalAllowed,
+  removeCarerAutomatically,
+  type AutomaticCarerRemoval,
+  type RemovalAudit,
+} from '../job-allocations/automatic-carer-removal.util';
 import { syncJobAllocationStatus } from '../service-user-visit-plans/visit-plan-slot-carer-sync.util';
 import {
   dayKeyInTimeZone,
@@ -42,6 +48,7 @@ type AllocationVisitRow = {
   scheduledJobId: string;
   scheduledStartDateTime: Date;
   scheduledEndDateTime: Date | null;
+  scheduledJob: { serviceUserId: string };
 };
 
 async function loadFutureAllocationsForEmployee(
@@ -49,7 +56,7 @@ async function loadFutureAllocationsForEmployee(
   employeeId: string,
   from: Date,
 ): Promise<Array<{ id: string; scheduledVisit: AllocationVisitRow | null }>> {
-  return prisma.jobAllocation.findMany({
+  const rows = await prisma.jobAllocation.findMany({
     where: {
       employeeId,
       deletedAt: null,
@@ -64,16 +71,27 @@ async function loadFutureAllocationsForEmployee(
     },
     select: {
       id: true,
+      actualStartDateTime: true,
       scheduledVisit: {
         select: {
           id: true,
           scheduledJobId: true,
           scheduledStartDateTime: true,
           scheduledEndDateTime: true,
+          scheduledJob: { select: { serviceUserId: true } },
         },
       },
     },
   });
+  // Visits already started keep their carer, so they are not counted in the preview either.
+  return rows.filter(
+    (row) =>
+      row.scheduledVisit !== null &&
+      automaticRemovalAllowed({
+        visitStart: row.scheduledVisit.scheduledStartDateTime,
+        carerClockedInAt: row.actualStartDateTime,
+      }),
+  );
 }
 
 function visitOutsidePattern(
@@ -133,36 +151,39 @@ export async function syncEmployeeJobAllocationsAfterPatternChange(
     /** Organisation timezone (OrganisationGeneralSettings.timezone). */
     timeZone: string;
     fromDateTime?: Date;
+    /** Every carer taken off a visit is written here, with the reason. */
+    audit: RemovalAudit;
   },
-): Promise<{ visitsUpdated: number; allocationsRemoved: number }> {
+): Promise<{ visitsUpdated: number; allocationsRemoved: number; removed: AutomaticCarerRemoval[] }> {
   if (!params.respectWorkingPattern) {
-    return { visitsUpdated: 0, allocationsRemoved: 0 };
+    return { visitsUpdated: 0, allocationsRemoved: 0, removed: [] };
   }
 
   const patternContext = await loadEmployeePatternContext(tx, params.employeeId);
-  if (!patternContext) return { visitsUpdated: 0, allocationsRemoved: 0 };
+  if (!patternContext) return { visitsUpdated: 0, allocationsRemoved: 0, removed: [] };
 
   const from = assignmentSyncFromDateTime(params.fromDateTime, params.timeZone);
   const allocations = await loadFutureAllocationsForEmployee(tx, params.employeeId, from);
 
-  let allocationsRemoved = 0;
+  const removed: AutomaticCarerRemoval[] = [];
   const touchedJobs = new Set<string>();
 
   for (const allocation of allocations) {
     const visit = allocation.scheduledVisit;
     if (!visit || !visitOutsidePattern(patternContext, visit, params.timeZone)) continue;
 
-    await tx.jobAllocation.update({
-      where: { id: allocation.id },
-      data: {
-        status: AllocationStatus.UNALLOCATED,
-        isActive: false,
-        unallocatedAt: new Date(),
-        unallocatedById: params.userId,
-        unallocationReason: 'Working pattern updated — visit outside new availability',
-      },
-    });
-    allocationsRemoved += 1;
+    removed.push(
+      await removeCarerAutomatically(tx, params.audit, {
+        allocationId: allocation.id,
+        scheduledJobId: visit.scheduledJobId,
+        employeeId: params.employeeId,
+        serviceUserId: visit.scheduledJob.serviceUserId,
+        visitStart: visit.scheduledStartDateTime,
+        reason: 'The visit is outside the carer’s new working pattern',
+        userId: params.userId,
+        source: 'WORKING_PATTERN',
+      }),
+    );
     touchedJobs.add(visit.scheduledJobId);
   }
 
@@ -170,5 +191,5 @@ export async function syncEmployeeJobAllocationsAfterPatternChange(
     await syncJobAllocationStatus(tx, jobId, params.userId);
   }
 
-  return { visitsUpdated: touchedJobs.size, allocationsRemoved };
+  return { visitsUpdated: touchedJobs.size, allocationsRemoved: removed.length, removed };
 }

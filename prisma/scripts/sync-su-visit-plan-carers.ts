@@ -4,7 +4,8 @@
  * Usage:
  *   npx ts-node --transpile-only prisma/scripts/sync-su-visit-plan-carers.ts SU-TEST-P05
  */
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
+import type { RemovalAudit } from '../../src/job-allocations/automatic-carer-removal.util';
 import {
   syncVisitPlanSlotCarersToScheduledJobs,
   visitPlanCarerSyncFromDateTime,
@@ -12,6 +13,13 @@ import {
 import { getOperationalTimeZone } from '../../src/common/utils/operational-day.util';
 
 const prisma = new PrismaClient();
+/** The sync writes every carer it takes off a visit to the audit log, also from this script. */
+const audit: RemovalAudit = {
+  logAudit: async ({ tx, module, action, recordType, recordId, description, metadata }) =>
+    (tx ?? prisma).auditLog.create({
+      data: { module, action, recordType, recordId, description, metadata: metadata as Prisma.InputJsonValue },
+    }),
+};
 const serviceUserNumber = process.argv[2];
 
 if (!serviceUserNumber) {
@@ -65,6 +73,7 @@ async function main() {
         assignedEmployeeIds,
         requiredCarers: slot.requiredCarers,
         userId: null,
+        audit,
         fromDateTime,
         timeZone,
       });

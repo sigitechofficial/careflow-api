@@ -91,6 +91,8 @@ import { activeServiceUserAbsenceWhere, calendarDayUtcNoon } from '../service-us
 import { computeGenerationStart, maxAllowedBackfillDays } from './visit-plan-slot-carer-resolve.util';
 import { CARER_ROTA_CONFLICT_MESSAGE, findRotaConflictsByEmployee } from './visit-carer-rota-conflict.util';
 import { loadCarerOccupiedWindows } from '../job-allocations/carer-occupied-windows.util';
+import type { AutomaticCarerRemoval } from '../job-allocations/automatic-carer-removal.util';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import {
   evaluateAllocationRuleHits,
   skillKeywordsForVisitPlanSlot,
@@ -247,6 +249,7 @@ export class ServiceUserVisitPlansService {
     private readonly hoursApprovals: EmployeeHoursApprovalsService,
     private readonly carerHours: CarerWeeklyHoursService,
     private readonly careStart: CareStartReadinessService,
+    private readonly carePolicies: CarePolicyService,
     @Optional() private readonly carerPush?: CarerVisitPushHook,
   ) {}
 
@@ -843,6 +846,9 @@ export class ServiceUserVisitPlansService {
             ? skillKeywords
             : await skillKeywordsForVisitPlanSlot(this.prisma, visit?.visitPlanSlotId),
           timeZone,
+          assignWhileClockedIn: await this.carePolicies.assignWhileClockedIn(
+            serviceUserId ? { serviceUserId } : {},
+          ),
         });
       }
     }
@@ -1729,6 +1735,8 @@ export class ServiceUserVisitPlansService {
     const heldTimeChanges: PendingPlanTimeChange[] = [];
     const carerHoursWarnings: string[] = [];
 
+    /** Carers the plan change takes off rota visits; told once the plan is saved. */
+    const takenOff: AutomaticCarerRemoval[] = [];
     const updated = await this.prisma.$transaction(async (tx) => {
       // Once set, weekly hours change only through a manager-approved request.
       if (
@@ -1773,7 +1781,7 @@ export class ServiceUserVisitPlansService {
               resolveGlobalAssignedEmployeeIds(row.assignedEmployeeIds, row.carerAssignments),
               row.requiredCarers,
             );
-            await syncVisitPlanSlotCarersToScheduledJobs(tx, {
+            const synced = await syncVisitPlanSlotCarersToScheduledJobs(tx, {
               visitPlanSlotId: row.id,
               assignedEmployeeIds,
               carerAssignments,
@@ -1782,7 +1790,9 @@ export class ServiceUserVisitPlansService {
               fromDateTime: visitPlanCarerSyncFromDateTime(undefined, timeZone),
               timeZone,
               respectWorkingPattern,
+              audit: this.audit,
             });
+            takenOff.push(...synced.removed);
             await syncVisitPlanSlotNightDutyToScheduledJobs(tx, {
               visitPlanSlotId: row.id,
               nightDuty: row.nightDuty,
@@ -1847,6 +1857,7 @@ export class ServiceUserVisitPlansService {
       });
       return after;
     });
+    void this.carerPush?.notifyTakenOffVisits(takenOff);
 
     const snapshotAfter = this.snapshot(updated, roundNameByCode) as VisitPlanSnapshotShape;
     let scheduleImpact: ScheduleImpactResult | undefined;
@@ -3390,6 +3401,8 @@ export class ServiceUserVisitPlansService {
 
     const timeZone = await this.orgSettings.getOperationalTimezone();
 
+    /** Carers this run takes off visits; told once the run is saved. */
+    const takenOff: AutomaticCarerRemoval[] = [];
     await this.prisma.$transaction(async (tx) => {
       /**
        * 'held' = held now over the weekly hours (a new request); 'heldBefore' = already waiting for a
@@ -3587,7 +3600,7 @@ export class ServiceUserVisitPlansService {
                   resolveGlobalAssignedEmployeeIds(slot.assignedEmployeeIds, slot.carerAssignments),
                   requiredCarers,
                 );
-                await syncVisitPlanSlotCarersToScheduledJobs(tx, {
+                const synced = await syncVisitPlanSlotCarersToScheduledJobs(tx, {
                   visitPlanSlotId: slot.id,
                   assignedEmployeeIds: syncEmployeeIds,
                   carerAssignments: mapDbCarerAssignmentsForSync(slot.carerAssignments ?? []),
@@ -3597,7 +3610,9 @@ export class ServiceUserVisitPlansService {
                   timeZone,
                   respectWorkingPattern,
                   carerWindows,
+                  audit: this.audit,
                 });
+                takenOff.push(...synced.removed);
                 const resolved = await resolveVisitCarerAssignment(
                   tx,
                   syncEmployeeIds,
@@ -3685,7 +3700,7 @@ export class ServiceUserVisitPlansService {
               },
             });
             if (assignCarers) {
-              await syncVisitPlanSlotCarersToScheduledJobs(tx, {
+              const synced = await syncVisitPlanSlotCarersToScheduledJobs(tx, {
                 visitPlanSlotId: slot.id,
                 assignedEmployeeIds: visitPlanCarerEmployeeIds(
                   carerWindows,
@@ -3699,7 +3714,9 @@ export class ServiceUserVisitPlansService {
                 timeZone,
                 respectWorkingPattern,
                 carerWindows,
+                audit: this.audit,
               });
+              takenOff.push(...synced.removed);
             }
             visitsCreated += 1;
             continue;
@@ -3870,7 +3887,7 @@ export class ServiceUserVisitPlansService {
             slot.requiredCarers,
           );
           if (!assignedEmployeeIds.length && !(slot.carerAssignments ?? []).length) continue;
-          await syncVisitPlanSlotCarersToScheduledJobs(tx, {
+          const synced = await syncVisitPlanSlotCarersToScheduledJobs(tx, {
             visitPlanSlotId: slot.id,
             assignedEmployeeIds,
             carerAssignments: mapDbCarerAssignmentsForSync(slot.carerAssignments ?? []),
@@ -3880,7 +3897,9 @@ export class ServiceUserVisitPlansService {
             fromDateTime: operationalDayBounds(rangeStart.toISOString().slice(0, 10), timeZone).start,
             timeZone,
             respectWorkingPattern,
+            audit: this.audit,
           });
+          takenOff.push(...synced.removed);
         }
       }
 
@@ -3909,6 +3928,7 @@ export class ServiceUserVisitPlansService {
       timeout: 120_000,
     });
 
+    void this.carerPush?.notifyTakenOffVisits(takenOff);
     if (assignCarers) {
       await this.notifyCarersOfGeneratedRota(createdJobIds, serviceUserId);
     }

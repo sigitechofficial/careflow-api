@@ -8,7 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { FcmPushService } from './fcm-push.service';
 import { fcmReport, type FcmSendReport } from './fcm-send-report';
 import { CARER_PUSH_TITLE, type CarerPushTemplate, carerPushText } from './carer-push-text';
-import { clientDisplayName } from './visit-alert-text.util';
+import { clientDisplayName, visitWhen } from './visit-alert-text.util';
 import { loadNotificationDisplay } from '../common/utils/notification-display.util';
 
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
@@ -89,6 +89,77 @@ export class CarerVisitPushHook {
 
   notify(params: CarerVisitPushParams): void {
     void this.notifySafe(params);
+  }
+
+  /**
+   * Carers taken off visits by an automatic update: one message per carer, however many visits.
+   * Call it after the transaction is saved. A carer who is back on the visit by then (a later step
+   * of the same update) is not told about it.
+   */
+  async notifyTakenOffVisits(
+    removals: Array<{ employeeId: string; scheduledJobId: string; serviceUserId: string | null; visitStart: Date }>,
+  ): Promise<void> {
+    if (!removals.length) return;
+    try {
+      const backOn = await this.prisma.jobAllocation.findMany({
+        where: {
+          scheduledJobId: { in: [...new Set(removals.map((r) => r.scheduledJobId))] },
+          employeeId: { in: [...new Set(removals.map((r) => r.employeeId))] },
+          deletedAt: null,
+          isActive: true,
+          status: { in: ACTIVE_ALLOCATION },
+        },
+        select: { employeeId: true, scheduledJobId: true },
+      });
+      const stillOn = new Set(backOn.map((r) => `${r.employeeId}|${r.scheduledJobId}`));
+      const byCarer = new Map<string, Map<string, (typeof removals)[number]>>();
+      for (const r of removals) {
+        if (stillOn.has(`${r.employeeId}|${r.scheduledJobId}`)) continue;
+        const visits = byCarer.get(r.employeeId) ?? new Map<string, (typeof removals)[number]>();
+        visits.set(r.scheduledJobId, r);
+        byCarer.set(r.employeeId, visits);
+      }
+      for (const [employeeId, visits] of byCarer) {
+        const list = [...visits.values()].sort((a, b) => a.visitStart.getTime() - b.visitStart.getTime());
+        const first = list[0];
+        await this.notifySafe({
+          employeeIds: [employeeId],
+          kind: CarerVisitPushKind.VISIT_REMOVED,
+          scheduledJobId: first.scheduledJobId,
+          serviceUserId: first.serviceUserId,
+          ...(list.length === 1
+            ? { template: 'REMOVED' as const }
+            : await this.takenOffManyText(first.scheduledJobId, list.length)),
+        });
+      }
+    } catch (err) {
+      this.logger.warn(`Telling carers they were taken off visits failed: ${String(err)}`);
+    }
+  }
+
+  private async takenOffManyText(
+    firstJobId: string,
+    count: number,
+  ): Promise<{ title: string; body: string }> {
+    const job = await this.prisma.scheduledJob.findUnique({
+      where: { id: firstJobId },
+      select: {
+        scheduledStartDateTime: true,
+        scheduledEndDateTime: true,
+        serviceUser: { select: { firstName: true, lastName: true, preferredName: true } },
+      },
+    });
+    const title = 'Visits removed from your rota';
+    if (!job) return { title, body: `${count} visits. Open the Care app to see your visits.` };
+    const display = await loadNotificationDisplay(this.prisma);
+    const when = visitWhen(
+      { plannedStart: job.scheduledStartDateTime, plannedEnd: job.scheduledEndDateTime },
+      display,
+    );
+    return {
+      title,
+      body: `${count} visits, starting with ${clientDisplayName(job.serviceUser)}, ${when}. You no longer need to go to them. Open the Care app to see your visits.`,
+    };
   }
 
   async notifySafe(params: CarerVisitPushParams): Promise<FcmSendReport> {

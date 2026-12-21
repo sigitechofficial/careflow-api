@@ -1,3 +1,4 @@
+import { CarePoliciesModule } from '../care-policies/care-policies.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module';
@@ -38,6 +39,7 @@ import { CareStartReadinessModule } from '../care-start-readiness/care-start-rea
     EmployeeHoursApprovalsModule,
     ServiceUserHoursModule,
     CareStartReadinessModule,
+    CarePoliciesModule,
     forwardRef(() => ScheduledJobsHousekeepingModule),
   ],
   controllers: [
