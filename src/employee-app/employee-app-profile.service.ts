@@ -1,3 +1,4 @@
+import { newFileInReview } from '../employee-compliance/staff-document-review.util';
 import { INCIDENT_LOCATION_LABELS } from '../incidents/incident-workflow.util';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { DataAccessType, IncidentStatus } from '@prisma/client';
@@ -245,6 +246,8 @@ export class EmployeeAppProfileService {
     const mapRecord = (record: Row | null) => ({
       id: record?.id ?? null,
       status: record?.status ?? 'MISSING',
+      // DU5: a file the carer sent is waiting for a decision (the status may still say Valid).
+      newFileInReview: record ? newFileInReview(record) : false,
       issueDate: ymd(record?.issueDate),
       expiryDate: ymd(record?.expiryDate),
       rejectionReason: record?.rejectionReason ?? null,
