@@ -976,6 +976,28 @@ const obsGlucoseTiming = choiceRule(
   'Choose whether timing is required.',
 );
 
+/** OB-C1 (21 Dec 2026): a carer changing a reading they already saved says why. */
+export const OBS_CORRECTION_REASON_KEY = 'OBS_CORRECTION_REASON';
+export const OBS_CORRECTION_REASON_OPTIONS: CarePolicyOption[] = [
+  { value: 'REQUIRED', label: 'Required' },
+  { value: 'OPTIONAL', label: 'Optional' },
+];
+
+const obsCorrectionReason = choiceRule(
+  {
+    key: OBS_CORRECTION_REASON_KEY,
+    group: 'CARE_RECORDS',
+    label: 'Require a reason when a carer changes an observation',
+    description:
+      'When a carer changes a reading they already saved in the Care app, they say why (at least 10 characters, the same as a medicine correction). The reading keeps its original time, and the office sees the change and the reason on the visit. Carers need the current app version to change a reading when this is Required.',
+    levels: ['ORGANISATION'],
+    default: 'REQUIRED',
+    decision: 'Observation corrections (21 Dec 2026)',
+    options: OBS_CORRECTION_REASON_OPTIONS,
+  },
+  'Choose whether a reason is required.',
+);
+
 // ---------------------------------------------------------------------------
 // FL3 / BW1 (D41): fluid target and bowel alerts
 // ---------------------------------------------------------------------------
@@ -2245,6 +2267,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   bodyMapPressureDamageAction,
   bodyMapCarerUpdates,
   obsGlucoseTiming,
+  obsCorrectionReason,
   fluidDailyTargetMl,
   fluidBelowTargetCheckHour,
   bowelLooseStoolAlertCount,

@@ -1,4 +1,4 @@
-import { MEDICATION_PROMPT_TASK_KEY } from '../care-policies/care-policy.catalog';
+import { MEDICATION_PROMPT_TASK_KEY, OBS_CORRECTION_REASON_KEY } from '../care-policies/care-policy.catalog';
 import { isMarAutoCompletion, medicationPromptOutcomeFromMar } from './medication/medication-prompt-task.util';
 import { humaniseCode } from '../notifications/notification-kinds';
 import { medicineIsTimeSensitive } from '../scheduling/time-sensitive-visit.util';
@@ -246,6 +246,8 @@ import {
 import {
   CURRENT_MAR_EVENT,
   MAR_CORRECTION_REASON_MIN_LENGTH,
+  OBS_CORRECTION_REASON_MIN_LENGTH,
+  observationCorrectionReason,
   requireMarCorrectionReason,
   sameRecordedDose,
   supersedeMarEvent,
@@ -2190,8 +2192,18 @@ export class EmployeeAppVisitsService {
         recordedThisVisit,
         /** TK3: per-entry maximums; above one, ask "are you sure?" and send confirmedOutOfRange. */
         entryMaxSettings: await this.entryMaxSettingsForApp(ctx.job.serviceUserId),
+        /** OB-C1: whether changing a saved reading needs a reason, and how long. */
+        correctionReasonSettings: {
+          required: await this.observationCorrectionReasonRequired(),
+          minLength: OBS_CORRECTION_REASON_MIN_LENGTH,
+        },
       },
     };
+  }
+
+  private async observationCorrectionReasonRequired(): Promise<boolean> {
+    if (!this.carePolicies) return true;
+    return (await this.carePolicies.value<string>(OBS_CORRECTION_REASON_KEY)) !== 'OPTIONAL';
   }
 
   private async entryMaxSettingsForApp(serviceUserId: string) {
@@ -5624,6 +5636,11 @@ export class EmployeeAppVisitsService {
         message: 'Only the carer who recorded this reading can change it',
       });
     }
+    // OB-C1: why the reading changed (OBS_CORRECTION_REASON, Required by default).
+    const correctionReason = observationCorrectionReason(
+      dto.correctionReason,
+      await this.observationCorrectionReasonRequired(),
+    );
 
     const prevPayload =
       existing.payload && typeof existing.payload === 'object' && !Array.isArray(existing.payload)
@@ -5736,7 +5753,7 @@ export class EmployeeAppVisitsService {
               ? dto.escalationAction
               : prevPayload.escalationAction ?? null,
           deviceRecordedAt: prevPayload.deviceRecordedAt ?? dto.deviceRecordedAt ?? null,
-          correctionReason: dto.correctionReason ?? null,
+          correctionReason,
           correctedByEmployeeId: employeeId,
           correctedAt: new Date().toISOString(),
         } as Prisma.InputJsonValue,
@@ -5748,7 +5765,7 @@ export class EmployeeAppVisitsService {
       data: {
         observationId: updated.id,
         correctedByEmployeeId: employeeId,
-        reason: dto.correctionReason?.trim() || null,
+        reason: correctionReason,
         before: observationSnapshot(existing),
         after: observationSnapshot(updated),
       },

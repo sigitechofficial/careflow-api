@@ -73,6 +73,9 @@ export type VisitObservationRecordedRow = {
   recordedByRole?: 'lead' | 'support' | null;
   /** True when it came from completing an Obs-linked task (not the Obs tab). */
   fromTask: boolean;
+  /** OB-C1: the last time the carer changed this reading, and why (null when never changed). */
+  correctedAt: string | null;
+  correctionReason: string | null;
 };
 
 /** The visit (`scheduledJobId`) a reading was recorded on, or null for unstamped legacy rows. */
@@ -397,6 +400,11 @@ function mapObservationRow(
       ? (recorderNames.get(row.recordedByEmployeeId) ?? null)
       : null,
     fromTask: payload.source === 'visit_task',
+    correctedAt: typeof payload.correctedAt === 'string' ? payload.correctedAt : null,
+    correctionReason:
+      typeof payload.correctionReason === 'string' && payload.correctionReason.trim()
+        ? payload.correctionReason.trim()
+        : null,
     ...(bodyMapPins ? { bodyMapPins } : {}),
     ...(photos ? { photos } : {}),
     // Structured fields so mobile can reselect chips (condition, bristol, …).
