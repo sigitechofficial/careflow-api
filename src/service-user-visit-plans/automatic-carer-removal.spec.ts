@@ -142,7 +142,7 @@ describe('visit plan copied to the rota', () => {
       otherVisits: [otherVisit({ actualStartDateTime: new Date('2026-12-14T07:41:00Z') })],
     });
     const { result, logAudit } = await sync(t, ['abiha']);
-    expect(result).toEqual({ jobsUpdated: 0, removed: [] });
+    expect(result).toEqual({ jobsUpdated: 0, added: [], removed: [] });
     expect(t.update).not.toHaveBeenCalled();
     expect(logAudit).not.toHaveBeenCalled();
   });

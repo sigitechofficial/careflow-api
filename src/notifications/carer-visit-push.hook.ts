@@ -4,12 +4,16 @@ import {
   CarerVisitPushKind,
   Prisma,
 } from '@prisma/client';
+import type { AutomaticCarerAddition } from '../job-allocations/automatic-carer-addition.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { FcmPushService } from './fcm-push.service';
 import { fcmReport, type FcmSendReport } from './fcm-send-report';
 import { CARER_PUSH_TITLE, type CarerPushTemplate, carerPushText } from './carer-push-text';
 import { clientDisplayName, visitWhen } from './visit-alert-text.util';
 import { loadNotificationDisplay } from '../common/utils/notification-display.util';
+
+const carerVisitKey = (row: { employeeId: string; scheduledJobId: string }) =>
+  `${row.employeeId}|${row.scheduledJobId}`;
 
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
@@ -129,7 +133,12 @@ export class CarerVisitPushHook {
           serviceUserId: first.serviceUserId,
           ...(list.length === 1
             ? { template: 'REMOVED' as const }
-            : await this.takenOffManyText(first.scheduledJobId, list.length)),
+            : await this.manyVisitsText(
+                first.scheduledJobId,
+                list.length,
+                'Visits removed from your rota',
+                ' You no longer need to go to them.',
+              )),
         });
       }
     } catch (err) {
@@ -137,9 +146,103 @@ export class CarerVisitPushHook {
     }
   }
 
-  private async takenOffManyText(
+  /**
+   * Carers put on visits by an automatic update: one message per carer, however many visits.
+   * Call it after the transaction is saved. Only visits the carer is still on and that have not
+   * ended yet count.
+   */
+  async notifyPutOnVisits(additions: AutomaticCarerAddition[]): Promise<void> {
+    if (!additions.length) return;
+    const wanted = new Set(additions.map(carerVisitKey));
+    await this.tellEachCarer(
+      {
+        scheduledJobId: { in: [...new Set(additions.map((a) => a.scheduledJobId))] },
+        employeeId: { in: [...new Set(additions.map((a) => a.employeeId))] },
+      },
+      (row) => wanted.has(carerVisitKey(row)),
+      { kind: CarerVisitPushKind.VISIT_ASSIGN, template: 'ASSIGNED', manyTitle: 'New visits on your rota', what: 'put on visits' },
+    );
+  }
+
+  /**
+   * Visits an update moved to a new time (a visit plan time change): every carer on them gets one
+   * message, however many visits. Call it after the move is saved. `except`: carers the same update
+   * put on those visits, who already get "New visit" with the new time. Visits that have ended are
+   * left out.
+   */
+  async notifyVisitsMoved(
+    scheduledJobIds: string[],
+    opts: { except?: AutomaticCarerAddition[] } = {},
+  ): Promise<void> {
+    if (!scheduledJobIds.length) return;
+    const skip = new Set((opts.except ?? []).map(carerVisitKey));
+    await this.tellEachCarer(
+      { scheduledJobId: { in: [...new Set(scheduledJobIds)] } },
+      (row) => !skip.has(carerVisitKey(row)),
+      { kind: CarerVisitPushKind.VISIT_CHANGE, template: 'TIME_CHANGED', manyTitle: 'Visit times changed', what: 'their visits moved' },
+    );
+  }
+
+  /** One message per carer on the visits that match, for those not ended: a template, or a digest. */
+  private async tellEachCarer(
+    where: Prisma.JobAllocationWhereInput,
+    include: (row: { employeeId: string; scheduledJobId: string }) => boolean,
+    text: { kind: CarerVisitPushKind; template: CarerPushTemplate; manyTitle: string; what: string },
+  ): Promise<void> {
+    try {
+      const rows = await this.prisma.jobAllocation.findMany({
+        where: {
+          ...where,
+          deletedAt: null,
+          isActive: true,
+          status: { in: ACTIVE_ALLOCATION },
+          scheduledJob: { deletedAt: null },
+        },
+        select: {
+          employeeId: true,
+          scheduledJobId: true,
+          scheduledJob: {
+            select: { serviceUserId: true, scheduledStartDateTime: true, scheduledEndDateTime: true },
+          },
+        },
+      });
+      type Visit = (typeof rows)[number]['scheduledJob'];
+      const now = Date.now();
+      const byCarer = new Map<string, Map<string, Visit>>();
+      for (const row of rows) {
+        if (!include(row)) continue;
+        const { scheduledStartDateTime: start, scheduledEndDateTime: end } = row.scheduledJob;
+        // No planned end: an hour, as everywhere else on the rota.
+        if ((end ?? new Date(start.getTime() + 3_600_000)).getTime() <= now) continue;
+        const visits = byCarer.get(row.employeeId) ?? new Map<string, Visit>();
+        visits.set(row.scheduledJobId, row.scheduledJob);
+        byCarer.set(row.employeeId, visits);
+      }
+      for (const [employeeId, visits] of byCarer) {
+        const [[firstJobId, first]] = [...visits].sort(
+          ([, a], [, b]) => a.scheduledStartDateTime.getTime() - b.scheduledStartDateTime.getTime(),
+        );
+        await this.notifySafe({
+          employeeIds: [employeeId],
+          kind: text.kind,
+          scheduledJobId: firstJobId,
+          serviceUserId: first.serviceUserId,
+          ...(visits.size === 1
+            ? { template: text.template }
+            : await this.manyVisitsText(firstJobId, visits.size, text.manyTitle)),
+        });
+      }
+    } catch (err) {
+      this.logger.warn(`Telling carers ${text.what} failed: ${String(err)}`);
+    }
+  }
+
+  /** One message for several visits: how many, and the first one. */
+  private async manyVisitsText(
     firstJobId: string,
     count: number,
+    title: string,
+    note = '',
   ): Promise<{ title: string; body: string }> {
     const job = await this.prisma.scheduledJob.findUnique({
       where: { id: firstJobId },
@@ -149,7 +252,6 @@ export class CarerVisitPushHook {
         serviceUser: { select: { firstName: true, lastName: true, preferredName: true } },
       },
     });
-    const title = 'Visits removed from your rota';
     if (!job) return { title, body: `${count} visits. Open the Care app to see your visits.` };
     const display = await loadNotificationDisplay(this.prisma);
     const when = visitWhen(
@@ -158,7 +260,7 @@ export class CarerVisitPushHook {
     );
     return {
       title,
-      body: `${count} visits, starting with ${clientDisplayName(job.serviceUser)}, ${when}. You no longer need to go to them. Open the Care app to see your visits.`,
+      body: `${count} visits, starting with ${clientDisplayName(job.serviceUser)}, ${when}.${note} Open the Care app to see your visits.`,
     };
   }
 

@@ -1,3 +1,4 @@
+import type { AutomaticCarerAddition } from '../job-allocations/automatic-carer-addition.util';
 import {
   automaticRemovalAllowed,
   removeCarerAutomatically,
@@ -559,13 +560,15 @@ export function planSyncAllocationChanges<
 }
 
 /**
- * Push visit-plan slot carer defaults onto matching scheduled jobs. `removed` lists the carers
- * taken off (already audited); callers tell them after the transaction is saved.
+ * Push visit-plan slot carer defaults onto matching scheduled jobs. `added` lists the carers put on
+ * and `removed` those taken off (already audited). Callers tell them after the transaction is
+ * saved, through `netCarerChanges`: one update can touch the same visit more than once.
  */
 export async function syncVisitPlanSlotCarersToScheduledJobs(
   tx: Prisma.TransactionClient,
   params: SyncVisitPlanSlotCarersParams,
-): Promise<{ jobsUpdated: number; removed: AutomaticCarerRemoval[] }> {
+): Promise<{ jobsUpdated: number; added: AutomaticCarerAddition[]; removed: AutomaticCarerRemoval[] }> {
+  const added: AutomaticCarerAddition[] = [];
   const removed: AutomaticCarerRemoval[] = [];
   const from = params.fromDateTime ?? visitPlanCarerSyncFromDateTime(undefined, params.timeZone);
   const required = Math.max(1, params.requiredCarers);
@@ -760,13 +763,14 @@ export async function syncVisitPlanSlotCarersToScheduledJobs(
           fromVisitPlan: true,
         },
       });
+      added.push({ scheduledJobId: jobId, employeeId });
     }
 
     await syncJobAllocationStatus(tx, jobId, params.userId);
     jobsUpdated += 1;
   }
 
-  return { jobsUpdated, removed };
+  return { jobsUpdated, added, removed };
 }
 
 /**
