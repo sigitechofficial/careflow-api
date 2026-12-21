@@ -49,6 +49,18 @@ export function awaitsApproval(row: ReviewableCompliance): boolean {
   return complianceStatusOf(row) === EmployeeComplianceStatus.PENDING_REVIEW || hasUncheckedCarerFile(row);
 }
 
+/**
+ * The carer sent a file for this item and nobody has decided on it yet. The status may still say Valid: an
+ * approval already given counts until the new file is decided (DU5, 21 Dec 2026). Types that need no approval
+ * are never decided, so they never count.
+ */
+export function newFileInReview(
+  row: Pick<ReviewableCompliance, 'isNoLongerRequired' | 'complianceType' | 'verifiedAt' | 'rejectedAt' | 'documents'>,
+): boolean {
+  if (row.isNoLongerRequired || row.complianceType?.requiresVerification === false) return false;
+  return hasUncheckedCarerFile(row);
+}
+
 export type TaskDecision = 'APPROVED' | 'REJECTED' | null;
 
 /** What was decided, read back from the closed task's note. */

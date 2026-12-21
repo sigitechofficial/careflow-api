@@ -1,4 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { unlink } from 'fs/promises';
+import { CarePolicyService } from '../care-policies/care-policy.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmployeeDocumentsService } from '../employee-documents/employee-documents.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -25,7 +27,19 @@ export class EmployeeAppDocumentsService {
     private readonly documents: EmployeeDocumentsService,
     private readonly notifications: NotificationsService,
     private readonly review: StaffDocumentReviewService,
+    private readonly carePolicies: CarePolicyService,
   ) {}
+
+  /**
+   * CARER_DOCUMENT_TYPE_REQUIRED (default yes). Never required while the organisation has no
+   * active document types, or the carer could not upload anything.
+   */
+  private async typeRequired(activeTypes?: number): Promise<boolean> {
+    if ((await this.carePolicies.value<string>('CARER_DOCUMENT_TYPE_REQUIRED', {})) === 'NO') return false;
+    const count =
+      activeTypes ?? (await this.prisma.complianceType.count({ where: { deletedAt: null, isActive: true } }));
+    return count > 0;
+  }
 
   /** Same list as the admin Documents "Document type" field (active Compliance types). */
   async documentTypes() {
@@ -34,7 +48,7 @@ export class EmployeeAppDocumentsService {
       orderBy: { name: 'asc' },
       select: { id: true, name: true },
     });
-    return { data: rows };
+    return { data: rows, typeRequired: await this.typeRequired(rows.length) };
   }
 
   async upload(params: {
@@ -50,12 +64,12 @@ export class EmployeeAppDocumentsService {
     if (!params.file) {
       throw new BadRequestException('Choose a PDF, Word, JPEG or PNG file up to 10 MB.');
     }
-    if (params.complianceTypeId) {
-      const type = await this.prisma.complianceType.findFirst({
-        where: { id: params.complianceTypeId, deletedAt: null, isActive: true },
-        select: { id: true },
-      });
-      if (!type) throw new BadRequestException('That document type is no longer available.');
+    try {
+      await this.checkType(params.complianceTypeId);
+    } catch (e) {
+      // Multer has already stored the file: nothing is kept from a refused upload.
+      await unlink(params.file.path).catch(() => undefined);
+      throw e;
     }
 
     const fileUrl = `/uploads/employees/documents/${params.file.filename}`;
@@ -84,6 +98,18 @@ export class EmployeeAppDocumentsService {
       name: result.data.name,
       uploadedDate: result.data.uploadedDate.toISOString(),
     };
+  }
+
+  private async checkType(complianceTypeId: string | undefined) {
+    if (!complianceTypeId) {
+      if (await this.typeRequired()) throw new BadRequestException('Choose a document type.');
+      return;
+    }
+    const type = await this.prisma.complianceType.findFirst({
+      where: { id: complianceTypeId, deletedAt: null, isActive: true },
+      select: { id: true },
+    });
+    if (!type) throw new BadRequestException('That document type is no longer available.');
   }
 
   /** In-app notice to the carer's branch managers (and supervisor), opening the carer's Documents tab. */

@@ -1208,6 +1208,31 @@ const carerEditsEmergencyContacts = choiceRule(
   'Choose yes or no.',
 );
 
+export const CARER_DOCUMENT_TYPE_REQUIRED_OPTIONS: CarePolicyOption[] = [
+  { value: 'YES', label: 'Yes: the upload is refused without a type' },
+  { value: 'NO', label: 'No: carers may leave the type as "Not set"' },
+];
+
+/**
+ * 21 Dec 2026: a carer could upload a document with no type, so it never reached the people who
+ * check that type. Not required while the organisation has no active document types, or carers
+ * could not upload at all.
+ */
+const carerDocumentTypeRequired = choiceRule(
+  {
+    key: 'CARER_DOCUMENT_TYPE_REQUIRED',
+    group: 'CARER_APP',
+    label: 'Carers must choose a document type when uploading',
+    description:
+      'With a type, the document counts as evidence for that compliance check and goes to the people who approve it. Not required while there are no active compliance types.',
+    levels: ['ORGANISATION'],
+    default: 'YES',
+    decision: 'Carer app documents (21 Dec 2026)',
+    options: CARER_DOCUMENT_TYPE_REQUIRED_OPTIONS,
+  },
+  'Choose yes or no.',
+);
+
 export const UNABLE_TO_START_FOLLOW_UP_REQUIRED_OPTIONS: CarePolicyOption[] = [
   { value: 'ALL', label: 'For every reason' },
   {
@@ -2276,6 +2301,7 @@ export const CARE_POLICY_RULES: readonly CarePolicyRule[] = [
   visitFinishReviewGap,
   payRateMinWageCheck,
   carerEditsEmergencyContacts,
+  carerDocumentTypeRequired,
   handledAlertInBell,
   ...alertMinutesRules,
   urgentAlertEmail,
