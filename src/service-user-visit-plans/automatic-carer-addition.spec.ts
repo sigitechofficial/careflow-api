@@ -298,6 +298,7 @@ describe('who tells them', () => {
   const pushMock = (log: string[]) => ({
     notifyPutOnVisits: jest.fn(() => void log.push('put on')),
     notifyTakenOffVisits: jest.fn(() => void log.push('taken off')),
+    notifyVisitsMoved: jest.fn(() => void log.push('moved')),
   });
 
   it('a manager’s approval: after the save, with what changed over all the plan’s visits', async () => {
@@ -358,8 +359,9 @@ describe('who tells them', () => {
   });
 
   describe('a plan edit', () => {
+    /** `applyAmendmentImpact` gets the list it fills with the visits it moved. */
     const edit = async (
-      applyAmendmentImpact: () => Promise<unknown>,
+      applyAmendmentImpact: (userId: string, params: { moved: string[] }) => Promise<unknown>,
       log: string[],
     ) => {
       const carerPush = pushMock(log);
@@ -419,7 +421,11 @@ describe('who tells them', () => {
           },
           hoursApprovals: {
             planVisitsByCarer: jest.fn(),
-            reconcileForPlan: jest.fn(),
+            // A time change that waited for a manager goes ahead in the save, moving j3.
+            reconcileForPlan: jest.fn(
+              (_u: string, _s: string, _p: string, _tx: unknown, options: { movedJobIds: string[] }) =>
+                Promise.resolve(void options.movedJobIds.push('j3')),
+            ),
           },
           weeklyHours: { reserveTimebank: jest.fn() },
           amendmentImpact: { applyAmendmentImpact },
@@ -441,27 +447,31 @@ describe('who tells them', () => {
       return { done, carerPush };
     };
 
-    it('tells the added carer once the visits have their new times', async () => {
+    it('tells the added carer and the carers of moved visits once the visits have their new times', async () => {
       const log: string[] = [];
-      const { done, carerPush } = await edit(
-        () => Promise.resolve(void log.push('times moved')),
-        log,
-      );
+      const { done, carerPush } = await edit((_u, params) => {
+        params.moved.push('j1', 'j2');
+        log.push('times moved');
+        return Promise.resolve({});
+      }, log);
       await done;
-      expect(log).toEqual(['saved', 'taken off', 'times moved', 'put on']);
-      expect(carerPush.notifyPutOnVisits).toHaveBeenCalledWith([
-        row('daniel', 'j1'),
-      ]);
+      expect(log).toEqual(['saved', 'taken off', 'times moved', 'put on', 'moved']);
+      expect(carerPush.notifyPutOnVisits).toHaveBeenCalledWith([row('daniel', 'j1')]);
+      // Daniel hears "New visit" for j1, not also that its time changed.
+      expect(carerPush.notifyVisitsMoved).toHaveBeenCalledWith(['j3', 'j1', 'j2'], {
+        except: [row('daniel', 'j1')],
+      });
     });
 
-    it('still tells them when moving the visits fails: they are on the visits already', async () => {
+    it('still tells them when moving the visits fails: what was saved before the failure', async () => {
       const log: string[] = [];
-      const { done } = await edit(
-        () => Promise.reject(new Error('move failed')),
-        log,
-      );
+      const { done, carerPush } = await edit((_u, params) => {
+        params.moved.push('j1');
+        return Promise.reject(new Error('move failed'));
+      }, log);
       await expect(done).rejects.toThrow('move failed');
-      expect(log).toEqual(['saved', 'taken off', 'put on']);
+      expect(log).toEqual(['saved', 'taken off', 'put on', 'moved']);
+      expect(carerPush.notifyVisitsMoved).toHaveBeenCalledWith(['j3', 'j1'], expect.anything());
     });
   });
 });

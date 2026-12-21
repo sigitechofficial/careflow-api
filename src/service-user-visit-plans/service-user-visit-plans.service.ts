@@ -1737,6 +1737,8 @@ export class ServiceUserVisitPlansService {
     /** Carers the plan change puts on and takes off rota visits; told once the plan is saved. */
     const putOn: AutomaticCarerAddition[] = [];
     const takenOff: AutomaticCarerRemoval[] = [];
+    /** Rota visits the change moves to a new time; their carers are told once it is all saved. */
+    const moved: string[] = [];
     const updated = await this.prisma.$transaction(async (tx) => {
       // Once set, weekly hours change only through a manager-approved request.
       if (
@@ -1761,6 +1763,7 @@ export class ServiceUserVisitPlansService {
           timeChanges,
           heldTimeSlotIds,
           warnings: carerHoursWarnings,
+          movedJobIds: moved,
         });
         for (const c of timeChanges.filter((t) => heldTimeSlotIds.has(t.slotId))) {
           heldTimeChanges.push(c);
@@ -1877,14 +1880,16 @@ export class ServiceUserVisitPlansService {
           before: snapshotBefore,
           after: snapshotAfter,
           keepOldTime: longer.keepOldTime,
+          moved,
         }, meta);
         // Longer visits whose hours over the weekly hours the timebank pays for (same rota jobs, new time).
         await this.weeklyHours.reserveTimebank(this.prisma, longer.timebank);
       }
     } finally {
-      // After the visits have moved or been cancelled, so the message has the time that now applies.
+      // After the visits have moved or been cancelled, so each message has the time that now applies.
       // The carers are already saved on the visits, so they are told even when that step fails.
       void this.carerPush?.notifyPutOnVisits(carerChanges.added);
+      void this.carerPush?.notifyVisitsMoved(moved, { except: carerChanges.added });
     }
 
     return {

@@ -4,8 +4,10 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
+import { CarerVisitPushHook } from '../notifications/carer-visit-push.hook';
 import {
   AllocationStatus,
   EmployeeHoursApprovalStatus,
@@ -125,6 +127,7 @@ export class EmployeeHoursApprovalsService {
     private readonly carerHours: CarerWeeklyHoursService,
     private readonly jobAllocations: JobAllocationsService,
     private readonly scheduleImpact: ScheduleLifecycleImpactService,
+    @Optional() private readonly carerPush?: CarerVisitPushHook,
   ) {}
 
   // ── Contracted weekly hours change requests ─────────────────────────────
@@ -904,24 +907,31 @@ export class EmployeeHoursApprovalsService {
     const serviceUserId = row.serviceUserId!;
     const timeZone = await this.orgSettings.getOperationalTimezone();
     let moved = 0;
-    for (const c of change.changes) {
-      const slot = await this.prisma.visitPlanSlot.findFirst({
-        where: { id: c.slotId, visitPlanId: change.planId, isActive: true },
-        select: { plannedStartTime: true, plannedEndTime: true },
-      });
-      // The plan changed since (another time saved): that one stands.
-      if (!slot || !samePlanTime(slot.plannedStartTime, c.toStart) || !samePlanTime(slot.plannedEndTime, c.toEnd)) continue;
-      const starts = new Set(change.held.filter((h) => h.slotId === c.slotId).map((h) => h.startsAt));
-      const result = await this.scheduleImpact.rescheduleSlotJobs(userId, {
-        serviceUserId,
-        visitPlanSlotId: c.slotId,
-        fromDate: visitPlanTodayUtc(new Date(), timeZone),
-        resolveNewTimes: (jobStart) =>
-          starts.has(jobStart.toISOString()) ? resolveEndFromStartAndTimes(jobStart, c.toStart, c.toEnd, timeZone) : null,
-        reason: `${c.slotLabel} visit time ${c.fromStart}–${c.fromEnd} → ${c.toStart}–${c.toEnd} (approved over the service user's weekly hours)`,
-        source: 'visit_plan_amendment',
-      }, meta);
-      moved += result.jobsRescheduled ?? 0;
+    const movedJobIds: string[] = [];
+    try {
+      for (const c of change.changes) {
+        const slot = await this.prisma.visitPlanSlot.findFirst({
+          where: { id: c.slotId, visitPlanId: change.planId, isActive: true },
+          select: { plannedStartTime: true, plannedEndTime: true },
+        });
+        // The plan changed since (another time saved): that one stands.
+        if (!slot || !samePlanTime(slot.plannedStartTime, c.toStart) || !samePlanTime(slot.plannedEndTime, c.toEnd)) continue;
+        const starts = new Set(change.held.filter((h) => h.slotId === c.slotId).map((h) => h.startsAt));
+        const result = await this.scheduleImpact.rescheduleSlotJobs(userId, {
+          serviceUserId,
+          visitPlanSlotId: c.slotId,
+          fromDate: visitPlanTodayUtc(new Date(), timeZone),
+          resolveNewTimes: (jobStart) =>
+            starts.has(jobStart.toISOString()) ? resolveEndFromStartAndTimes(jobStart, c.toStart, c.toEnd, timeZone) : null,
+          reason: `${c.slotLabel} visit time ${c.fromStart}–${c.fromEnd} → ${c.toStart}–${c.toEnd} (approved over the service user's weekly hours)`,
+          source: 'visit_plan_amendment',
+        }, meta);
+        moved += result.jobsRescheduled ?? 0;
+        movedJobIds.push(...result.jobIds);
+      }
+    } finally {
+      // Each slot's move is saved on its own: its carers are told even when a later one fails.
+      void this.carerPush?.notifyVisitsMoved(movedJobIds);
     }
     const updated = await this.prisma.employeeHoursApproval.update({
       where: { id: row.id },
@@ -1215,6 +1225,12 @@ export class EmployeeHoursApprovalsService {
       heldTimeSlotIds?: Set<string>;
       /** Filled with "assigned over their weekly hours" warnings (Settings → Dom Rules: no approval). */
       warnings?: string[];
+      /**
+       * Filled with the rota visits a waiting time change moved now; the caller tells their carers
+       * after its transaction is saved. Left out: they are told here, once the move is saved
+       * (only when `client` is not a transaction).
+       */
+      movedJobIds?: string[];
     } = {},
   ): Promise<Set<string>> {
     const withheld = new Set<string>();
@@ -1523,7 +1539,9 @@ export class EmployeeHoursApprovalsService {
       (c) => !heldTimeSlots.has(c.slotId) && !savedTimes.has(c.slotId) && stillWaiting(c),
     );
     if (release.length) {
-      await this.applyPlanTimeChanges(client, userId, serviceUserId, planId, release, 'no longer over the weekly hours');
+      const moved = await this.applyPlanTimeChanges(client, userId, serviceUserId, planId, release, 'no longer over the weekly hours');
+      if (options.movedJobIds) options.movedJobIds.push(...moved);
+      else if (client === this.prisma) void this.carerPush?.notifyVisitsMoved(moved);
     }
     // Managers always hear about a new request (sent once the save is done).
     if (created.length) {
@@ -1674,6 +1692,7 @@ export class EmployeeHoursApprovalsService {
   /**
    * Put new visit times that waited for a manager on the plan and its upcoming rota visits
    * (a manager approved them, or the carer no longer goes over), with an amendment record.
+   * Returns the rota visits moved; the caller tells their carers once they are saved.
    */
   async applyPlanTimeChanges(
     client: Prisma.TransactionClient | PrismaService,
@@ -1682,8 +1701,9 @@ export class EmployeeHoursApprovalsService {
     planId: string,
     changes: PendingPlanTimeChange[],
     why: string,
-  ): Promise<void> {
+  ): Promise<string[]> {
     const timeZone = await this.orgSettings.getOperationalTimezone();
+    const moved: string[] = [];
     const run = async (tx: Prisma.TransactionClient) => {
       for (const c of changes) {
         const slot = await tx.visitPlanSlot.findFirst({
@@ -1698,7 +1718,7 @@ export class EmployeeHoursApprovalsService {
           data: { plannedStartTime: c.toStart, plannedEndTime: c.toEnd, durationMinutes: c.toDurationMinutes ?? null },
         });
         const reason = `${c.slotLabel} visit time ${c.fromStart}–${c.fromEnd} → ${c.toStart}–${c.toEnd} (${why})`;
-        await this.scheduleImpact.rescheduleSlotJobs(
+        const result = await this.scheduleImpact.rescheduleSlotJobs(
           userId,
           {
             serviceUserId,
@@ -1711,6 +1731,7 @@ export class EmployeeHoursApprovalsService {
           undefined,
           tx,
         );
+        moved.push(...result.jobIds);
         const change = { type: 'VISIT_TIME_CHANGE', slotId: slot.id, slotCode: slot.slotCode };
         await tx.visitPlanAmendment.create({
           data: {
@@ -1725,6 +1746,7 @@ export class EmployeeHoursApprovalsService {
     };
     if ('$transaction' in client) await client.$transaction(run);
     else await run(client);
+    return moved;
   }
 
   /** This plan's visits each of its carers has now ("slotId|YYYY-MM-DD"), taken before a save. */
@@ -2709,7 +2731,9 @@ export class EmployeeHoursApprovalsService {
         const stillWaiting = await this.pendingTimeSlotIds(row.visitPlanId, row.id);
         const ready = times.filter((c) => !stillWaiting.has(c.slotId));
         if (ready.length) {
-          await this.applyPlanTimeChanges(this.prisma, userId, row.serviceUserId, row.visitPlanId, ready, 'approved by a manager');
+          const moved = await this.applyPlanTimeChanges(this.prisma, userId, row.serviceUserId, row.visitPlanId, ready, 'approved by a manager');
+          // Before the carers are put back on below: whoever that adds hears "New visit" instead.
+          await this.carerPush?.notifyVisitsMoved(moved);
         }
       }
     }

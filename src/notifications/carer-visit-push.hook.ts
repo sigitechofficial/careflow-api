@@ -12,6 +12,9 @@ import { CARER_PUSH_TITLE, type CarerPushTemplate, carerPushText } from './carer
 import { clientDisplayName, visitWhen } from './visit-alert-text.util';
 import { loadNotificationDisplay } from '../common/utils/notification-display.util';
 
+const carerVisitKey = (row: { employeeId: string; scheduledJobId: string }) =>
+  `${row.employeeId}|${row.scheduledJobId}`;
+
 const ACTIVE_ALLOCATION: AllocationStatus[] = [
   AllocationStatus.PENDING_CONFIRMATION,
   AllocationStatus.ALLOCATED,
@@ -150,12 +153,46 @@ export class CarerVisitPushHook {
    */
   async notifyPutOnVisits(additions: AutomaticCarerAddition[]): Promise<void> {
     if (!additions.length) return;
+    const wanted = new Set(additions.map(carerVisitKey));
+    await this.tellEachCarer(
+      {
+        scheduledJobId: { in: [...new Set(additions.map((a) => a.scheduledJobId))] },
+        employeeId: { in: [...new Set(additions.map((a) => a.employeeId))] },
+      },
+      (row) => wanted.has(carerVisitKey(row)),
+      { kind: CarerVisitPushKind.VISIT_ASSIGN, template: 'ASSIGNED', manyTitle: 'New visits on your rota', what: 'put on visits' },
+    );
+  }
+
+  /**
+   * Visits an update moved to a new time (a visit plan time change): every carer on them gets one
+   * message, however many visits. Call it after the move is saved. `except`: carers the same update
+   * put on those visits, who already get "New visit" with the new time. Visits that have ended are
+   * left out.
+   */
+  async notifyVisitsMoved(
+    scheduledJobIds: string[],
+    opts: { except?: AutomaticCarerAddition[] } = {},
+  ): Promise<void> {
+    if (!scheduledJobIds.length) return;
+    const skip = new Set((opts.except ?? []).map(carerVisitKey));
+    await this.tellEachCarer(
+      { scheduledJobId: { in: [...new Set(scheduledJobIds)] } },
+      (row) => !skip.has(carerVisitKey(row)),
+      { kind: CarerVisitPushKind.VISIT_CHANGE, template: 'TIME_CHANGED', manyTitle: 'Visit times changed', what: 'their visits moved' },
+    );
+  }
+
+  /** One message per carer on the visits that match, for those not ended: a template, or a digest. */
+  private async tellEachCarer(
+    where: Prisma.JobAllocationWhereInput,
+    include: (row: { employeeId: string; scheduledJobId: string }) => boolean,
+    text: { kind: CarerVisitPushKind; template: CarerPushTemplate; manyTitle: string; what: string },
+  ): Promise<void> {
     try {
-      const wanted = new Set(additions.map((a) => `${a.employeeId}|${a.scheduledJobId}`));
       const rows = await this.prisma.jobAllocation.findMany({
         where: {
-          scheduledJobId: { in: [...new Set(additions.map((a) => a.scheduledJobId))] },
-          employeeId: { in: [...new Set(additions.map((a) => a.employeeId))] },
+          ...where,
           deletedAt: null,
           isActive: true,
           status: { in: ACTIVE_ALLOCATION },
@@ -173,7 +210,7 @@ export class CarerVisitPushHook {
       const now = Date.now();
       const byCarer = new Map<string, Map<string, Visit>>();
       for (const row of rows) {
-        if (!wanted.has(`${row.employeeId}|${row.scheduledJobId}`)) continue;
+        if (!include(row)) continue;
         const { scheduledStartDateTime: start, scheduledEndDateTime: end } = row.scheduledJob;
         // No planned end: an hour, as everywhere else on the rota.
         if ((end ?? new Date(start.getTime() + 3_600_000)).getTime() <= now) continue;
@@ -187,16 +224,16 @@ export class CarerVisitPushHook {
         );
         await this.notifySafe({
           employeeIds: [employeeId],
-          kind: CarerVisitPushKind.VISIT_ASSIGN,
+          kind: text.kind,
           scheduledJobId: firstJobId,
           serviceUserId: first.serviceUserId,
           ...(visits.size === 1
-            ? { template: 'ASSIGNED' as const }
-            : await this.manyVisitsText(firstJobId, visits.size, 'New visits on your rota')),
+            ? { template: text.template }
+            : await this.manyVisitsText(firstJobId, visits.size, text.manyTitle)),
         });
       }
     } catch (err) {
-      this.logger.warn(`Telling carers they were put on visits failed: ${String(err)}`);
+      this.logger.warn(`Telling carers ${text.what} failed: ${String(err)}`);
     }
   }
 
