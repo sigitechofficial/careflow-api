@@ -45,8 +45,8 @@ export const CALENDAR_ADDED_KIND = 'calendar.added';
 export const CALENDAR_REMINDER_KIND = 'calendar.reminder';
 const SUBJECT = 'ServiceUserCalendarEvent';
 const HREF = '/service-users/calendar';
-/** "Manager" on the event form: the usual manager roles and the Registered Manager. */
-const CALENDAR_MANAGER_ROLES = [...MANAGER_ATTENTION_ROLE_KEYS, SYSTEM_ROLE.REGISTERED_MANAGER];
+/** "Manager" on the event form: the usual manager roles, the Registered Manager and Super Admins (EV-1). */
+export const CALENDAR_MANAGER_ROLES = [...MANAGER_ATTENTION_ROLE_KEYS, SYSTEM_ROLE.REGISTERED_MANAGER, SYSTEM_ROLE.SUPER_ADMIN];
 /** How far ahead the reminder job looks (the longest reminder anyone sets). */
 const MAX_REMINDER_MINUTES = 14 * 24 * 60;
 
