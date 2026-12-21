@@ -66,6 +66,7 @@ import {
   visitPlanGeneratedJobMetadata,
 } from './visit-plan-night-duty.util';
 import { loadScheduledMedicationDueTimes, resolveMedicationRequiredForSlot } from './visit-medication-required.util';
+import { netCarerChanges, type AutomaticCarerAddition } from '../job-allocations/automatic-carer-addition.util';
 import { groupRotaGeneratedCarerPushes } from './visit-plan-rota-carer-push.util';
 import { VISIT_PLAN_EXTRA_JOB_METADATA_KEY } from './visit-plan-extra-visit.util';
 import { VisitPlanWeeklyHoursService, type ServiceUserVisitHoldPayload } from './visit-plan-weekly-hours.service';
@@ -1927,6 +1928,7 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
     });
     if (!plan || plan.status !== 'ACTIVE') return { jobsUpdated: 0 };
     let jobsUpdated = 0;
+    const putOn: AutomaticCarerAddition[] = [];
     const takenOff: AutomaticCarerRemoval[] = [];
     await this.prisma.$transaction(async (tx) => {
       for (const slot of plan.slots) {
@@ -1946,10 +1948,13 @@ export class VisitPlanDateChangesService implements ExtraVisitCreator {
           audit: this.audit,
         });
         jobsUpdated += result.jobsUpdated;
+        putOn.push(...result.added);
         takenOff.push(...result.removed);
       }
     });
-    void this.carerPush?.notifyTakenOffVisits(takenOff);
+    const carerChanges = netCarerChanges(putOn, takenOff);
+    void this.carerPush?.notifyTakenOffVisits(carerChanges.removed);
+    void this.carerPush?.notifyPutOnVisits(carerChanges.added);
     return { jobsUpdated };
   }
 
